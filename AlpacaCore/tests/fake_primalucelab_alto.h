@@ -26,97 +26,29 @@
 // motor moving and part of the way, the last one at the target. With set_manual_moves(true) a move runs until
 // finish_move(). set_stop_short() makes the next move stop part-way and report stopped.
 
-#include <poll.h>
-#include <unistd.h>
-
 #include <atomic>
-#include <chrono>
 #include <cmath>
-#include <cstdlib>
 #include <mutex>
 #include <string>
-#include <thread>
-#include <vector>
 
-#include "connect_hold_gate.h"
-#include "fake_pty_write.h"
+#include "fake_primalucelab_unit.h"
 
 namespace alpacacore::test {
 
-class FakePrimaLuceAlto {
+class FakePrimaLuceAlto : public FakePrimaLuceUnit {
 public:
-    FakePrimaLuceAlto() : pty_("FakePrimaLuceAlto") {
-        reader_ = std::thread([this] { run(); });
+    // As the rig's ALTO-2 answers.
+    FakePrimaLuceAlto() : FakePrimaLuceUnit("FakePrimaLuceAlto", "ALTO2", "ALTO200042", "1.03.11", false) {
+        start_reader();
     }
-
-    ~FakePrimaLuceAlto() {
-        stop_.store(true);
-        if (reader_.joinable()) reader_.join();
-    }
-
-    FakePrimaLuceAlto(const FakePrimaLuceAlto&) = delete;
-    FakePrimaLuceAlto& operator=(const FakePrimaLuceAlto&) = delete;
-
-    std::string slave_path() const { return pty_.slave_path(); }
-
-    std::vector<std::string> requests() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return requests_;
-    }
-
-    void clear_requests() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        requests_.clear();
-    }
-
-    int count(const std::string& needle) const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        int n = 0;
-        for (const auto& r : requests_) {
-            if (r.find(needle) != std::string::npos) ++n;
-        }
-        return n;
-    }
+    ~FakePrimaLuceAlto() override { stop_reader(); }
 
     /// Sets of MOT1 POSITION to @p target received.
     int moves_to(int target) const { return count("\"set\":{\"MOT1\":{\"POSITION\":" + std::to_string(target) + "}"); }
 
     // --- unit ---
-    void set_modname(const std::string& m) { set_text(modname_, m); }
-    void set_firmware(const std::string& f) { set_text(firmware_, f); }
     /// Answer a get of POSITION and STATUS in one reply (off: only the first key is answered).
     void set_two_key_gets(bool on) { two_key_gets_.store(on); }
-    /// One shot: the reply to the next request handled is held (makes Connecting observable).
-    void hold_next_reply(std::chrono::milliseconds delay) { hold_ms_.store(static_cast<int>(delay.count())); }
-    /// While true every request is recorded and left unanswered, as a hung firmware with the port open.
-    void set_silent(bool silent) { silent_.store(silent); }
-    /// Requests containing @p needle (as sent, e.g. "\"MOT1\"") are recorded and left unanswered; every other
-    /// request is answered, so the handshake completes and only the status poll hangs.
-    void silence(const std::string& needle) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        silenced_.push_back(needle);
-    }
-    /// Requests containing @p needle (as sent, e.g. "\"MOT_STOP\"" or "\"POSITION\":100") are refused:
-    /// {"ERROR":"<why>"}, or a bare "Error: <why>" line with set_text_errors(true). An ALTO without its 12 V supply
-    /// answers every MOT1 get with "12V_PowerSupply_Error" (fork rig, 2026-12-12, #3601).
-    void refuse(const std::string& needle, const std::string& why = "refused") {
-        std::lock_guard<std::mutex> lock(mutex_);
-        refused_.emplace_back(needle, why);
-    }
-    void set_text_errors(bool on) { text_errors_.store(on); }
-    /// A get of @p key answers @p raw_json as the value.
-    void override_value(const std::string& key, const std::string& raw_json) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        overrides_.emplace_back(key, raw_json);
-    }
-    /// The next request is read and the port hangs up before any reply (a cable pulled mid-exchange).
-    void hang_up_on_next_request() { hang_up_.store(true); }
-    /// A USB unplug: every driver write fails with EIO from here on. Not reversible.
-    void unplug() {
-        stop_.store(true);
-        if (reader_.joinable()) reader_.join();
-        pty_.sever();
-    }
 
     // --- cover motor (MOT1) ---
     int position() const {
@@ -152,107 +84,26 @@ public:
         manual_moving_ = true;
         pos_ = (start_ + target_) / 2;
     }
+    /// MOT_STOP answers done while the motor still runs down: moving until finish_move().
+    void set_coast_on_stop(bool on) { coast_.store(on); }
     bool moving() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return moving_locked();
     }
 
 private:
-    void set_text(std::string& field, const std::string& v) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        field = v;
-    }
-
-    void run() {
-        std::string pending;
-        char buf[256];
-        while (!stop_.load()) {
-            struct pollfd pfd {};
-            pfd.fd = pty_.master_fd();
-            pfd.events = POLLIN;
-            if (poll(&pfd, 1, 20) <= 0) continue;
-            const ssize_t n = read(pty_.master_fd(), buf, sizeof(buf));
-            if (n <= 0) continue;
-            for (ssize_t i = 0; i < n; ++i) {
-                const char c = buf[i];
-                if (c == '\r' || c == '\n') {
-                    if (!pending.empty()) handle(pending);
-                    pending.clear();
-                    continue;
-                }
-                if (pending.empty() && c != '{') continue;
-                pending += c;
-            }
-        }
-    }
-
-    void handle(const std::string& req) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            requests_.push_back(req);
-        }
-        if (silent_.load()) return;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            for (const auto& needle : silenced_) {
-                if (req.find(needle) != std::string::npos) return;
-            }
-        }
-        if (hang_up_.exchange(false)) {
-            stop_.store(true);  // the reader loop ends; the destructor's join finds it done
-            pty_.sever();
-            return;
-        }
-        if (const int hold = hold_ms_.exchange(0); hold > 0) {
-            alpacacore::test::connect_hold(std::chrono::milliseconds(hold));  // connect_hold_gate.h
-        }
-        std::string reply;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            reply = reply_locked(req);
-        }
-        pty_write_bounded(pty_.master_fd(), reply + "\r\n", stop_);
-    }
-
-    static bool has(const std::string& s, const std::string& needle) { return s.find(needle) != std::string::npos; }
-
-    static std::string quoted(const std::string& s) { return "\"" + s + "\""; }
-
-    static double number_after(const std::string& req, const std::string& key) {
-        const std::size_t at = req.find("\"" + key + "\":");
-        if (at == std::string::npos) return std::nan("");
-        return std::strtod(req.c_str() + at + key.size() + 3, nullptr);
-    }
-
-    static std::string res(const std::string& verb, const std::string& node, const std::string& body) {
-        const std::string inner = node.empty() ? body : "{" + quoted(node) + ":" + body + "}";
-        return "{\"res\":{" + quoted(verb) + ":" + inner + "}}";
-    }
-
-    std::string reply_locked(const std::string& req) {
-        const std::string verb = has(req, "\"get\"") ? "get" : (has(req, "\"cmd\"") ? "cmd" : "set");
+    std::string reply_locked(const std::string& req) override {
+        const std::string verb = verb_of(req);
         const std::string node = has(req, "\"MOT1\"") ? "MOT1" : "";
         auto value = [&](const std::string& key, const std::string& json) {
             return res(verb, node, "{" + quoted(key) + ":" + json + "}");
         };
-        auto error = [&](const std::string& why) {
-            if (text_errors_.load()) return "Error: " + why;
-            return res(verb, node, "{\"ERROR\":" + quoted(why) + "}");
-        };
-        for (const auto& [needle, why] : refused_) {
-            if (has(req, needle)) return error(why);
-        }
+        auto error = [&](const std::string& why) { return error_locked(verb, node, why); };
+        if (const auto* why = refusal_locked(req)) return error(*why);
         if (verb == "get") {
-            for (const auto& [key, raw] : overrides_) {
-                if (has(req, "\"" + key + "\"")) return value(key, raw);
+            for (const auto& key : asked_keys(req)) {
+                if (const std::string v = identity_locked(key); !v.empty()) return value(key, v);
             }
-        }
-        if (verb == "get" && node.empty()) {
-            if (has(req, "\"MODNAME\"")) return value("MODNAME", quoted(modname_));
-            if (has(req, "\"SWVERS\""))
-                return value("SWVERS", "{\"SWAPP\":" + quoted(firmware_) + ",\"SWWEB\":\"1.0\"}");
-            if (has(req, "\"SN\"")) return value("SN", "\"ALTO200042\"");
-            return error("unknown key");
         }
         if (verb == "get" && node == "MOT1") {
             if (has(req, "\"POSITION\"")) {
@@ -267,6 +118,7 @@ private:
             return error("unknown key");
         }
         if (verb == "cmd" && node == "MOT1" && has(req, "\"MOT_STOP\"")) {
+            if (coast_.load()) return value("MOT_STOP", "\"done\"");
             target_ = pos_;
             polls_left_ = 0;
             manual_moving_ = false;
@@ -314,24 +166,11 @@ private:
         }
     }
 
-    PtyPair pty_;
-    std::thread reader_;
-    std::atomic<bool> stop_{false};
-    std::atomic<int> hold_ms_{0};
-    std::atomic<bool> silent_{false};
-    std::atomic<bool> text_errors_{false};
-    std::atomic<bool> hang_up_{false};
     std::atomic<bool> two_key_gets_{true};
     std::atomic<bool> manual_{false};
+    std::atomic<bool> coast_{false};
     std::atomic<int> polls_{2};
 
-    mutable std::mutex mutex_;
-    std::vector<std::string> requests_;
-    std::vector<std::pair<std::string, std::string>> refused_;  // needle, reason
-    std::vector<std::string> silenced_;
-    std::vector<std::pair<std::string, std::string>> overrides_;
-    std::string modname_ = "ALTO2";  // as the rig's ALTO-2 answers
-    std::string firmware_ = "1.03.11";
     int pos_ = 0;
     int start_ = 0;
     int target_ = 0;

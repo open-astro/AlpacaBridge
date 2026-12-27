@@ -236,8 +236,7 @@ public:
                 if (!wrapper_.is_open()) {
                     wrapper_.open();
                 }
-                wrapper_.set_value(i, *plan[i]);
-                save_port_state(static_cast<int>(i), *plan[i]);
+                write_port(static_cast<int>(i), *plan[i]);
                 ALPACA_LOG_INFO(profile_.log_category,
                                 profile_.ports[i].name + " set to " + std::to_string(*plan[i]) + " at server start");
             }
@@ -261,9 +260,8 @@ public:
     bool get_switch(int id) const override {
         validate_id(id);
         ensure_connected();
-        // A value above 0 reads true. A heater or power port is never negative (0-1, or a 0-100 duty); a sensor
-        // port at or below 0 (a temperature below freezing) reads false, which ASCOM allows for an analog switch.
-        return wrapper_.get_value(static_cast<std::size_t>(id)) > 0;
+        // ASCOM: false at the port's minimum, true above it. A sensor's minimum can be below 0 (a temperature).
+        return wrapper_.get_value(static_cast<std::size_t>(id)) > get_min_switch_value(id);
     }
 
     void set_switch(int id, bool state) override {
@@ -308,8 +306,7 @@ public:
         }
         ensure_connected();
         ensure_writable(id);
-        wrapper_.set_value(static_cast<std::size_t>(id), static_cast<int>(rounded));
-        save_port_state(id, static_cast<int>(rounded));
+        write_port(id, static_cast<int>(rounded));
     }
 
     void set_async_value(int id, double /*value*/) override {
@@ -359,6 +356,14 @@ public:
 
 private:
     const PowerPortProfilePort& port(int id) const { return profile_.ports[static_cast<std::size_t>(id)]; }
+
+    // Sets a port and saves its state as one step, so of two concurrent writes the last one on the port is also the
+    // one the wrapper reports and the store keeps.
+    void write_port(int id, int value) {
+        std::lock_guard<std::mutex> lock(write_mutex_);
+        wrapper_.set_value(static_cast<std::size_t>(id), value);
+        save_port_state(id, value);
+    }
 
     // Remembers what a client set, for a start that restores it (decision 0021).
     // A failed save is logged by the store; the port was still set.
@@ -412,6 +417,8 @@ private:
     // Guards set_connected() against a concurrent set_connected() only (#528),
     // and against apply_power_on_state().
     std::mutex transition_mutex_;
+    // Held across a port write and its save. Taken under transition_mutex_ at the server start; no getter takes it.
+    std::mutex write_mutex_;
     std::atomic<bool> connected_{false};
     std::vector<std::string> switch_names_;
 };

@@ -106,6 +106,9 @@ DebianVersion split_debian_version(std::string_view v) {
 
 }  // namespace
 
+UpdateFetchError::UpdateFetchError(FetchFailure failure, const std::string& what)
+    : SoftwareUpdateError(ErrorCode::DRIVER_ERROR, what), failure_(failure) {}
+
 int compare_debian_versions(std::string_view a, std::string_view b) {
     const DebianVersion va = split_debian_version(util::trim_view(a));
     const DebianVersion vb = split_debian_version(util::trim_view(b));
@@ -220,6 +223,20 @@ struct CurlHandle {
         if (handle) calls.curl_cleanup(handle);
     }
 };
+
+FetchFailure fetch_failure(const SoftwareUpdateSystemCalls& calls, CURL* handle, CURLcode result) {
+    if (result == CURLE_COULDNT_RESOLVE_HOST) return FetchFailure::NoInternet;
+    if (result != CURLE_PEER_FAILED_VERIFICATION) return FetchFailure::ServerUnreachable;
+    // A certificate that is not valid yet: this host's clock is behind, as on a board without a clock chip. A clock
+    // that is ahead reads as an expired certificate, which may just as well be the server's fault. debian/control
+    // allows either flavour of libcurl, and neither's TLS header is a build dependency.
+    constexpr long kOpensslNotYetValid = 9;         // X509_V_ERR_CERT_NOT_YET_VALID
+    constexpr long kGnutlsNotActivated = 1L << 9U;  // GNUTLS_CERT_NOT_ACTIVATED, one of several flags
+    long verify_result = 0;
+    calls.curl_getinfo(handle, CURLINFO_SSL_VERIFYRESULT, &verify_result);
+    const bool clock_wrong = verify_result == kOpensslNotYetValid || (verify_result & kGnutlsNotActivated) != 0;
+    return clock_wrong ? FetchFailure::ClockWrong : FetchFailure::ServerUnreachable;
+}
 
 struct BusHandle {
     const SoftwareUpdateSystemCalls& calls;
@@ -342,16 +359,16 @@ std::string SystemSoftwareUpdateBackend::fetch_url(const std::string& url, std::
 
     const CURLcode result = calls.curl_perform(curl.handle);
     if (result != CURLE_OK) {
-        throw SoftwareUpdateError(
-            ErrorCode::DRIVER_ERROR,
+        throw UpdateFetchError(
+            fetch_failure(calls, curl.handle, result),
             std::string("Update check failed: ") + curl_easy_strerror(result) + " (" + redact_url_userinfo(url) + ")");
     }
     long status_code = 0;
     calls.curl_getinfo(curl.handle, CURLINFO_RESPONSE_CODE, &status_code);
     if (status_code >= 400) {
-        throw SoftwareUpdateError(ErrorCode::DRIVER_ERROR, "Update check failed: the repository answered HTTP " +
-                                                               std::to_string(status_code) + " for " +
-                                                               redact_url_userinfo(url));
+        throw UpdateFetchError(FetchFailure::ServerUnreachable, "Update check failed: the repository answered HTTP " +
+                                                                    std::to_string(status_code) + " for " +
+                                                                    redact_url_userinfo(url));
     }
     return body;
 }
@@ -791,7 +808,7 @@ nlohmann::json SoftwareUpdateManager::check() {
     return status_locked(installer, channel_switch, channel);
 }
 
-nlohmann::json SoftwareUpdateManager::install() {
+nlohmann::json SoftwareUpdateManager::install(const RigBusyCheck& rig_busy) {
     const UpdateChannel channel = backend_->read_channel();
     std::string latest;
     {
@@ -828,6 +845,10 @@ nlohmann::json SoftwareUpdateManager::install() {
     }
     if (backend_->channel_switch_state().state == "running") {
         throw SoftwareUpdateError(ErrorCode::INVALID_OPERATION, "The update channel is being switched");
+    }
+    // Last, with nothing slow after it: the page asked before its dialog, and the rig may have started work since.
+    if (const auto busy = rig_busy()) {
+        throw SoftwareUpdateError(ErrorCode::INVALID_OPERATION, *busy);
     }
     log_info("Software update: installing " + settings_.package + " " + latest + " over " +
              settings_.installed_version);

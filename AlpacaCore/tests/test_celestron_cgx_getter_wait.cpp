@@ -61,12 +61,12 @@ struct GetterWaitRig {
     void hold_ra_position_reply() { mount.fragment_next_reply(std::pair<std::uint8_t, std::uint8_t>{0x10, 0x01}); }
 
     // get_guide_rate and get_aperture_diameter take mutex_ and need no device access.
-    // One shared probe window, measured from probe start; the 500 ms AUX timeout is measured from the start of the
-    // holder exchange. The window is wide for slow arm64/sanitizer hosts but well under that timeout, so a timed-out
-    // holder cannot release the probes inside it.
+    // One shared probe window, measured once every probe's thread runs; the 500 ms AUX timeout is measured from the
+    // start of the holder exchange. The window is wide for slow arm64/sanitizer hosts but well under that timeout, so a
+    // timed-out holder cannot release the probes inside it.
     void check_state_getters_return() {
-        auto guide = std::async(std::launch::async, [&] { return driver->get_guide_rate(); });
-        auto aperture = std::async(std::launch::async, [&] { return driver->get_aperture_diameter(); });
+        auto guide = alpacacore::test::async_running([&] { return driver->get_guide_rate(); });
+        auto aperture = alpacacore::test::async_running([&] { return driver->get_aperture_diameter(); });
         const auto deadline = std::chrono::steady_clock::now() + 300ms;
         const bool guide_done = guide.wait_until(deadline) == std::future_status::ready;
         const bool aperture_done = aperture.wait_until(deadline) == std::future_status::ready;
@@ -94,7 +94,8 @@ struct GetterWaitRig {
                 if (driver->get_device_state().empty()) throw std::runtime_error("DeviceState is empty");
             }};
         std::vector<std::future<void>> probes;
-        for (const auto& getter : getters) probes.push_back(std::async(std::launch::async, getter));
+        probes.reserve(getters.size());
+        for (const auto& getter : getters) probes.push_back(alpacacore::test::async_running(getter));
         const auto deadline = std::chrono::steady_clock::now() + 300ms;
         std::vector<bool> done;
         for (auto& probe : probes) done.push_back(probe.wait_until(deadline) == std::future_status::ready);
@@ -238,7 +239,7 @@ TEST_CASE("CGX IsPulseGuiding answers from driver state and reads no guide statu
     if (!held) rig.mount.release_reply_tail();
     REQUIRE(held);
     const int during = guide_reads();
-    auto guiding = std::async(std::launch::async, [&] { return rig.driver->get_is_pulse_guiding(); });
+    auto guiding = alpacacore::test::async_running([&] { return rig.driver->get_is_pulse_guiding(); });
     const bool answered = guiding.wait_for(300ms) == std::future_status::ready;
     rig.mount.release_reply_tail();
     rig.mount.complete_axis_guide(0x11);
@@ -269,9 +270,9 @@ void check_tracking_getters_while_held(GetterWaitRig& rig, std::pair<std::uint8_
     }
     if (!held) rig.mount.release_reply_tail();
     REQUIRE(held);
-    auto tracking = std::async(std::launch::async, [&] { return rig.driver->get_tracking(); });
-    auto at_home = std::async(std::launch::async, [&] { return rig.driver->get_at_home(); });
-    auto guide = std::async(std::launch::async, [&] { return rig.driver->get_guide_rate(); });
+    auto tracking = alpacacore::test::async_running([&] { return rig.driver->get_tracking(); });
+    auto at_home = alpacacore::test::async_running([&] { return rig.driver->get_at_home(); });
+    auto guide = alpacacore::test::async_running([&] { return rig.driver->get_guide_rate(); });
     const auto probe_deadline = std::chrono::steady_clock::now() + 300ms;
     const bool tracking_done = tracking.wait_until(probe_deadline) == std::future_status::ready;
     const bool at_home_done = at_home.wait_until(probe_deadline) == std::future_status::ready;

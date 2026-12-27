@@ -25,7 +25,7 @@ Use the OpenAPI definition to determine required parameters, types, ranges, and 
 
 - Paths: exact lowercase only.
 - GET query parameter names: accept arbitrary casing.
-- PUT form parameter names: clients emit the canonical OpenAPI casing; devices should accept casing variations where unambiguous.
+- PUT form parameter names: exact canonical OpenAPI casing only. A parameter present only in another casing gets HTTP 400, an optional one too. A `ClientID` or `ClientTransactionID` in another casing is ignored: HTTP 200, and `ClientTransactionID` is 0 in the response.
 - Boolean text: accept `true` and `false` case-insensitively.
 - String values: preserve any case rules defined by the relevant Master Interface.
 - JSON response keys: exact canonical casing.
@@ -103,7 +103,7 @@ The HTTP status describes whether the transaction layer understood and attempted
 | 404 | The URL matched no route at all (see the AlpacaBridge note below) | Protocol-level response |
 | 500 | Catastrophic internal failure prevented normal transaction processing | Text diagnostic; do not use for ordinary device errors |
 
-**AlpacaBridge splits "invalid URL" deliberately, and this is not a defect to correct.** An Alpaca-shaped URL the server cannot satisfy -- unknown device type, misspelt member, unregistered device number -- is a 400, matching V12. A URL that matches no device or management route at all stays 404 (`AlpacaHTTP/src/http/router.cpp:1489`, asserted in `AlpacaHTTP/tests/test_routing.cpp`). `.github/instructions/alpaca-http-conformance.instructions.md` is the authority for this project; treat the split as settled rather than applying the Conflicts rule in `alpacabridge-integration.md` to it.
+**AlpacaBridge splits "invalid URL" deliberately, and this is not a defect to correct.** An Alpaca-shaped URL the server cannot satisfy -- unknown device type, misspelt member, unregistered device number -- is a 400, matching V12. A URL that matches no device or management route at all stays 404 (`AlpacaHTTP/src/http/router.cpp:1489`, asserted in `AlpacaHTTP/tests/test_routing_paths_and_camera_images.cpp`). `.github/instructions/alpaca-http-conformance.instructions.md` is the authority for this project; treat the split as settled rather than applying the Conflicts rule in `alpacabridge-integration.md` to it.
 
 Decision sequence:
 

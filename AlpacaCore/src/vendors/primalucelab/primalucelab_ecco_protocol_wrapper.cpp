@@ -107,8 +107,7 @@ void ecco_wait_read_spacing(const std::string& port_path) {
         if (it == g_last_read.end()) return;
         ready = it->second + kEccoMinReadSpacing;
     }
-    const auto now = std::chrono::steady_clock::now();
-    if (ready > now) std::this_thread::sleep_for(ready - now);
+    std::this_thread::sleep_until(ready);  // returns at once when the spacing has passed
 }
 
 }  // namespace alpacacore::vendor::primalucelab

@@ -12,8 +12,10 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <memory>
 #include <optional>
@@ -50,12 +52,27 @@ std::unique_ptr<SwitchDriver> create_wandererastro_box_switch(int device_number,
  *
  * @param device_number Alpaca device number
  * @param box_index 0-based index into the list of detected boxes
+ * @param roots Device and sysfs roots for serial discovery
  * @return Unique pointer to switch driver
  */
-std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int device_number, int box_index = 0);
+std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int device_number, int box_index = 0,
+                                                                       const catalog::AttachedDeviceRoots& roots = {});
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
+
+/// Test seams of the WandererBox (issue #3888).
+struct WandererBoxSwitchSeams {
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+    /// In SetSwitchValue, after the command was sent and before its value is recorded, so a case can hold one write
+    /// there while another runs.
+    util::TestHook<void()> write_sent;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+WandererBoxSwitchSeams& seams_for_testing(SwitchDriver& driver);
 
 }  // namespace alpacacore::vendor::wandererastro

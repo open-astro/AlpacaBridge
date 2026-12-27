@@ -335,9 +335,13 @@ ZWOCameraInfo convert_camera_info(const ASI_CAMERA_INFO& info, ZWOCameraInfo out
 // A per-device call that fails with a generic error, or reports ASI_EXP_FAILED, is checked against the enumeration
 // (camera_listed()) inside the same hold: a pulled camera is a lost link though the SDK gave no removal code (#1667).
 // Every SDK call runs under the table's one mutex: per-device calls in table_.call(), enumeration and info under
-// table_.lock_unchecked(). The one exception is ASIGetDataAfterExp, a blocking bulk download:
-// table_.call_unserialised() checks the link, then runs with no lock held. ASIGetSDKVersion returns a static string and
-// takes no lock.
+// table_.lock_unchecked(). Two exceptions. ASIGetDataAfterExp is a blocking bulk download: table_.call_unserialised()
+// checks the link, then runs with no lock held. ASIStopExposure blocks for up to 3.18 s (#2721):
+// table_.call_exclusive() runs it with the mutex released, so another camera's ST4 turn-off is not late (#3910), and
+// alone on its own camera. ASIGetSDKVersion returns a static string and takes no lock.
+// Calls on two cameras at once: ASICamera2.h says nothing about threads. In libASICamera2.a (1.42) each per-device
+// call locks its own camera's entry of one mutex array (MutexCamPt), ASIStopExposure and ASIPulseGuideOff included, so
+// the SDK serialises per camera and not across cameras. TODO(#3910): not checked on a rig with two cameras.
 class ZWOSDKWrapper::Impl {
 public:
     SharedOpenTable table_{SharedOpenTable::Ops{
@@ -550,7 +554,7 @@ void ZWOSDKWrapper::start_exposure(int camera_id, bool is_dark) {
 }
 
 void ZWOSDKWrapper::stop_exposure(int camera_id) {
-    pimpl_->table_.call(camera_id, [&] { throw_on_error(ASIStopExposure(camera_id), "ASIStopExposure"); });
+    pimpl_->table_.call_exclusive(camera_id, [&] { throw_on_error(ASIStopExposure(camera_id), "ASIStopExposure"); });
 }
 
 // ASI_EXP_FAILED on a camera the SDK no longer enumerates is a pulled cable (NotConnected), not a retryable failure.

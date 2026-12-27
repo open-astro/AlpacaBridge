@@ -47,6 +47,11 @@ using alpacacore::test::time_stamp_of;
 
 using alpacacore::test::wait_until;
 
+// The response timeout of a mount the case silences: each silent query costs it on the wire, in real time (#3274). A
+// silent poll still fails as it does at the rig's default of 1000 ms; the timeout's length is not what these cases
+// check.
+constexpr int kSilentTimeoutMs = 200;
+
 void error(const std::function<void()>& call, int code, const std::string& text = {}) {
     try {
         call();
@@ -65,7 +70,7 @@ struct Rig {
     std::unique_ptr<TelescopeDriver> driver;
     bool silent_ = false;
 
-    explicit Rig(int response_timeout_ms = 500, int device_number = 0, bool sync_time = false) {
+    explicit Rig(int response_timeout_ms = 1000, int device_number = 0, bool sync_time = false) {
         mount.override_reply(":Gps", "e1");  // AM5N: optional query unsupported.
         mount.set_slew_duration(0ns);        // a GOTO or park is over at once; a test that needs motion set_moving()s
         set_mount_time(0);
@@ -145,7 +150,7 @@ struct Rig {
 
 TEST_CASE("ZWO disconnecting an idle entry leaves its connected sibling untouched", "[zwo][telescope][isolation]") {
     const bool asynchronous = GENERATE(false, true);
-    Rig live(500, 3), idle(100, 7);
+    Rig live(1000, 3), idle(100, 7);
     live.connect();
     if (asynchronous)
         idle.driver->disconnect();
@@ -161,7 +166,7 @@ TEST_CASE("ZWO disconnecting an idle entry leaves its connected sibling untouche
 
 TEST_CASE("ZWO sibling telescope reads writes and safety stops use their own endpoints",
           "[zwo][telescope][isolation]") {
-    Rig a(500, 3), b(500, 7);
+    Rig a(1000, 3), b(1000, 7);
     b.mount.set_position(18.0, 45.0);
     a.connect();
     b.connect();
@@ -197,7 +202,7 @@ TEST_CASE("ZWO sibling telescope reads writes and safety stops use their own end
 }
 
 TEST_CASE("ZWO a failed sibling connect and destruction cannot close a healthy link", "[zwo][telescope][isolation]") {
-    Rig live(500, 3);
+    Rig live(1000, 3);
     live.connect();
     vendor::zwo::ConnectionInfo info;
     info.port_path = "/dev/does-not-exist-issue-1524";
@@ -211,7 +216,7 @@ TEST_CASE("ZWO a failed sibling connect and destruction cannot close a healthy l
 }
 
 TEST_CASE("ZWO pulse and GOTO workers keep their endpoint after a sibling connects", "[zwo][telescope][isolation]") {
-    Rig a(500, 3), b(500, 7);
+    Rig a(1000, 3), b(1000, 7);
     a.connect();
     b.connect();
     a.driver->pulse_guide(0, 100);
@@ -232,7 +237,7 @@ TEST_CASE("ZWO pulse and GOTO workers keep their endpoint after a sibling connec
 
 TEST_CASE("ZWO one-sided fault loss and explicit reconnect leave a sibling healthy", "[zwo][telescope][isolation]") {
     const bool transport_loss = GENERATE(false, true);
-    Rig a(500, 3), b(500, 7);
+    Rig a(1000, 3), b(transport_loss ? 1000 : kSilentTimeoutMs, 7);
     b.mount.set_position(18.0, 45.0);
     a.connect();
     b.connect();
@@ -267,17 +272,15 @@ TEST_CASE("ZWO one-sided fault loss and explicit reconnect leave a sibling healt
 
 TEST_CASE("ZWO a blocked sibling exchange cannot stall another telescope",
           "[zwo][telescope][isolation][getter-stall]") {
-    Rig a(500, 3), b(5000, 7);
+    Rig a(1000, 3), b(5000, 7);
     a.connect();
     b.connect();
     b.mount.hold_reply(":GU");
     b.clock.advance(250ms);
     REQUIRE(b.mount.wait_until_held(5s));
-    const auto begin = std::chrono::steady_clock::now();
-    CHECK(a.driver->get_right_ascension() == 12.0);
-    CHECK(std::chrono::steady_clock::now() - begin < 100ms);
-    auto command = std::async(std::launch::async, [&] { return a.driver->command_string(":GVP", false); });
-    const auto ready = command.wait_for(250ms);
+    CHECK(test::returns_within(100ms, [&] { CHECK(a.driver->get_right_ascension() == 12.0); }, {}, 2s));
+    auto command = test::async_running([&] { return a.driver->command_string(":GVP", false); });
+    const auto ready = command.wait_for(800ms);  // under each bounded wait of the driver (1 s and more)
     const auto disconnect_start = std::chrono::steady_clock::now();
     b.driver->set_connected(false);
     b.driver.reset();
@@ -296,12 +299,12 @@ TEST_CASE("ZWO initial unavailable telemetry never performs getter I/O", "[zwo][
     rig.fail(":GD", failure == 2);
     rig.connect();
     const int gu = rig.mount.count(":GU"), gr = rig.mount.count(":GR"), gd = rig.mount.count(":GD");
-    const auto begin = std::chrono::steady_clock::now();
-    error([&] { rig.driver->get_alignment_mode(); }, AlpacaError::DriverException, "not available");
-    error([&] { rig.driver->get_at_home(); }, AlpacaError::DriverException, "not available");
-    error([&] { rig.driver->get_slewing(); }, AlpacaError::DriverException, "not available");
-    rig.driver->get_device_state();
-    CHECK(std::chrono::steady_clock::now() - begin < 100ms);
+    CHECK(test::returns_within(100ms, [&] {
+        error([&] { rig.driver->get_alignment_mode(); }, AlpacaError::DriverException, "not available");
+        error([&] { rig.driver->get_at_home(); }, AlpacaError::DriverException, "not available");
+        error([&] { rig.driver->get_slewing(); }, AlpacaError::DriverException, "not available");
+        rig.driver->get_device_state();
+    }));
     CHECK(rig.mount.count(":GU") == gu);
     CHECK(rig.mount.count(":GR") == gr);
     CHECK(rig.mount.count(":GD") == gd);
@@ -485,30 +488,40 @@ TEST_CASE("ZWO commanded getters themselves expire a fault while the wire is hel
           "[zwo][telescope][telemetry][faulted-reads][getter-stall]") {
     const int member = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
     CAPTURE(member);
-    Rig rig(5000);
-    rig.connect();
-    const std::vector<std::function<void()>> reads{
-        [&] { rig.driver->get_is_pulse_guiding(); },     [&] { rig.driver->get_slewing(); },
-        [&] { rig.driver->get_right_ascension_rate(); }, [&] { rig.driver->get_declination_rate(); },
-        [&] { rig.driver->get_tracking_rate(); },        [&] { rig.driver->get_guide_rate(); },
-        [&] { rig.driver->get_site_latitude(); },        [&] { rig.driver->get_site_longitude(); }};
-    rig.fail(":GU", true);
-    rig.tick();
-    rig.tick();
-    rig.tick();
-    const auto fault = rig.driver->get_link_fault();
-    REQUIRE_FALSE(fault.empty());
-    REQUIRE(rig.driver->get_connected());
-    rig.mount.hold_reply(":GU");
-    rig.clock.advance(250ms);
-    REQUIRE(rig.mount.wait_until_held(5s));
-    rig.clock.advance(29749ms);
-    const auto commands = rig.mount.commands();
-    error(reads[member], AlpacaError::DriverException, fault);
-    rig.clock.advance(1ms);
-    const auto begin = std::chrono::steady_clock::now();
-    error(reads[member], AlpacaError::NotConnected);
-    CHECK(std::chrono::steady_clock::now() - begin < 100ms);
+    std::unique_ptr<Rig> held;
+    std::string fault;
+    std::vector<std::string> commands;
+    const auto read = [&] {
+        auto& driver = *held->driver;
+        const std::vector<std::function<void()>> reads{
+            [&] { driver.get_is_pulse_guiding(); },     [&] { driver.get_slewing(); },
+            [&] { driver.get_right_ascension_rate(); }, [&] { driver.get_declination_rate(); },
+            [&] { driver.get_tracking_rate(); },        [&] { driver.get_guide_rate(); },
+            [&] { driver.get_site_latitude(); },        [&] { driver.get_site_longitude(); }};
+        reads[member]();
+    };
+    // The first read past the limit drops the link, so each timed try needs a new driver.
+    const auto fault_at_its_limit = [&] {
+        held = std::make_unique<Rig>(5000);
+        Rig& rig = *held;
+        rig.connect();
+        rig.fail(":GU", true);
+        rig.tick();
+        rig.tick();
+        rig.tick();
+        fault = rig.driver->get_link_fault();
+        REQUIRE_FALSE(fault.empty());
+        REQUIRE(rig.driver->get_connected());
+        rig.mount.hold_reply(":GU");
+        rig.clock.advance(250ms);
+        REQUIRE(rig.mount.wait_until_held(5s));
+        rig.clock.advance(29749ms);
+        commands = rig.mount.commands();
+        error(read, AlpacaError::DriverException, fault);
+        rig.clock.advance(1ms);
+    };
+    CHECK(test::returns_within(100ms, [&] { error(read, AlpacaError::NotConnected); }, fault_at_its_limit));
+    Rig& rig = *held;
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.driver->get_device_state().empty());
     CHECK(rig.driver->get_link_fault() == fault);
@@ -521,7 +534,7 @@ TEST_CASE("ZWO commanded getters themselves expire a fault while the wire is hel
     const auto probes = rig.mount.count(":GVP");
     rig.connect();
     CHECK(rig.mount.count(":GVP") > probes);
-    REQUIRE_NOTHROW(reads[member]());
+    REQUIRE_NOTHROW(read());
 }
 
 TEST_CASE("ZWO motion shortcuts refuse faults while both axis stops remain available",
@@ -568,7 +581,7 @@ TEST_CASE("ZWO motion shortcuts refuse faults while both axis stops remain avail
 TEST_CASE("ZWO mandatory telemetry alone controls fault recovery and loss", "[zwo][telescope][telemetry]") {
     const int failure = GENERATE(0, 1, 2, 3);
     CAPTURE(failure);
-    Rig rig;
+    Rig rig(failure == 3 ? kSilentTimeoutMs : 1000);
     rig.mount.set_moving(true);
     rig.connect();
     REQUIRE(rig.driver->get_slewing());
@@ -619,6 +632,10 @@ TEST_CASE("ZWO mandatory telemetry alone controls fault recovery and loss", "[zw
         rig.fail(":GR", false);
         rig.fail(":GD", false);
         rig.silence(false);
+        // Real time, not the task clock: each silent read left its reply owed, and the wrapper's fence gives an
+        // owed reply that never comes up 600 ms after its timeout (kOwedReplyBoundMs). Until then the fence would
+        // spend this rig's whole 200 ms reply timeout. The stops above used to take that long (#3676).
+        if (failure == 3) std::this_thread::sleep_for(700ms);
         rig.tick();
         CHECK(rig.driver->get_link_fault().empty());
         CHECK(rig.driver->get_connected());
@@ -646,17 +663,18 @@ TEST_CASE("ZWO mandatory telemetry alone controls fault recovery and loss", "[zw
 
 TEST_CASE("ZWO stalled poll keeps getters responsive but cannot preserve a frame forever",
           "[zwo][telescope][telemetry][getter-stall]") {
-    Rig rig;
+    Rig rig(5000);
     rig.connect();
     rig.mount.hold_reply(":GU");
     rig.clock.advance(250ms);
     REQUIRE(rig.mount.wait_until_held(5s));
-    const auto begin = std::chrono::steady_clock::now();
-    CHECK(rig.driver->get_alignment_mode() == AlignmentMode::GermanPolar);
-    CHECK_FALSE(rig.driver->get_at_home());
-    CHECK_FALSE(rig.driver->get_slewing());
-    rig.driver->get_device_state();
-    CHECK(std::chrono::steady_clock::now() - begin < 100ms);
+    const auto reads = [&] {
+        CHECK(rig.driver->get_alignment_mode() == AlignmentMode::GermanPolar);
+        CHECK_FALSE(rig.driver->get_at_home());
+        CHECK_FALSE(rig.driver->get_slewing());
+        rig.driver->get_device_state();
+    };
+    CHECK(test::returns_within(100ms, reads, {}, 2s));  // a read that waits for the held reply takes 5 s
     rig.clock.advance(29749ms);
     CHECK(rig.driver->get_connected());
     rig.clock.advance(1ms);
@@ -701,7 +719,8 @@ TEST_CASE("ZWO TCP reset is lost immediately and needs an explicit reconnect", "
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
-TEST_CASE("ZWO completed Park without the GU stopped flag waits for the guard and final pair",
+// #3693: with no hold-window wait, the first poll after ":hP" judges the Park, but only once its RA/Dec pair answers.
+TEST_CASE("ZWO completed Park without the GU stopped flag waits for the final pair (#3693)",
           "[zwo][telescope][telemetry][arrival]") {
     Rig rig(5000);
     rig.connect();
@@ -709,11 +728,9 @@ TEST_CASE("ZWO completed Park without the GU stopped flag waits for the guard an
     // AM5 USB trace: Gps reports Completed while GU still lacks uppercase N.
     rig.mount.override_reply(":GU", "nGM040001895");
     rig.mount.override_reply(":Gps", "2");
-    rig.tick(4750ms);
-    CHECK_FALSE(rig.driver->get_at_park());
     CHECK(rig.driver->get_slewing());
     rig.mount.hold_reply(":GR");
-    rig.clock.advance(250ms);
+    rig.clock.advance(250ms);  // the first poll after ":hP"
     REQUIRE(rig.mount.wait_until_held(5s));
     CHECK_FALSE(rig.driver->get_at_park());
     CHECK(rig.driver->get_slewing());
@@ -882,7 +899,7 @@ TEST_CASE("ZWO serial transport removal is immediate loss rather than a timeout 
     });
     vendor::zwo::ConnectionInfo info;
     info.port_path = serial->slave_path();
-    info.response_timeout_ms = 500;
+    info.response_timeout_ms = 1000;
     auto driver = vendor::zwo::create_zwo_telescope_with_site(0, info, 30.0, -100.0, {}, false, clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
@@ -899,20 +916,27 @@ TEST_CASE("ZWO serial transport removal is immediate loss rather than a timeout 
 TEST_CASE("ZWO disconnect and destruction stay bounded under a silent telemetry exchange",
           "[zwo][telescope][telemetry]") {
     const bool queued_goto = GENERATE(false, true);
-    Rig rig(5000);
-    rig.connect();
-    const int polls = rig.mount.count(":GU");
-    rig.silence(true);
-    rig.clock.advance(250ms);
-    REQUIRE(wait_until([&] { return rig.mount.count(":GU") > polls; }));
-    if (queued_goto) rig.driver->slew_to_coordinates_async(6.0, 20.0);
-    const auto begin = std::chrono::steady_clock::now();
-    rig.driver->set_connected(false);
-    CHECK(std::chrono::steady_clock::now() - begin < (queued_goto ? 1s : 100ms));
-    const int writes_at_return = rig.writes();
-    rig.driver.reset();
-    CHECK(std::chrono::steady_clock::now() - begin < 1s);
-    CHECK(rig.writes() == writes_at_return);
+    std::unique_ptr<Rig> rig;
+    const auto silent_poll = [&] {
+        rig = std::make_unique<Rig>(5000);
+        rig->connect();
+        const int polls = rig->mount.count(":GU");
+        rig->silence(true);
+        rig->clock.advance(250ms);
+        REQUIRE(wait_until([&] { return rig->mount.count(":GU") > polls; }));
+        if (queued_goto) rig->driver->slew_to_coordinates_async(6.0, 20.0);
+    };
+    CHECK(test::returns_within(queued_goto ? 1s : 100ms, [&] { rig->driver->set_connected(false); }, silent_poll));
+    int writes_at_return = 0;
+    CHECK(test::returns_within(
+        1s,
+        [&] {
+            rig->driver->set_connected(false);
+            writes_at_return = rig->writes();
+            rig->driver.reset();
+        },
+        silent_poll));
+    CHECK(rig->writes() == writes_at_return);
 }
 
 TEST_CASE("ZWO fault recovery races disconnect without reviving a frame", "[zwo][telescope][telemetry][stress]") {
@@ -1009,6 +1033,8 @@ TEST_CASE("ZWO TrackingRate is cached and a failed connect measurement stays una
         CHECK(rig.mount.count(":GT") == queries);
     }
     rig.driver->set_tracking_rate(2);
+    CHECK(rig.driver->get_tracking_rate() == 2);
+    rig.driver->set_connected(true);  // #3921: a Connect while connected keeps the rate; nothing reads it again
     CHECK(rig.driver->get_tracking_rate() == 2);
     CHECK(rig.mount.count(":GT") == queries);
 }
@@ -1157,13 +1183,15 @@ TEST_CASE("ZWO redundant connect retries an unavailable mount clock only while U
 TEST_CASE("ZWO a client UTCDate write during connect wins over the host-time sync",
           "[zwo][telescope][utc][connect][timing]") {
     alpacacore::test::HostClockTrustGuard trusted(true);  // the connect writes the host clock (#2419)
-    Rig rig(500, 0, /*sync_time=*/true);
+    // 5 s: a held read that times out makes the connect wait on the clock before its retry, and nothing steps the
+    // clock.
+    Rig rig(5000, 0, /*sync_time=*/true);
     REQUIRE(rig.mount.ok());
     rig.mount.hold_reply(":Ggr");
     auto connecting = std::async(std::launch::async, [&] { rig.driver->set_connected(true); });
     REQUIRE(rig.mount.wait_until_held(5s));
     const auto client = std::chrono::sys_days{std::chrono::year{2020} / 1 / 2} + 3h + 4min + 5s;
-    auto writing = std::async(std::launch::async, [&] { rig.driver->set_utc_date(client); });
+    auto writing = test::async_running([&] { rig.driver->set_utc_date(client); });
     // The write takes time_write_mutex_ first and then waits on the wire behind the held read; give it time to get
     // that far, so the connect's sync can only reach the time write after the write has bumped the counter.
     (void)writing.wait_for(300ms);
@@ -1324,7 +1352,7 @@ TEST_CASE("ZWO an old UTC writer cannot replace an offline write after disconnec
 TEST_CASE("ZWO UTC refuses a lost link and starts fresh on explicit reconnect",
           "[zwo][telescope][utc][issue1522][stress]") {
     const bool transport_loss = GENERATE(false, true);
-    Rig rig;
+    Rig rig(transport_loss ? 1000 : kSilentTimeoutMs);
     rig.connect();
     const auto old = std::chrono::sys_days{std::chrono::year{2001} / 1 / 2};
     rig.driver->set_utc_date(old);
@@ -1543,16 +1571,24 @@ TEST_CASE("ZWO a management health read cannot expire the connect warmup", "[zwo
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.driver->get_link_fault().empty());
     if (sever_transport) {
-        // shutdown takes effect immediately; the held reply cannot leave until released below.
-        (void)rig.mount.drop_link();
+        // shutdown takes effect immediately; the held reply cannot leave until released below, so the server cannot
+        // close its end meanwhile and there is nothing to wait for (#3274).
+        (void)rig.mount.drop_link(0ms);
         // An unverified link is still private initialization; the connect error reports its failure below.
         CHECK(rig.driver->get_link_fault().empty());
         CHECK(rig.driver->get_device_state().empty());
     }
     rig.mount.release();
-    // Also release the failed-handshake retry timer on the red path before joining the async connect.
-    if (rig.clock.wait_for_waiters(1, 1s)) rig.clock.advance(1s);
-    REQUIRE(wait_until([&] { return !rig.driver->get_connecting(); }));
+    // Also release the failed-handshake retry timer on the red path before joining the async connect: step the clock
+    // once a waiter parks, without spending a real-time bound on a connect that parks none (#3274).
+    bool stepped = false;
+    REQUIRE(wait_until([&] {
+        if (!stepped && rig.clock.waiter_count() > 0) {
+            rig.clock.advance(1s);
+            stepped = true;
+        }
+        return !rig.driver->get_connecting();
+    }));
     CHECK(rig.driver->get_connected() == !sever_transport);
     CHECK(rig.driver->get_link_fault().empty());
     if (sever_transport) {

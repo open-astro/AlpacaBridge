@@ -80,6 +80,11 @@ public:
     std::atomic<bool> pulled{false};
     // The serial the one camera reports, read at every open (a different unit behind the same id changes it).
     std::string serial{"FAKE-ZWO-17"};
+    // The next N turn-offs of an ST4 guide output fail with a generic code on a camera that still enumerates (#3910).
+    std::atomic<int> refuse_pulse_offs{0};
+    // Runs inside the SDK's stop, after the table let it start: a case blocks here for a slow ASIStopExposure. Null in
+    // every other test; set it before a driver connects.
+    std::function<void(int camera_id)> inside_stop;
     bool stop_releases_download{true};
     bool auto_complete_exposure{true};
     bool fail_exposure_register_write{false};
@@ -87,6 +92,16 @@ public:
     // than the SDK's 1 us default.
     long exposure_min_us{1};
     bool fail_exposure_start{false};
+    // The is_dark of the last start_exposure the unit accepted (#3274).
+    std::atomic<bool> last_start_dark{false};
+    // A property read after open can fail even though discovery found the camera.
+    bool fail_camera_info_by_id{false};
+    // unreadable_slots and sdk_version are read without mutex_: set them before a driver connects or scans, never
+    // while one can read them.
+    // The slots enumerate_identified_cameras() reports it could not read (#3274).
+    std::vector<vendor::zwo::ZwoUnreadableSlot> unreadable_slots;
+    // What get_sdk_version() answers (#3274).
+    std::string sdk_version{"fake-zwo-sdk-1.0"};
     // Every exposure start reports Failed until cleared: a driver retry meets the fault again (sweep tier 3).
     std::atomic<bool> fail_every_exposure{false};
     // false models a camera without a cooler: get_control_caps omits CoolerOn and CoolerPower.
@@ -394,8 +409,9 @@ public:
     }
 
     std::vector<vendor::zwo::ZwoEnumeratedCamera> enumerate_identified_cameras(
-        const std::string& only_model_name, std::vector<vendor::zwo::ZwoUnreadableSlot>*) override {
+        const std::string& only_model_name, std::vector<vendor::zwo::ZwoUnreadableSlot>* unreadable) override {
         hit("enumerate_identified_cameras");
+        if (unreadable != nullptr) *unreadable = unreadable_slots;
         if (!only_model_name.empty() && only_model_name != camera.name) return {};
         std::vector<vendor::zwo::ZwoEnumeratedCamera> found;
         std::lock_guard lock(mutex_);
@@ -407,6 +423,7 @@ public:
 
     bool get_camera_info_by_id(int camera_id, CameraInfo& info) override {
         hit("get_camera_info_by_id");
+        if (fail_camera_info_by_id) return false;
         const auto unchecked = table_.lock_unchecked();
         std::lock_guard lock(mutex_);
         const auto units = listed_units_locked();
@@ -549,13 +566,14 @@ public:
         start_pos_ = {start_x, start_y};
     }
 
-    void raw_start_exposure(int camera_id, bool) {
+    void raw_start_exposure(int camera_id, bool is_dark) {
         std::lock_guard lock(mutex_);
         require_open_locked(camera_id);
         if (fail_exposure_start) {
             fail_exposure_start = false;
             throw AlpacaException("scripted exposure-trigger failure", AlpacaError::DriverException);
         }
+        last_start_dark = is_dark;
         status_ = auto_complete_exposure ? ExposureStatus::Success : ExposureStatus::Working;
         ready_at_.reset();
         if (auto_complete_exposure && exposure_clock != nullptr) {
@@ -611,6 +629,7 @@ public:
     }
 
     void raw_stop_exposure(int camera_id) {
+        if (inside_stop) inside_stop(camera_id);
         std::chrono::nanoseconds block{0};
         bool early = false;
         if (model_) {
@@ -707,6 +726,10 @@ public:
     void raw_pulse_guide_off(int camera_id, GuideDirection direction) {
         std::lock_guard lock(mutex_);
         require_open_locked(camera_id);
+        if (refuse_pulse_offs > 0) {
+            --refuse_pulse_offs;
+            throw AlpacaException("ASIPulseGuideOff: ASI_ERROR_GENERAL_ERROR", AlpacaError::DriverException);
+        }
         guide_offs_.push_back(direction);
     }
 
@@ -758,7 +781,7 @@ public:
     }
     void stop_exposure(int camera_id) override {
         hit("stop_exposure");
-        table_.call(camera_id, [&] { raw_stop_exposure(camera_id); });
+        table_.call_exclusive(camera_id, [&] { raw_stop_exposure(camera_id); });
     }
     ExposureStatus get_exposure_status(int camera_id) override {
         hit("get_exposure_status");
@@ -792,7 +815,7 @@ public:
 
     std::string get_sdk_version() override {
         hit("get_sdk_version");
-        return "fake-zwo-sdk-1.0";
+        return sdk_version;
     }
 
 private:
@@ -1003,8 +1026,8 @@ public:
     // Per SDK id; an id absent from a non-empty map has no heater / reads "FAKE1".
     std::map<int, bool> heater_by_id;
     std::map<int, std::string> serial_by_id;
-    // What get_camera_info_by_id() names an id-bound camera; empty = the info read fails.
-    std::string info_name;
+    // A missing value fails the by-id read. An empty string is a successful read with no name.
+    std::optional<std::string> info_name;
     // The heater control's IsWritable.
     bool heater_writable{true};
     // The slots enumerate_cameras_reporting_unreadable() reports it could not read.
@@ -1032,9 +1055,9 @@ public:
     }
     bool get_camera_info_by_id(int id, vendor::zwo::ZWOCameraInfo& info) override {
         touch(id);
-        if (info_name.empty()) return false;
+        if (!info_name) return false;
         info.camera_id = id;
-        info.name = info_name;
+        info.name = *info_name;
         return true;
     }
     vendor::zwo::SharedOpenTable::Opened open_camera_link(int id) override {

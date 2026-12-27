@@ -12,87 +12,101 @@
  * https://www.gnu.org/licenses/agpl-3.0.html
  */
 
-/* OpenAstro AlpacaBridge web UI - dark astro theme matching OpenAstro Guider, no dependencies */
+/* Ara Alpaca web UI: the AraOS colours, no dependencies, nothing loaded from
+   outside this box. The page's parts, in order: tokens, base, menu, shared
+   controls, then one section per page (Devices, Add a device, This box). */
 
 :root {
-    --bg: #0b0e14;
-    --panel: #131823;
-    --panel-2: #1a2130;
-    --line: #232c3d;
-    --text: #dbe2ee;
-    --dim: #8b96a8;
-    --accent: #e85d4a;
-    --accent-2: #4a9de8;
-    --ok: #43c878;
-    --warn: #e8b84a;
-    /* Issue #1764 item 6: every other colour of the page is a token too, so a
-       theme is a remap of this block (tests/web/colour_tokens.test.js). */
-    --panel-hover: #222b3d;
-    --line-hover: #34415a;
-    --accent-hover: #f06b58;
-    --on-accent: #fff;
-    --danger-text: #f08a7a;
-    --danger-line: #7a2e24;
-    --danger-hover: #2a1a18;
-    --focus-glow: rgba(74, 157, 232, 0.2);
-    --inset: #05070b;
-    --code-bg: rgba(0, 0, 0, 0.25);
-    --backdrop: rgba(0, 0, 0, 0.6);
+    color-scheme: dark;
+    --bg: #0b0d17;
+    --inset: #07080f;
+    --panel: #11142a;
+    --panel-2: #171b36;
+    --panel-hover: #1e2345;
+    --alarm: #2b1b25;
+    --line: rgba(124, 140, 255, 0.16);
+    --line-hover: rgba(124, 140, 255, 0.38);
+    --text: #eceffb;
+    --dim: #a6aecb;
+    --accent: #7fa0ff;
+    --accent-hover: #38e0ff;
+    /* The focus ring and hovered edges. */
+    --accent-2: #38e0ff;
+    /* Text and knobs on an --accent fill. */
+    --on-accent: #0b0d17;
+    --ok: #3ddc97;
+    --warn: #f2bf5e;
+    --danger-text: #ff8080;
+    --danger-line: rgba(255, 128, 128, 0.6);
+    --danger-hover: #2b1b25;
+    --code-bg: #07080f;
+    --backdrop: rgba(4, 5, 11, 0.72);
     --shadow: rgba(0, 0, 0, 0.6);
-    --status-connected: #0BDA51;
-    --status-idle: #d4a72c;
-    --status-error: #f85149;
-    /* The inline colours of the vendor forms' port tables and notes. */
-    --form-table-text: #333;
-    --form-note-text: #666;
-    --form-muted-text: #999;
-    /* The controls' own fill and edge, and the filled controls (primary
-       buttons, the active WiFi segment, a switch that is on). The night theme
-       outlines them instead. */
-    --control-bg: var(--panel-2);
-    --control-line: var(--line);
-    --primary-bg: var(--accent);
-    --primary-text: var(--on-accent);
-    --primary-hover: var(--accent-hover);
-    --switch-on: var(--accent);
+    --status-connected: #3ddc97;
+    --status-idle: #f2bf5e;
+    --status-error: #ff8080;
+    /* The vendor forms' port tables and notes use these names inline. */
+    --form-table-text: #eceffb;
+    --form-note-text: #a6aecb;
+    --form-muted-text: #a6aecb;
+    /* A control's own fill and edge, and a text field's fill. */
+    --control-bg: transparent;
+    --control-line: rgba(124, 140, 255, 0.64);
+    --field-bg: #07080f;
+    /* The one filled button of a page: a gradient from a to b over the base. */
+    --primary-bg: #6c8cff;
+    --primary-a: #6c8cff;
+    --primary-b: #38e0ff;
+    --primary-line: transparent;
+    --primary-text: #0b0d17;
+    --switch-on: #1e2345;
+    /* The logo and the soft light at the top of the page. */
+    --mark-a: #41b9ea;
+    --mark-b: #6c80f5;
+    --mark-star: #ffffff;
+    --sky: #1a2050;
+    --halo-a: rgba(108, 140, 255, 0.34);
+    --halo-b: rgba(56, 120, 255, 0.12);
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    /* Issue #1764 item 3: the touch target and the type scale. Tabs, buttons,
-       info buttons and toggles are at least --tap high (or have a --tap hit
-       area); body and hint text is at least --fs-small. Only the monospace
-       badges in tests/web/touch_type.test.js stay smaller, never under 11px. */
+    /* Issue #1764 item 3: the touch target and the type scale. Menu links,
+       buttons, info buttons and toggles are at least --tap high (or have a --tap
+       hit area); no text is under --fs-small. */
     --tap: 44px;
-    --fs-small: 13px;
-    --fs-body: 14px;
-    --fs-large: 17px;
+    --fs-small: 14px;
+    --fs-body: 15px;
+    --fs-large: 20px;
+    /* A page's one headline. */
+    --fs-title: 46px;
+    --gap: 32px;
 }
 
-/* Issue #1764 item 6: the red night theme, set by the header toggle. The whole
+/* Issue #1764 item 6: the red night theme, set by the Night button. The whole
    palette is this block: palette D of the issue's evidence comment (red
    #f3170b on black, 4.94:1), built with one text colour, no green, blue or
    amber, outlined controls whose edge is 3:1 on the background, and dim card
    outlines. tests/web/night_theme.test.js computes the contrast and the hue
-   from it. The night rules at the end of this file add shapes, not colours. */
+   from it. State is a shape in every theme, so nothing is lost without colour. */
 :root[data-theme="night"] {
     color-scheme: dark;
     --bg: #000000;
+    --inset: #000000;
     --panel: #080000;
     --panel-2: #080000;
+    --panel-hover: #1a0000;
+    --alarm: #000000;
     --line: #4a0000;
+    --line-hover: #b80000;
     --text: #f3170b;
     --dim: #f3170b;
     --accent: #f3170b;
+    --accent-hover: #f3170b;
     --accent-2: #f3170b;
+    --on-accent: #000000;
     --ok: #f3170b;
     --warn: #f3170b;
-    --panel-hover: #1a0000;
-    --line-hover: #f3170b;
-    --accent-hover: #f3170b;
-    --on-accent: #f3170b;
     --danger-text: #f3170b;
     --danger-line: #b80000;
     --danger-hover: #1a0000;
-    --focus-glow: rgba(243, 23, 11, 0.35);
-    --inset: #000000;
     --code-bg: #000000;
     --backdrop: rgba(0, 0, 0, 0.8);
     --shadow: rgba(0, 0, 0, 0.6);
@@ -103,11 +117,20 @@
     --form-note-text: #f3170b;
     --form-muted-text: #f3170b;
     --control-bg: transparent;
-    --control-line: #b80000;
+    --control-line: #c41208;
+    --field-bg: #000000;
     --primary-bg: transparent;
+    --primary-a: transparent;
+    --primary-b: transparent;
+    --primary-line: #f3170b;
     --primary-text: #f3170b;
-    --primary-hover: #1a0000;
-    --switch-on: #4a0000;
+    --switch-on: #1a0000;
+    --mark-a: #f3170b;
+    --mark-b: #f3170b;
+    --mark-star: #f3170b;
+    --sky: #000000;
+    --halo-a: transparent;
+    --halo-b: transparent;
 }
 
 * {
@@ -116,249 +139,114 @@
     box-sizing: border-box;
 }
 
+/* An author display value would otherwise win over the hidden attribute. */
+[hidden] {
+    display: none !important;
+}
+
+html {
+    background: var(--bg);
+    scrollbar-color: var(--control-line) var(--bg);
+}
+
 body {
+    /* The outline of a problem. */
+    --alarm-edge: 1px;
     background: var(--bg);
     color: var(--text);
     font: var(--fs-body)/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
 }
 
-.container {
-    max-width: 1280px;
-    margin: 0 auto;
+/* With one text colour, a problem's outline is thicker instead of redder. */
+:root[data-theme="night"] body {
+    --alarm-edge: 2px;
 }
 
-/* ---- header ---- */
-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    /* 14px vertical keeps the bar at ~57px, the same rendered height as the
-       OpenAstro Guider header (whose status buttons set its content height). */
-    padding: 14px 18px;
-    border-bottom: 1px solid var(--line);
-    background: var(--panel);
+::selection {
+    background: var(--accent);
+    color: var(--on-accent);
 }
 
-.title {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    font-size: var(--fs-large);
-    font-weight: 600;
-    letter-spacing: 0.2px;
-}
-
-.title .brand-name {
+a {
     color: var(--accent);
 }
 
-.title .version {
-    padding: 2px 10px;
-    border-radius: 999px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    font-family: var(--mono);
-    font-size: 11.5px;
-    font-weight: 400;
-    color: var(--dim);
+a:hover {
+    color: var(--accent-hover);
 }
 
-.title .version:empty {
-    display: none;
-}
-
-.title .build-badge {
-    padding: 2px 10px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--warn) 18%, var(--panel-2));
-    border: 1px solid var(--warn);
-    font-family: var(--mono);
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--warn);
-    /* The badge is an <a>, and there is no global anchor reset in this file,
-       so without this the UA underline runs through the pill and it stops
-       matching the .version / .profile-name pills beside it. */
-    text-decoration: none;
-}
-
-.title .profile-name {
-    padding: 2px 10px;
-    border-radius: 999px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    font-size: var(--fs-small);
-    font-weight: 400;
-    color: var(--dim);
-}
-
-.title .profile-name:empty {
-    display: none;
-}
-
-.logo {
-    width: 28px;
-    height: 28px;
-    object-fit: contain;
-    border-radius: 6px;
-}
-
-/* ---- tabs ---- */
-.tabs {
-    display: flex;
-    gap: 2px;
-    padding: 0 18px;
-    background: var(--panel);
-    border-bottom: 1px solid var(--line);
-}
-
-.tab {
-    appearance: none;
-    background: none;
-    border: none;
-    border-bottom: 2px solid transparent;
-    color: var(--dim);
-    font: inherit;
-    min-height: var(--tap);
-    padding: 10px 16px;
-    cursor: pointer;
-}
-
-.tab:hover {
-    color: var(--text);
-}
-
-.tab.active {
-    color: var(--text);
-    border-bottom-color: var(--accent);
-}
-
-.tab-content {
-    display: none;
-    padding: 16px 18px 40px;
-}
-
-.tab-content.active {
-    display: block;
+h1 {
+    font-size: var(--fs-title);
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    word-spacing: 0.08em;
+    line-height: 1.08;
+    text-wrap: balance;
+    font-variant-numeric: tabular-nums;
 }
 
 h2 {
-    margin-bottom: 14px;
-    color: var(--text);
     font-size: var(--fs-large);
-    font-weight: 600;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    word-spacing: 0.07em;
+    line-height: 1.25;
 }
 
-/* ---- device cards ---- */
-.devices-list {
-    margin-bottom: 14px;
+h3 {
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: -0.01em;
 }
 
-.device-card {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 14px 16px;
-    margin-bottom: 14px;
-    transition: border-color 0.12s;
+/* A heading or the info sheet, which takes the focus when it opens, shows no ring: it is not a control. */
+h1:focus,
+h2:focus,
+.info-sheet:focus {
+    outline: none;
 }
 
-.device-card:hover {
-    border-color: var(--line-hover);
-}
-
-.device-card.collapsed .device-info,
-.device-card.collapsed .device-settings,
-.device-card.collapsed .device-actions,
-.device-card.collapsed .calibration-controls {
-    display: none;
-}
-
-.calibration-controls {
-    margin-top: 12px;
-    padding-top: 12px;
-    border-top: 1px solid var(--line);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.calibration-status-warn {
-    color: var(--warn);
-}
-
-.calibration-hint {
-    color: var(--dim);
-    font-size: var(--fs-small);
-}
-
-.calibration-hint:empty {
-    display: none;
-}
-
-.calibration-buttons {
-    display: flex;
-    gap: 8px;
-}
-
-.device-card-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-}
-
-.device-card h3 {
-    /* Flex so the status dot centers on the name's line box instead of
-       sitting on the text baseline. */
-    display: flex;
-    align-items: center;
-    color: var(--text);
-    font-size: var(--fs-body);
-    font-weight: 600;
-}
-
-.status-dot {
-    --status-dot-size: 0.65em;
-    --status-dot-color: var(--status-idle);
-    position: relative;
-    display: inline-block;
-    width: var(--status-dot-size);
-    height: var(--status-dot-size);
-    margin-right: 0.5em;
-    border-radius: 50%;
-    background: var(--status-dot-color);
+/* Icons are drawn from the sprite at the top of index.html. */
+.icon {
     flex: none;
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
 }
 
-.status-dot.status-connected { --status-dot-color: var(--status-connected); }
-.status-dot.status-idle { --status-dot-color: var(--status-idle); }
-/* Issue #1764: Connected, but no client request for over 60 s. Same yellow as
-   idle; the tooltip and label say which. */
-.status-dot.status-quiet { --status-dot-color: var(--status-idle); }
-.status-dot.status-error { --status-dot-color: var(--status-error); }
+.icon-small {
+    width: 20px;
+    height: 20px;
+}
 
-/* Pulsing halo for "online" only; it is absolutely positioned, so no layout shift. */
-.status-dot.status-connected::before {
-    content: '';
+.sprite {
     position: absolute;
-    inset: calc(var(--status-dot-size) / 4 * -1);
-    background: inherit;
-    border-radius: 50%;
-    opacity: 0;
-    animation: status-dot-pulse 2s ease infinite;
+    width: 0;
+    height: 0;
+    overflow: hidden;
 }
 
-@keyframes status-dot-pulse {
-    0% { opacity: 0.7; transform: scale(0.5); }
-    40%, 100% { opacity: 0; transform: scale(1); }
+/* The square behind a device's icon. */
+.icon-tile {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel-2);
+    color: var(--accent);
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .status-dot.status-connected::before { animation: none; }
+.dim {
+    color: var(--dim);
 }
 
 /* Issue #1764: no transition or animation anywhere for a reduced-motion user. */
@@ -376,843 +264,12 @@ h2 {
    switch's checkbox is invisible, so its track carries the ring. */
 :focus-visible {
     outline: 2px solid var(--accent-2);
-    outline-offset: 2px;
+    outline-offset: 3px;
 }
 
-.switch input:focus-visible + .slider,
 .oa-switch input:focus-visible + .oa-slider {
     outline: 2px solid var(--accent-2);
-    outline-offset: 2px;
-}
-
-.device-card.device-error {
-    border-color: var(--danger-line);
-}
-
-.device-card.device-error:hover {
-    border-color: var(--accent);
-}
-
-.device-card.device-error h3 {
-    color: var(--danger-text);
-}
-
-.device-toggle,
-.section-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    border: 1px solid var(--control-line);
-    background: var(--control-bg);
-    color: var(--dim);
-    padding: 3px 12px;
-    border-radius: 999px;
-    font-size: var(--fs-small);
-    cursor: pointer;
-    transition: background 0.12s, border-color 0.12s, color 0.12s;
-}
-
-.device-toggle:hover,
-.section-toggle:hover {
-    background: var(--panel-hover);
-    border-color: var(--line-hover);
-    color: var(--text);
-}
-
-.device-toggle-icon,
-.section-toggle-icon {
-    width: 0;
-    height: 0;
-    border-left: 5px solid transparent;
-    border-right: 5px solid transparent;
-    border-top: 7px solid var(--dim);
-    transition: transform 0.2s;
-}
-
-.device-card.collapsed .device-toggle-icon,
-.section-card.collapsed .section-toggle-icon {
-    transform: rotate(-90deg);
-}
-
-.device-toggle-label,
-.section-toggle-label {
-    line-height: 1;
-}
-
-.device-info {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-    gap: 12px;
-    margin-top: 12px;
-}
-
-.device-settings {
-    margin-top: 12px;
-    padding-top: 12px;
-    border-top: 1px solid var(--line);
-}
-
-.device-settings h4 {
-    font-size: var(--fs-small);
-    color: var(--dim);
-    font-weight: 600;
-    margin-bottom: 8px;
-}
-
-.settings-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 10px 18px;
-}
-
-.setting-row,
-.info-item {
-    display: flex;
-    flex-direction: column;
-}
-
-.setting-label,
-.info-label {
-    font-size: var(--fs-small);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--dim);
-    margin-bottom: 3px;
-}
-
-.setting-value,
-.info-value {
-    color: var(--text);
-    font-family: var(--mono);
-    font-size: var(--fs-small);
-}
-
-/* A connect-failure reason is a sentence, not a field value: it spans the
-   grid rather than being clipped into one column. */
-.info-item-wide {
-    grid-column: 1 / -1;
-}
-
-.info-value-error {
-    color: var(--danger-text);
-    font-family: inherit;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-}
-
-.device-actions {
-    margin-top: 12px;
-    padding-top: 12px;
-    border-top: 1px solid var(--line);
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-}
-
-/* ---- buttons ---- */
-.btn {
-    appearance: none;
-    font: inherit;
-    color: var(--text);
-    background: var(--control-bg);
-    border: 1px solid var(--control-line);
-    border-radius: 7px;
-    min-height: var(--tap);
-    padding: 7px 14px;
-    cursor: pointer;
-    transition: background 0.12s, border-color 0.12s;
-}
-
-.btn:hover {
-    background: var(--panel-hover);
-    border-color: var(--line-hover);
-}
-
-.btn:disabled {
-    opacity: 0.45;
-    cursor: default;
-}
-
-.btn-small {
-    padding: 5px 11px;
-    font-size: var(--fs-small);
-}
-
-.btn-primary {
-    background: var(--primary-bg);
-    border-color: var(--accent);
-    color: var(--primary-text);
-}
-
-.btn-primary:hover {
-    background: var(--primary-hover);
-    border-color: var(--accent-hover);
-}
-
-.btn-secondary {
-    background: var(--control-bg);
-    border-color: var(--control-line);
-    color: var(--dim);
-}
-
-.btn-secondary:hover {
-    color: var(--text);
-}
-
-.btn-danger {
-    background: var(--control-bg);
-    border-color: var(--danger-line);
-    color: var(--danger-text);
-}
-
-.btn-danger:hover {
-    background: var(--danger-hover);
-    border-color: var(--accent);
-}
-
-.server-actions {
-    display: flex;
-    gap: 8px;
-    margin-top: 14px;
-}
-
-/* Always-visible action bar below the tab content, on every tab. Side padding
-   matches the tab content, so its button never touches the screen edge (#1764). */
-.global-actions {
-    margin-top: 18px;
-    padding: 14px 18px 0;
-    border-top: 1px solid var(--line);
-    flex-wrap: wrap;
-}
-
-/* The Server Actions card on Server Info (#1764 item 1). Shutdown gets its own
-   row below a rule, apart from Restart, so a gloved tap cannot reach it by a
-   near miss. */
-.server-actions-card {
-    margin-top: 0;
-    flex-wrap: wrap;
-}
-
-.server-actions-danger {
-    margin-top: 22px;
-    padding-top: 14px;
-    border-top: 1px dashed var(--line);
-}
-
-/* ---- forms ---- */
-.device-form {
-    max-width: 600px;
-}
-
-.form-group {
-    margin-bottom: 14px;
-}
-
-.form-group label {
-    display: block;
-    margin-bottom: 6px;
-    color: var(--dim);
-}
-
-.form-group input,
-.form-group select {
-    width: 100%;
-    font: inherit;
-    color: var(--text);
-    background: var(--control-bg);
-    border: 1px solid var(--control-line);
-    border-radius: 7px;
-    padding: 6px 10px;
-    transition: border-color 0.12s;
-}
-
-.form-group input:focus,
-.form-group select:focus {
-    outline: none;
-    border-color: var(--accent-2);
-    box-shadow: 0 0 0 3px var(--focus-glow);
-}
-
-/* The vendor list is empty until the device catalog has loaded. */
-.form-group #vendor:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-}
-
-.form-group small {
-    display: block;
-    margin-top: 4px;
-    color: var(--dim);
-    font-size: var(--fs-small);
-}
-
-input[type="checkbox"] {
-    accent-color: var(--accent);
-}
-
-input[type="range"] {
-    accent-color: var(--accent);
-    vertical-align: middle;
-}
-
-/* ---- filter wheel slots ---- */
-.filterwheel-slot-controls {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-}
-
-.filterwheel-slot-controls select,
-.filterwheel-slot-controls input {
-    flex: 1 1 180px;
-}
-
-.filterwheel-slot-list {
-    margin-top: 12px;
-    display: grid;
-    gap: 10px;
-}
-
-.filterwheel-slot-row {
-    display: grid;
-    grid-template-columns: 90px minmax(160px, 1fr) minmax(160px, 1fr);
-    gap: 8px;
-    align-items: center;
-}
-
-.filterwheel-slot-row select,
-.filterwheel-slot-row input {
-    width: 100%;
-    font: inherit;
-    color: var(--text);
-    background: var(--control-bg);
-    border: 1px solid var(--control-line);
-    border-radius: 7px;
-    padding: 6px 10px;
-    transition: border-color 0.12s;
-}
-
-.filterwheel-slot-row select:focus,
-.filterwheel-slot-row input:focus {
-    outline: none;
-    border-color: var(--accent-2);
-    box-shadow: 0 0 0 3px var(--focus-glow);
-}
-
-.filterwheel-slot-row input[type="text"] {
-    display: none;
-}
-
-.filterwheel-slot-row.custom-active input[type="text"] {
-    display: block;
-}
-
-.filterwheel-slot-label {
-    color: var(--dim);
-}
-
-.filterwheel-advanced {
-    margin-top: 14px;
-    padding: 10px 12px;
-    border: 1px dashed var(--line);
-    border-radius: 8px;
-    background: var(--panel-2);
-}
-
-.filterwheel-advanced summary {
-    cursor: pointer;
-    color: var(--dim);
-    font-weight: 500;
-    margin-bottom: 10px;
-}
-
-@media (max-width: 640px) {
-    .filterwheel-slot-row {
-        grid-template-columns: 1fr;
-    }
-}
-
-/* ---- vendor config ---- */
-.vendor-config {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 14px 16px;
-    margin-top: 14px;
-}
-
-.vendor-config h3 {
-    margin-bottom: 12px;
-    color: var(--accent-2);
-    font-size: var(--fs-body);
-    font-weight: 600;
-}
-
-.vendor-config h4 {
-    margin: 14px 0 8px;
-    color: var(--dim);
-    font-size: var(--fs-small);
-    font-weight: 600;
-}
-
-.connection-config {
-    margin-top: 12px;
-}
-
-.form-actions {
-    display: flex;
-    gap: 8px;
-    margin-top: 20px;
-}
-
-/* ---- messages ---- */
-.message {
-    padding: 10px 14px;
-    border-radius: 8px;
-    margin-top: 16px;
-    border: 1px solid var(--line);
-    border-left: 3px solid var(--accent);
-    background: var(--panel-2);
-    font-size: var(--fs-small);
-}
-
-.message.success {
-    border-left-color: var(--ok);
-    color: var(--ok);
-}
-
-.message.error {
-    border-left-color: var(--accent);
-    color: var(--danger-text);
-}
-
-.message.warning {
-    border-left-color: var(--warn);
-    color: var(--warn);
-}
-
-/* ---- server info / sections ---- */
-.info-box,
-.section-card,
-.log-control {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 14px 16px;
-    margin-bottom: 14px;
-}
-
-.section-card .info-box,
-.section-card .log-control {
-    border: none;
-    padding: 0;
-    margin-bottom: 0;
-}
-
-.section-card.collapsed .section-card-body {
-    display: none;
-}
-
-.section-card-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-}
-
-.section-card-header h3 {
-    color: var(--text);
-    font-size: var(--fs-body);
-    font-weight: 600;
-}
-
-.section-card-body {
-    margin-top: 12px;
-}
-
-.server-info-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 12px 20px;
-}
-
-.server-info-row {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-}
-
-.server-location {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.server-location input {
-    flex: 1;
-    font: inherit;
-    color: var(--text);
-    background: var(--control-bg);
-    border: 1px solid var(--control-line);
-    border-radius: 7px;
-    padding: 6px 10px;
-}
-
-.server-location input:focus {
-    outline: none;
-    border-color: var(--accent-2);
-    box-shadow: 0 0 0 3px var(--focus-glow);
-}
-
-.server-status {
-    margin: 4px 0 14px;
-    color: var(--dim);
-    font-size: var(--fs-small);
-}
-
-.server-status.error {
-    color: var(--danger-text);
-}
-
-.server-clock {
-    margin-left: auto;
-    margin-right: 12px;
-    color: var(--dim);
-    font-size: var(--fs-small);
-    font-variant-numeric: tabular-nums;
-}
-
-.server-clock.drift {
-    color: var(--danger-text);
-}
-
-/* open-astro#677: set while the clock shows "clock error"; a tap shows why. */
-.server-clock[role="button"] {
-    cursor: pointer;
-    text-decoration: underline dotted;
-}
-
-/* Clock lives in the page header bar; the section-card margins don't apply there. */
-header > .server-clock {
-    margin-right: 0;
-    font-family: var(--mono);
-    white-space: nowrap;
-}
-
-.server-helper {
-    color: var(--dim);
-    font-size: var(--fs-small);
-}
-
-/* ---- logging ---- */
-.log-control-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 20px;
-    flex-wrap: wrap;
-}
-
-.log-control-header h3 {
-    margin-bottom: 4px;
-    color: var(--text);
-    font-size: var(--fs-body);
-    font-weight: 600;
-}
-
-.log-control-header p {
-    color: var(--dim);
-    font-size: var(--fs-small);
-}
-
-.switch {
-    position: relative;
-    display: inline-block;
-    width: 44px;
-    height: 24px;
-}
-
-.switch input {
-    opacity: 0;
-    width: 0;
-    height: 0;
-}
-
-.slider {
-    position: absolute;
-    cursor: pointer;
-    inset: 0;
-    background: var(--control-bg);
-    border: 1px solid var(--control-line);
-    transition: 0.2s;
-    border-radius: 24px;
-}
-
-.slider:before {
-    position: absolute;
-    content: "";
-    height: 16px;
-    width: 16px;
-    left: 3px;
-    bottom: 3px;
-    background: var(--dim);
-    transition: 0.2s;
-    border-radius: 50%;
-}
-
-.switch input:checked + .slider {
-    background: var(--switch-on);
-    border-color: var(--accent);
-}
-
-.switch input:checked + .slider:before {
-    background: var(--on-accent);
-    transform: translateX(20px);
-}
-
-.slider.round {
-    border-radius: 24px;
-}
-
-.slider.round:before {
-    border-radius: 50%;
-}
-
-.log-status {
-    margin-top: 10px;
-    color: var(--dim);
-    font-size: var(--fs-small);
-}
-
-.log-levels {
-    margin-top: 14px;
-    padding-top: 12px;
-    border-top: 1px solid var(--line);
-}
-
-.log-levels-header h4 {
-    margin-bottom: 4px;
-    color: var(--text);
-    font-size: var(--fs-small);
-    font-weight: 600;
-}
-
-.log-levels-header p {
-    margin-bottom: 10px;
-    color: var(--dim);
-    font-size: var(--fs-small);
-}
-
-.log-levels-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-    gap: 8px;
-}
-
-.log-files-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-
-.log-level-toggle {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    border: 1px solid var(--control-line);
-    border-radius: 7px;
-    background: var(--control-bg);
-    color: var(--dim);
-    font-size: var(--fs-small);
-}
-
-.log-level-toggle input {
-    width: 14px;
-    height: 14px;
-}
-
-.log-files {
-    margin-top: 14px;
-    padding-top: 12px;
-    border-top: 1px solid var(--line);
-}
-
-.log-files-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-}
-
-.log-files-header h4 {
-    margin-bottom: 4px;
-    color: var(--text);
-    font-size: var(--fs-small);
-    font-weight: 600;
-}
-
-.log-files-header p {
-    color: var(--dim);
-    font-size: var(--fs-small);
-}
-
-.log-files-directory {
-    font-family: var(--mono);
-    font-size: var(--fs-small);
-    color: var(--dim);
-    margin-top: 4px !important;
-}
-
-.log-files-list {
-    margin-top: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
-.log-file-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--panel-2);
-    flex-wrap: wrap;
-}
-
-.log-file-info {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-    flex: 1 1 220px;
-}
-
-.log-file-name {
-    font-family: var(--mono);
-    font-weight: 600;
-    font-size: var(--fs-small);
-    color: var(--text);
-    word-break: break-all;
-}
-
-.log-file-meta {
-    color: var(--dim);
-    font-size: var(--fs-small);
-}
-
-.log-file-actions {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-
-.log-file-viewer {
-    margin-top: 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--inset);
-    color: var(--text);
-    overflow: hidden;
-}
-
-.log-file-viewer.hidden {
-    display: none;
-}
-
-.log-file-viewer-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 12px;
-    background: var(--panel-2);
-    border-bottom: 1px solid var(--line);
-}
-
-.log-file-viewer-title {
-    font-family: var(--mono);
-    color: var(--text);
-    font-size: var(--fs-small);
-    word-break: break-all;
-}
-
-.log-file-viewer-body {
-    margin: 0;
-    padding: 12px;
-    max-height: 460px;
-    overflow: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font-family: var(--mono);
-    font-size: var(--fs-small);
-    line-height: 1.4;
-    color: var(--text);
-}
-
-.info-box pre {
-    color: var(--text);
-    background: var(--inset);
-    padding: 12px;
-    border-radius: 8px;
-    overflow-x: auto;
-    font-family: var(--mono);
-    font-size: var(--fs-small);
-}
-
-/* ---- states ---- */
-/* Issue #1764: the stale-data banner, shown while the bridge does not answer
-   the device status poll. Text, not colour, carries the message. */
-.link-banner {
-    margin: 0 0 12px;
-    padding: 8px 12px;
-    border: 1px solid var(--warn);
-    border-radius: 6px;
-    background: var(--panel-2);
-    color: var(--text);
-    font-size: var(--fs-small);
-}
-
-.link-banner[hidden] {
-    display: none;
-}
-
-/* A dot whose state is from the last good poll: hollow, so the marker is a
-   shape and not colour alone; its label starts "Stale". */
-.status-dot.stale {
-    background: transparent;
-    box-shadow: inset 0 0 0 2px var(--status-dot-color);
-}
-
-.status-dot.stale::before {
-    display: none;
-}
-
-/* Issue #1764: the device list's loading state, a skeleton row. */
-.device-card.skeleton {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 16px;
-}
-
-.skeleton-line {
-    display: block;
-    height: 12px;
-    width: 60%;
-    border-radius: 4px;
-    background: var(--line);
-}
-
-.skeleton-line.skeleton-title {
-    width: 35%;
-    height: 16px;
+    outline-offset: 3px;
 }
 
 /* Text for screen readers only. */
@@ -1228,36 +285,604 @@ header > .server-clock {
     border: 0;
 }
 
-.loading {
-    text-align: center;
+/* ---- menu and page frame ---- */
+.shell {
+    display: grid;
+    grid-template-columns: 236px minmax(0, 1fr);
+    min-height: 100vh;
+}
+
+.side {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow-y: auto;
+    padding: 24px 16px 22px;
+    background: var(--inset);
+    border-right: 1px solid var(--line);
+}
+
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: var(--tap);
+    margin-bottom: 26px;
+    padding: 0 6px;
+}
+
+.logo {
+    flex: none;
+    width: 40px;
+    height: 40px;
+}
+
+.wordmark {
+    width: 114px;
+    height: 20px;
+}
+
+.wordmark-ara {
+    fill: var(--text);
+}
+
+.wordmark-alpaca {
+    fill: var(--accent);
+}
+
+.menu {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.tab {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: var(--tap);
+    padding: 0 12px;
+    border: 1px solid transparent;
+    border-radius: 12px;
     color: var(--dim);
-    padding: 20px;
+    font-weight: 600;
+    text-decoration: none;
 }
 
-.empty-state {
-    text-align: center;
-    padding: 40px;
+.tab:hover {
+    background: var(--panel-2);
+    color: var(--text);
+}
+
+.tab.active {
+    border-color: var(--control-line);
+    background: var(--panel-2);
+    color: var(--text);
+}
+
+.tab-count {
+    margin-left: auto;
     color: var(--dim);
+    font-variant-numeric: tabular-nums;
 }
 
-.empty-state p {
-    margin-bottom: 10px;
+.side-foot {
+    margin-top: auto;
+    padding-top: 24px;
 }
 
-.empty-state-add {
-    min-height: 44px;
-    padding: 10px 20px;
+.theme-toggle {
+    width: 100%;
 }
 
-/* ---- in-page dialog, toasts, field errors (issue #1764) ---- */
+.theme-toggle[aria-pressed="true"] {
+    border-width: 2px;
+    background: var(--panel-hover);
+}
+
+.theme-toggle[aria-pressed="false"] .theme-toggle-on {
+    display: none;
+}
+
+/* The rig this page belongs to: its name, its state, its address, its version. */
+.rig {
+    display: grid;
+    gap: 5px;
+    margin-top: 18px;
+    padding: 18px 6px 0;
+    border-top: 1px solid var(--line);
+    overflow-wrap: anywhere;
+}
+
+.rig-name {
+    font-size: 16px;
+    font-weight: 750;
+}
+
+.rig-name:empty {
+    display: none;
+}
+
+.rig-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: var(--tap);
+    color: var(--text);
+    font-size: var(--fs-small);
+    text-decoration: none;
+}
+
+.rig-line {
+    color: var(--dim);
+    font-size: var(--fs-small);
+}
+
+/* Shown only when this is not a released build (updateHeaderBuildBadge() in app.js). */
+.build-badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border: 1px solid var(--warn);
+    border-radius: 8px;
+    color: var(--warn);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.page {
+    min-width: 0;
+    background-image:
+        radial-gradient(ellipse 620px 400px at calc(100% - 210px) 90px, var(--halo-a) 0%, var(--halo-b) 45%, transparent 76%),
+        radial-gradient(ellipse at 50% -20%, var(--sky) 0%, var(--bg) 60%);
+    background-size: 100% 760px;
+    background-repeat: no-repeat;
+}
+
+.tab-content {
+    display: none;
+    max-width: 1640px;
+    padding: 30px var(--gap) 40px;
+}
+
+.tab-content.active {
+    display: block;
+}
+
+.page-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px 28px;
+    margin-bottom: 26px;
+}
+
+/* Below 900px the menu is a bar at the bottom of the screen, under the thumb,
+   and the logo and the Night button stay at the top. .side and .side-foot
+   dissolve so their children join the page's own flow: the two top items are
+   sticky and the rig's lines follow the page. */
+@media (max-width: 1390px) {
+    :root {
+        --fs-title: 39px;
+    }
+}
+
+@media (max-width: 900px) {
+    :root {
+        --fs-title: 35px;
+        --gap: 16px;
+    }
+
+    /* What takes the focus, or is opened by a link, stops clear of the two bars that stay on screen. */
+    html {
+        scroll-padding: 76px 0 calc(90px + env(safe-area-inset-bottom));
+    }
+
+    .shell {
+        display: flex;
+        flex-wrap: wrap;
+        align-content: flex-start;
+        padding-bottom: calc(78px + env(safe-area-inset-bottom));
+    }
+
+    .side,
+    .side-foot {
+        display: contents;
+    }
+
+    .brand,
+    .theme-toggle-box {
+        position: sticky;
+        top: 0;
+        z-index: 25;
+        display: flex;
+        align-items: center;
+        height: 64px;
+        margin: 0;
+        background: var(--inset);
+        border-bottom: 1px solid var(--line);
+    }
+
+    .brand {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 0 16px;
+    }
+
+    .logo {
+        width: 32px;
+        height: 32px;
+    }
+
+    .wordmark {
+        width: 97px;
+        height: 17px;
+    }
+
+    .theme-toggle-box {
+        padding-right: 16px;
+    }
+
+    .page {
+        flex: 0 0 100%;
+        order: 1;
+    }
+
+    .tab-content {
+        padding-top: 20px;
+        padding-bottom: 28px;
+    }
+
+    /* One row: name and address on the left, version on the right. */
+    .rig {
+        flex: 0 0 calc(100% - 32px);
+        order: 2;
+        grid-template-columns: minmax(0, 1fr) fit-content(55%);
+        grid-template-areas: "clock clock" "name badge" "address version";
+        margin: 0 16px;
+        padding: 16px 0 24px;
+    }
+
+    #header-profile { grid-area: name; }
+    #rig-clock { grid-area: clock; }
+    #rig-address { grid-area: address; }
+    #header-version { grid-area: version; justify-self: end; }
+    .rig-badge { grid-area: badge; justify-self: end; }
+
+    /* The headline of Devices says it, and the banner on every page. */
+    #rig-status {
+        display: none;
+    }
+
+    .menu {
+        position: fixed;
+        z-index: 30;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        flex-direction: row;
+        gap: 0;
+        padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+        background: var(--inset);
+        border-top: 1px solid var(--line-hover);
+    }
+
+    .tab {
+        flex: 1 1 0;
+        flex-direction: column;
+        justify-content: center;
+        gap: 3px;
+        min-width: 0;
+        min-height: 58px;
+        padding: 6px 0;
+        border-radius: 10px;
+        font-size: 13px;
+        text-align: center;
+    }
+
+    /* Updates sits in This box; five links fit a phone, six do not. */
+    .tab[data-view="updates"],
+    .tab-count,
+    .long {
+        display: none;
+    }
+}
+
+/* ---- buttons ---- */
+.btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: var(--tap);
+    padding: 0 16px;
+    appearance: none;
+    border: 1px solid var(--control-line);
+    border-radius: 12px;
+    background: var(--control-bg);
+    color: var(--text);
+    font: inherit;
+    font-weight: 650;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.btn:hover {
+    border-color: var(--accent-2);
+    color: var(--text);
+}
+
+.btn:disabled,
+.btn[aria-disabled="true"] {
+    border-style: dashed;
+    border-color: var(--control-line);
+    background: transparent;
+    color: var(--dim);
+    cursor: not-allowed;
+}
+
+.btn-small {
+    padding: 0 14px;
+}
+
+/* One per page: the thing this page is for. */
+.btn-primary {
+    padding: 0 20px;
+    border-color: var(--primary-line);
+    background: linear-gradient(120deg, var(--primary-a), var(--primary-b)) border-box var(--primary-bg);
+    color: var(--primary-text);
+    font-weight: 750;
+}
+
+.btn-primary:hover {
+    border-color: var(--accent-2);
+    color: var(--primary-text);
+}
+
+.btn-danger {
+    border-color: var(--danger-line);
+    color: var(--danger-text);
+}
+
+.btn-danger:hover {
+    border-color: var(--danger-text);
+    background: var(--danger-hover);
+    color: var(--danger-text);
+}
+
+/* ---- text fields ---- */
+:where(input:not([type="checkbox"]), select, textarea) {
+    min-height: 46px;
+    padding: 8px 14px;
+    border: 1px solid var(--control-line);
+    border-radius: 12px;
+    background-color: var(--field-bg);
+    color: var(--text);
+    font: inherit;
+}
+
+:where(input, select, textarea)::placeholder {
+    color: var(--dim);
+    opacity: 1;
+}
+
+/* The browser's own arrow sits tight against the edge and is grey, which the
+   night theme cannot have. Two crossed lines make the chevron of the icon set. */
+:where(select) {
+    padding-right: 40px;
+    appearance: none;
+    background-image:
+        linear-gradient(to top right, transparent 41%, var(--dim) 41% 59%, transparent 59%),
+        linear-gradient(to top left, transparent 41%, var(--dim) 41% 59%, transparent 59%);
+    background-position: right 21px center, right 14px center;
+    background-repeat: no-repeat;
+    background-size: 7px 7px;
+}
+
+/* With one text colour, an example in an empty field would read as a value that is set. */
+:root[data-theme="night"] ::placeholder {
+    font-style: italic;
+}
+
+:where(input, select, textarea):focus {
+    border-color: var(--accent-2);
+}
+
+:where(input, select, textarea):disabled {
+    border-style: dashed;
+    color: var(--dim);
+    cursor: not-allowed;
+}
+
+input[type="checkbox"] {
+    accent-color: var(--accent);
+    vertical-align: middle;
+}
+
+/* iOS zooms the page when a focused field is under 16px. */
+@media (max-width: 900px) {
+    :where(input:not([type="checkbox"]), select, textarea) {
+        font-size: 16px;
+    }
+}
+
+/* The label and the help line of a setting. */
+.info-note {
+    display: block;
+    margin-top: 6px;
+    color: var(--dim);
+    font-size: var(--fs-small);
+}
+
+.field-error {
+    margin-top: 4px;
+    color: var(--danger-text);
+    font-size: var(--fs-small);
+}
+
+[aria-invalid="true"] {
+    border-color: var(--danger-text) !important;
+}
+
+/* ---- switch: off is a ring on the left, on is a filled knob on the right ---- */
+.oa-switch {
+    position: relative;
+    display: inline-block;
+    flex: none;
+    width: 56px;
+    height: 32px;
+}
+
+.oa-switch input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+}
+
+.oa-slider {
+    position: absolute;
+    inset: 0;
+    border: 1.5px solid var(--control-line);
+    border-radius: 16px;
+    cursor: pointer;
+}
+
+.oa-slider::before {
+    content: "";
+    position: absolute;
+    top: 3.5px;
+    left: 4px;
+    width: 22px;
+    height: 22px;
+    box-sizing: border-box;
+    border: 2.5px solid var(--dim);
+    border-radius: 50%;
+    transition: transform 0.16s ease;
+}
+
+.oa-switch input:checked + .oa-slider {
+    border-color: var(--accent);
+    background: var(--switch-on);
+}
+
+.oa-switch input:checked + .oa-slider::before {
+    transform: translateX(24px);
+    border-color: var(--accent);
+    background: var(--accent);
+}
+
+/* ---- a row of choices, one of them picked (a WiFi band, a log level, an update channel) ---- */
+.segments {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid var(--control-line);
+    border-radius: 13px;
+}
+
+.segments button {
+    min-height: var(--tap);
+    padding: 0 12px;
+    appearance: none;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--dim);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.segments button:hover {
+    color: var(--text);
+}
+
+.segments button[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--panel-hover);
+    color: var(--text);
+}
+
+/* ---- status: a shape and a word, never colour alone ---- */
+/* Connected is a dot, idle a ring, a problem a square (issue #1764 item 6). */
+.status-dot {
+    --status-dot-color: var(--status-idle);
+    display: inline-block;
+    flex: none;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--status-dot-color);
+}
+
+.status-dot.status-connected { --status-dot-color: var(--status-connected); }
+.status-dot.status-error { --status-dot-color: var(--status-error); }
+
+/* Quiet is Connected with no client request for over 60 s (#1764): the ring of
+   idle; the words beside it say which. */
+.status-dot.status-idle,
+.status-dot.status-quiet {
+    background: transparent;
+    box-shadow: inset 0 0 0 2.5px var(--status-dot-color);
+}
+
+.status-dot.status-error {
+    border-radius: 1px;
+}
+
+/* A dot whose state is from the last good poll: hollow, so the marker is a
+   shape and not colour alone; its label starts "Stale". */
+.status-dot.stale {
+    background: transparent;
+    box-shadow: inset 0 0 0 2px var(--status-dot-color);
+}
+
+/* ---- messages ---- */
+.message {
+    margin-top: 16px;
+    padding: 12px 16px;
+    border: 1px solid var(--line-hover);
+    border-radius: 12px;
+    background: var(--inset);
+}
+
+.message.error {
+    border-color: var(--danger-line);
+    color: var(--danger-text);
+}
+
+/* Issue #1764: the stale-data banner, shown while the bridge does not answer
+   the device status poll. Text, not colour, carries the message. */
+.link-banner {
+    margin: 20px var(--gap) 0;
+    padding: 12px 16px;
+    border: var(--alarm-edge) solid var(--warn);
+    border-radius: 12px;
+    background: var(--inset);
+    font-weight: 600;
+}
+
+.error {
+    color: var(--danger-text);
+}
+
+/* ---- in-page dialog and toasts (issue #1764) ---- */
 .ui-dialog {
     margin: auto;
-    width: min(440px, calc(100vw - 32px));
+    width: min(460px, calc(100vw - 32px));
     padding: 0;
-    color: var(--text);
+    border: 1px solid var(--line-hover);
+    border-radius: 18px;
     background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
+    color: var(--text);
 }
 
 .ui-dialog::backdrop {
@@ -1265,18 +890,15 @@ header > .server-clock {
 }
 
 .ui-dialog-form {
-    padding: 18px;
+    padding: 22px;
 }
 
 .ui-dialog-title {
     margin-bottom: 8px;
-    font-size: var(--fs-large);
-    font-weight: 600;
 }
 
 .ui-dialog-body {
     color: var(--dim);
-    font-size: var(--fs-body);
     white-space: pre-line;
 }
 
@@ -1288,32 +910,18 @@ header > .server-clock {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    margin-top: 12px;
-    font-size: var(--fs-body);
-}
-
-.ui-dialog-field[hidden] {
-    display: none;
-}
-
-.ui-dialog-field input {
-    padding: 10px;
-    color: var(--text);
-    background: var(--control-bg);
-    border: 1px solid var(--control-line);
-    border-radius: 7px;
-    font: inherit;
+    margin-top: 14px;
 }
 
 .ui-dialog-actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 12px;
-    margin-top: 18px;
+    margin-top: 22px;
 }
 
 .ui-dialog-actions .btn {
-    min-height: 44px;
     min-width: 88px;
 }
 
@@ -1322,7 +930,7 @@ header > .server-clock {
     left: 16px;
     right: 16px;
     bottom: 16px;
-    z-index: 10;
+    z-index: 40;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1335,90 +943,67 @@ header > .server-clock {
     align-items: center;
     gap: 12px;
     max-width: 560px;
-    padding: 10px 10px 10px 14px;
-    color: var(--text);
+    padding: 8px 8px 8px 16px;
+    border: 1px solid var(--ok);
+    border-radius: 14px;
     background: var(--panel-2);
-    border: 1px solid var(--line);
-    border-left: 3px solid var(--ok);
-    border-radius: 8px;
-    font-size: var(--fs-body);
     pointer-events: auto;
 }
 
 .toast-error {
-    border-left-color: var(--accent);
+    border: var(--alarm-edge) solid var(--danger-text);
     color: var(--danger-text);
+}
+
+.toast-warning {
+    border-color: var(--warn);
 }
 
 .toast-close {
     flex: none;
     min-width: var(--tap);
     min-height: var(--tap);
-    color: var(--dim);
-    background: none;
     border: none;
+    background: none;
+    color: var(--dim);
     font-size: 20px;
     cursor: pointer;
 }
 
-.field-error {
-    margin-top: 4px;
-    color: var(--danger-text);
-    font-size: var(--fs-small);
-}
-
-[aria-invalid="true"] {
-    border-color: var(--accent) !important;
-}
-
-/* ---- responsive ---- */
-@media (max-width: 768px) {
-    .tabs {
-        flex-wrap: wrap;
-    }
-
-    .device-info {
-        grid-template-columns: 1fr;
-    }
-}
-
-/* ---- info buttons + bottom info sheet (ARA pattern) ---- */
+/* ---- info buttons and the info sheet (the pattern Ara uses) ---- */
 .info-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 18px;
-    height: 18px;
-    margin-left: 6px;
+    width: 20px;
+    height: 20px;
+    margin-left: 8px;
     padding: 0;
     border: 1px solid var(--dim);
     border-radius: 50%;
     background: transparent;
     color: var(--dim);
+    font-family: inherit;
     font-size: var(--fs-small);
     font-weight: 600;
-    font-style: normal;
-    font-family: inherit;
     line-height: 1;
-    cursor: pointer;
     vertical-align: middle;
+    cursor: pointer;
+}
+
+.info-btn:hover {
+    border-color: var(--accent-2);
+    color: var(--accent-2);
 }
 
 /* Issue #1764 item 3: a --tap hit area around the small controls whose look
-   stays small (the info "i", the switches, the Details pills). The box is
-   centred on the control and invisible; the control itself is unchanged. */
+   stays small. The box is centred on the control and invisible. */
 .info-btn,
-.device-toggle,
-.section-toggle,
-.switch,
 .oa-switch {
     position: relative;
 }
 
 .info-btn::after,
-.device-toggle::after,
-.section-toggle::after,
-.switch::after,
 .oa-switch::after {
     content: "";
     position: absolute;
@@ -1428,267 +1013,2187 @@ header > .server-clock {
     height: max(100%, var(--tap));
     transform: translate(-50%, -50%);
 }
-.info-btn:hover {
-    border-color: var(--accent-2);
-    color: var(--accent-2);
-}
 
 .info-sheet {
     position: fixed;
     right: 24px;
     bottom: 24px;
     left: auto;
-    max-width: 560px;
-    width: calc(100vw - 48px);
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    box-shadow: 0 12px 40px var(--shadow);
-    padding: 20px 24px;
     z-index: 1000;
+    width: calc(100vw - 48px);
+    max-width: 560px;
+    padding: 20px 24px;
+    border: 1px solid var(--line-hover);
+    border-radius: 18px;
+    background: var(--panel-2);
+    box-shadow: 0 12px 40px var(--shadow);
     transform: translateY(24px);
     opacity: 0;
-    pointer-events: none;
+    visibility: hidden;
     transition: transform 0.18s ease-out, opacity 0.18s ease-out;
 }
+
 .info-sheet.open {
     transform: translateY(0);
     opacity: 1;
-    pointer-events: auto;
+    visibility: visible;
 }
+
 .info-sheet-header {
     display: flex;
     align-items: center;
     gap: 10px;
+    margin-bottom: 12px;
     padding-bottom: 12px;
     border-bottom: 1px solid var(--line);
-    margin-bottom: 12px;
 }
+
 .info-sheet-icon {
-    color: var(--dim);
+    color: var(--accent);
     font-size: 18px;
 }
+
 .info-sheet-title {
     flex: 1;
-    font-size: 1.1em;
-    font-weight: 600;
-    color: var(--text);
+    font-size: 17px;
+    font-weight: 750;
 }
+
 .info-sheet-close {
-    background: transparent;
-    border: none;
-    color: var(--dim);
-    font-size: 18px;
-    cursor: pointer;
     min-width: var(--tap);
     min-height: var(--tap);
     padding: 2px 6px;
+    border: none;
+    background: transparent;
+    color: var(--dim);
+    font-size: 18px;
+    cursor: pointer;
 }
-.info-sheet-close:hover { color: var(--text); }
-.info-sheet-body {
+
+.info-sheet-close:hover {
     color: var(--text);
-    font-size: 0.95em;
+}
+
+.info-sheet-body {
     line-height: 1.55;
 }
-@media (max-width: 700px) {
-    .info-sheet { right: 12px; left: 12px; bottom: 12px; width: auto; }
+
+/* Both stay clear of the bottom menu. */
+@media (max-width: 900px) {
+    .toast-region {
+        bottom: calc(88px + env(safe-area-inset-bottom));
+    }
+
+    .info-sheet {
+        right: 12px;
+        left: 12px;
+        bottom: calc(88px + env(safe-area-inset-bottom));
+        width: auto;
+        max-width: none;
+    }
 }
 
-/* WiFi card rhythm: breathing room between the sub-sections */
-#wifi-section h4 {
-    margin: 22px 0 10px;
-    padding-top: 14px;
+/* =========================================================================
+   DEVICES PAGE
+   ========================================================================= */
+
+/* The list, the details of the picked device and the plugged-in list share one
+   grid. On a wide screen the details are its right-hand column, from the first
+   card to the bottom of the page, and the picked row runs into them. */
+#devices-tab {
+    max-width: none;
+    padding: 0;
+}
+
+#devices-tab.active {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+}
+
+#devices-tab .page-head {
+    /* A long headline breaks; the button stays beside it. */
+    flex-wrap: nowrap;
+    margin: 0;
+    padding: 30px var(--gap) 26px;
+}
+
+#devices-title {
+    min-width: 0;
+    text-wrap: wrap;
+}
+
+.attention {
+    display: inline-block;
+    color: var(--danger-text);
+}
+
+.devices-work {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 408px;
+    /* More rows than a rig has devices; the last one takes the height that the
+       details need and the list does not. */
+    grid-template-rows: repeat(200, auto) minmax(0, 1fr);
+}
+
+.devices-list {
+    display: contents;
+}
+
+.devices-work > *,
+.devices-list > * {
+    grid-column: 1;
+    min-width: 0;
+}
+
+#plugged-in-devices {
+    margin: 26px 24px 30px var(--gap);
+}
+
+.devices-add-bottom {
+    display: none;
+}
+
+/* ---- a device: its row ---- */
+.device-columns,
+.device-row-line {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 190px 18px;
+    column-gap: 16px;
+}
+
+.device-columns {
+    margin-left: calc(var(--gap) - 12px);
+    padding: 0 24px 8px 13px;
+    font-size: var(--fs-small);
+}
+
+.device-columns span:first-child {
+    grid-column: 1 / span 2;
+}
+
+.device-row {
+    position: relative;
+    margin: 0 -1px 0 calc(var(--gap) - 12px);
+    padding: 0 24px 0 12px;
+    appearance: none;
+    border: 1px solid transparent;
+    border-radius: 14px 0 0 14px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.device-row:hover {
+    background: var(--panel-2);
+}
+
+.device-row:focus-visible {
+    outline-offset: -3px;
+}
+
+.device-row-line {
+    align-items: center;
+    padding: 13px 0;
     border-top: 1px solid var(--line);
 }
-#wifi-section .form-actions {
-    margin: 10px 0 6px;
-}
-#wifi-section .form-group {
-    margin-bottom: 14px;
-}
-#wifi-scan-list,
-#wifi-profile-list {
-    margin-bottom: 8px;
-}
-#wifi-section .info-btn {
-    margin-left: 8px;
+
+.device-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
-/* Country row: the Apply button sits directly under the full-width select */
-#wifi-section .form-group > .btn {
+.device-title strong,
+.device-title h2 {
+    display: block;
+    font-size: 16px;
+    font-weight: 750;
+    letter-spacing: -0.01em;
+    word-spacing: normal;
+    line-height: 1.4;
+    text-wrap: balance;
+}
+
+.device-title .dim {
+    display: block;
+    text-wrap: balance;
+}
+
+.device-note {
+    display: block;
+    color: var(--warn);
+    font-size: var(--fs-small);
+}
+
+.state-word {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+}
+
+.state-idle,
+.state-quiet {
+    color: var(--status-idle);
+}
+
+.state-error {
+    color: var(--status-error);
+}
+
+.device-line {
+    display: block;
+    padding-left: 19px;
+    color: var(--dim);
+    font-size: var(--fs-small);
+}
+
+.device-row .device-line-after {
+    display: none;
+}
+
+/* Breaks as a whole, after the comma. */
+.device-line-after span {
+    display: inline-block;
+}
+
+.device-row-more {
+    display: grid;
+    color: var(--dim);
+}
+
+.device-row-more .icon {
+    width: 18px;
+    height: 18px;
+}
+
+.device-row.is-picked {
+    z-index: 2;
+    border-color: var(--line-hover) transparent var(--line-hover) var(--line-hover);
+    background: var(--panel);
+}
+
+.device-row.is-picked .device-row-line,
+.device-details + .device-row .device-row-line {
+    border-color: transparent;
+}
+
+/* ---- a device in error: its card ---- */
+.problem-card {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
+    gap: 20px 32px;
+    margin: 0 24px 18px var(--gap);
+    padding: 24px;
+    border: var(--alarm-edge) solid var(--danger-text);
+    border-radius: 18px;
+    background: var(--alarm);
+}
+
+.problem-what,
+.problem-help {
+    min-width: 0;
+}
+
+.problem-head {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.problem-head .icon-tile,
+.is-problem .icon-tile {
+    border-color: var(--danger-text);
+    background: transparent;
+    color: var(--danger-text);
+}
+
+.problem-head .state-word {
+    margin-left: auto;
+}
+
+.problem-text {
+    margin-top: 18px;
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    word-spacing: 0.06em;
+    line-height: 1.16;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+}
+
+.problem-text.is-long {
+    font-size: 20px;
+    font-weight: 750;
+    letter-spacing: -0.015em;
+    line-height: 1.3;
+}
+
+.problem-text.is-very-long {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: normal;
+    word-spacing: normal;
+    line-height: 1.45;
+    text-wrap: wrap;
+}
+
+.problem-more {
+    margin-top: 8px;
+    overflow-wrap: anywhere;
+}
+
+.problem-help {
+    display: flex;
+    flex-direction: column;
+}
+
+.problem-steps {
+    display: grid;
+    gap: 6px;
+    margin: 10px 0 18px;
+    padding-left: 20px;
+}
+
+.problem-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: auto;
+}
+
+/* ---- the details of the picked device ---- */
+.device-details {
+    padding: 26px 28px 28px;
+    border: 1px solid var(--line-hover);
+    border-width: 1px 0 0 1px;
+    border-radius: 20px 0 0;
+    background: var(--panel);
+}
+
+.devices-list > .device-details {
+    grid-column: 2;
+    grid-row: 1 / -1;
+}
+
+.details-head {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+
+.details-head .icon-tile {
+    width: 56px;
+    height: 56px;
+    border-radius: 16px;
+}
+
+.details-head .icon {
+    width: 30px;
+    height: 30px;
+}
+
+.details-head h2 {
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.15;
+}
+
+.details-state {
+    display: grid;
+    gap: 5px;
+    margin: 22px 0;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--panel-2);
+    font-size: 17px;
+}
+
+.details-state .dim {
+    font-size: var(--fs-small);
+}
+
+.details-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: var(--tap);
+    margin-bottom: 6px;
+}
+
+.details-about {
+    margin-top: 6px;
+}
+
+.details-settings {
+    margin-bottom: 24px;
+}
+
+.details-delete {
+    margin-top: 16px;
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+}
+
+/* Label and value rows. */
+.facts > div {
+    display: grid;
+    grid-template-columns: 132px minmax(0, 1fr);
+    gap: 12px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
+}
+
+.facts > div:last-child {
+    border-bottom: 0;
+}
+
+.facts dt {
+    color: var(--dim);
+}
+
+.facts dd {
+    font-weight: 600;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.calibration-controls {
+    display: grid;
+    gap: 8px;
+    margin-top: 24px;
+}
+
+.calibration-status-warn {
+    color: var(--warn);
+}
+
+.calibration-hint {
+    color: var(--dim);
+    font-size: var(--fs-small);
+}
+
+.calibration-hint:empty {
+    display: none;
+}
+
+.calibration-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+/* ---- nothing to list: loading, no devices, no answer ---- */
+.devices-skeleton {
+    display: grid;
+    gap: 14px;
+    margin: 0 24px 0 var(--gap);
+}
+
+.skeleton-row {
+    height: 60px;
+    border-radius: 14px;
+    background: var(--panel);
+}
+
+.empty-state,
+.devices-error {
+    display: grid;
+    justify-items: start;
+    gap: 18px;
+    max-width: 560px;
+    margin: 0 24px 0 var(--gap);
+}
+
+/* Not dimmed: on a phone this text stands on the light at the top of the page. */
+.empty-state p,
+.devices-error p {
+    font-size: 17px;
+}
+
+.empty-state,
+.devices-error {
+    margin-bottom: 18px;
+}
+
+.empty-state .empty-state-note {
+    font-size: var(--fs-body);
+}
+
+.empty-state-note:empty {
+    display: none;
+}
+
+.empty-state-actions,
+.devices-error-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.devices-error {
+    overflow-wrap: anywhere;
+}
+
+/* The empty state has the Add button, and without a first answer of the box
+   there is nothing to add to. */
+.is-empty .devices-add-top,
+.is-empty .devices-add-bottom,
+#devices-tab:has(.devices-error) .devices-add-top,
+#devices-tab:has(.devices-error) .devices-add-bottom {
+    display: none;
+}
+
+/* The headline says it already. */
+.page:has(> #devices-tab.active .devices-error) > .link-banner {
+    display: none;
+}
+
+/* ---- two columns: a problem's card and a picked row run into the details ---- */
+@media (min-width: 1181px) {
+    /* A long list scrolls past while the details stay. */
+    .details-inner {
+        position: sticky;
+        top: 26px;
+    }
+
+    .problem-card.is-picked {
+        position: relative;
+        z-index: 2;
+        margin-right: calc(0px - var(--alarm-edge));
+        padding-right: calc(48px + var(--alarm-edge));
+        border-right-width: 0;
+        border-radius: 18px 0 0 18px;
+        background: linear-gradient(90deg, var(--alarm) 62%, var(--panel));
+    }
+
+    .device-details.is-problem {
+        border-width: var(--alarm-edge) 0 0 var(--alarm-edge);
+        border-color: var(--danger-text);
+        border-radius: 0;
+    }
+}
+
+@media (min-width: 1181px) and (max-width: 1390px) {
+    .devices-work {
+        grid-template-columns: minmax(0, 1fr) 372px;
+    }
+
+    .device-columns,
+    .device-row-line {
+        grid-template-columns: 44px minmax(0, 1fr) 158px 18px;
+        column-gap: 14px;
+    }
+}
+
+/* ---- one column: the details open under their card or row ---- */
+@media (max-width: 1180px) {
+    .devices-work {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .device-columns,
+    .details-head,
+    .details-state {
+        display: none;
+    }
+
+    .device-row {
+        margin: 0 calc(var(--gap) - 12px);
+        padding: 0 12px;
+        border-radius: 14px;
+    }
+
+    .device-row.is-picked {
+        border-color: var(--line-hover) var(--line-hover) transparent;
+        border-radius: 14px 14px 0 0;
+    }
+
+    .is-picked .device-row-more {
+        transform: rotate(90deg);
+    }
+
+    .device-details {
+        margin: 0 calc(var(--gap) - 12px) 14px;
+        padding: 4px 12px 20px;
+        border-width: 0 1px 1px;
+        border-radius: 0 0 14px 14px;
+    }
+
+    .problem-card {
+        margin: 0 var(--gap) 14px;
+        padding: 20px;
+    }
+
+    .problem-card.is-picked {
+        margin-bottom: 0;
+        border-bottom: 0;
+        border-radius: 18px 18px 0 0;
+    }
+
+    .device-details.is-problem {
+        margin: 0 var(--gap) 14px;
+        padding: 4px 20px 20px;
+        border: var(--alarm-edge) solid var(--danger-text);
+        border-top: 0;
+        border-radius: 0 0 18px 18px;
+    }
+
+    #plugged-in-devices {
+        margin: 26px var(--gap) 30px;
+    }
+
+    .devices-skeleton,
+    .empty-state,
+    .devices-error {
+        margin-right: var(--gap);
+    }
+}
+
+@media (max-width: 900px) {
+    #devices-tab.active {
+        min-height: 0;
+    }
+
+    #devices-tab .page-head {
+        padding: 20px var(--gap) 18px;
+    }
+
+    .devices-add-top {
+        display: none;
+    }
+
+    .devices-add-bottom {
+        display: flex;
+        min-height: 50px;
+        margin: 0 var(--gap) 26px;
+    }
+
+    .device-row-line {
+        grid-template-columns: 44px minmax(0, 1fr) auto;
+        column-gap: 14px;
+        padding: 12px 0;
+    }
+
+    .device-row-line .icon-tile {
+        align-self: start;
+    }
+
+    .device-line,
+    .device-row-more {
+        display: none;
+    }
+
+    .device-row .device-line-after {
+        display: inline;
+    }
+
+    .problem-card {
+        padding: 18px;
+    }
+
+    .device-details.is-problem {
+        padding: 4px 18px 20px;
+    }
+
+    .problem-text {
+        font-size: 26px;
+    }
+}
+
+/* =========================================================================
+   ADD A DEVICE PAGE
+   ========================================================================= */
+
+/* ---- plugged in, not set up yet: cards here, a compact list on the Devices page ---- */
+.plugged-in-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 16px;
+    margin-top: -8px;
+}
+
+.plugged-in-head h2 {
+    font-size: 18px;
+}
+
+.plugged-in-head h2,
+.plugged-in-note {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* Under a list the note has a line of its own. */
+.plugged-in-head h2:not([hidden]) + .plugged-in-note {
+    flex: 1 0 100%;
+    order: 1;
+}
+
+.plugged-in-note:empty {
+    display: none;
+}
+
+.plugged-in-again {
+    flex: none;
+    color: var(--dim);
+}
+
+.plugged-in-list {
+    list-style: none;
+}
+
+.plugged-in-row {
+    display: flex;
+    align-items: center;
+    gap: 12px 16px;
+}
+
+.plugged-in-text {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.plugged-in-text strong {
+    display: block;
+    line-height: 1.3;
+}
+
+.plugged-in-row .btn {
+    padding: 0 24px;
+}
+
+.plugged-in-row .btn:not(:disabled) {
+    border-color: var(--accent);
+}
+
+/* A device that fits several brands: the choice takes a line of its own. */
+.plugged-in-row:has(.plugged-in-choice) {
+    flex-wrap: wrap;
+}
+
+.plugged-in-row:has(.plugged-in-choice) .plugged-in-text {
+    flex-basis: calc(100% - 80px);
+}
+
+.plugged-in-choice {
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+#plugged-in-add {
+    margin-bottom: 26px;
+}
+
+#plugged-in-add .plugged-in-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
+    gap: 14px;
+}
+
+#plugged-in-add .plugged-in-list:not(:empty) {
+    margin-top: 12px;
+}
+
+#plugged-in-add .plugged-in-row {
+    align-content: center;
+    min-height: 84px;
+    padding: 14px 18px 14px 16px;
+    border: 1px solid var(--line-hover);
+    border-radius: 18px;
+    background: var(--panel);
+}
+
+#plugged-in-add .icon-tile {
+    width: 52px;
+    height: 52px;
+    border-radius: 14px;
+}
+
+#plugged-in-add strong {
+    font-size: 17px;
+    font-weight: 750;
+    letter-spacing: -0.015em;
+}
+
+#plugged-in-devices .plugged-in-list {
+    margin-top: 12px;
+    border: 1px solid var(--line-hover);
+    border-radius: 18px;
+    background: var(--panel);
+}
+
+#plugged-in-devices .plugged-in-row {
+    padding: 10px 11px;
+}
+
+#plugged-in-devices .plugged-in-row + .plugged-in-row {
+    border-top: 1px solid var(--line);
+}
+
+#plugged-in-devices .icon-tile {
+    border: 0;
+    background: none;
+}
+
+/* ---- the four steps ---- */
+.device-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 376px;
+    gap: 24px;
+    align-items: start;
+}
+
+.steps,
+.check {
+    min-width: 0;
+    border: 1px solid var(--line-hover);
+    border-radius: 18px;
+    background: var(--panel);
+}
+
+.step {
+    padding: 26px 24px 28px;
+}
+
+.steps .step + .step {
+    border-top: 1px solid var(--line);
+}
+
+.steps .step[data-state="wait"] {
+    padding-block: 20px;
+}
+
+.step-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+}
+
+.step-head h2 {
+    font-size: 18px;
+}
+
+.step-number {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border: 1.5px solid var(--accent);
+    border-radius: 50%;
+    color: var(--accent);
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+}
+
+.step[data-state="wait"] h2,
+.step[data-state="wait"] .step-number {
+    color: var(--dim);
+}
+
+.step[data-state="wait"] .step-number {
+    border-color: var(--control-line);
+    border-style: dashed;
+}
+
+.step[data-state="done"] .step-number {
+    background: var(--accent);
+    color: var(--on-accent);
+}
+
+.step-note {
+    color: var(--dim);
+}
+
+.step-note:empty {
+    display: none;
+}
+
+.step-change {
+    margin-left: auto;
+}
+
+.catalog-missing {
+    margin-top: 16px;
+}
+
+.catalog-missing .btn {
+    margin-top: 14px;
+}
+
+/* ---- type tiles and brand buttons ---- */
+.picks {
+    display: grid;
+    gap: 10px;
+    margin-top: 16px;
+}
+
+.type-tiles {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.brand-chips {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.pick {
+    min-width: 0;
+    appearance: none;
+    border: 1px solid var(--control-line);
+    border-radius: 12px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    line-height: 1.25;
+    overflow-wrap: break-word;
+    cursor: pointer;
+}
+
+.pick:hover {
+    border-color: var(--accent-2);
+}
+
+.pick[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--panel-hover);
+    box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.type-tiles .pick {
+    display: grid;
+    align-content: space-between;
+    gap: 14px;
+    min-height: 128px;
+    padding: 14px;
+    font-size: var(--fs-small);
+    text-align: left;
+}
+
+.type-tiles .icon {
+    width: 26px;
+    height: 26px;
+    color: var(--accent);
+}
+
+.type-tiles .dim {
+    display: block;
+    margin-top: 2px;
+    font-weight: 400;
+}
+
+.brand-chips .pick {
+    min-height: 52px;
+    padding: 6px 12px;
+}
+
+/* ---- the fields of a brand ---- */
+.step-body {
+    margin-top: 18px;
+}
+
+.vendor-config > h3,
+.vendor-config [data-device-type] > h3 {
+    color: var(--text);
+}
+
+.vendor-config h4 {
+    margin-top: 10px;
+    font-size: var(--fs-body);
+    font-weight: 700;
+}
+
+/* A box of fields is a grid of two columns: a short field (layOutFields() in
+   add_page.js) takes one, all else the whole row. app.js shows and hides these
+   boxes with an inline display of block or none, so the grid replaces only the
+   block. */
+.fields:not([style*="none"], [hidden]) {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px 16px;
+}
+
+.fields > * {
+    grid-column: 1 / -1;
+    min-width: 0;
+}
+
+.fields > .field-short {
+    grid-column: auto;
+}
+
+/* A box that holds one short field only (an index for auto-detect), or ends in
+   one that has its pair after the box, puts its fields in the grid around it. */
+#celestron-nexstar-only.fields:not([style*="none"]),
+.fields > .fields:not([style*="none"], [hidden]):has(> .field-short:only-child) {
+    display: contents !important;
+}
+
+#sky-watcher-connection-group {
+    margin-bottom: 18px;
+}
+
+.step-body .form-group label {
+    display: block;
+    margin-bottom: 6px;
+    font-weight: 600;
+}
+
+.step-body .form-group input:not([type="checkbox"]),
+.step-body .form-group select,
+.step-body .form-group textarea {
+    display: block;
+    width: 100%;
+}
+
+.step-body .form-group textarea {
+    resize: vertical;
+}
+
+/* A number with a long help text: the text runs on, the box stays one column. */
+.fields > .form-group:not(.field-short) > input[type="number"] {
+    width: calc(50% - 8px);
+}
+
+.step-body small,
+.vendor-config .hint {
+    display: block;
+    color: var(--dim);
+    font-size: var(--fs-small);
+}
+
+.step-body .form-group small {
+    margin-top: 6px;
+}
+
+.vendor-config code {
+    font-family: var(--mono);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+/* A tick box and its words are one target. */
+.step-body .form-group label:has(> input[type="checkbox"]) {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: var(--tap);
+    margin: 0;
+    cursor: pointer;
+}
+
+/* Drawn here: the browser's own box is grey, which the night theme cannot have. */
+.vendor-config input[type="checkbox"] {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    appearance: none;
+    border: 1.5px solid var(--control-line);
+    border-radius: 7px;
+    background: var(--field-bg);
+    cursor: pointer;
+}
+
+.vendor-config input[type="checkbox"]:checked {
+    border-color: var(--accent);
+    background: var(--accent);
+}
+
+.vendor-config input[type="checkbox"]:checked::before {
+    content: "";
+    width: 6px;
+    height: 11px;
+    margin-top: -3px;
+    border: solid var(--on-accent);
+    border-width: 0 2.5px 2.5px 0;
+    transform: rotate(45deg);
+}
+
+.step-body .form-group label:has(> input[type="checkbox"]) + small {
+    margin: 0 0 0 36px;
+}
+
+/* A picker and its Refresh button share a row laid out in the markup. */
+.step-body .form-group > div[style*="flex"] {
+    flex-wrap: wrap;
+}
+
+.step-body .form-group .field-error {
+    flex: 1 0 100%;
+    order: 1;
+}
+
+/* The power port tables carry their own cell padding and colours. */
+.vendor-config table {
+    font-size: var(--fs-small);
+}
+
+.vendor-config th {
+    border-bottom: 1px solid var(--line-hover);
+}
+
+.vendor-config tr + tr td {
+    border-top: 1px solid var(--line);
+}
+
+.vendor-config td {
+    height: 52px;
+}
+
+.vendor-config td input[type="text"] {
+    min-width: 0;
+}
+
+/* The tick boxes in a table have no words to tap, so their target reaches out. */
+.vendor-config td input[type="checkbox"] {
+    position: relative;
+}
+
+.vendor-config td input[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+    inset: -11px;
+}
+
+.vendor-config td select {
+    min-width: 76px;
+}
+
+.filterwheel-slot-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.filterwheel-slot-controls select,
+.filterwheel-slot-controls input {
+    flex: 1 1 180px;
+    width: auto;
+}
+
+.filterwheel-slot-list {
+    display: grid;
+    gap: 10px;
+}
+
+.filterwheel-slot-list:empty {
+    display: none;
+}
+
+.filterwheel-slot-row {
+    display: grid;
+    grid-template-columns: 56px repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    align-items: center;
+}
+
+.filterwheel-slot-row input {
+    display: none;
+}
+
+.filterwheel-slot-row.custom-active input {
+    display: block;
+}
+
+.filterwheel-slot-label {
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+}
+
+.step-body details {
+    border-top: 1px solid var(--line);
+}
+
+.step-body summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: var(--tap);
+    padding: 8px 0;
+    font-weight: 600;
+    cursor: pointer;
+    list-style: none;
+}
+
+.step-body summary::-webkit-details-marker {
+    display: none;
+}
+
+/* The chevron of the icon set, drawn as two borders: a marker cannot be placed. */
+.step-body summary::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    margin: 0 6px 0 auto;
+    border: solid var(--dim);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+
+.step-body details[open] > summary::after {
+    transform: rotate(225deg);
+}
+
+.step-body details > .form-group {
+    padding-bottom: 14px;
+}
+
+.device-number {
+    margin-top: 22px;
+}
+
+.device-number input {
+    max-width: 160px;
+}
+
+/* ---- check and add ---- */
+.check .step {
+    padding: 26px 28px;
+}
+
+.check-device {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-top: 20px;
+}
+
+.check-device .icon-tile {
+    width: 56px;
+    height: 56px;
+    border-radius: 16px;
+}
+
+.check-device .icon {
+    width: 30px;
+    height: 30px;
+}
+
+.check-device div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.check-device strong {
+    display: block;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.15;
+}
+
+.check-list {
+    margin-top: 14px;
+    font-variant-numeric: tabular-nums;
+}
+
+.check-list > div {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    gap: 12px;
+    padding: 10px 0;
+}
+
+.check-list > div + div {
+    border-top: 1px solid var(--line);
+}
+
+.check-list dt {
+    color: var(--dim);
+}
+
+.check-list dd {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.check-list dd.dim {
+    font-weight: 400;
+}
+
+.check-reason {
+    min-height: 22px;
+    margin-top: 14px;
+    font-weight: 600;
+}
+
+/* What came of a tap stands where the tapped button was, so that it is in view. */
+.check-reason:has(+ .message:not([style*="none"], [data-catalog-error])) {
+    display: none;
+}
+
+.check .btn {
+    width: 100%;
     margin-top: 10px;
 }
 
-/* ---- WiFi card: Apple-Settings-style rows, toggles, network list ---- */
-.wifi-row {
+.check .btn-primary {
+    min-height: 52px;
+    margin-top: 12px;
+    font-size: 16px;
+}
+
+/* Step 1 says that the catalog did not load, beside the button to try again. */
+#form-message[data-catalog-error] {
+    display: none !important;
+}
+
+.on-rig {
+    margin: 0 28px;
+    padding: 22px 0 26px;
+    border-top: 1px solid var(--line);
+}
+
+.on-rig h2 {
+    font-size: 16px;
+}
+
+.on-rig ul {
+    margin-top: 8px;
+    list-style: none;
+}
+
+.on-rig li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 34px;
+    padding: 4px 0;
+    font-size: var(--fs-small);
+}
+
+.on-rig .icon {
+    width: 20px;
+    height: 20px;
+    color: var(--dim);
+}
+
+.on-rig strong {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.on-rig .dim {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Beside the steps the panel runs to the page's right and bottom edge, and what
+   is in it stays in view. */
+@media (min-width: 1181px) {
+    #configure-tab.active {
+        display: flex;
+        flex-direction: column;
+        max-width: none;
+        min-height: 100vh;
+    }
+
+    .device-form {
+        flex: 1;
+        align-items: stretch;
+    }
+
+    .steps {
+        align-self: start;
+    }
+
+    .check {
+        margin: 0 calc(-1 * var(--gap)) -40px 0;
+        border-width: 1px 0 0 1px;
+        border-radius: 20px 0 0 0;
+    }
+
+    .check-inner {
+        position: sticky;
+        top: 0;
+        max-height: 100vh;
+        overflow-y: auto;
+    }
+}
+
+@media (max-width: 1390px) {
+    .device-form {
+        grid-template-columns: minmax(0, 1fr) 328px;
+    }
+
+    .type-tiles {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    .brand-chips {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 1180px) {
+    .device-form {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 18px;
+    }
+
+    .type-tiles {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+
+    .brand-chips {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 900px) {
+    .step,
+    .check .step {
+        padding: 20px 16px;
+    }
+
+    .on-rig {
+        margin: 0 16px;
+    }
+}
+
+@media (max-width: 700px) {
+    .type-tiles,
+    .brand-chips {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .type-tiles .pick {
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
+        align-content: center;
+        gap: 10px;
+        min-height: 64px;
+        padding: 8px 10px;
+    }
+
+    .fields:not([style*="none"], [hidden]) {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .fields > .form-group:not(.field-short) > input[type="number"] {
+        width: 100%;
+    }
+
+    /* No room beside the title: the note goes under it. */
+    .step-head:has(.step-note:not(:empty)) {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        gap: 0 12px;
+    }
+
+    .step-number,
+    .step-change {
+        grid-row: 1 / span 2;
+    }
+
+    .step-note {
+        grid-area: 2 / 2;
+    }
+
+    /* The filter's whole name shows; only a custom one needs the second box. */
+    .filterwheel-slot-row:not(.custom-active) select {
+        grid-column: 2 / -1;
+    }
+}
+
+/* =========================================================================
+   THIS BOX PAGE
+   ========================================================================= */
+
+/* ---- the strip under the headline: the rig, the clock, the version ---- */
+.box-strip {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 0.75fr);
+    margin-bottom: 28px;
+}
+
+.box-cell {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px 20px;
+    min-width: 0;
+    padding: 4px 28px;
+    border-left: 1px solid var(--line-hover);
+}
+
+.box-cell:first-child {
+    padding-left: 0;
+    border-left: 0;
+}
+
+.box-cell:last-child {
+    padding-right: 0;
+}
+
+.box-cell > div {
+    min-width: 0;
+}
+
+.box-cell > .btn {
+    flex: none;
+    margin-top: 6px;
+}
+
+#server-info-error {
+    margin-bottom: 20px;
+}
+
+.box-big {
+    display: block;
+    font-size: 29px;
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+#box-address,
+.box-state {
+    margin-top: 4px;
+    overflow-wrap: anywhere;
+}
+
+#box-address {
+    display: block;
+}
+
+.box-state {
+    display: flex;
+    gap: 8px;
+    font-weight: 600;
+}
+
+/* Level with the first line of words that may take several. */
+.box-state .status-dot {
+    margin-top: 5px;
+}
+
+.server-clock small {
+    color: var(--dim);
+    font-size: var(--fs-body);
+    font-weight: 600;
+    letter-spacing: 0;
+}
+
+.server-clock.drift {
+    color: var(--danger-text);
+}
+
+/* open-astro#677: set while the clock shows "clock error"; a tap shows why. */
+.server-clock[role="button"] {
+    display: flex;
+    align-items: center;
+    min-height: var(--tap);
+    text-decoration: underline dotted;
+    cursor: pointer;
+}
+
+/* ---- sections: one framed (WiFi), the others under a line ---- */
+.box-half {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0 56px;
+}
+
+.box-card {
+    margin-bottom: 30px;
+    padding: 20px 28px 26px;
+    border: 1px solid var(--line-hover);
+    border-radius: 20px;
+    background: var(--panel);
+}
+
+.box-section {
+    min-width: 0;
+    padding: 24px 0 32px;
+    border-top: 1px solid var(--line);
+}
+
+.box-card,
+.box-section {
+    scroll-margin-top: 20px;
+}
+
+/* The place a menu link has just opened: its heading has the focus. */
+.box-card:has(h2:focus),
+.box-section:has(h2:focus) {
+    border-color: var(--accent);
+}
+
+.box-title {
+    display: flex;
+    align-items: center;
+    min-height: var(--tap);
+}
+
+.box-title .icon {
+    width: 24px;
+    height: 24px;
+    margin-right: 12px;
+    color: var(--accent);
+}
+
+.box-title .btn .icon {
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    color: inherit;
+}
+
+.box-title .oa-switch,
+.box-title .btn {
+    margin-left: auto;
+}
+
+/* ---- fields, their labels and the lines under them ---- */
+.box-field {
+    min-width: 0;
+    margin-top: 16px;
+}
+
+.box-field label,
+.box-label {
+    display: inline-block;
+    margin-bottom: 6px;
+    color: var(--dim);
+    font-size: var(--fs-small);
+}
+
+.box-field input,
+.box-field select {
+    width: 100%;
+    min-width: 0;
+}
+
+.box-with-button {
+    display: flex;
+    gap: 8px;
+}
+
+.box-with-button .btn {
+    flex: none;
+    min-height: 46px;
+}
+
+.box-note,
+.box-hint {
+    color: var(--dim);
+    overflow-wrap: anywhere;
+}
+
+.box-hint {
+    margin-top: 12px;
+    font-size: var(--fs-small);
+}
+
+.box-hint:empty,
+.box-status:empty {
+    display: none;
+}
+
+/* What happened after a press: said in words, red only when it failed. */
+.box-status {
+    margin-top: 12px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.box-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+/* ---- WiFi and hotspot ---- */
+/* A town full of networks scrolls in place, so the hotspot stays near. The
+   sides leave room for the focus ring, which a scrolling box cuts off. */
+.wifi-list {
+    max-height: 480px;
+    margin: 12px -6px 8px;
+    padding: 0 6px;
+    overflow-y: auto;
+}
+
+.wifi-net-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    min-height: 65px;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+}
+
+.wifi-net-name {
+    flex: 1 1 110px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* On the right also when a long row wraps on a phone. */
+.wifi-net-name ~ .btn:last-child {
+    margin-left: auto;
+}
+
+.wifi-net-name strong,
+.wifi-net-name .dim {
+    display: block;
+}
+
+.wifi-net-name strong {
+    font-size: 16px;
+    line-height: 1.3;
+}
+
+.wifi-net-name .dim {
+    font-size: var(--fs-small);
+}
+
+.wifi-net-used {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-right: 8px;
+    font-weight: 700;
+}
+
+.wifi-substatus {
+    padding: 10px 0;
+    color: var(--dim);
+}
+
+/* A bar is filled when the network is at least that strong, an outline when not. */
+.signal {
+    flex: none;
+    width: 22px;
+    height: 20px;
+    margin-right: 6px;
+    fill: currentColor;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    color: var(--dim);
+}
+
+.signal[data-strength="weak"] .signal-2,
+.signal[data-strength="weak"] .signal-3,
+.signal[data-strength="medium"] .signal-3 {
+    fill: none;
+}
+
+.wifi-net-row.active .signal {
+    color: var(--ok);
+}
+
+.box-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0 16px;
+}
+
+/* As high as the row of band buttons beside them. */
+.box-fields input,
+.box-fields select {
+    min-height: 54px;
+}
+
+#wifi-ap-pass-toggle {
+    min-width: 74px;
+}
+
+/* ---- software update (docs/software-update.md) and restart ---- */
+.update-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    margin: 4px 0 14px;
+}
+
+.update-row p {
+    flex: 1 1 220px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+#update-message {
+    margin: 0 0 14px;
+}
+
+#update-status-line.update-available {
+    font-weight: 700;
+}
+
+.update-log,
+.log-file-viewer-body {
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.update-log {
+    max-height: 260px;
+    margin: 12px 0;
+    padding: 12px 14px;
+    border: 1px solid var(--line-hover);
+    border-radius: 12px;
+    background: var(--code-bg);
+    font: var(--fs-small)/1.45 var(--mono);
+}
+
+.update-notes {
+    margin: 0 0 16px;
+    padding: 14px 16px;
+    border: 1px solid var(--line-hover);
+    border-radius: 14px;
+    background: var(--inset);
+}
+
+.update-notes-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 16px;
+}
+
+.update-notes-header a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--tap);
+}
+
+.update-notes-body {
+    max-height: 320px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+
+/* The elements renderReleaseNotes() makes (format.js). */
+.update-notes-body h4,
+.update-notes-body h5 {
+    margin: 12px 0 4px;
+    font-size: var(--fs-body);
+}
+
+.update-notes-body p {
+    margin: 6px 0;
+}
+
+.update-notes-body ul {
+    margin: 4px 0 8px 18px;
+}
+
+.update-notes-body li {
+    margin: 4px 0;
+}
+
+.update-notes-body pre {
+    margin: 6px 0;
+    padding: 8px;
+    overflow: auto;
+    border-radius: 6px;
+    background: var(--code-bg);
+    font: var(--fs-small)/1.45 var(--mono);
+}
+
+.box-restart {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-top: 20px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+}
+
+/* ---- logs: the list on the left, the open file on the right ---- */
+.log-levels button {
+    padding: 0 4px;
+}
+
+/* The viewer follows its file's row in the page, where a narrow screen shows
+   it. Here it is taken to the second column and spans the rows of the first
+   without making them higher (its own height is 0, its least height all of
+   them, up to the height of the window, in which it stays while a long list
+   scrolls). There are rows for the 90 days a box keeps; an empty one takes no
+   space, and the last takes what a short list leaves. */
+.log-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: repeat(120, auto) 1fr;
+    column-gap: 56px;
+    min-height: 480px;
+}
+
+.log-layout > *,
+.log-file-row {
+    grid-column: 1;
+}
+
+.log-files-list {
+    display: contents;
+}
+
+.log-layout .log-file-viewer {
+    position: sticky;
+    top: 20px;
+    grid-column: 2;
+    grid-row: 1 / -1;
+    height: 0;
+    min-height: min(100%, 100vh - 40px);
+}
+
+/* Level with the heading. */
+.log-layout .log-file-idle {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+}
+
+.log-layout > .box-field {
+    margin: 8px 0 12px;
+}
+
+.log-file-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.log-file-info {
+    flex: 1 1 120px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.log-file-info .dim {
+    display: block;
+    font-size: var(--fs-small);
+    font-variant-numeric: tabular-nums;
+}
+
+.log-file-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.log-layout > .box-buttons {
+    margin-top: 18px;
+}
+
+.log-file-viewer {
+    display: flex;
+    flex-direction: column;
+    padding: 14px 6px 6px 20px;
+    border: 1px solid var(--line-hover);
+    border-radius: 14px;
+    background: var(--inset);
+}
+
+.log-file-viewer-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 12px 2px;
-    border-bottom: 1px solid var(--line);
+    padding: 0 8px 10px 0;
+    overflow-wrap: anywhere;
 }
-.wifi-row-first { padding-top: 4px; }
-.wifi-row-label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.wifi-row-label small { color: var(--dim); }
-.wifi-substatus { color: var(--dim); font-size: var(--fs-small); margin: 8px 2px; }
-.wifi-hint { color: var(--dim); font-size: var(--fs-small); margin: 6px 2px 0; }
 
-.wifi-group-title {
-    margin: 20px 2px 6px;
+.log-file-viewer-body {
+    flex: 1;
+    min-height: 0;
+    padding: 0 14px 8px 0;
+    font: inherit;
     font-size: var(--fs-small);
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--dim);
+    line-height: 1.55;
+    font-variant-numeric: tabular-nums;
 }
 
-/* iOS-style switch */
-.oa-switch { position: relative; display: inline-block; width: 44px; height: 26px; flex: none; }
-.oa-switch input { opacity: 0; width: 0; height: 0; }
-.oa-slider {
-    position: absolute; inset: 0;
-    background: var(--control-bg);
-    border: 1px solid var(--control-line);
-    border-radius: 999px;
-    cursor: pointer;
-    transition: background 0.15s, border-color 0.15s;
+::highlight(log-error) {
+    color: var(--danger-text);
 }
-.oa-slider::before {
-    content: "";
-    position: absolute;
-    width: 20px; height: 20px;
-    left: 2px; top: 2px;
-    border-radius: 50%;
-    background: var(--dim);
-    transition: transform 0.15s, background 0.15s;
-}
-.oa-switch input:checked + .oa-slider { background: var(--switch-on); border-color: var(--accent); }
-.oa-switch input:checked + .oa-slider::before { transform: translateX(18px); background: var(--on-accent); }
 
-/* Network list */
-.wifi-list { margin: 2px 0 6px; }
-.wifi-net-row {
+/* ---- advanced ---- */
+.advanced-settings {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 24px 40px;
+    margin-top: 10px;
+}
+
+.advanced-settings .box-field {
+    margin-top: 0;
+}
+
+.box-setting-head {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 10px 6px;
-    border-bottom: 1px solid var(--line);
-    cursor: pointer;
-    border-radius: 6px;
-}
-.wifi-net-row:hover { background: var(--panel-2); }
-.wifi-substatus.wifi-status-active { color: var(--accent); font-weight: 600; }
-.wifi-net-row.active { cursor: default; }
-.wifi-net-row.active .wifi-net-name { color: var(--accent); font-weight: 600; }
-.wifi-net-row.dim .wifi-net-name { color: var(--dim); }
-.wifi-net-check { width: 16px; color: var(--accent); font-weight: 700; flex: none; }
-.wifi-net-name { flex: 1; }
-.wifi-net-name small { color: var(--dim); margin-left: 6px; }
-.wifi-net-meta { color: var(--dim); font-size: var(--fs-small); white-space: nowrap; }
-.wifi-signal { font-family: var(--mono); font-size: 11px; letter-spacing: 1px; }
-.wifi-actions-right { display: flex; justify-content: flex-end; margin: 6px 0 0; }
-
-/* Hotspot config fields */
-.wifi-config { padding: 4px 2px 0; }
-.wifi-field { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
-.wifi-field > label { flex: 0 0 90px; color: var(--dim); }
-.wifi-field input {
-    flex: 1;
-    background: var(--control-bg);
-    border: 1px solid var(--control-line);
-    border-radius: 7px;
-    color: var(--text);
-    font: inherit;
-    padding: 7px 10px;
-}
-.wifi-field input:focus { outline: none; border-color: var(--accent-2); }
-.wifi-country-select {
-    background: var(--control-bg);
-    border: 1px solid var(--control-line);
-    border-radius: 7px;
-    color: var(--text);
-    font: inherit;
-    padding: 7px 10px;
-}
-.wifi-segment { display: inline-flex; border: 1px solid var(--control-line); border-radius: 8px; overflow: hidden; }
-.wifi-segment button {
-    appearance: none; font: inherit; border: none; cursor: pointer;
-    background: var(--control-bg); color: var(--dim);
-    padding: 6px 14px;
-}
-.wifi-segment button.active { background: var(--primary-bg); color: var(--primary-text); }
-.wifi-country-select { max-width: 140px; }
-
-/* Software update card (docs/software-update.md) */
-.update-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin: 4px 2px 0; }
-.update-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.update-log { margin-top: 10px; max-height: 260px; overflow: auto; }
-.update-log.hidden { display: none; }
-.update-notes { margin: 12px 2px 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
-.update-notes.hidden { display: none; }
-.update-notes-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
-.update-notes-header h4 { margin: 0; }
-.update-notes-header a { font-size: var(--fs-small); }
-.update-notes-body { max-height: 320px; overflow: auto; font-size: var(--fs-body); line-height: 1.45; }
-.update-notes-body h4, .update-notes-body h5 { margin: 12px 0 4px; }
-.update-notes-body p { margin: 6px 0; }
-.update-notes-body ul { margin: 4px 0 8px 18px; padding: 0; }
-.update-notes-body li { margin: 4px 0; }
-.update-notes-body pre { margin: 6px 0; padding: 8px; overflow: auto; border-radius: 6px; background: var(--code-bg); font-size: var(--fs-small); }
-#update-status-line.update-available { color: var(--accent); font-weight: 600; }
-#update-message.error, #update-installer-line.error, #update-channel-line.error { color: var(--danger-text); }
-
-/* Help lines under a server setting. */
-.info-note {
-    display: block;
-    margin-top: 4px;
-    font-size: var(--fs-small);
-    opacity: 0.75;
 }
 
-/* ---- night theme (issue #1764 item 6) ---- */
-/* The header toggle; .btn gives it the --tap height. */
-.theme-toggle {
-    flex: none;
+.box-setting-head .oa-switch {
+    margin-left: auto;
 }
 
-/* With one text colour, the active tab is marked by its underline and weight. */
-:root[data-theme="night"] .tab.active {
-    font-weight: 700;
+/* ---- shut down: alone, away from everything else (issue #1764 item 1) ---- */
+.box-off {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px 24px;
+    margin: 8px 0 12px;
+    padding: 24px 28px;
+    border: 1px solid var(--line-hover);
+    border-radius: 18px;
 }
 
-:root[data-theme="night"] .btn-primary {
-    font-weight: 600;
+.box-off > div {
+    flex: 1 1 260px;
+    min-width: 0;
 }
 
-/* Status is a shape as well as a colour: connected stays a solid dot, idle and
-   quiet are a hollow ring, an error is a square. The label and tooltip stay,
-   and a stale dot (from the last good poll) is drawn hollow in every theme. */
-:root[data-theme="night"] .status-dot.status-idle,
-:root[data-theme="night"] .status-dot.status-quiet {
-    background: transparent;
-    box-shadow: inset 0 0 0 2px var(--status-dot-color);
+.box-off h2 {
+    font-size: 18px;
 }
 
-:root[data-theme="night"] .status-dot.status-error {
-    border-radius: 1px;
+.server-stopped {
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 60px 20px;
 }
 
-/* Form controls the rules above leave to the browser (the filter-name
-   textareas, for one) are outlined in the theme colours too. */
-:root[data-theme="night"] :where(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) {
-    background-color: var(--control-bg);
-    color: var(--text);
-    border-color: var(--control-line);
+.server-stopped p {
+    margin-top: 16px;
 }
 
-/* The colour logo becomes a red silhouette: the image is moved out of its box
-   and its shape masks a fill of the text colour. The favicon is drawn by the
-   browser outside the page and is not themed. */
-:root[data-theme="night"] .logo {
-    object-position: -9999px 0;
-    background: var(--text);
-    -webkit-mask: url("/web/assets/oa512.png") center / contain no-repeat;
-    mask: url("/web/assets/oa512.png") center / contain no-repeat;
+@media (max-width: 1390px) {
+    .box-half,
+    .log-layout {
+        column-gap: 36px;
+    }
+
+    .box-cell {
+        padding: 4px 20px;
+    }
+
+    .box-big {
+        font-size: 26px;
+    }
+
+    .advanced-settings {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 1180px) {
+    .box-strip {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) fit-content(30%);
+    }
+
+    .box-half {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .box-hotspot {
+        margin-top: 22px;
+        padding-top: 18px;
+        border-top: 1px solid var(--line-hover);
+    }
+
+    .log-layout {
+        display: block;
+        min-height: 0;
+    }
+
+    .log-files-list {
+        display: block;
+    }
+
+    .log-layout .log-file-idle {
+        display: none;
+    }
+
+    .log-layout .log-file-viewer {
+        position: static;
+        height: auto;
+        min-height: 0;
+        margin: 12px 0;
+    }
+
+    .log-file-viewer-body {
+        flex: none;
+        max-height: 60vh;
+    }
+}
+
+@media (max-width: 900px) {
+    .box-card,
+    .box-section {
+        scroll-margin-top: 8px;
+    }
+
+    .box-strip {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .box-cell,
+    .box-cell:first-child,
+    .box-cell:last-child {
+        padding: 14px 0;
+        border-left: 0;
+        border-top: 1px solid var(--line-hover);
+    }
+
+    .box-card {
+        padding: 14px 16px 22px;
+    }
+
+    .advanced-settings {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .box-off {
+        padding: 20px 18px;
+    }
+}
+
+@media (max-width: 560px) {
+    .box-fields {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    /* Six levels in one row are too narrow for a thumb and for their words. */
+    .log-levels {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-auto-flow: row;
+    }
+
+    .log-file-actions {
+        flex-basis: 100%;
+    }
+
+    .log-file-viewer {
+        padding-left: 14px;
+    }
 }

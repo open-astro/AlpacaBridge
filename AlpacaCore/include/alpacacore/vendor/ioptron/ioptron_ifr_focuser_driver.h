@@ -15,6 +15,7 @@
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 
 #include <memory>
@@ -50,6 +51,19 @@ IfrConnectionConfig resolve_ifr_by_index(int index, const catalog::AttachedDevic
 std::unique_ptr<FocuserDriver> create_ifr_focuser_by_index(int device_number, int index = 0,
                                                            const std::string& model = "ifr3",
                                                            util::TaskClock& clock = util::default_task_clock());
+
+/// Test seams of the iFR focuser (issue #3922). Empty in production. None runs with the I/O lock or the state lock
+/// held.
+struct IfrFocuserSeams {
+    /// On a move's thread before it waits for the initiator lock, once a Halt or a Disconnect can cancel it.
+    util::TestHook<void()> move_before_lock;
+    /// On a move's thread before its :FM asks for the wire, with the initiator lock held: a hook may call Halt but not
+    /// a move.
+    util::TestHook<void()> move_before_send;
+};
+
+/// The seams of a focuser from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+IfrFocuserSeams& seams_for_testing(FocuserDriver& driver);
 
 /// Test seam: reads and clears the focuser's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
 /// `driver` must come from the factories above (anything else throws std::bad_cast).

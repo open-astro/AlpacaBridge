@@ -1,0 +1,3 @@
+### Changed
+
+- **A device lost after 30 s of failed status reads gives one loss reason in 15 drivers** (issue #3776, decision 0009 rules 2 and 5). The reason now reads `<unit> gave no good status reply for 30 s (<fault>); Connect again when it answers`, with control characters in the fault text replaced. It replaces two older wordings (`did not answer for 30 s` and `status fault stood for 30 s with no good reply`) in the ZWO EAF, CAA, EFW and dew heater, the ToupTek AAF, AFW and thermal switch, the Player One Phoenix wheel and thermal switch, the iOptron iEFW and iFR, the PrimaLuceLab focuser and ARCO, and the Gemini PDH. A client that matched the old text needs the new one. The loss itself (when it happens, `Connected` false, `NotConnected`) is unchanged.

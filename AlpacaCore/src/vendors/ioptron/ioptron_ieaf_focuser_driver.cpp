@@ -17,6 +17,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_focuser_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_protocol_wrapper.h>
@@ -133,7 +134,7 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        if (connected && consume_pending_disconnect(get_connected())) {
             return;
         }
         // The connect check reads the link-aware value, so Connect over a lost
@@ -306,6 +307,7 @@ private:
     // in between is never stamped. Caller holds none of the driver's locks.
     bool link_up() const {
         if (protocol_.link_alive()) return true;
+        util::link_loss_recheck_gap();
         std::lock_guard<std::mutex> lock(firmware_mutex_);
         if (connected_.load() && protocol_.link_loss_latched()) link_lost_at_.note(clock_.now());
         return false;

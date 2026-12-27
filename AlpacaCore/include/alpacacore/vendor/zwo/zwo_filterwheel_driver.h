@@ -14,9 +14,9 @@
 
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/zwo/zwo_efw_sdk.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 
@@ -57,9 +57,15 @@ std::unique_ptr<FilterWheelDriver> create_zwo_efw_filterwheel(int device_number,
 std::unique_ptr<FilterWheelDriver> create_zwo_efw_filterwheel_by_index(
     int device_number, int wheel_index, ZWOEFWSDK& sdk, util::TaskClock& clock = util::default_task_clock());
 
-/// Test seam: @p hook runs in set_position() after the connection check and before the slot-count check, with no
-/// lock held, so a test can Disconnect in that window. `driver` must come from the factories above.
-void set_after_connection_check_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
+/// Test seams of the EFW filter wheel (issue #3888). Empty in production.
+struct ZwoFilterWheelSeams {
+    /// In set_position(), on the calling thread, after the connection check and before the slot-count check, with no
+    /// driver lock held, so a test can Disconnect in that window.
+    util::TestHook<void()> after_connection_check;
+};
+
+/// The seams of a wheel from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+ZwoFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver);
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).

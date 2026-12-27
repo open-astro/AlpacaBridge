@@ -15,13 +15,12 @@
 #include <alpacacore/covercalibrator_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/deepskydad/deepskydad_flatpanel_protocol_wrapper.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::deepskydad {
 
@@ -49,9 +48,14 @@ FlatPanelConnectionConfig resolve_deepskydad_flatpanel_by_index(int panel_index)
 /// Test seam (decision 0009 rule 3): reads and clears when the link was last lost, on the driver's task clock.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver);
 
-/// Test seam (#2942): replaces the thread a Deep Sky Dad driver's connect and disconnect tasks run on, so a
-/// test can hold a task before it starts. Set it before the first connect. Other drivers are left alone.
-void set_connection_spawn_for_testing(CoverCalibratorDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the Deep Sky Dad panels (issue #3888).
+struct DeepSkyDadCoverCalibratorSeams {
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+DeepSkyDadCoverCalibratorSeams& seams_for_testing(CoverCalibratorDriver& driver);
 
 }  // namespace alpacacore::vendor::deepskydad

@@ -42,6 +42,7 @@
 #include <cstddef>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <string>
@@ -123,6 +124,8 @@ struct AsiCamera {
 
 struct AsiState : Library {
     std::vector<AsiCamera> cameras;
+    /// Runs inside the next ASIStopExposure, once, before it touches a camera: another thread's call goes here.
+    std::function<void()> inside_stop;
 };
 
 /// One EAF, EFW or CAA unit: the fields all three share.

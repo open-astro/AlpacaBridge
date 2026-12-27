@@ -1,0 +1,2 @@
+### Changed (CI)
+- **The branch ratchet leaves out the `[stress]` cases** (#3371, `.github/workflows/ci.yml`, `run_all_tests.sh`, `scripts/coverage_ratchet.py`): which branches a concurrency case takes depends on thread timing, so the branch comparison changed between runs of the same source. Each all-vendors shard now runs its `[stress]` cases last and collects a second report just before them, and the branch ratchet compares those reports. The line ratchet and the 100% line check still count every case. The branch ratchet stays in report mode.

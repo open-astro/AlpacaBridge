@@ -20,7 +20,7 @@ namespace util {
 // open-astro#354: the IANA name of the host's configured time zone
 // ("America/Denver"), or "" when it cannot be determined.
 //
-// The web UI header clock renders in this zone so it agrees with the
+// The web UI's clock renders in this zone so it agrees with the
 // server's own log lines, which are written through localtime_r(). The
 // three sources are consulted in the order that tracks what tzset() reads:
 //

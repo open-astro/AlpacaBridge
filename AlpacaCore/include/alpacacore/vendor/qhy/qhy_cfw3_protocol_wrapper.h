@@ -77,7 +77,7 @@ std::optional<int> cfw3_parse_slot(char reply);
 /**
  * @brief Enumerate serial ports that host a QHYCFW3 in USB control mode.
  *
- * Scans /dev/serial/by-id/ for CP210x bridges, then raw /dev/ttyUSB0..9 nodes
+ * Scans /dev/serial/by-id/ for CP210x bridges, then all raw ttyUSB and ttyACM nodes
  * whose USB descriptor is a Silicon Labs CP210x, and probes each with the
  * boot-wait + MXP handshake. The probe opens the port, which resets the
  * device behind it: every CP2102 on the machine that is not a CFW3 is reset

@@ -14,7 +14,7 @@ name: Scheduled run failures
 
 on:
   workflow_run:  # zizmor: ignore[dangerous-triggers] -- no checkout of the run's head, no artifacts; run fields via env only
-    workflows: ["Nightly Build", "CodeQL", "OSV scan", "Dependency updates", "Link check", "APT install check", "ConformU fake", "Lock closed threads", "Stale", "OpenSSF Scorecard", "Mutation testing (weekly)"]
+    workflows: ["Nightly Build", "CodeQL", "OSV scan", "Dependency updates", "Link check", "APT install check", "ConformU fake", "Lock closed threads", "Stale", "OpenSSF Scorecard", "Mutation testing (weekly)", "Server leak test"]
     types: [completed]
     branches: [main]
 
@@ -40,6 +40,7 @@ jobs:
     permissions:
       contents: read
       actions: read   # the run's job conclusions: a green run with a skipped job closes nothing
+      checks: read    # a cancelled job's annotations: they tell a time limit from a cancel by a person
       issues: write   # open, comment on and close the failure issue
     steps:
       - name: Checkout default branch

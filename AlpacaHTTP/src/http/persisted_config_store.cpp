@@ -246,16 +246,24 @@ void PersistedConfigStore::add_or_replace(const nlohmann::json& config) {
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    nlohmann::json stored = config;
+    apply_kept_edits_locked(stored);
+    const std::string unique_id = stored_unique_id(config);
+    if (const auto reserved = reserved_.find(unique_id); reserved != reserved_.end()) {
+        for (auto& item : driver_ids_) {
+            if (reserved->second.ids.count(item.second) != 0) item.second = unique_id;
+        }
+    }
     const std::string device_type = to_lower_copy(catalog_json::get_string(config, "deviceType"));
     const int device_number = catalog_json::get_int(config, "deviceNumber", -1);
     for (auto& existing : entries_) {
         if (matches(existing, device_type, device_number)) {
-            existing = config;
+            existing = std::move(stored);
             return;
         }
     }
 
-    entries_.push_back(config);
+    entries_.push_back(std::move(stored));
 }
 
 bool PersistedConfigStore::remove(const std::string& device_type, int device_number) {
@@ -264,22 +272,44 @@ bool PersistedConfigStore::remove(const std::string& device_type, int device_num
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
-    const std::size_t before = entries_.size();
-    entries_.erase(
-        std::remove_if(entries_.begin(), entries_.end(),
-                       [&](const nlohmann::json& entry) { return matches(entry, device_type, device_number); }),
-        entries_.end());
-    return entries_.size() < before;
+    const auto removed = std::find_if(entries_.begin(), entries_.end(), [&](const nlohmann::json& entry) {
+        return matches(entry, device_type, device_number);
+    });
+    if (removed == entries_.end()) return false;
+    const std::string id = stored_unique_id(*removed);
+    entries_.erase(removed);
+    const bool replaced = std::any_of(reserved_.begin(), reserved_.end(),
+                                      [&](const auto& item) { return item.second.ids.count(id) != 0; });
+    if (!replaced) std::erase_if(driver_ids_, [&](const auto& item) { return item.second == id; });
+    return true;
 }
 
-PersistedConfigStore::EditResult PersistedConfigStore::edit_by_type_and_number(const std::string& device_type,
-                                                                               int device_number, const Edit& edit) {
+void PersistedConfigStore::set_driver(const Driver& driver, const std::string& unique_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::erase_if(driver_ids_, [](const auto& item) { return item.first.expired(); });
+    driver_ids_[driver] = unique_id;
+}
+
+PersistedConfigStore::EditResult PersistedConfigStore::edit_entry_of(const Driver& driver,
+                                                                     const std::string& device_type, const Edit& edit) {
+    const std::string type = to_lower_copy(device_type);
     EditResult result;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        const auto known = driver_ids_.find(driver);
+        if (known == driver_ids_.end()) return result;
+        const std::string& id = known->second;
+        for (auto& item : reserved_) {
+            Reserved& reserved = item.second;
+            if (reserved.device_type == type && reserved.ids.count(id) != 0) {
+                reserved.edits.push_back(edit);
+            }
+        }
         for (auto& entry : entries_) {
-            if (matches(entry, device_type, device_number)) {
+            const auto key = persisted_key(entry);
+            if (key && key->device_type == type && stored_unique_id(entry) == id) {
                 result.changed = edit(entry);
+                result.entry = entry;
                 break;
             }
         }
@@ -290,10 +320,11 @@ PersistedConfigStore::EditResult PersistedConfigStore::edit_by_type_and_number(c
     return result;
 }
 
-PersistedConfigStore::EditResult PersistedConfigStore::update_fields(const std::string& device_type, int device_number,
+PersistedConfigStore::EditResult PersistedConfigStore::update_fields(const Driver& driver,
+                                                                     const std::string& device_type,
                                                                      const nlohmann::json& fields,
                                                                      const Accept& accept) {
-    return edit_by_type_and_number(device_type, device_number, [&](nlohmann::json& entry) {
+    const Edit set_fields = [fields, accept](nlohmann::json& entry) {
         if (accept && !accept(entry)) return false;
         bool changed = false;
         for (const auto& [key, value] : fields.items()) {
@@ -304,7 +335,8 @@ PersistedConfigStore::EditResult PersistedConfigStore::update_fields(const std::
             }
         }
         return changed;
-    });
+    };
+    return edit_entry_of(driver, device_type, set_fields);
 }
 
 std::string PersistedConfigStore::not_saved_text() const {
@@ -322,7 +354,7 @@ PersistedConfigStore::Reservation::Reservation(Reservation&& other) noexcept
 PersistedConfigStore::Reservation::~Reservation() {
     if (store_ == nullptr) return;
     std::lock_guard<std::mutex> lock(store_->mutex_);
-    store_->reserved_unique_ids_.erase(unique_id_);
+    store_->reserved_.erase(unique_id_);
     if (adds_entry_) --store_->pending_new_entries_;
 }
 
@@ -330,12 +362,15 @@ std::optional<PersistedConfigStore::Reservation> PersistedConfigStore::reserve_u
     nlohmann::json& config, const std::optional<PersistedKey>& replaces) {
     std::lock_guard<std::mutex> lock(mutex_);
     bool adds_entry = true;
-    std::set<std::string> taken = reserved_unique_ids_;
+    std::set<std::string> taken;
+    for (const auto& item : reserved_) taken.insert(item.second.ids.begin(), item.second.ids.end());
+    std::set<std::string> ids;
     const auto replaced = persisted_key(config);
     for (const auto& entry : entries_) {
         if ((replaced && matches(entry, replaced->device_type, replaced->device_number)) ||
             (replaces && matches(entry, replaces->device_type, replaces->device_number))) {
             adds_entry = false;
+            ids.insert(stored_unique_id(entry));
             continue;
         }
         if (const std::string held = stored_unique_id(entry); !held.empty()) taken.insert(held);
@@ -345,9 +380,21 @@ std::optional<PersistedConfigStore::Reservation> PersistedConfigStore::reserve_u
     }
     std::string unique_id = choose_unique_id(config, taken);
     config["uniqueId"] = unique_id;
-    reserved_unique_ids_.insert(unique_id);
+    ids.insert(unique_id);
+    reserved_[unique_id] = {replaced ? replaced->device_type : std::string(), std::move(ids), {}};
     if (adds_entry) ++pending_new_entries_;
     return Reservation(this, std::move(unique_id), adds_entry);
+}
+
+void PersistedConfigStore::apply_kept_edits(nlohmann::json& config) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    apply_kept_edits_locked(config);
+}
+
+void PersistedConfigStore::apply_kept_edits_locked(nlohmann::json& config) const {
+    const auto reserved = reserved_.find(stored_unique_id(config));
+    if (reserved == reserved_.end()) return;
+    for (const Edit& edit : reserved->second.edits) edit(config);
 }
 
 }  // namespace alpacahttp

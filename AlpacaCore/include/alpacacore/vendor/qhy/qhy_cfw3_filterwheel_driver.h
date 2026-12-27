@@ -14,14 +14,13 @@
 
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/util/connection_resolver.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/qhy/qhy_cfw3_protocol_wrapper.h>
 
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::qhy {
 
@@ -78,12 +77,18 @@ std::unique_ptr<FilterWheelDriver> create_qhy_cfw3_filterwheel_by_index(int devi
                                                                         const Cfw3Settings& settings = {},
                                                                         const catalog::AttachedDeviceRoots& roots = {});
 
-/// Test seam: runs hook inside get_position(), after its connection check and before it takes the state lock.
-void set_position_read_gap_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
+/// Test seams of the CFW3 (issue #3888): each field is one hook point or one slot's thread factory. Empty in
+/// production.
+struct QhyCfw3FilterWheelSeams {
+    /// In get_position(), on the calling thread after its connection check and before it takes the state lock, with no
+    /// driver lock held.
+    util::TestHook<void()> position_read_gap;
+    /// The move slot, so a case can refuse the thread. Set it before the first Position PUT.
+    util::TestSpawn move_spawn;
+};
 
-/// Test seam: replaces how the move slot starts its body thread (util::AsyncOperation::set_spawn_for_testing()), so a
-/// case can refuse the thread. Call before the first Position PUT.
-void set_move_spawn_for_testing(FilterWheelDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+/// The seams of a CFW3 from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+QhyCfw3FilterWheelSeams& seams_for_testing(FilterWheelDriver& driver);
 
 /// Test seam: reads and clears the loss stamp (decision 0009 point 3); nullopt when no loss was stamped.
 std::optional<std::chrono::steady_clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver);

@@ -1,0 +1,13 @@
+### Breaking changes
+- **ZWO CAA: a target past the rotator's limit is refused** (AlpacaCore, issue #3913): on a CAA whose limit is below 360 degrees, a Move, MoveAbsolute or MoveMechanical to a mechanical angle past the limit now fails with InvalidValue; it used to turn the rotator to another angle and report success. **After upgrading:** pick a target inside the limit, or Sync the rotator so the angle you need is inside it. A Sync offset saved by an earlier version on such a unit can be wrong, so Sync it once again.
+- **PrimaLuceLab focusers and ARCO: IsMoving raises an error after a missed move** (AlpacaCore, issue #3913): a move that stops off its target, or never starts, used to end with IsMoving false. **After upgrading:** a script that polls IsMoving must handle the error; the next Move, a Halt or a reconnect clears it.
+- **ToupTek AFW: Position reads -1 for the first 6 seconds after Connect** (AlpacaCore, issue #3913): it used to read slot 0 at once, wherever the wheel was. **After upgrading:** a script that reads Position right after Connect must wait until it is no longer -1, as it does after a move.
+
+### Fixed
+- **ZWO CAA: angles wrap modulo 360, not modulo the rotator's limit** (AlpacaCore, issue #3913): with a limit of 270 degrees, MoveAbsolute(300) turned the rotator to 30 and reported success, and Position after a Sync read a wrong angle. For refused targets and saved offsets, see Breaking changes.
+- **iOptron iFR rotator: a move during a reversed Sync no longer turns to the mirrored angle** (AlpacaCore, issue #3913): a Sync, a Reverse change and the read and send of a move now run one at a time. Halt waits for none of them, goes ahead of every other command that waits for the unit (the focuser's Halt too), and cancels a move that was not sent yet; that move fails with InvalidOperation.
+- **PrimaLuceLab focusers and ARCO: a move that misses its target is reported** (AlpacaCore, issue #3913): more than 10 steps off for a focuser, more than 0.01 degree off for the ARCO. The ARCO now judges the arrival in its own frame, so a Sync, a Reverse change or a TargetPosition write during a move cannot look like a miss. For IsMoving, see Breaking changes.
+- **ToupTek AFW: Position no longer reports slot 0 while the wheel settles after Connect** (AlpacaCore, issue #3913): Position is read again from the wheel once the settle has ended. For the -1, see Breaking changes.
+
+### Added (tests)
+- **Missed-target cases** (issue #3913): the ZWO CAA limit with a Sync and with Reverse, the iFR initiator lock, Halt priority and cancelled moves, the PrimaLuceLab missed moves and what clears them, and the ToupTek AFW open settle.

@@ -309,7 +309,7 @@ test('an edit with a missing catalog descriptor reports the error before removin
     const posts = [];
     const fields = { deviceType: 'telescope', deviceNumber: '0', vendor: 'skywatcher' };
     const handler = submitHandler({
-        catalogData: [],
+        catalogData: [], openForm: 1, savingForm: 0,
         FormData: class { get(name) { return fields[name] ?? null; } },
         clearFieldErrors: () => {},
         showFieldError: (field, message) => errors.push([field, message]),

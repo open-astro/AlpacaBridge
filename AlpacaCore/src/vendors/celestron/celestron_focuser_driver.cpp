@@ -49,6 +49,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_focuser_driver.h>
 #include <alpacacore/version.h>
@@ -58,7 +59,6 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
-#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -126,9 +126,8 @@ public:
               clock_, state_poll_generation_, poll_config(), [this] { return probe(); },
               [this] { release_lost_link(); }) {}
 
-    void set_calibration_start_hook(std::function<void(FocuserCalibrationStartStep)> hook) {
-        calibration_start_hook_ = std::move(hook);
-    }
+    // The hook seams, for seams_for_testing().
+    CelestronFocuserSeams& seams() { return seams_; }
 
     ~CelestronFocuserDriver() override {
         // Blocks new connection tasks, then joins the in-flight one; MUST be
@@ -270,8 +269,7 @@ public:
         }
         if (same_action(action_name, kActionAbortCalibration)) {
             ensure_connected();
-            resync_if_needed();
-            abort_calibration_if_running();
+            abort_calibration_if_running(std::lock_guard<std::mutex>(calibration_command_mutex_));
             return "";
         }
         if (same_action(action_name, kActionCalibrationStatus)) {
@@ -347,16 +345,19 @@ public:
         // Never refused for a link fault: Halt is the safety stop. A link left
         // desynchronized by an earlier timeout is resynchronized first (no
         // reopen); this sends a stop, never a repeat of the motion that timed out.
-        resync_if_needed();
         // During a calibration the stop is its abort (INDI); 0x24 is not.
-        if (!abort_calibration_if_running()) {
-            exchange(kMovePositive, {0x00});
+        // Held over the send and the write, as in move(): the state then shows the command that went out last (#3922).
+        std::lock_guard<std::mutex> command(calibration_command_mutex_);
+        if (!abort_calibration_if_running(command)) {
+            command_exchange(kMovePositive, {0x00});
         }
+        seams_.halt_sent();
         state_.write([](StateFrame& frame) { frame.moving = false; });
     }
 
     void move(int position) override {
         (void)served_frame();  // refused while the link is faulted or lost
+        std::lock_guard<std::mutex> command(calibration_command_mutex_);  // see halt()
         const auto limits = usable_limits();
         const int max_step = static_cast<int>(limits.high - limits.low);
         // ConformU expects graceful clamping, not an exception (as Gemini).
@@ -368,11 +369,16 @@ public:
         const std::uint32_t raw = limits.high - static_cast<std::uint32_t>(position);
         // A lost poll reply must not fail this Move until the next poll; the
         // resync only flushes, so a timed-out GOTO is still never resent.
-        resync_if_needed();
-        exchange(kGotoFast, {static_cast<std::uint8_t>(raw >> 16), static_cast<std::uint8_t>(raw >> 8),
-                             static_cast<std::uint8_t>(raw)});
         // Write-through: IsMoving reads true right after a successful Move.
-        state_.write([](StateFrame& frame) { frame.moving = true; });
+        const auto note_move = [this] { state_.write([](StateFrame& frame) { frame.moving = true; }); };
+        try {
+            command_exchange(kGotoFast, {static_cast<std::uint8_t>(raw >> 16), static_cast<std::uint8_t>(raw >> 8),
+                                         static_cast<std::uint8_t>(raw)});
+        } catch (const UnconfirmedCommand&) {
+            note_move();  // the motor may run; the next poll's 0x13 says
+            throw;
+        }
+        note_move();
     }
 
 private:
@@ -407,6 +413,15 @@ private:
                 AuxFrame{.source = kApp, .destination = kFocuser, .command = command, .payload = std::move(payload)},
                 kExchangeTimeout)
             .payload;
+    }
+
+    // A stop or a GOTO. The resync and the command go out in one hold of the link: a poll exchange that
+    // times out while the command waits for the link would otherwise refuse it with nothing sent, a Halt included
+    // (#3922).
+    void command_exchange(std::uint8_t command, std::vector<std::uint8_t> payload) {
+        (void)protocol_.resync_and_exchange(
+            AuxFrame{.source = kApp, .destination = kFocuser, .command = command, .payload = std::move(payload)},
+            kExchangeTimeout);
     }
 
     // A timed-out exchange leaves the AUX stream desynchronized; resync()
@@ -475,8 +490,10 @@ private:
             throw AlpacaException("Celestron focus motor is moving; Halt it before calibrating",
                                   AlpacaError::InvalidOperation);
         }
+        // Not command_exchange(): a poll that times out while this waits for the link refuses the start with nothing
+        // sent, so a start never goes out in a session other than the one published below.
         resync_if_needed();
-        if (calibration_start_hook_) calibration_start_hook_(FocuserCalibrationStartStep::BeforeCommandLock);
+        seams_.calibration_start(FocuserCalibrationStartStep::BeforeCommandLock);
         std::lock_guard<std::mutex> command(calibration_command_mutex_);
         {
             std::lock_guard<std::mutex> lock(calibration_mutex_);
@@ -495,7 +512,7 @@ private:
                             "Check CalibrationStatus or power-cycle the motor before moving it");
             throw;
         }
-        if (calibration_start_hook_) calibration_start_hook_(FocuserCalibrationStartStep::BeforePublication);
+        seams_.calibration_start(FocuserCalibrationStartStep::BeforePublication);
         {
             std::lock_guard<std::mutex> lock(calibration_mutex_);
             // A reconnect in between reset the state for its own session.
@@ -535,15 +552,15 @@ private:
 
     // Sends 0x2A 00 only while a calibration runs: on an idle motor it would
     // wipe the calibration. Returns whether it sent the abort.
-    bool abort_calibration_if_running() {
-        // Held across the check and the send: the poll's 0x2B can otherwise
-        // see the calibration finish in between, and the abort then wipes it.
-        std::lock_guard<std::mutex> command(calibration_command_mutex_);
+    // The parameter is the caller's hold of calibration_command_mutex_, across
+    // the check and the send: the poll's 0x2B can otherwise see the calibration
+    // finish in between, and the abort then wipes it.
+    bool abort_calibration_if_running(const std::lock_guard<std::mutex>&) {
         {
             std::lock_guard<std::mutex> lock(calibration_mutex_);
             if (!calibration_.running) return false;
         }
-        exchange(kCalibrationEnable, {0x00});
+        command_exchange(kCalibrationEnable, {0x00});
         {
             std::lock_guard<std::mutex> lock(calibration_mutex_);
             calibration_.running = false;
@@ -713,13 +730,14 @@ private:
     util::LinkLostStamp link_lost_at_;
     CelestronCgxProtocol protocol_{"Celestron focuser"};
     // Serializes the calibration commands (0x2A start and abort) with the
-    // poll's 0x2B read and its decision. Held across an exchange; taken before
+    // poll's 0x2B read and its decision, and halt() with move(), each with its
+    // state write. Held across an exchange; taken before
     // the protocol's mutex and before calibration_mutex_.
     mutable std::mutex calibration_command_mutex_;
     // Limits and calibration progress; never held across an exchange.
     mutable std::mutex calibration_mutex_;
     CalibrationState calibration_;
-    std::function<void(FocuserCalibrationStartStep)> calibration_start_hook_;
+    CelestronFocuserSeams seams_;  // test seams; empty in production
     util::OperationGeneration state_poll_generation_;
     // Position and motion served to the getters. Declared after clock_,
     // protocol_ and the calibration members its probe uses: it is destroyed
@@ -744,11 +762,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<CelestronFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_focuser_calibration_start_hook_for_testing(FocuserDriver& driver,
-                                                    std::function<void(FocuserCalibrationStartStep)> hook) {
-    if (auto* focuser = dynamic_cast<CelestronFocuserDriver*>(&driver)) {
-        focuser->set_calibration_start_hook(std::move(hook));
-    }
+CelestronFocuserSeams& seams_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<CelestronFocuserDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::celestron

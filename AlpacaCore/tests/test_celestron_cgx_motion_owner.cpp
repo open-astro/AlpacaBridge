@@ -156,6 +156,41 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a stale RA pulse failure refuses
     mount.complete_axis_guide(0x10);
 }
 
+// #3921: the pulse fails and its body returns between the getter's two reads. The read must raise the failure; false
+// would tell the client that the pulse completed.
+TEST_CASE("Celestron CGX USB Telescope Driver - IsPulseGuiding never reads false for a pulse that just failed (#3921)",
+          "[celestron][cgx][telescope][motion-owner]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, owner_info(mount), clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    connect_home_and_track(mount, *driver);
+
+    // The mount never ends this packet, so the pulse fails past its own deadline.
+    mount.set_auto_complete_motions(false);
+    mount.set_hold_guide_until_completed(true);
+    driver->pulse_guide(2, 100);
+    REQUIRE(driver->get_is_pulse_guiding());
+
+    const auto pulse_failed = [&] {
+        return thrown_by([&] { static_cast<void>(driver->get_is_pulse_guiding()); }).code ==
+               alpacacore::AlpacaError::DriverException;
+    };
+    bool failed_between_reads = false;
+    auto& hook = alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).pulse_guiding_read;
+    hook.set([&] {
+        hook.set({});  // the reads in pulse_failed() run without it
+        failed_between_reads = wait_until([&] {
+            clock.advance(100ms);
+            return pulse_failed();
+        });
+    });
+    CHECK(pulse_failed());
+    CHECK(failed_between_reads);
+    mount.complete_axis_guide(0x10);
+}
+
 TEST_CASE(
     "Celestron CGX USB Telescope Driver - a FindHome or Park that superseded a slew and fails its start leaves the "
     "slew's restore unsent (#2467)",
@@ -238,7 +273,7 @@ TEST_CASE(
 
     // Hold the RA pulse body where it is about to take the motion-start lock for its next auxiliary guide packet or
     // final position read.
-    alpacacore::vendor::celestron::set_pulse_pre_lock_hook_for_testing(*driver, [&](CgxPulsePreLockPoint point) {
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).pulse_pre_lock.set([&](CgxPulsePreLockPoint point) {
         if (point == boundary && !held.exchange(true)) at_end_read.block();
     });
     mount.set_auto_complete_motions(false);
@@ -267,7 +302,7 @@ TEST_CASE(
     CHECK(mount.count_command(0x10, 0x26) == packets);
     CHECK(mount.count_command(0x10, 0x01) == ra_reads);
     CHECK(mount.count_command(0x11, 0x01) == dec_reads);
-    alpacacore::vendor::celestron::set_pulse_pre_lock_hook_for_testing(*driver, {});
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).pulse_pre_lock.set({});
 }
 
 TEST_CASE(
@@ -293,7 +328,7 @@ TEST_CASE(
 
     // Hold the RA pulse body at its first guide poll, past its unlocked stop check and before its first
     // MC_AUX_GUIDE_ACTIVE read.
-    alpacacore::vendor::celestron::set_pulse_pre_lock_hook_for_testing(*driver, [&](CgxPulsePreLockPoint point) {
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).pulse_pre_lock.set([&](CgxPulsePreLockPoint point) {
         if (point == CgxPulsePreLockPoint::GuidePoll && !held.exchange(true)) {
             at_poll.block();
             if (poll_failed) throw alpacacore::AlpacaException("late guide poll failure");
@@ -321,7 +356,7 @@ TEST_CASE(
     CHECK(wait_until([&] { return !driver->get_is_pulse_guiding(); }));
     CHECK(mount.count_command(0x10, 0x27) == ra_polls);
     CHECK(recorded.load() == poll_failed);
-    alpacacore::vendor::celestron::set_pulse_pre_lock_hook_for_testing(*driver, {});
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).pulse_pre_lock.set({});
 }
 
 namespace {
@@ -370,8 +405,8 @@ TEST_CASE(
     mount.set_hold_guide_until_completed(true);
     driver->pulse_guide(2, 2000);
     REQUIRE(clock.wait_for_waiters(1, 2s));  // the body watches its packet
-    alpacacore::vendor::celestron::set_guide_end_read_hook_for_testing(
-        *driver, [&](std::optional<std::chrono::milliseconds> timeout) { gate.hold(timeout); });
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).guide_end_read.set(
+        [&](std::optional<std::chrono::milliseconds> timeout) { gate.hold(timeout); });
 
     struct Read {
         alpacacore::util::TaskClock::clock::time_point at;
@@ -404,7 +439,7 @@ TEST_CASE(
     }
     REQUIRE(home.wait_for(5s) == std::future_status::ready);
     const auto result = home.get();
-    alpacacore::vendor::celestron::set_guide_end_read_hook_for_testing(*driver, {});
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).guide_end_read.set({});
     mount.complete_axis_guide(0x10);
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(clock.now() - wait_start);
     INFO(result.text << "; task clock " << elapsed.count() << " ms after the wait started, " << reads.size()
@@ -492,7 +527,7 @@ TEST_CASE("Celestron CGX - a failed terminal guide read retains the last complet
     alpacacore::test::CgxClockCleanup cleanup{driver, clock};
     connect_home_and_track(mount, *driver);
     const double before = driver->get_declination();
-    set_pulse_pre_lock_hook_for_testing(*driver, [&](CgxPulsePreLockPoint point) {
+    cgx_seams_for_testing(*driver).pulse_pre_lock.set([&](CgxPulsePreLockPoint point) {
         if (point == CgxPulsePreLockPoint::GuideEndFrame) {
             mount.set_encoder_position(0x11, mount.axis_position(0x11) + 0x40000);
             mount.ack_next_with_payload(0x11, 0x01, {0x00});
@@ -505,7 +540,7 @@ TEST_CASE("Celestron CGX - a failed terminal guide read retains the last complet
         clock.advance(20ms);
         return !driver->get_is_pulse_guiding();
     }));
-    set_pulse_pre_lock_hook_for_testing(*driver, {});
+    cgx_seams_for_testing(*driver).pulse_pre_lock.set({});
     CHECK(diagnostic.load());
     CHECK(driver->get_declination() == before);
     poll_state_now_for_testing(*driver);
@@ -520,8 +555,8 @@ TEST_CASE("Celestron CGX - a refused AbortSlew worker releases its pending flag 
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, owner_info(mount), clock);
     alpacacore::test::CgxClockCleanup cleanup{driver, clock};
     connect_home_and_track(mount, *driver);
-    alpacacore::vendor::celestron::set_cgx_stop_spawn_for_testing(
-        *driver, [first = true](std::function<void()> body) mutable {
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_spawn.set(
+        [first = true](std::function<void()> body) mutable {
             if (std::exchange(first, false))
                 throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
             return std::thread(std::move(body));

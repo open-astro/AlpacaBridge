@@ -1,0 +1,3 @@
+### Fixed (CI)
+
+- **The nightly optimized job finishes inside its bound again** (`AlpacaHTTP/CMakeLists.txt`, `.github/workflows/nightly-build.yml`, issue #3715): runs 48612811744 and 49954593651 were cancelled at the 75-minute bound of "Test all vendors, optimized (arm64)" while GCC still compiled `AlpacaHTTP/tests/test_routing.cpp`. The file was one ~12,900-line `main()`, and GCC's optimizer grows superlinearly with function size: 46 minutes at -O3 and 42 to over 69 minutes at -O1. The file is now split into runners of about 1,000 lines in 20 files, which compile at -O3 like the libraries they test (issue #3751).

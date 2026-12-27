@@ -498,13 +498,13 @@ const std::vector<ConformuHost> kHosts = {
 #endif
 #ifdef FAKE_CONFORMU_PRIMALUCELAB
     {"primalucelab", "observingconditions", "fake_primalucelab_ecco.h", alpacacore::DeviceType::ObservingConditions,
-     "primalucelab-ecco-fake", "PrimaLuceLab ECCO2 Observing Conditions (fake, test only)",
-     "ALPACACORE_ENABLE_PRIMALUCELAB", "FakePrimaLuceLabEcco (simulated ECCO2 over a pseudo-terminal)",
+     "primalucelab-fake", "PrimaLuceLab ECCO2 Observing Conditions (fake, test only)", "ALPACACORE_ENABLE_PRIMALUCELAB",
+     "FakePrimaLuceLabEcco (simulated ECCO2 over a pseudo-terminal)",
      [] { return !cu::primalucelab_ecco().slave_path().empty(); },
      driver_of(cu::make_primalucelab_ecco_observingconditions)},
 #endif
 #ifdef FAKE_CONFORMU_SVBONY_POWER
-    {"svbony", "switch", "fake_svbony_sv241.h", alpacacore::DeviceType::Switch, "svbony-sv241-fake",
+    {"svbony", "switch", "fake_svbony_sv241.h", alpacacore::DeviceType::Switch, "svbony-fake",
      "SVBONY SV241 Pro power box (fake, test only)", "ALPACACORE_ENABLE_SVBONY_POWER",
      "FakeSvbonySv241 (simulated SV241 Pro over a pseudo-terminal)",
      [] { return !cu::svbony_sv241().slave_path().empty(); }, driver_of(cu::make_svbony_sv241_switch)},
@@ -574,6 +574,9 @@ int main(int argc, char** argv) {
     config.set_http_port(static_cast<std::uint16_t>(port));
     config.set_discovery_enabled(false);
     config.set_server_name("FakeConformU");
+    // ConformU's protocol check runs from one address and leaves connections open until the server's idle limit, so a
+    // fast fake mount can bring it over the default cap, and the refused requests fail the check.
+    config.set_max_connections_per_ip(0);
 
     alpacahttp::Server server(config);
     auto& router = server.router_for_test();

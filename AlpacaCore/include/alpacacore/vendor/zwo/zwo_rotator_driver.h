@@ -14,6 +14,7 @@
 
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/zwo/zwo_caa_sdk.h>
 
 #include <memory>
@@ -55,8 +56,26 @@ std::unique_ptr<RotatorDriver> create_zwo_caa_rotator(int device_number, int rot
 std::unique_ptr<RotatorDriver> create_zwo_caa_rotator_by_index(int device_number, int rotator_index, ZWOCAASDK& sdk,
                                                                util::TaskClock& clock = util::default_task_clock());
 
+/// Test seams of the CAA (issue #3922). Empty in production. None runs with the I/O lock or the state lock held. Where
+/// the initiator lock is held, a hook may call Halt but not a Sync, a Reverse change or a move.
+struct ZWOCAARotatorSeams {
+    /// On a set_reverse() thread between the SDK's Reverse change and the drop of the cached frame, with the initiator
+    /// lock held.
+    util::TestHook<void()> reverse_before_invalidate;
+    /// On a sync() thread between the angle read and the new offset, with the initiator lock held.
+    util::TestHook<void()> sync_before_apply;
+    /// On a move's thread before it waits for the initiator lock, once a Halt or a Disconnect can cancel it.
+    util::TestHook<void()> move_before_lock;
+    /// On a move's thread after its angle is read and before the SDK move asks for the I/O lock, with the initiator
+    /// lock held.
+    util::TestHook<void()> move_before_send;
+};
+
+/// The seams of a rotator from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+ZWOCAARotatorSeams& seams_for_testing(RotatorDriver& driver);
+
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver);
 
-} // namespace alpacacore::vendor::zwo
+}  // namespace alpacacore::vendor::zwo

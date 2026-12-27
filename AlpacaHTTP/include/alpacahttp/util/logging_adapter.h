@@ -138,6 +138,10 @@ inline std::string_view trim_view(std::string_view s) {
 // the user-visible operation that requested it.
 void save_runtime_log_level(alpacacore::logging::LogLevel level);
 
+// Sets the active log level and saves it as one step: with two changes at once, the file holds the level that is
+// active. The level is set before the save, whose failure is logged as save_runtime_log_level() does.
+void change_runtime_log_level(alpacacore::logging::LogLevel level);
+
 // Read the persisted log level, if any. Returns nullopt when the state file
 // is missing, unreadable, or contains an unrecognized level.
 std::optional<alpacacore::logging::LogLevel> load_runtime_log_level();

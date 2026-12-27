@@ -111,6 +111,17 @@ inline std::optional<std::pair<uint32_t, uint32_t>> parse_axis_pair_response(con
     return std::make_pair(first_raw, second_raw);
 }
 
+/// True for the commands that stop the mount: cancel GOTO ('M') and a motor move ('P') at rate 0, variable (2 bytes
+/// of rate after direction 6 or 7) or fixed (1 byte after 36 or 37). The wrappers send these ahead of the echo check
+/// that follows a reply timeout (#3710).
+inline bool is_stop_command(const std::string& command) {
+    if (command == "M") return true;
+    if (command.size() != 8 || command[0] != 'P' || (command[2] != 16 && command[2] != 17)) return false;
+    const bool variable = command[1] == 3 && (command[3] == 6 || command[3] == 7) && command[5] == 0;
+    const bool fixed = command[1] == 2 && (command[3] == 36 || command[3] == 37);
+    return (variable || fixed) && command[4] == 0;
+}
+
 /// The rate-0 frames that stop a MoveAxis on `axis` (0 RA/azimuth, 1 Dec/altitude): the ones the wrappers' own
 /// move_axis_variable_rate(axis, 0) sends, variable then fixed, each in both directions.
 inline std::vector<std::string> axis_stop_commands(int axis) {

@@ -47,6 +47,10 @@
 #include <utility>
 #include <vector>
 
+#ifndef FAKE_CONFORMU_SKYWATCHER
+#include "driver_rig.h"
+#endif
+
 namespace alpacacore::test {
 
 // A simulated board's identity and geometry. The presets are REAL hardware
@@ -156,6 +160,12 @@ struct FakeMountProfile {
 };
 
 class FakeSkyWatcherBoard {
+#ifndef FAKE_CONFORMU_SKYWATCHER
+    // A missing unlock or a dropped clock wait can strand a driver call or its teardown (#3673).
+    // Bound each board lifetime across both transports. The slowest clean case took 44 s on arm64.
+    CaseWatchdog watchdog_{std::chrono::minutes(4)};
+#endif
+
 public:
     static constexpr uint32_t kHome = 0x800000;
     static constexpr double kSiderealDegPerSec = 360.0 / 86164.0905;

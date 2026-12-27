@@ -672,6 +672,16 @@ ssize_t eagain_once_read(int fd, void* buf, std::size_t len) {
 }
 ssize_t zero_write(int, const void*, std::size_t) { return 0; }
 
+std::atomic<int> g_4094_reads{0};
+ssize_t zero_once_read(int fd, void* buf, std::size_t len) {
+    if (g_4094_reads.fetch_add(1) == 0) return 0;  // an input flush between poll() and read()
+    return ::read(fd, buf, len);
+}
+ssize_t always_zero_read(int, void*, std::size_t) {
+    (void)g_4094_reads.fetch_add(1);
+    return 0;
+}
+
 }  // namespace
 
 TEST_CASE("Serial link - a read that loses its byte after poll polls again and reads the next one",
@@ -689,6 +699,42 @@ TEST_CASE("Serial link - a read that loses its byte after poll polls again and r
     CHECK(n == 1);
     CHECK(ch == 'a');
     CHECK(g_2896_reads == 2);
+}
+
+// Falsified by: serial_link.h tty_read() treating the first 0 read as EIO without polling once more.
+TEST_CASE("Serial link - a zero read after poll retries and reads the next byte", "[serial][serial_link][issue4094]") {
+    int fds[2];
+    REQUIRE(::pipe2(fds, O_NONBLOCK | O_CLOEXEC) == 0);
+    REQUIRE(::write(fds[1], "a", 1) == 1);
+    g_4094_reads = 0;
+    alpacacore::util::tty_read_syscall_for_testing().store(zero_once_read);
+    char ch = 0;
+    const ssize_t n = tty_read(fds[0], &ch, 1, 1000);
+    alpacacore::util::tty_read_syscall_for_testing().store(nullptr);
+    ::close(fds[0]);
+    ::close(fds[1]);
+    CHECK(n == 1);
+    CHECK(ch == 'a');
+    CHECK(g_4094_reads == 2);
+}
+
+// Falsified by: serial_link.h tty_read() retrying a 0 read forever instead of reporting EIO on the second 0.
+TEST_CASE("Serial link - a second zero read after poll is EIO", "[serial][serial_link][issue4094]") {
+    int fds[2];
+    REQUIRE(::pipe2(fds, O_NONBLOCK | O_CLOEXEC) == 0);
+    REQUIRE(::write(fds[1], "a", 1) == 1);
+    g_4094_reads = 0;
+    alpacacore::util::tty_read_syscall_for_testing().store(always_zero_read);
+    char ch = 0;
+    errno = 0;
+    const ssize_t n = tty_read(fds[0], &ch, 1, 1000);
+    const int err = errno;
+    alpacacore::util::tty_read_syscall_for_testing().store(nullptr);
+    ::close(fds[0]);
+    ::close(fds[1]);
+    CHECK(n == -1);
+    CHECK(err == EIO);
+    CHECK(g_4094_reads == 2);
 }
 
 TEST_CASE("Serial link - a write that returns 0 fails with EIO", "[serial][serial_link]") {

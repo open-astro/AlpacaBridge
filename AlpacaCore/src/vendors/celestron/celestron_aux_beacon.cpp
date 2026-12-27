@@ -101,6 +101,13 @@ int poll_ms(std::chrono::steady_clock::time_point deadline) {
 
 }  // namespace
 
+std::optional<AuxBeacon> detail::parse_aux_beacon(std::string_view payload) {
+    if (string_field(payload, "manufacturer") != "Celestron") return std::nullopt;
+    return AuxBeacon{.ip = "",
+                     .ssid = string_field(payload, "ssid").value_or(""),
+                     .module = string_field(payload, "module").value_or("")};
+}
+
 std::vector<AuxBeacon> listen_for_aux_beacons(std::chrono::milliseconds window, int port) {
     return detail::listen_for_aux_beacons(window, port, {::socket, ::inet_ntop});
 }
@@ -157,7 +164,8 @@ std::vector<AuxBeacon> detail::listen_for_aux_beacons(std::chrono::milliseconds 
                                          reinterpret_cast<sockaddr*>(&from), &from_size);
             if (n < 0) break;  // EAGAIN: drained; anything else ends this burst and the poll decides
             const std::string_view payload(buffer.data(), static_cast<std::size_t>(n));
-            if (string_field(payload, "manufacturer") != "Celestron") {
+            auto beacon = parse_aux_beacon(payload);
+            if (!beacon) {
                 ++ignored;
                 continue;
             }
@@ -173,9 +181,8 @@ std::vector<AuxBeacon> detail::listen_for_aux_beacons(std::chrono::milliseconds 
                 continue;
             }
             ALPACA_LOG_DEBUG(kLog, "SkyPortal beacon from " + ip + ": " + printable(payload));
-            found.push_back(AuxBeacon{.ip = ip,
-                                      .ssid = string_field(payload, "ssid").value_or(""),
-                                      .module = string_field(payload, "module").value_or("")});
+            beacon->ip = ip;
+            found.push_back(std::move(*beacon));
         }
     }
     ALPACA_LOG_DEBUG(kLog, "SkyPortal beacon listen on " + where + ": " + std::to_string(found.size()) +

@@ -21,15 +21,18 @@
 #include <alpacacore/version.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -40,10 +43,50 @@ namespace alpacacore::vendor::weewx {
 
 namespace {
 
-constexpr double kFahrenheitToCelsiusScale = 5.0 / 9.0;
-constexpr double kFahrenheitOffset = 32.0;
-constexpr double kMphToMetersPerSecond = 0.44704;
-constexpr double kInHgToHpa = 33.8638866667;
+// A unit the feed can name in a sensor's "units" member, as normalize_unit() spells it: WeeWX's own label or its unit
+// name, and the usual short forms. The value in ASCOM's unit is (value + offset) * scale.
+struct Unit {
+    std::string_view label;
+    double offset;
+    double scale;
+};
+
+constexpr std::array<Unit, 6> kTemperatureUnits{{
+    {"f", -32.0, 5.0 / 9.0},
+    {"degree_f", -32.0, 5.0 / 9.0},
+    {"c", 0.0, 1.0},
+    {"degree_c", 0.0, 1.0},
+    {"k", -273.15, 1.0},
+    {"degree_k", -273.15, 1.0},
+}};
+
+constexpr std::array<Unit, 14> kSpeedUnits{{
+    {"mph", 0.0, 0.44704},
+    {"mile_per_hour", 0.0, 0.44704},
+    {"km/h", 0.0, 1.0 / 3.6},
+    {"kmh", 0.0, 1.0 / 3.6},
+    {"kph", 0.0, 1.0 / 3.6},
+    {"km_per_hour", 0.0, 1.0 / 3.6},
+    {"m/s", 0.0, 1.0},
+    {"mps", 0.0, 1.0},
+    {"meter_per_second", 0.0, 1.0},
+    {"knots", 0.0, 1852.0 / 3600.0},
+    {"knot", 0.0, 1852.0 / 3600.0},
+    {"kn", 0.0, 1852.0 / 3600.0},
+    {"kt", 0.0, 1852.0 / 3600.0},
+    {"kts", 0.0, 1852.0 / 3600.0},
+}};
+
+constexpr std::array<Unit, 5> kPressureUnits{{
+    {"inhg", 0.0, 33.8638866667},
+    {"mbar", 0.0, 1.0},
+    {"hpa", 0.0, 1.0},
+    {"kpa", 0.0, 10.0},
+    {"mmhg", 0.0, 1.33322387415},
+}};
+
+// Humidity is a percentage in every WeeWX unit system, so a feed that leaves its unit out is still clear.
+constexpr std::array<Unit, 3> kHumidityUnits{{{"%", 0.0, 1.0}, {"percent", 0.0, 1.0}, {"", 0.0, 1.0}}};
 
 constexpr const char* kDriverComponent = "WeeWX";
 
@@ -60,6 +103,9 @@ struct SensorSnapshot {
     double sky_quality{std::numeric_limits<double>::quiet_NaN()};
     double sky_temperature_c{std::numeric_limits<double>::quiet_NaN()};
     std::chrono::system_clock::time_point timestamp{};
+    // Why a sensor's value is refused, by normalized ASCOM name: its unit is missing or unknown (#3916).
+    std::unordered_map<std::string, std::string> refused;
+    std::uint64_t fetch_serial{0};  // the order the fetches started in; a later one is newer
 };
 
 // Takes its copy by value and edits it in place: a local string built here would leave its exception-only cleanup on
@@ -197,6 +243,57 @@ std::optional<double> parse_current_value(std::string_view body, std::string_vie
     return parse_numeric_value(body, value_pos);
 }
 
+// The "units" string of the sensor object `object`; empty when it has none or it is not a string.
+std::string unit_label(std::string_view object) {
+    const std::size_t open = member_value_pos(object, "units");
+    if (open >= object.size() || object[open] != '"') {
+        return {};
+    }
+    return std::string(object.substr(open + 1, string_end(object, open) - open - 2));
+}
+
+// A unit label without its degree sign (as UTF-8, a JSON escape or an HTML entity: WeeWX's three encodings), its
+// spaces and JSON's optional escape of '/', in lower case. Edits its copy in place, as normalize_property_name().
+std::string normalize_unit(std::string label) {
+    for (const std::string_view noise :
+         {"\xC2\xB0", "\\u00b0", "\\u00B0", "&#176;", "&deg;", " ", "\\"}) {  // the lone backslash last
+        for (std::size_t at = label.find(noise); at != std::string::npos; at = label.find(noise)) {
+            label.erase(at, noise.size());
+        }
+    }
+    for (char& ch : label) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return label;
+}
+
+// Why a value in the unit `label` (normalized) is refused. The label comes from the feed, so the text a client reads
+// holds 16 of its characters at most and only printable ASCII.
+std::string refusal_text(std::string_view key, std::string label) {
+    label.resize(std::min<std::size_t>(label.size(), 16));
+    std::replace_if(label.begin(), label.end(), [](unsigned char ch) { return ch < 0x20 || ch > 0x7E; }, '?');
+    return "WeeWX " + std::string(key) +
+           (label.empty() ? " has no units in the feed" : " has a unit this driver does not know: " + label);
+}
+
+// The sensor `key` of the current block in ASCOM's unit. NaN when it has no value, and when its unit is missing or
+// not one of `units`: the reason then goes to `refused` under the ASCOM name `property`, so the sensor's getter raises
+// it instead of serving a number in the wrong unit (#3916).
+double read_sensor(std::string_view current, std::string_view key, std::span<const Unit> units, const char* property,
+                   std::unordered_map<std::string, std::string>& refused) {
+    const auto value = parse_current_value(current, key);
+    if (!value || !std::isfinite(*value)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    const std::string label = normalize_unit(unit_label(member_object(current, key).value_or(std::string_view{})));
+    const auto unit = std::find_if(units.begin(), units.end(), [&label](const Unit& u) { return u.label == label; });
+    if (unit == units.end()) {
+        refused[property] = refusal_text(key, label);
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    return (*value + unit->offset) * unit->scale;
+}
+
 // Parse a Unix-epoch timestamp field (either a bare number after the key, or a
 // nested {"value": n} object like the sensor fields). Values that look like
 // milliseconds are converted to seconds.
@@ -224,7 +321,8 @@ WeeWxCurrentValues to_values(const SensorSnapshot& snapshot) {
     };
 }
 
-SensorSnapshot parse_snapshot(std::string_view payload) {
+// `fetched` is the bridge's clock at the fetch: the stamp when the payload has no usable epoch, or one ahead of it.
+SensorSnapshot parse_snapshot(std::string_view payload, std::chrono::system_clock::time_point fetched) {
     SensorSnapshot snapshot;
     // Each key is a member of its own object (#3483): lcd_datasheet of the top-level object, current of lcd_datasheet.
     const auto top_block = object_body(payload, skip_space(payload, 0));
@@ -237,40 +335,18 @@ SensorSnapshot parse_snapshot(std::string_view payload) {
         throw AlpacaException("WeeWX payload missing current data", AlpacaError::DriverException);
     }
 
-    auto out_temp_f = parse_current_value(*current_block, "outTemp");
-    if (out_temp_f.has_value()) {
-        snapshot.temperature_c = (out_temp_f.value() - kFahrenheitOffset) * kFahrenheitToCelsiusScale;
-    }
-
-    auto humidity = parse_current_value(*current_block, "outHumidity");
-    if (humidity.has_value()) {
-        snapshot.humidity = humidity.value();
-    }
-
-    auto dewpoint_f = parse_current_value(*current_block, "dewpoint");
-    if (dewpoint_f.has_value()) {
-        snapshot.dewpoint_c = (dewpoint_f.value() - kFahrenheitOffset) * kFahrenheitToCelsiusScale;
-    }
-
-    auto wind_speed_mph = parse_current_value(*current_block, "wind_speed");
-    if (wind_speed_mph.has_value()) {
-        snapshot.wind_speed_ms = wind_speed_mph.value() * kMphToMetersPerSecond;
-    }
-
-    auto pressure_inhg = parse_current_value(*current_block, "barometer");
-    if (pressure_inhg.has_value()) {
-        snapshot.pressure_hpa = pressure_inhg.value() * kInHgToHpa;
-    }
-
-    auto sky_quality = parse_current_value(*current_block, "sqm");
-    if (sky_quality.has_value()) {
-        snapshot.sky_quality = sky_quality.value();
-    }
-
-    auto sky_temp_f = parse_current_value(*current_block, "sqmTemp");
-    if (sky_temp_f.has_value()) {
-        snapshot.sky_temperature_c = (sky_temp_f.value() - kFahrenheitOffset) * kFahrenheitToCelsiusScale;
-    }
+    const std::string_view current = *current_block;
+    auto& refused = snapshot.refused;
+    snapshot.temperature_c = read_sensor(current, "outTemp", kTemperatureUnits, "temperature", refused);
+    snapshot.humidity = read_sensor(current, "outHumidity", kHumidityUnits, "humidity", refused);
+    snapshot.dewpoint_c = read_sensor(current, "dewpoint", kTemperatureUnits, "dewpoint", refused);
+    snapshot.wind_speed_ms = read_sensor(current, "wind_speed", kSpeedUnits, "windspeed", refused);
+    // WeeWX's `pressure` is the pressure at the station, which ASCOM asks for; its `barometer` is reduced to sea level
+    // and is never served (#3916).
+    snapshot.pressure_hpa = read_sensor(current, "pressure", kPressureUnits, "pressure", refused);
+    snapshot.sky_temperature_c = read_sensor(current, "sqmTemp", kTemperatureUnits, "skytemperature", refused);
+    // A sky quality is in mag/arcsec2 in every unit system, and WeeWX has no unit for it: its label is not read.
+    snapshot.sky_quality = parse_current_value(current, "sqm").value_or(std::numeric_limits<double>::quiet_NaN());
 
     // Stamp with the OBSERVATION time reported by WeeWX, not the fetch time:
     // stamping at fetch would make a dead station (serving a stale payload)
@@ -285,7 +361,6 @@ SensorSnapshot parse_snapshot(std::string_view payload) {
     if (!epoch.has_value()) {
         epoch = parse_epoch_seconds(*top_block, "generation_time");
     }
-    const auto fetched = std::chrono::system_clock::now();
     if (epoch.has_value() && epoch.value() <= std::chrono::duration<double>(fetched.time_since_epoch()).count()) {
         snapshot.timestamp =
             std::chrono::system_clock::time_point(std::chrono::seconds(static_cast<long long>(epoch.value())));
@@ -309,6 +384,9 @@ public:
           clock_(clock),
           connected_(false),
           poll_op_("WeeWX poll", poll_generation_, clock) {
+        seams_.poll_spawn.bind(poll_op_);
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
         if (config_.url.empty()) {
             throw AlpacaException("WeeWX URL is required", AlpacaError::InvalidValue);
         }
@@ -377,6 +455,8 @@ public:
         // dropped without the record; a connect must honor a newer pending
         // disconnect by staying down.
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            link_health_.reset();  // rule 5: a recorded Disconnect ends the kept fault text too
             return;
         }
         if (connected && consume_pending_disconnect(connected_.load())) {
@@ -397,7 +477,7 @@ public:
             SensorSnapshot snapshot = fetch_snapshot();
             {
                 std::lock_guard<std::mutex> lock(data_mutex_);
-                commit_snapshot_locked(snapshot);
+                (void)commit_snapshot_locked(snapshot);  // nothing else commits while disconnected
             }
             connected_.store(true);
             try {
@@ -520,21 +600,22 @@ public:
         return elapsed.count();
     }
 
+    // ASCOM: SensorDescription works while disconnected. The feed decides which sensors exist, so a sensor it has not
+    // reported is unknown until a Connect asks; a Disconnect or a loss does not unlearn one it has.
     std::string get_sensor_description(std::string_view property_name) const override {
         const std::string key = normalize_property_name(std::string(property_name));
         if (!is_ascom_sensor_name(key)) {
             throw AlpacaException("Unknown sensor property", AlpacaError::InvalidValue);
         }
-        require_connected();
+        const auto description = property_descriptions_.find(key);
         // supported_properties_ is mutated by the poll thread under data_mutex_;
         // every read must hold the same lock.
         std::lock_guard<std::mutex> lock(data_mutex_);
-        if (!supported_properties_.count(key)) {
-            throw AlpacaException("Sensor not implemented", AlpacaError::PropertyNotImplemented);
+        if (description != property_descriptions_.end()) {
+            if (supported_properties_.count(key)) return description->second;
+            require_connected_locked();
         }
-        // Every supported key has a description: rebuild_supported_properties_locked() inserts only the keys
-        // property_descriptions_ holds.
-        return property_descriptions_.at(key);
+        throw AlpacaException("Sensor not implemented", AlpacaError::PropertyNotImplemented);
     }
 
     // Decision 0009 rule 1, issue #1984: a failed Refresh reaches the caller and does not count towards the latch (only
@@ -546,8 +627,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
             require_connected_locked();  // lost or disconnected during the fetch: serve nothing
-            commit_snapshot_locked(snapshot);
-            restored = link_health_.on_reply();
+            restored = commit_snapshot_locked(snapshot) && link_health_.on_reply();
         }
         if (restored) {
             ALPACA_LOG_INFO(kDriverComponent, "WeeWX feed restored: Refresh answered");
@@ -558,9 +638,8 @@ public:
         return link_lost_at_.consume();
     }
 
-    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        poll_op_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    WeeWxObservingConditionsSeams& seams() { return seams_; }
 
 private:
     // NotConnected before a NotImplemented answer (ASCOM contract precedence).
@@ -598,10 +677,15 @@ private:
         require_connected();
         std::lock_guard<std::mutex> lock(data_mutex_);
         require_connected_locked();  // the poll may have lost the feed since the check above
-        if (!supported_properties_.count(normalize_property_name(std::string(property)))) {
+        const std::string key = normalize_property_name(std::string(property));
+        if (!supported_properties_.count(key)) {
             throw AlpacaException("Sensor not implemented", AlpacaError::PropertyNotImplemented);
         }
         require_not_faulted_locked();
+        // DriverException, not ValueNotSet: a safety monitor has no rule for a sensor with no value.
+        if (const auto refusal = last_snapshot_.refused.find(key); refusal != last_snapshot_.refused.end()) {
+            throw AlpacaException(refusal->second, AlpacaError::DriverException);
+        }
         const double value = last_snapshot_.*member;
         if (!std::isfinite(value)) {
             throw AlpacaException("Value not set", AlpacaError::ValueNotSet);
@@ -619,6 +703,8 @@ private:
         if (std::isfinite(snapshot.pressure_hpa))      supported_properties_.insert("pressure");
         if (std::isfinite(snapshot.sky_quality))       supported_properties_.insert("skyquality");
         if (std::isfinite(snapshot.sky_temperature_c)) supported_properties_.insert("skytemperature");
+        // The station has a sensor whose unit is refused: its getter says why, not NotImplemented.
+        for (const auto& entry : snapshot.refused) supported_properties_.insert(entry.first);
     }
 
     void update_property_timestamp_locked(std::string_view property, double value) {
@@ -628,7 +714,12 @@ private:
         property_last_update_[normalize_property_name(std::string(property))] = last_snapshot_.timestamp;
     }
 
-    void commit_snapshot_locked(const SensorSnapshot& snapshot) {
+    // Returns false, and keeps what is served, when the served reading comes from a fetch that started later: a slow
+    // Refresh never puts an older reading over a newer poll's, nor the other way round (#3922).
+    bool commit_snapshot_locked(const SensorSnapshot& snapshot) {
+        if (snapshot.fetch_serial < last_snapshot_.fetch_serial) {
+            return false;
+        }
         last_snapshot_ = snapshot;
         rebuild_supported_properties_locked(snapshot);
         update_property_timestamp_locked("temperature", snapshot.temperature_c);
@@ -638,17 +729,21 @@ private:
         update_property_timestamp_locked("pressure", snapshot.pressure_hpa);
         update_property_timestamp_locked("skyquality", snapshot.sky_quality);
         update_property_timestamp_locked("skytemperature", snapshot.sky_temperature_c);
+        return true;
     }
 
     // The feed through the HTTP seam (decision 0023). It bounds the body, the schemes and the call time; an
     // HTTP error status is a failed fetch here.
-    SensorSnapshot fetch_snapshot() const {
+    SensorSnapshot fetch_snapshot() {
+        const std::uint64_t serial = fetch_serial_.fetch_add(1) + 1;
         const util::HttpResponse response = http_->get(config_.url, config_.timeout);
         if (response.status >= 400) {
             throw AlpacaException("HTTP request returned status " + std::to_string(response.status),
                                   AlpacaError::DriverException);
         }
-        return parse_snapshot(response.body);
+        SensorSnapshot snapshot = parse_snapshot(response.body, std::chrono::system_clock::now());
+        snapshot.fetch_serial = serial;
+        return snapshot;
     }
 
     // Decision 0006 rule 1: the poll is a slot body. set_connected() runs under
@@ -685,8 +780,7 @@ private:
         bool restored = false;
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
-            commit_snapshot_locked(snapshot);
-            restored = link_health_.on_reply();
+            restored = commit_snapshot_locked(snapshot) && link_health_.on_reply();
         }
         if (restored) {
             ALPACA_LOG_INFO(kDriverComponent, "WeeWX feed restored: the poll answered again");
@@ -745,12 +839,14 @@ private:
     }
 
     int device_number_;
+    WeeWxObservingConditionsSeams seams_;  // test seams, bound in the constructor; empty in production
     WeeWxHttpConfig config_;
     std::shared_ptr<util::HttpClient> http_;
     // The fault stamp and the loss bound (decision 0005); the poll waits on it through poll_op_.
     util::TaskClock& clock_;
 
     std::atomic<bool> connected_;
+    std::atomic<std::uint64_t> fetch_serial_{0};  // fetches started, by the Connect, the poll and Refresh
 
     // A leaf: guards the snapshot, the sensor sets and link_health_; never held across a fetch.
     mutable std::mutex data_mutex_;
@@ -764,7 +860,7 @@ private:
         {"humidity", "Outdoor humidity (WeeWX outHumidity)"},
         {"dewpoint", "Dew point (WeeWX dewpoint)"},
         {"windspeed", "Wind speed (WeeWX wind_speed)"},
-        {"pressure", "Barometric pressure (WeeWX barometer)"},
+        {"pressure", "Pressure at the station (WeeWX pressure)"},
         {"skyquality", "Sky quality (WeeWX sqm)"},
         {"skytemperature", "Sky sensor temperature (WeeWX sqmTemp)"}};
 
@@ -781,16 +877,18 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<WeeWxObservingConditionsDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
-                                std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* weewx = dynamic_cast<WeeWxObservingConditionsDriver*>(&driver)) {
-        weewx->set_poll_spawn_for_testing(std::move(spawn));
-    }
+WeeWxObservingConditionsSeams& seams_for_testing(ObservingConditionsDriver& driver) {
+    return dynamic_cast<WeeWxObservingConditionsDriver&>(driver).seams();
+}
+
+std::chrono::system_clock::time_point parse_weewx_timestamp_for_testing(std::string_view payload,
+                                                                        std::chrono::system_clock::time_point fetched) {
+    return parse_snapshot(payload, fetched).timestamp;
 }
 
 std::optional<WeeWxCurrentValues> parse_weewx_current(std::string_view payload) {
     try {
-        SensorSnapshot snapshot = parse_snapshot(payload);
+        SensorSnapshot snapshot = parse_snapshot(payload, std::chrono::system_clock::now());
         return to_values(snapshot);
     } catch (const AlpacaException&) {
         return std::nullopt;

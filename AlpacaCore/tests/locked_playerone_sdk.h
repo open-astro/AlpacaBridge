@@ -58,6 +58,9 @@ public:
     void open_camera(int camera_id) override {
         locked([&] { inner_.open_camera(camera_id); });
     }
+    void close_stale_open(int camera_id) override {
+        locked([&] { inner_.close_stale_open(camera_id); });
+    }
     void init_camera(int camera_id) override {
         locked([&] { inner_.init_camera(camera_id); });
     }

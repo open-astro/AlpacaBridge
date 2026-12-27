@@ -22,9 +22,13 @@ flap angle (270 closed, 0 open), `[GLBR]`/`[SLBRnnnn]` the brightness (0..4096),
   stale once it is older than 1 s (two poll periods); stale alone never refuses. Three failed polls in a row latch a
   fault; the next good poll clears it. A fault that stands for `util::kLinkStalenessBound`, or a pulled cable at
   once, loses the link ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md)).
-  - `CoverState` (and `CoverMoving`, which is `CoverState == Moving`): a stale frame is served as the last flap
-    reading. During a commanded move only a frame measured after the command can end it, so a stale frame keeps
-    `Moving` (the 90 s bound still applies). A latched fault reads `Unknown`; a lost link throws `NotConnected`.
+  - `CoverState`: a stale frame is served as the last flap reading. During a commanded move only a frame measured
+    after the command can end it, so a stale frame keeps `Moving` (the 90 s bound still applies). A latched fault
+    reads `Unknown`; a lost link throws `NotConnected`.
+  - `CoverMoving`: true exactly while `CoverState` is `Moving`. A failed move and a latched fault throw
+    `DriverException`; a lost link `NotConnected`.
+  - `CalibratorChanging`: false (the light never warms up). A latched fault throws `DriverException`; a lost link
+    `NotConnected`.
   - `CalibratorState`: served from the frame's `[GLON]`: `Ready` while the panel is lit, otherwise `Off`, except
     after `CalibratorOn(0)` (see below). A stale frame is served as the last light reading. A latched fault reads
     `Unknown`; a lost link throws `NotConnected`.
@@ -38,8 +42,10 @@ flap angle (270 closed, 0 open), `[GLBR]`/`[SLBRnnnn]` the brightness (0..4096),
   end. A stop elsewhere after the 3 s start grace, or a move still running after 90 s, is a failed move and reads
   `Error` until the next cover command or a reconnect (the ASCOM async FAQ). The FP2 flap takes 11 s each way on
   hardware, so the 90 s bound leaves a wide margin.
-- `HaltCover` sends nothing: INDI documents no stop command, so, as the Gemini Rev2 and WandererCover drivers do, it
-  stops reporting the move; CoverState then reads the panel's own end, or `Unknown` part-way.
+  The poll that finds the flap still at the wanted end drops the target, so a later move from outside the driver reads
+  `Moving` and then its end, never `Error`.
+- `HaltCover` throws `MethodNotImplemented` once connected: INDI documents no stop command. The move stays reported
+  ([decision 0030](../../docs/decisions/0030-cover-move-truth.md)).
 - `CalibratorOn(0)` is `Ready` at zero brightness and sends `[SLON0]` (the panel is dark) rather than an `[SLBR0000]`
   the firmware may refuse. A dark frame cannot say Ready, so the driver keeps `calibrator_ready_at_zero_` under
   `mutex_`: set by `CalibratorOn(0)`, cleared by any other `CalibratorOn`, `CalibratorOff` and a connect. While it is
@@ -51,6 +57,3 @@ flap angle (270 closed, 0 open), `[GLBR]`/`[SLBRnnnn]` the brightness (0..4096),
 - Auto-detect only probes ports whose USB descriptor names Deep Sky Dad (`deepskydad_flatpanel_usb_tokens()`); the
   panel's VID:PID is unconfirmed, so the web form recommends an explicit port.
 - The heater (`[GHTT]`, `[GHTM]`, `[SHTMn]`) is not exposed: CoverCalibrator has no member for it.
-- Start ConformU with the flap closed. With the flap open at the start, ConformU 4.5.3 runs `CloseCover`, then
-  `HaltCover` before it has classified the cover as asynchronous, and reports a spurious HaltCover issue; from a
-  closed flap the order is Open, Close, Halt and the run is clean.

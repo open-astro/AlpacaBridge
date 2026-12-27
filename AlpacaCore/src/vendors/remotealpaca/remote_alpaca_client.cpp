@@ -570,8 +570,10 @@ RemoteAlpacaClient::Reply RemoteAlpacaClient::call(Verb verb, std::string_view m
                                          : http_->put_form(member_url(member), encoded, timeout);
         } catch (const util::HttpConnectRefused& e) {
             throw RemoteConnectRefused(prefix_ + "no reply to " + name + ": " + e.what());
-        } catch (const std::exception& e) {
+        } catch (const util::HttpNotSent& e) {
             throw RemoteTransportError(prefix_ + "no reply to " + name + ": " + e.what());
+        } catch (const std::exception& e) {
+            throw RemoteReplyLost(prefix_ + "no reply to " + name + ": " + e.what());
         }
     }
     return reply_of(response, name);
@@ -584,12 +586,12 @@ RemoteAlpacaClient::Reply RemoteAlpacaClient::reply_of(const util::HttpResponse&
     }
     auto root = JsonReader(response.body).read();
     if (!root || root->kind != Json::Kind::Object) {
-        throw RemoteTransportError(prefix_ + "the reply to " + name + " is not an Alpaca JSON object");
+        throw RemoteReplyLost(prefix_ + "the reply to " + name + " is not an Alpaca JSON object");
     }
     const Json* number = root->find("ErrorNumber");
     const auto error_number = number != nullptr ? whole_int(*number) : std::nullopt;
     if (!error_number) {
-        throw RemoteTransportError(prefix_ + "the reply to " + name + " has no whole ErrorNumber");
+        throw RemoteReplyLost(prefix_ + "the reply to " + name + " has no whole ErrorNumber");
     }
     if (*error_number != 0) {
         const Json* message = root->find("ErrorMessage");
@@ -709,7 +711,8 @@ std::chrono::system_clock::time_point RemoteAlpacaClient::get_utc_time(std::stri
                                " is not a UTC time in the CCYY-MM-DDThh:mm:ss form");
 }
 
-ImageArray RemoteAlpacaClient::get_image_array(std::size_t max_body_bytes, std::chrono::milliseconds timeout) {
+ImageArray RemoteAlpacaClient::get_image_array(std::size_t max_body_bytes, std::chrono::milliseconds timeout,
+                                               const util::HttpAbort* abort) {
     const std::string name = "imagearray";
     std::string url;
     {
@@ -718,8 +721,12 @@ ImageArray RemoteAlpacaClient::get_image_array(std::size_t max_body_bytes, std::
         url = member_url(name) + "?" + encoded_locked({});
     }
     util::HttpResponse response;
+    util::HttpGetOptions options{"application/imagebytes", max_body_bytes};
+    options.abort = abort;
     try {
-        response = http_->get_with(url, timeout, util::HttpGetOptions{"application/imagebytes", max_body_bytes});
+        response = http_->get_with(url, timeout, options);
+    } catch (const util::HttpAborted& e) {
+        throw RemoteCallAborted(prefix_ + name + " was ended: " + e.what());
     } catch (const util::HttpConnectRefused& e) {
         throw RemoteConnectRefused(prefix_ + "no reply to " + name + ": " + e.what());
     } catch (const std::exception& e) {

@@ -384,6 +384,7 @@ TEST_CASE("LockedQHYSDK - every method forwards to its own counterpart", "[qhy][
     sdk.set_bin_mode(id, 1, 1);
     sdk.set_bits_mode(id, 16);
     sdk.get_mem_length(id);
+    sdk.set_single_frame_timeout(id, 60000);
     sdk.start_single_frame(id);
     sdk.get_exposure_remaining(id);
     std::vector<uint8_t> buffer(1024 * 1024, 0);
@@ -428,6 +429,7 @@ TEST_CASE("LockedQHYSDK - every method forwards to its own counterpart", "[qhy][
         "set_bin_mode",
         "set_bits_mode",
         "get_mem_length",
+        "set_single_frame_timeout",
         "start_single_frame",
         "get_exposure_remaining",
         "get_single_frame",
@@ -450,7 +452,7 @@ TEST_CASE("LockedQHYSDK - every method forwards to its own counterpart", "[qhy][
     // number here and the list above in the same change as the interface.
     // What this CASE catches (mutation-verified) is a forward wired to the
     // wrong inner method, or to none.
-    CHECK(methods.size() == 31);
+    CHECK(methods.size() == 32);
     for (const auto& name : methods) {
         INFO("method: " << name);
         CHECK(fake.call_count(name.c_str()) == ((name == "set_param" || name == "close_camera") ? 2 : 1));

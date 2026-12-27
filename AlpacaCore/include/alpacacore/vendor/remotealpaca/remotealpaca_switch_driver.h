@@ -24,9 +24,9 @@
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/remotealpaca/remote_device_config.h>
+#include <alpacacore/vendor/remotealpaca/remotealpaca_test_seams.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 
-#include <functional>
 #include <memory>
 
 namespace alpacacore::vendor::remotealpaca {
@@ -56,12 +56,7 @@ std::unique_ptr<SwitchDriver> create_remotealpaca_switch(int device_number, cons
 // (the contract sweep's stale-frame case). No effect on a driver of another type.
 void set_poll_paused_for_testing(SwitchDriver& driver, bool paused);
 
-// Runs `hook` inside each command body, before its PUT, so a test can hold a body before it reaches the upstream. Set
-// it while no command runs.
-void set_command_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
-
-// Runs `hook` in a command's caller when an earlier command holds the command order, before it waits for it, with no
-// lock held (UpstreamProxy::set_command_waiting_hook()). Set it while no command runs.
-void set_command_waiting_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+RemoteAlpacaCommandSeams& seams_for_testing(SwitchDriver& driver);
 
 }  // namespace alpacacore::vendor::remotealpaca

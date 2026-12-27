@@ -34,7 +34,8 @@
 //      across its request: it takes its ClientTransactionID under the mutex and then runs beside the other calls. A
 //      full frame can take a minute to arrive; holding the mutex that long would hold the driver's poll off until
 //      its frame aged past the loss bound, a lost link from a download. It asks for ImageBytes, with its own body cap
-//      and timeout, and decodes the reply here.
+//      and timeout, and decodes the reply here. It is also the one call a driver can end from another thread, through
+//      an HttpAbort: an ended call throws RemoteCallAborted, which says nothing about the link.
 
 #include <alpacacore/camera_driver.h>
 #include <alpacacore/util/error_handling.h>
@@ -77,6 +78,20 @@ public:
     explicit RemoteConnectRefused(const std::string& message) : RemoteTransportError(message) {}
 };
 
+// The call went out and no usable reply came (no reply, or one that is not an Alpaca JSON object with an ErrorNumber),
+// so the upstream may have run the command. Not for a call that was never sent, nor for an HTTP error status.
+class RemoteReplyLost : public RemoteTransportError {
+public:
+    explicit RemoteReplyLost(const std::string& message) : RemoteTransportError(message) {}
+};
+
+// The caller ended the call through its HttpAbort (rule 6). Not a RemoteTransportError: the upstream did nothing wrong,
+// so a driver never takes it as a failed call or a lost link.
+class RemoteCallAborted : public AlpacaException {
+public:
+    explicit RemoteCallAborted(const std::string& message) : AlpacaException(message, AlpacaError::DriverException) {}
+};
+
 // Name and value pairs, in the order they are sent. Names in canonical Alpaca casing.
 using RemoteParams = std::vector<std::pair<std::string, std::string>>;
 
@@ -113,8 +128,10 @@ public:
     // x-major); its ErrorNumber passes through as rule 2 says. A JSON reply (an upstream that does not serve
     // ImageBytes, or answers an error in JSON) of at most util::kHttpMaxResponseBytes is read for its ErrorNumber; a
     // JSON image is a transport error (a full frame as JSON text is far too large to parse here). Every other failure
-    // is a RemoteTransportError, as rule 3.
-    ImageArray get_image_array(std::size_t max_body_bytes, std::chrono::milliseconds timeout);
+    // is a RemoteTransportError, as rule 3. `abort`, when not null, ends the call within about a second of being set
+    // (RemoteCallAborted); a call that starts while it is set sends nothing.
+    ImageArray get_image_array(std::size_t max_body_bytes, std::chrono::milliseconds timeout,
+                               const util::HttpAbort* abort = nullptr);
 
     // PUT `member` with a form body; a Value in the reply is ignored.
     void put(std::string_view member, const RemoteParams& params = {});

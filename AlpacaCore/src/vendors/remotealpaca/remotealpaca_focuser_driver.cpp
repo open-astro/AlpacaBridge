@@ -76,7 +76,10 @@ public:
           device_number_(device_number),
           // IFocuserV4 is the first Focuser with Connect; an older upstream gets Connected=true.
           proxy_({"focuser", "Focuser", 4, [this] { return sample(); }}, config, std::move(http), std::move(self),
-                 clock) {}
+                 clock) {
+        proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
+    }
 
     ~RemoteAlpacaFocuserDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members the task touches die.
@@ -117,7 +120,7 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(proxy_.connected_flag().load())) {
             return;
         }
-        if (connected && consume_pending_disconnect(proxy_.connected_flag().load())) {
+        if (connected && consume_pending_disconnect(get_connected())) {
             return;
         }
         if (connected) {
@@ -173,20 +176,21 @@ public:
     void set_temp_comp(bool temp_comp) override {
         (void)proxy_.with_connected([](const Proxy::State& state) { return state.served().measured_at; });
         proxy_.run_command([this, temp_comp](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
-            proxy_.client().put("tempcomp", {{"TempComp", temp_comp ? "True" : "False"}});
+            seams_.command();
+            proxy_.checked_put("tempcomp", {{"TempComp", temp_comp ? "True" : "False"}});
             write_through(ctx, [temp_comp](Frame& frame) { frame.temp_comp = {temp_comp, 0, {}}; });
         });
     }
 
     // Forwarded even while the link is faulted: the safety stop is refused only for a lost link (NotConnected).
-    // Written through, so IsMoving reads false right after Halt, not after the next poll. A Halt sent while a Move's
-    // body runs waits for it (run_command() keeps caller order), so the upstream gets the Halt after the Move.
+    // One with no usable reply is sent again (put_stop()), three tries of 2 s in all, then raised. Written through, so
+    // IsMoving reads false right after Halt, not after the next poll. A Halt sent while a Move's body runs waits for it
+    // (run_command() keeps caller order), so the upstream gets the Halt after the Move.
     void halt() override {
         proxy_.require_connected();
         proxy_.run_command([this](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
-            proxy_.client().put("halt");
+            seams_.command();
+            proxy_.put_stop("halt");
             write_through(ctx, [](Frame& frame) { frame.is_moving = {false, 0, {}}; });
         });
     }
@@ -210,12 +214,20 @@ public:
         // that the target is reached. Only a relative step of 0 has nowhere to go.
         const bool moves = seen.absolute || target != 0;
         proxy_.run_command([this, target, moves](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
-            proxy_.client().put("move", {{"Position", std::to_string(target)}});
+            seams_.command();
             // IsMoving reads true right after a Move; Position stays the measured one until the next poll, which also
             // drops any sample taken before the command (decision 0010 rule 4). A relative step of 0 writes nothing: an
             // earlier move may still run, so the polled IsMoving stands.
-            if (moves) write_through(ctx, [](Frame& frame) { frame.is_moving = {true, 0, {}}; });
+            const auto note_move = [&] {
+                if (moves) write_through(ctx, [](Frame& frame) { frame.is_moving = {true, 0, {}}; });
+            };
+            try {
+                proxy_.checked_put("move", {{"Position", std::to_string(target)}});
+            } catch (const RemoteReplyLost&) {
+                note_move();  // the upstream may run it; the next poll says (#3922)
+                throw;
+            }
+            note_move();
         });
     }
 
@@ -225,11 +237,8 @@ public:
         return proxy_.consume_link_lost_at_for_testing();
     }
 
-    // Set while no command runs; a Move, Halt or TempComp body calls it before its PUT.
-    void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
-
-    // Set while no command runs; a command's caller that waits for an earlier command calls it first.
-    void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+    // The test seams, for seams_for_testing().
+    RemoteAlpacaCommandSeams& seams() { return seams_; }
 
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
@@ -276,8 +285,7 @@ private:
     }
 
     const int device_number_;
-
-    std::function<void()> command_hook_;  // test seam: set_command_hook_for_testing()
+    RemoteAlpacaCommandSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // Under the proxy's state lock (with_connected(), with_state(), the Connect's store).
     Limits limits_;
@@ -316,16 +324,8 @@ void set_poll_paused_for_testing(FocuserDriver& driver, bool paused) {
     }
 }
 
-void set_command_hook_for_testing(FocuserDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaFocuserDriver*>(&driver)) {
-        remote->set_command_hook(std::move(hook));
-    }
-}
-
-void set_command_waiting_hook_for_testing(FocuserDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaFocuserDriver*>(&driver)) {
-        remote->set_command_waiting_hook(std::move(hook));
-    }
+RemoteAlpacaCommandSeams& seams_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<RemoteAlpacaFocuserDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::remotealpaca

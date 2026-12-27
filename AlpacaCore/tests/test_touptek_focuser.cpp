@@ -16,6 +16,10 @@
 #include <alpacacore/vendor/touptek/touptek_focuser_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_focuser_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -24,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -543,7 +548,7 @@ TEST_CASE("ToupTek AAF Focuser Driver - a status fault standing for the stalenes
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_device_state().empty());
-    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(fake.call_count("close_focuser") == closes + 1);  // the focuser may still be attached
     require_alpaca_error([&] { driver->move(100); }, AlpacaError::NotConnected);
     clock.advance(std::chrono::seconds(5));
@@ -686,7 +691,7 @@ TEST_CASE("ToupTek AAF Focuser Driver - a stale fault met after a relink in the 
     auto driver = make_connected_on(fake, clock);
     bool relinked = false;
     int closes = 0;
-    alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::touptek::seams_for_testing(*driver).read_gap.set([&] {
         if (relinked) return;  // the new session's own failed reads below pass through here too
         relinked = true;
         fake.throw_from.clear();
@@ -707,10 +712,10 @@ TEST_CASE("ToupTek AAF Focuser Driver - a stale fault met after a relink in the 
     REQUIRE(relinked);
     CHECK(driver->get_connected());
     // The new session's own fault stands, but no loss reason: the refused loss left the link alone.
-    CHECK(driver->get_link_fault().find("did not answer") == std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply") == std::string::npos);
     CHECK(fake.call_count("close_focuser") == closes);  // the new session's focuser stays open
     CHECK_FALSE(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*driver).has_value());
-    alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::touptek::seams_for_testing(*driver).read_gap.set(nullptr);
     fake.throw_from.clear();
     CHECK(driver->get_position() == 0);
     driver->set_connected(false);
@@ -988,4 +993,63 @@ TEST_CASE("ToupTek AAF Focuser Driver - Temperature is the AAF reading in tenths
     auto driver = make_connected(fake);
     CHECK(driver->get_temperature() == 23.5);  // 235 / 10.0 is exact in binary floating point
     driver->set_connected(false);
+}
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("ToupTek AAF Focuser Driver - the test seams refuse another vendor's driver",
+          "[touptek][focuser][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_focuser(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::touptek::seams_for_testing(*other), std::bad_cast);
+}
+#endif
+
+// Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
+TEST_CASE("ToupTek AAF Focuser Driver - a Disconnect that overtakes a lost focuser's Connect clears the loss (#3922)",
+          "[touptek][focuser][unit][link][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = make_connected_on(fake, clock);
+    fake.throw_from.insert("aaf_get");
+    clock.advance(std::chrono::milliseconds(150));
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    const int closes = fake.call_count("close_focuser");
+
+    alpacacore::test::disconnect_overtakes_connect(*driver);
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("close_focuser") == closes);
+}
+
+// #3922: the frame is younger than its lifetime and from before the command, so it must not answer after one whose
+// reply was lost.
+TEST_CASE("ToupTek AAF Focuser Driver - a Move or a Halt whose reply is lost drops the cached frame",
+          "[touptek][focuser][unit]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.aaf_moving_reads = 2;
+    auto driver = make_connected_on(fake, clock);
+    REQUIRE_FALSE(driver->get_is_moving());
+    SECTION("Move") {
+        fake.aaf_lose_set_reply = true;
+        require_alpaca_error([&] { driver->move(1500); }, alpacacore::AlpacaError::DriverException);
+        CHECK(driver->get_is_moving());
+        clock.advance(std::chrono::milliseconds(150));
+        CHECK(driver->get_is_moving());
+        clock.advance(std::chrono::milliseconds(150));
+    }
+    SECTION("Halt") {
+        driver->move(1500);
+        REQUIRE(driver->get_is_moving());
+        fake.aaf_lose_set_reply = true;
+        require_alpaca_error([&] { driver->halt(); }, alpacacore::AlpacaError::DriverException);
+    }
+    CHECK_FALSE(driver->get_is_moving());
 }

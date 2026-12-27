@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **The lost-link cases of iOptron, NexStar and SynScan wait until the port is released** (AlpacaCore tests): the case "a pull mid-slew ends the slew body and loses the link" failed once in CI. A lost link reads as `Connected` false a moment before the driver closes the port, and the case looked at the port in between. The shared checks now wait for the port. The drivers behave as before.

@@ -19,7 +19,7 @@
 // release, and the rule got that backwards once already: it hid the badge
 // whenever the branch name read "HEAD", which `git rev-parse --abbrev-ref
 // HEAD` prints for EVERY detached checkout, not just the one packaging does.
-// A PR head checked out by sha then showed no badge at all. test_routing.cpp
+// A PR head checked out by sha then showed no badge at all. test_routing_connect_and_device_numbers.cpp
 // pins the endpoint and its keys; this pins what the browser does with them.
 // The detached-non-release case below fails if that condition comes back.
 

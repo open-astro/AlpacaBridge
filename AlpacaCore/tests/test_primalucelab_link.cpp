@@ -133,7 +133,7 @@ TEST_CASE("PrimaLuceLab link - status frames in one request or one a key", "[pri
         fake.set_two_key_gets(true);
         auto link = open_link(fake);
         REQUIRE_NOTHROW(link->focuser_status());
-        fake.refuse_key("ABS_POS_STEP");
+        fake.refuse_key("POSITION_STEP");
         require_alpaca_error([&] { (void)link->focuser_status(); }, AlpacaError::DriverException);
     }
     SECTION("the first two-key get unanswered") {
@@ -141,15 +141,15 @@ TEST_CASE("PrimaLuceLab link - status frames in one request or one a key", "[pri
         auto link = open_link(fake);
         fake.drop_next_reply(2);
         REQUIRE_NOTHROW(link->focuser_status());
-        CHECK(fake.count("\"ABS_POS_STEP\":\"\",\"STATUS\"") == 2);
+        CHECK(fake.count("\"POSITION_STEP\":\"\",\"STATUS\"") == 2);
         REQUIRE_NOTHROW(link->focuser_status());
-        CHECK(fake.count("\"ABS_POS_STEP\":\"\",\"STATUS\"") == 2);  // one key a request from now on
+        CHECK(fake.count("\"POSITION_STEP\":\"\",\"STATUS\"") == 2);  // one key a request from now on
     }
     SECTION("positions that are not numbers") {
         FakePrimaLuceLab fake;
         fake.set_arco_enabled(true);
         auto link = open_link(fake);
-        fake.override_value("ABS_POS_STEP", "\"x\"");
+        fake.override_value("POSITION_STEP", "\"x\"");
         fake.override_value("POSITION_DEG", "\"x\"");
         require_alpaca_error([&] { (void)link->focuser_status(); }, AlpacaError::DriverException);
         require_alpaca_error([&] { (void)link->rotator_status(); }, AlpacaError::DriverException);
@@ -296,7 +296,7 @@ TEST_CASE("PrimaLuceLab link - a log line that throws at an idle pull does not e
     require_alpaca_error([&] { (void)link->focuser_stop(); }, AlpacaError::NotConnected);
 }
 
-// Falsified by: primalucelab_protocol_wrapper.cpp acquire() holding registry_mutex() across the PrimaLuceLink open
+// Falsified by: shared_link_registry.h acquire() holding the registry mutex across the open
 // (a Connect on a second port waits for the first unit's handshake to end).
 TEST_CASE("PrimaLuceLab link - a unit in its handshake does not hold up another port", "[primalucelab][link][unit]") {
     RegistryReset reset;

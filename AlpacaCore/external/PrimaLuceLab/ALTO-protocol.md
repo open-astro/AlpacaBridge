@@ -37,7 +37,7 @@ ALTO-3 or ALTO-3L is on hand, so those stay untested. What is still marked **unc
 | get `POSITION` | 0..100 between the calibrated closed (0) and open (100) positions (INDI's property range) |
 | get `STATUS` | object; `MST` is `stop` when still. INDI ends a park when `MST` reads `stop`; the driver also reads `BUSY` as the focuser does |
 | set `POSITION` n | move to n. INDI parks with 0 and unparks with 100, and ends a move when `POSITION` equals the target |
-| cmd `MOT_STOP` "" | stop |
+| cmd `MOT_STOP` "" | stop, answered `"done"`; sent again when unanswered, three times in all |
 | cmd `CAL_ALTO` ... | calibration (`Init`, `Open_Slow`/`Open_Fast`, `Close_Slow`/`Close_Fast`, `StoreAsClosedPos`, `StoreAsMaxOpenPos`). **Never sent** by this driver: calibrate in PrimaLuceLab's software |
 
 The driver asks `POSITION` and `STATUS` in one get where the unit answers both, else one key at a time (the focuser's

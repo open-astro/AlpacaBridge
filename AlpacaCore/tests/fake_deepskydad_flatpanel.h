@@ -79,6 +79,13 @@ public:
         moving_.store(false);
         cover_.store(jam_.load() ? 2 : (target_ == 0 ? 1 : 0));
     }
+    /// The flap moves to @p target degrees (0 open, 270 closed) with no command from the driver, until finish_move().
+    void start_external_move(int target) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        target_ = target;
+        cover_.store(2);
+        moving_.store(true);
+    }
     /// Moves stop half-way (a jammed flap): [GOPS] then reports neither end.
     void set_jam(bool jam) { jam_.store(jam); }
     /// A hung MCU: commands are read but nothing is answered.

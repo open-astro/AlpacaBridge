@@ -24,10 +24,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <filesystem>
 #include <functional>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -71,6 +69,16 @@ void configure_line(struct termios& tty) {
     tty.c_cflag &= ~static_cast<tcflag_t>(HUPCL);  // keep DTR high on close — avoids CH340 MCU reset on reopen
 }
 
+// What a DS18B20 probe reads when none is connected.
+constexpr double kNoProbeC = -127.0;
+
+// A number the box measured, or nothing: the firmware streams a literal "nan" for a DHT22 that is not there, and
+// std::stod parses it as NaN. NaN must not reach the Alpaca layer: nlohmann::json writes it as null, which crashes
+// ConformU's DeviceState parser (seen on hardware, firmware 20250410).
+std::optional<double> finite(double value) { return std::isfinite(value) ? std::optional(value) : std::nullopt; }
+
+std::optional<double> probe(double value) { return value == kNoProbeC ? std::nullopt : finite(value); }
+
 // Parse the 22 fields that follow the identity token into a BoxState. Both
 // callers pass exactly kBoxFrameFieldCount fields.
 // Returns std::nullopt on any malformed numeric field.
@@ -78,15 +86,15 @@ std::optional<BoxState> parse_frame_fields(const std::vector<std::string>& f) {
     BoxState s;
     try {
         s.firmware_version = std::stoi(f[0]);
-        s.probe_temps[0] = std::stod(f[1]);
-        s.probe_temps[1] = std::stod(f[2]);
-        s.probe_temps[2] = std::stod(f[3]);
-        s.humidity = std::stod(f[4]);
-        s.ambient_temp = std::stod(f[5]);
-        s.total_current = std::stod(f[6]);
-        s.v19_current = std::stod(f[7]);
-        s.adj_current = std::stod(f[8]);
-        s.input_voltage = std::stod(f[9]);
+        s.probe_temps[0] = probe(std::stod(f[1]));
+        s.probe_temps[1] = probe(std::stod(f[2]));
+        s.probe_temps[2] = probe(std::stod(f[3]));
+        s.humidity = finite(std::stod(f[4]));
+        s.ambient_temp = finite(std::stod(f[5]));
+        s.total_current = finite(std::stod(f[6]));
+        s.v19_current = finite(std::stod(f[7]));
+        s.adj_current = finite(std::stod(f[8]));
+        s.input_voltage = finite(std::stod(f[9]));
         s.usb31_1 = (std::stoi(f[10]) != 0);
         s.usb31_2 = (std::stoi(f[11]) != 0);
         s.usb31_3 = (std::stoi(f[12]) != 0);
@@ -98,36 +106,20 @@ std::optional<BoxState> parse_frame_fields(const std::vector<std::string>& f) {
         s.dc7_pwm = std::stoi(f[18]);
         s.dc8_9 = (std::stoi(f[19]) != 0);
         s.dc10_11 = (std::stoi(f[20]) != 0);
-        s.dc3_4_voltage = std::stod(f[21]) / 10.0;  // frame carries volts x 10
+        s.dc3_4_voltage = finite(std::stod(f[21]) / 10.0);  // frame carries volts x 10
     } catch (const std::exception&) {
         return std::nullopt;
     }
-    // The firmware streams literal "nan" for an absent/unread DHT22 sensor and
-    // std::stod parses it as NaN. NaN cannot survive into the Alpaca layer:
-    // nlohmann::json serializes NaN as JSON null, which crashes ConformU's
-    // DeviceState parser (verified on real hardware, firmware 20250410). Map
-    // non-finite readings to the DS18B20 "unconnected" convention (-127 degC)
-    // for temperatures and to 0 for humidity/power values.
-    for (auto& t : s.probe_temps) {
-        if (!std::isfinite(t)) t = -127.0;
+    if (s.humidity && s.ambient_temp && *s.humidity > 0.0 && *s.ambient_temp > -100.0) {
+        s.dew_point = finite(magnus_dew_point(*s.ambient_temp, *s.humidity));
     }
-    if (!std::isfinite(s.ambient_temp)) s.ambient_temp = -127.0;
-    if (!std::isfinite(s.humidity)) s.humidity = 0.0;
-    if (!std::isfinite(s.total_current)) s.total_current = 0.0;
-    if (!std::isfinite(s.v19_current)) s.v19_current = 0.0;
-    if (!std::isfinite(s.adj_current)) s.adj_current = 0.0;
-    if (!std::isfinite(s.input_voltage)) s.input_voltage = 0.0;
-    if (!std::isfinite(s.dc3_4_voltage)) s.dc3_4_voltage = 0.0;
-    s.dew_point = (s.humidity > 0.0 && s.ambient_temp > -100.0)
-                      ? magnus_dew_point(s.ambient_temp, s.humidity)
-                      : -127.0;  // sensor absent — same unconnected convention
-    if (!std::isfinite(s.dew_point)) s.dew_point = -127.0;
     s.valid = true;
     return s;
 }
 
 // Any Pro version whose frame parses (#2204); a Plus or other Box product has another frame layout.
-bool is_box_model_token(const std::string& token) { return token.rfind("ZXWBPro", 0) == 0; }
+constexpr char kBoxModelPrefix[] = "ZXWBPro";
+bool is_box_model_token(const std::string& token) { return token.rfind(kBoxModelPrefix, 0) == 0; }
 
 // Listen on an already-configured fd for one complete status frame: wait for
 // the identity token, then collect the following 22 fields. The controller
@@ -203,7 +195,6 @@ bool probe_box_port(const std::string& port_path, BoxPortInfo& info) {
     probe.close();
 
     if (state.has_value()) {
-        info.port_path = port_path;
         info.model = state->model;
         info.firmware_version = state->firmware_version;
         info.scan_frame = std::move(state);
@@ -213,99 +204,13 @@ bool probe_box_port(const std::string& port_path, BoxPortInfo& info) {
     return false;
 }
 
-// The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
-// on, so without this check it would open EVERY serial device on the box --
-// unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
-// ttyUSB namespace -- not just CH340/CH341-class box hardware. Filters the
-// raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_box_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, wandererbox_usb_tokens());
-}
-
-catalog::AttachedDeviceRoots& scan_roots() {
-    static catalog::AttachedDeviceRoots roots;
-    return roots;
-}
-
 }  // namespace
 
-void set_wandererbox_scan_roots_for_testing(catalog::AttachedDeviceRoots roots) { scan_roots() = std::move(roots); }
-
-std::vector<BoxPortInfo> enumerate_wandererbox_ports(std::size_t max_results) {
-    const catalog::AttachedDeviceRoots& roots = scan_roots();
-    std::vector<BoxPortInfo> results;
-
-    // Resolved (canonical) paths already probed via by-id, so the raw-node
-    // pass below never re-opens a port the by-id pass already tried.
-    std::set<std::string> probed;
-
-    const std::filesystem::path& serial_by_id = roots.serial_by_id;
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            if (results.size() >= max_results) break;  // the requested match is listed
-            const std::string& name = sym.name;
-
-            // WandererBox boards use a CH340/CH341 USB-serial adapter (vendor 1a86).
-            bool is_candidate = (name.find("USB_Serial") != std::string::npos) ||
-                                (name.find("CH340") != std::string::npos) ||
-                                (name.find("CH341") != std::string::npos) || (name.find("1a86") != std::string::npos);
-            if (!is_candidate) continue;
-
-            // error_code overload: a device unplugged after the directory scan leaves
-            // a dangling symlink; skip it instead of aborting the enumeration.
-            std::error_code ec;
-            std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (ec) continue;
-            probed.insert(resolved);
-
-            if (!detail::admit_serial_candidate(resolved, name, kSerialOwner, results)) continue;
-            std::string probe_msg = "Probing ";
-            probe_msg.append(resolved).append(" (").append(name).append(") for WandererBox Pro V3...");
-            ALPACA_LOG_INFO("WandererAstro", probe_msg);
-
-            BoxPortInfo info;
-            if (probe_box_port(resolved, info)) {
-                info.device_id = name;
-                ALPACA_LOG_INFO("WandererAstro", "Found " + info.model + " on " + resolved + " (firmware " +
-                                                     std::to_string(info.firmware_version) + ")");
-                results.push_back(info);
-            }
-        }
-    }
-
-    // Always also probe raw /dev/ttyUSB* nodes directly, not only when
-    // /dev/serial/by-id is absent. Generic CH340/CH341 adapters (used by
-    // this box, and commonly also by other devices on the same box) report
-    // identical descriptor strings with no per-device serial number, so when
-    // two such adapters are plugged in at once, udev's by-id naming collides
-    // and only ONE of them gets a symlink -- the other is silently absent
-    // from by-id even though the directory itself exists, so the loop above
-    // never sees it. Deduplicated by resolved canonical path so a port
-    // already tried via by-id isn't opened (and reset) a second time.
-    for (int i = 0; i < 10 && results.size() < max_results; ++i) {
-        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
-        if (!alpacacore::util::path_exists(port)) continue;
-
-        std::error_code ec;
-        std::string resolved = std::filesystem::canonical(port, ec).string();
-        if (ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_box_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-
-        if (!detail::admit_serial_candidate(resolved, std::string(), kSerialOwner, results)) continue;
-        ALPACA_LOG_INFO("WandererAstro", "Probing " + resolved + " for WandererBox Pro V3...");
-        BoxPortInfo info;
-        if (probe_box_port(resolved, info)) {
-            ALPACA_LOG_INFO("WandererAstro", "Found " + info.model + " on " + resolved + " (firmware " +
-                                                 std::to_string(info.firmware_version) + ")");
-            results.push_back(info);
-        }
-    }
-
-    return results;
+std::vector<BoxPortInfo> enumerate_wandererbox_ports(const catalog::AttachedDeviceRoots& roots) {
+    const auto matches = [](const std::string&, const std::optional<util::UsbTtyDescriptor>& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, wandererbox_usb_tokens());
+    };
+    return detail::scan_ports(roots, kSerialOwner, wandererbox_usb_tokens(), matches, probe_box_port);
 }
 
 class WandererBoxProtocolWrapper::Impl {
@@ -421,9 +326,11 @@ private:
             .unit = "box",
             .fault_note = " and reads will fail",
             .serial_owner = kSerialOwner,
+            .model_prefix = kBoxModelPrefix,
             .terminator = '\n',
             .land =
                 [this] {
+                    pending_.frame_number = state_.frame_number + 1;
                     state_ = pending_;
                     firmware_date_ = format_firmware_date(pending_.firmware_version);
                     return true;

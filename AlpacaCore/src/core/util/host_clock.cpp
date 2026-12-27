@@ -136,7 +136,7 @@ HostClock::RtcWrite HostClock::kernel_write_rtc(std::string& device, std::string
     // Nearest second: time() truncates, which would leave the RTC up to 999 ms slow.
     timespec ts{};
     ::clock_gettime(CLOCK_REALTIME, &ts);
-    const std::time_t now = ts.tv_sec + (ts.tv_nsec >= 500000000 ? 1 : 0);
+    const std::time_t now = ts.tv_sec + (ts.tv_nsec + 500000000L) / 1000000000L;
     struct tm utc {};
     gmtime_r(&now, &utc);
     struct rtc_time rt {};

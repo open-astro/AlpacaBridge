@@ -67,9 +67,9 @@ struct IefwPortInfo {
 /**
  * @brief Enumerate serial ports that host iOptron iEFW filter wheels.
  *
- * Scans /dev/serial/by-id/ for Prolific-class USB-serial adapters, then
- * raw /dev/ttyUSB0..9 nodes, probing each with :DeviceInfo#. Only ports
- * whose code names no other iOptron product (iefw_refuses_model()) are returned.
+ * Scan matching by-id links and raw ttyUSB and ttyACM nodes. Keep connected
+ * siblings in place. Probe free ports with :DeviceInfo# and keep replies
+ * that parse and name no other iOptron product (iefw_refuses_model()).
  * @p roots names the by-id directory, the raw nodes' directory and the sysfs tty class (tests point them at a fake
  * tree).
  */

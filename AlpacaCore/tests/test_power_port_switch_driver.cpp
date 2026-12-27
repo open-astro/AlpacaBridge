@@ -14,14 +14,19 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/power_port_switch_driver.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "power_port_test_dir.h"
 
 // The shared power-port Switch driver over a test-local port wrapper, so these cases run in
@@ -63,6 +68,32 @@ private:
 };
 
 using ScriptedDriver = PowerPortSwitchDriver<ScriptedPorts>;
+
+// One port that, like the SynLink's heaters, sets its output first and records the value it reports after that.
+struct TwoStepOutput {
+    std::atomic<int> output{0};
+    std::atomic<int> reported{0};
+    std::function<void()> between = nullptr;  // on the writer's thread, after the output changed
+};
+
+class TwoStepPorts {
+public:
+    explicit TwoStepPorts(TwoStepOutput& state) : state_(state) {}
+    void open() { open_ = true; }
+    void close() { open_ = false; }
+    bool is_open() const { return open_; }
+    std::size_t port_count() const { return 1; }
+    int get_value(std::size_t /*index*/) const { return state_.reported; }
+    void set_value(std::size_t /*index*/, int value) {
+        state_.output = value;
+        if (state_.between) state_.between();
+        state_.reported = value;
+    }
+
+private:
+    TwoStepOutput& state_;
+    std::atomic<bool> open_{false};
+};
 
 // A profile of n on/off ports.
 PowerPortProfile make_profile(std::size_t n) {
@@ -180,4 +211,59 @@ TEST_CASE("PowerPortSwitchDriver - a power-on write that throws is logged and th
     CHECK_NOTHROW(driver.apply_power_on_state(true));
     REQUIRE(capture.warns.size() == 1);
     CHECK(capture.warns[0].second == "Could not apply the power-on state: scripted set failure");
+}
+
+// Issue #3922. Falsified by: power_port_switch_driver.h write_port() without its write_mutex_ lock.
+TEST_CASE("PowerPortSwitchDriver - of two concurrent writes the last one on the port is reported and saved",
+          "[util][switch][power-port][unit]") {
+    const alpacacore::test::TempPowerPortDir dir;
+    TwoStepOutput state;
+    alpacacore::test::Latch latch;
+    std::atomic<bool> first{true};
+    state.between = [&] {
+        if (first.exchange(false)) latch.block();
+    };
+    auto profile = make_profile(1);
+    profile.ports[0].pwm_enabled = true;
+    PowerPortSwitchDriver<TwoStepPorts> driver(0, profile, state);
+    driver.set_connected(true);
+
+    std::thread older([&] { driver.set_switch_value(0, 30.0); });
+    const alpacacore::test::ReleaseLatchOnExit release{latch};
+    const bool held = latch.wait_entered();
+    std::atomic<bool> newer_done{false};
+    std::thread newer([&] {
+        driver.set_switch_value(0, 70.0);
+        newer_done = true;
+    });
+    // The newer write must wait for the held one: a write that overtakes it ends well within this bound.
+    const bool overtook =
+        alpacacore::test::wait_until([&] { return newer_done.load(); }, std::chrono::milliseconds(200));
+    latch.release();
+    older.join();
+    newer.join();
+
+    REQUIRE(held);
+    CHECK_FALSE(overtook);
+    CHECK(state.output == 70);
+    CHECK(driver.get_switch_value(0) == 70.0);
+    CHECK(alpacacore::util::PowerPortStateStore::load(driver.get_unique_id()).at(0) == 70.0);
+}
+
+// Issue #3922: ASCOM's GetSwitch is false at the minimum and true above it. Falsified by: power_port_switch_driver.h
+// get_switch() comparing with 0.
+TEST_CASE("PowerPortSwitchDriver - a sensor port reads true above its own minimum",
+          "[util][switch][power-port][unit]") {
+    TwoStepOutput state;
+    auto profile = make_profile(1);
+    profile.ports[0].writable = false;
+    profile.ports[0].reading = alpacacore::util::PowerPortReadingRange{-11.0, 131.0, 0.01};
+    PowerPortSwitchDriver<TwoStepPorts> driver(0, profile, state);
+    driver.set_connected(true);
+    state.reported = -11;
+    CHECK_FALSE(driver.get_switch(0));
+    state.reported = -10;
+    CHECK(driver.get_switch(0));
+    state.reported = 0;
+    CHECK(driver.get_switch(0));
 }

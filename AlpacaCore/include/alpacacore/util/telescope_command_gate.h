@@ -43,7 +43,7 @@
 //   void check_connected();          // NotConnected
 //   void check_not_parked(bool stop);  // InvalidWhileParked
 //   void check_no_fault();           // DriverException (decision 0009 rule 1)
-//   void check_tracking();           // InvalidOperation (equatorial slews only)
+//   void check_tracking();           // InvalidOperation while Tracking is false (equatorial slews, PulseGuide)
 //   void check_sidereal_rate();      // InvalidOperation unless TrackingRate is driveSidereal (rate offsets only)
 //   void check_site();               // the driver's refusal while the site is unknown (Alt/Az members only)
 //   void check_not_tracking();       // InvalidOperation while Tracking is true (Alt/Az slews only)
@@ -158,7 +158,9 @@ void parked_and_fault(ParkedFaultOrder order, bool stop, bool check_fault, Check
 
 }  // namespace telescope_gate_detail
 
-// PulseGuide: direction, duration, then connected, parked and fault in the driver's order.
+// PulseGuide: direction, duration, then connected, parked and fault in the driver's order, then Tracking
+// (ITelescopeV4: InvalidOperation while it is off, #3909). A driver's PulseGuide check refuses on the Tracking value it
+// already holds and asks the mount nothing: a value it does not know, or one read while the mount moved, is not off.
 
 inline void check_pulse_guide_arguments(const TelescopeCommandLimits& limits, int direction, int duration_ms) {
     if (direction < 0 || direction > 3) {
@@ -173,6 +175,7 @@ template <typename Checks>
 void check_pulse_guide_state(const TelescopeCommandLimits& limits, Checks&& checks) {
     checks.check_connected();
     telescope_gate_detail::parked_and_fault(limits.pulse_guide_order, /*stop=*/false, /*check_fault=*/true, checks);
+    checks.check_tracking();
 }
 
 template <typename Checks>

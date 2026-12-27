@@ -208,6 +208,14 @@ test('a Sky-Watcher mount shows its saved site and backlash, and a limit it does
     assert.equal(at('skywatcher-dec-axis-sense'), 'auto');
 });
 
+// Falsified by: index.html rainbowastro-site-elevation losing data-config-key="siteElevation" (the edit would show
+// blank and save nothing, so an edit would drop a client-learned elevation).
+test('a Rainbow Astro mount shows its saved site elevation, and none leaves the box blank', () => {
+    const at = shown('rainbowastro', 'telescope', { connectionType: 'auto', siteElevation: 1234.5 });
+    assert.equal(at('rainbowastro-site-elevation'), '1234.5');
+    assert.equal(shown('rainbowastro', 'telescope', { connectionType: 'auto' })('rainbowastro-site-elevation'), '');
+});
+
 test('Bisque and gphoto fall back to the values the form shows for a new device', () => {
     const bisque = shown('bisque', 'telescope', {});
     assert.equal(bisque('bisque-host'), 'localhost');
@@ -271,6 +279,7 @@ const MANUAL_FIELDS = [
     'bisque-aperture-diameter', 'bisque-focal-length',
     'celestron-aperture-diameter', 'celestron-focal-length',
     'onstep-aperture-diameter', 'onstep-focal-length',
+    'rainbowastro-aperture-diameter', 'rainbowastro-focal-length',
     'skywatcher-aperture-diameter', 'skywatcher-focal-length',
     'synscan-aperture-diameter', 'synscan-focal-length',
     'zwo-mount-aperture-diameter', 'zwo-mount-focal-length',

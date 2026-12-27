@@ -24,12 +24,12 @@
 #include <alpacacore/camera_driver.h>
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/remotealpaca/remote_device_config.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 
 #include <chrono>
 #include <cstddef>
-#include <functional>
 #include <memory>
 
 namespace alpacacore::vendor::remotealpaca {
@@ -74,13 +74,24 @@ std::unique_ptr<CameraDriver> create_remotealpaca_camera(int device_number, cons
 // (the contract sweep's stale-frame case). No effect on a driver of another type.
 void set_poll_paused_for_testing(CameraDriver& driver, bool paused);
 
-// Runs `hook` first inside each command body (StartExposure, the setters, PulseGuide, AbortExposure, StopExposure and
-// the image download), before its call, so a test can hold a body before anything reaches the upstream. Set it while
-// no command runs.
-void set_command_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
+/// Test seams of the proxied Camera (issue #3888). Empty in production.
+struct RemoteAlpacaCameraSeams {
+    /// On the command slot's thread, first inside each command body (StartExposure, the setters, PulseGuide,
+    /// AbortExposure, StopExposure and the image download), before its call, so a test can hold a body before anything
+    /// reaches the upstream. No state lock is held; the command's caller holds the command order lock.
+    util::TestHook<void()> command;
+    /// In a command's caller that finds an earlier command still running, before it waits for it (commands reach the
+    /// upstream in caller order), with no lock held, so a test knows the caller is waiting.
+    util::TestHook<void()> command_waiting;
+    /// In a Disconnect once no command but a stop can send, before it joins the poll and the command slot, with
+    /// transition_mutex_ held and no other driver lock, so a test knows a command body that runs from then on is
+    /// refused.
+    util::TestHook<void()> disconnect;
+    /// The state poll's slot. Set it while disconnected; the first frame is published before the thread starts.
+    util::TestSpawn poll_spawn;
+};
 
-// Runs `hook` in a command's caller that finds an earlier command still running, before it waits for it (commands
-// reach the upstream in caller order), so a test knows the caller is waiting. Set it while no command runs.
-void set_command_waiting_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+RemoteAlpacaCameraSeams& seams_for_testing(CameraDriver& driver);
 
 }  // namespace alpacacore::vendor::remotealpaca

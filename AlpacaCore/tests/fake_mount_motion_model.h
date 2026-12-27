@@ -23,6 +23,9 @@
 //   - GOTO: a straight run at slew_deg_per_s; slewing() is true until the travel time has passed, then the position
 //     is exactly the target. goto_radec() returns the travel time. goto_axes() aims at a mechanical position instead
 //     (hour angle, Dec), as park() and go_home() do: it lands on that hour angle, wherever the sky has turned.
+//     goto_held_hour_angle() is the same for a sky target: the hour angle that target has when the GOTO starts. The
+//     protocol fake picks: a firmware that follows the RA target through the slew, or one that does not (OnStep with
+//     tracking off). goto_radec() lands on the RA even with tracking off.
 //   - Tracking: on, the sky position holds; off, it drifts east at the sidereal rate (the mount stands still while
 //     the sky turns). A tracking rate offset (set_rate_offset(), ASCOM RightAscensionRate and DeclinationRate) adds to
 //     the held position while tracking is on.
@@ -106,6 +109,14 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         advance_locked();
         begin_slew_to_axes_locked(Kind::Goto, at);
+    }
+
+    /// Starts a GOTO to the hour angle the sky position has now, as a mount runs one that does not follow the sky: an
+    /// Alt/Az slew stays on its Alt/Az, and the RA it ends on has moved on by the travel time.
+    void goto_held_hour_angle(double ra_hours, double dec_degrees) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        advance_locked();
+        begin_slew_to_axes_locked(Kind::Goto, {lst_degrees(stamp_) / 15.0 - ra_hours, dec_degrees});
     }
 
     /// Record the current mechanical position as the next park destination.
@@ -206,6 +217,7 @@ public:
         bool parked = false;
         bool at_home = false;
         bool axis_moving[2] = {false, false};  // indexed by Axis
+        double axis_rate[2] = {0.0, 0.0};      // degrees per second, of those moves
         bool pulse_active = false;
     };
     State state() const {
@@ -222,6 +234,8 @@ public:
         s.at_home = at_home_locked();
         s.axis_moving[0] = axis_rate_[0] != 0.0;
         s.axis_moving[1] = axis_rate_[1] != 0.0;
+        s.axis_rate[0] = axis_rate_[0];
+        s.axis_rate[1] = axis_rate_[1];
         s.pulse_active = pulse_[0].until > stamp_ || pulse_[1].until > stamp_;
         return s;
     }

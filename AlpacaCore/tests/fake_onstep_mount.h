@@ -23,7 +23,9 @@
 //   - a numeric reply (:S.. setters, :MS#, :Te#, :ST.., :hP#, :hR#, :hQ#, :SXT..) is one bare digit with no '#';
 //   - a command the firmware does not answer (:Q#, :Qn#.., :Mn#.., :RA.#, :RE.#, :RS#, :Mg..#, :TQ#.., :hC#) gets no
 //     reply at all, as a stray reply would be read as the next exchange's answer;
-//   - a refused command keeps its code for :GE# (the :MS# digits are the codes 15 to 23 less 14).
+//   - every command replaces the code :GE# answers, :GE# included (ProcessCmds.cpp:156, af1d26bf): a refused one leaves
+//     its code (the :MS# digits are the codes 15 to 23 less 14), an accepted :hP# or :hR# 25 (CE_1,
+//     Park.command.cpp:18 and :31), any other 00.
 //
 // What the firmware does that this fake keeps (the fake stays the HARSHER of the two, decision 0015):
 //   - :MS# is refused with the firmware's digit: 1 below the horizon limit (0 degrees here), 4 parked, 5 a GOTO already
@@ -33,6 +35,9 @@
 //     accepted, as ASCOM requires;
 //   - :hP# and :hC# while moving, :hQ# during a GOTO or a guide move (code 22), and :hR# on an unparked mount (code
 //     11) are refused;
+//   - a GOTO follows its RA only while tracking is on. With tracking off it holds the hour angle its target had at the
+//     :MS# (Goto.cpp poll() moves the axis targets only while mount.isTracking()), so an Alt/Az slew ends on its Alt/Az
+//     and its RA has moved with the sky; a tracking command during the GOTO switches between the two;
 //   - a MoveAxis (:Mn#, :Ms#, :Me#, :Mw#) ends on its own kGuideTimeLimit after its last command, so a driver that
 //     does not re-send it loses it (GUIDE_TIME_LIMIT, OnStepX Guide.cpp), and a move or a pulse is ignored while the
 //     mount is parked or slewing.
@@ -41,8 +46,11 @@
 //   - A stopped axis does not brake: the firmware keeps `g` set for about 0.4 s after a stop.
 //   - Pier flips are off: :GX96# and :GX94# give the unknown-command "0#", so CanSetPierSide is false and the pier
 //     side reported in :GU# is the hour-angle rule (T east, W west, o at home or parked).
-//   - Only a refused command sets a :GE# code; the limit-driven general error digit in :GU# stays 0.
-//   - A GOTO leaves the tracking state as it was (the firmware's behaviour at its end is not on rig evidence here).
+//   - A move or a pulse the mount ignores leaves :GE# 00, where the firmware leaves the refusal of its startAxis
+//     (Guide.command.cpp:37-74, af1d26bf); so do a setter that does not parse and an unknown command.
+//   - The limit-driven general error digit in :GU# stays 0.
+//   - A GOTO leaves the tracking state as it was. The firmware turns tracking on for the first GOTO after a boot or a
+//     home reset (Goto.cpp, firstGoto); ScriptedOnStep::first_goto_tracks covers that one.
 //
 // Every command is logged. The model owns time: a ConformU row runs it on the real clock, a unit case injects a clock
 // it advances by hand. The responder is called from the FakeMountServer's handler threads; the mount's own state is
@@ -91,7 +99,20 @@ public:
         return config;
     }
 
-    FakeMountMotionModel& motion() { return model_; }
+    FakeMountMotionModel& motion() {
+        source_.wait_received();  // as state()
+        return model_;
+    }
+    /// The model's state with a MoveAxis told from a pulse: this fake runs both as model pulses.
+    FakeMountMotionModel::State state() const {
+        source_.wait_received();  // the model has every command the driver sent, as count()
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto s = model_.state();
+        const TimePoint now = model_.now();
+        for (int axis : {0, 1}) s.axis_moving[axis] = now < move_until_[axis];
+        s.pulse_active = pulsing_locked();
+        return s;
+    }
 
     /// The function a FakeMountServer hands each received chunk to.
     FakeMountServer::Responder responder() {
@@ -118,15 +139,20 @@ public:
     }
     /// The controller's UT: what the model's clock plus every :SL#/:SC# write, read through the stored timezone, gives.
     std::chrono::system_clock::time_point mount_ut() const {
+        source_.wait_received();
         std::lock_guard<std::mutex> lock(mutex_);
         return std::chrono::system_clock::from_time_t(mount_utc_locked());
     }
 
+    // commands() and count() first wait until the fake has every command the driver sent: the driver does not wait for
+    // a command with no reply (:Q#, :Qe#, :Mn#), so on a busy host it goes on before the fake reads it.
     std::vector<std::string> commands() const {
+        source_.wait_received();
         std::lock_guard<std::mutex> lock(mutex_);
         return log_;
     }
     int count(const std::string& prefix) const {
+        source_.wait_received();
         std::lock_guard<std::mutex> lock(mutex_);
         return static_cast<int>(
             std::count_if(log_.begin(), log_.end(), [&](const std::string& c) { return c.rfind(prefix, 0) == 0; }));
@@ -137,6 +163,7 @@ private:
 
     // The server may deliver two commands in one chunk (a blind :RA# and the :Mn# behind it) or one in two.
     std::string receive(const std::string& chunk) {
+        source_.note();
         std::lock_guard<std::mutex> lock(mutex_);
         pending_ += chunk;
         std::string out;
@@ -187,7 +214,8 @@ private:
         kBelowHorizon = 15,
         kSlewInPark = 18,  // "mount parked or parking"
         kGotoInProgress = 19,
-        kInMotion = 22
+        kInMotion = 22,
+        kTrue = 25  // CE_1, an accepted :hP# or :hR#
     };
 
     // ---- time: the model's clock, plus what a :SL#/:SC# write moved it by ----
@@ -251,12 +279,13 @@ private:
     // ---- the commands ----
 
     std::string numeric(bool ok, Error failure) {
-        last_error_ = ok ? kNone : failure;
+        if (!ok) last_error_ = failure;
         return ok ? "1" : "0";
     }
 
     std::string answer_locked(const std::string& command) {
         log_.push_back(command);
+        const int code_before = std::exchange(last_error_, kNone);  // this command's code from here on
         auto starts = [&](const char* prefix) { return command.rfind(prefix, 0) == 0; };
         const auto payload = [&](std::size_t skip) { return command.substr(skip, command.size() - skip - 1); };
 
@@ -264,7 +293,7 @@ private:
         if (command == ":GVN#") return version_ + "#";
         if (command == ":GXEE#") return "0";  // coordinates are not refracted
         if (command == ":GU#") return status_locked();
-        if (command == ":GE#") return two_digits(last_error_) + "#";
+        if (command == ":GE#") return two_digits(code_before) + "#";
         if (command == ":GRa#") return hms_precise(model_.ra_hours()) + "#";
         if (command == ":GDe#") return dms_precise(model_.dec_degrees()) + "#";
         if (command == ":GA#") return alpacacore::util::format_dms(model_.altitude_degrees(), 2, '*') + "#";
@@ -393,7 +422,6 @@ private:
             return "E4#";
         }
         model_.set_position(target_ra_, target_dec_);
-        last_error_ = kNone;
         return "N/A#";
     }
 
@@ -406,10 +434,19 @@ private:
         }
         if (moving_locked()) return refuse_goto(kInMotion, '8');
         if (model_.altitude_degrees_of(target_ra_, target_dec_) < 0.0) return refuse_goto(kBelowHorizon, '1');
-        last_error_ = kNone;
-        (void)model_.goto_radec(target_ra_, target_dec_);
+        goto_ra_ = target_ra_;
+        goto_dec_ = target_dec_;
+        aim_goto_locked();
         park_pending_ = home_pending_ = false;
         return "0";
+    }
+    // The running GOTO's target: an RA while tracking, the hour angle that RA has now while not.
+    void aim_goto_locked() {
+        if (model_.tracking()) {
+            (void)model_.goto_radec(goto_ra_, goto_dec_);
+        } else {
+            model_.goto_held_hour_angle(goto_ra_, goto_dec_);
+        }
     }
     std::string refuse_goto(Error code, char digit) {
         last_error_ = code;
@@ -462,7 +499,10 @@ private:
 
     std::string set_tracking_locked(bool on) {
         if (on && model_.parked()) return numeric(false, kParked);  // only enabling is refused; off is a no-op
+        const auto before = model_.state();
+        const bool aims_again = before.slewing && !park_pending_ && !home_pending_ && before.tracking != on;
         model_.set_tracking(on);
+        if (aims_again) aim_goto_locked();
         return numeric(true, kNone);
     }
 
@@ -504,7 +544,8 @@ private:
         model_.park();
         park_pending_ = true;
         home_pending_ = false;
-        return numeric(true, kNone);
+        last_error_ = kTrue;
+        return "1";
     }
 
     // Park.cpp set(): no new park position while parked, during a GOTO or during a guide move (a pulse included).
@@ -516,7 +557,8 @@ private:
     std::string unpark_locked() {
         if (!model_.parked()) return numeric(false, kNotParked);
         model_.unpark();
-        return numeric(true, kNone);
+        last_error_ = kTrue;
+        return "1";
     }
 
     void home_locked() {
@@ -528,7 +570,6 @@ private:
             last_error_ = kInMotion;
             return;
         }
-        last_error_ = kNone;
         model_.go_home();
         home_pending_ = true;
         park_pending_ = false;
@@ -536,10 +577,12 @@ private:
 
     FakeMountMotionModel model_;
     const std::string version_;
+    FakeMountServer::Source source_;
     mutable std::mutex mutex_;  // everything below; takes only the model's own mutex
     std::string pending_;
     std::vector<std::string> log_;
     double target_ra_ = 0.0, target_dec_ = 0.0;
+    double goto_ra_ = 0.0, goto_dec_ = 0.0;  // the target the last :MS# took
     int tracking_rate_ = 0;  // 0 sidereal, 1 lunar, 2 solar, 3 King
     int last_error_ = kNone;
     bool park_pending_ = false;

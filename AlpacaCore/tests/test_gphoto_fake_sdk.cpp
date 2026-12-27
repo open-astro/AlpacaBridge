@@ -19,6 +19,10 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/gphoto/gphoto_camera_driver.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -36,10 +40,13 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
+#include "camera_disconnected_reads.h"
 #include "camera_percent_cooler_checks.h"
+#include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_gphoto_sdk.h"
@@ -185,6 +192,24 @@ void require_exposure_failure_reported(const alpacacore::CameraDriver& driver, c
     }
 }
 
+// A camera in a mode with no shutter speed to set and no bulb: the exposure members say what to do on the camera,
+// and no invented limit is reported.
+void require_no_exposure_control(alpacacore::CameraDriver& driver) {
+    const std::function<void()> calls[] = {
+        [&] { (void)driver.get_exposure_min(); }, [&] { (void)driver.get_exposure_max(); },
+        [&] { driver.start_exposure(1.0, true); }, [&] { driver.start_exposure(60.0, true); }};
+    for (const auto& call : calls) {
+        try {
+            call();
+            FAIL("a camera with no exposure control must refuse");
+        } catch (const AlpacaException& e) {
+            CHECK(e.error_code() == alpacacore::AlpacaError::InvalidOperation);
+            CHECK(std::string(e.what()).find("mode dial to M") != std::string::npos);
+        }
+    }
+    require_alpaca_error([&] { driver.start_exposure(-1.0, true); }, alpacacore::AlpacaError::InvalidValue);
+}
+
 // Starts an exposure once a body a stop or the watchdog ended has returned: StartExposure refuses with
 // InvalidOperation until then, rather than read the camera beside it (libgphoto2 serves one caller per handle).
 void start_once_body_returns(alpacacore::CameraDriver& driver, double duration) {
@@ -198,9 +223,13 @@ void start_once_body_returns(alpacacore::CameraDriver& driver, double duration) 
 }
 
 // AbortExposure returns before the body ends (decision 0020 rule 5, cancel()). A NumX write first waits for that body
-// (wait_until_idle), so the checks after it see everything the body sent. NumX is 0 before the sensor size is known
-// (a mirror lock-up camera skips the priming capture), and 0 is refused, so that case writes 1.
-void await_aborted_body(alpacacore::CameraDriver& driver) { driver.set_num_x(std::max(1, driver.get_num_x())); }
+// (wait_until_idle), so the checks after it see everything the body sent. NumX has no value before the sensor size is
+// known (a mirror lock-up camera skips the priming capture), so that case writes 1.
+void await_aborted_body(alpacacore::CameraDriver& driver) {
+    int num_x = 1;
+    if (alpacacore::test::error_code_of([&] { num_x = driver.get_num_x(); }) != 0) num_x = 1;
+    driver.set_num_x(num_x);
+}
 
 // The driver's kBodyStopWait: how long StartExposure and a setting wait for a body that an abort left in the SDK.
 constexpr auto kBodyStopWait = std::chrono::seconds(40);
@@ -347,6 +376,16 @@ TEST_CASE("GPhoto camera fake - connected PulseGuide is NotImplemented and names
     CHECK(threw);
 
     driver->set_connected(false);
+}
+
+TEST_CASE("GPhoto camera fake - IsPulseGuiding without a guide port is not implemented",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    auto camera = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    alpacacore::test::check_is_pulse_guiding_without_port(*camera);
 }
 
 TEST_CASE("GPhoto camera fake - connected cooler members raise PropertyNotImplemented",
@@ -1325,14 +1364,7 @@ TEST_CASE("GPhoto camera fake - Canon shutter list with only auto does not enabl
 
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
     driver->set_connected(true);
-    CHECK(driver->get_exposure_max() != 3600.0);
-
-    try {
-        driver->start_exposure(1.0, true);
-        FAIL("start_exposure should refuse a body with no bulb entry");
-    } catch (const alpacacore::AlpacaException& e) {
-        CHECK(e.error_code() == alpacacore::AlpacaError::NotImplemented);
-    }
+    require_no_exposure_control(*driver);
     CHECK(fake.remote_release_history.empty());
 
     driver->set_connected(false);
@@ -1706,19 +1738,18 @@ TEST_CASE("GPhoto camera fake - a release that finds the camera gone inside the 
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected() == true);
-    alpacacore::vendor::gphoto::set_capture_seams_for_testing(
-        *driver,
-        [&] {
-            body_ended.block();
-            std::lock_guard<std::mutex> lock(body_ended.mutex);
-            ended_in_gap.store(body_ended.open);
-        },
-        [&](std::function<void()> run) {
-            return std::thread([run = std::move(run), &body_ended] {
-                run();
-                body_ended.release();
-            });
+    auto& seams = alpacacore::vendor::gphoto::seams_for_testing(*driver);
+    seams.cancel_gap.set([&] {
+        body_ended.block();
+        std::lock_guard<std::mutex> lock(body_ended.mutex);
+        ended_in_gap.store(body_ended.open);
+    });
+    seams.exposure_spawn.set([&](std::function<void()> run) {
+        return std::thread([run = std::move(run), &body_ended] {
+            run();
+            body_ended.release();
         });
+    });
 
     std::atomic<int> choice_writes{0};
     fake.before_call = [&](const std::string& name) {
@@ -2280,7 +2311,7 @@ TEST_CASE("GPhoto camera fake - a refused press in the MLU sequence is reported 
 
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
     require_exposure_failure_reported(*driver, "Failed to set eosremoterelease = Press Full");
-    CHECK(press_attempts == 2);  // the shutter-speed write, then the one refused press
+    CHECK(press_attempts == 3);  // the shutter-speed write, the one refused press, the release after it
     CHECK(count_calls(fake, "capture_and_download") == 0);
 
     driver->set_connected(false);
@@ -2570,6 +2601,7 @@ TEST_CASE("GPhoto camera fake - a camera gone from the bus is a lost link with a
         CHECK(e.error_code() == alpacacore::AlpacaError::NotConnected);
         CHECK(std::string(e.what()).find(reason) != std::string::npos);
     }
+    alpacacore::test::check_camera_static_reads_not_connected(*driver);
 
     clock.advance(std::chrono::seconds(5));
     require_alpaca_error([&] { driver->start_exposure(0.01, true); }, alpacacore::AlpacaError::NotConnected);
@@ -2712,8 +2744,7 @@ TEST_CASE("GPhoto camera fake - Name and identity getters answer while a connect
     REQUIRE(wait_for_flag(entered));
 
     CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_sensor_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_sensor_type(); }) < kGetterBudget);
+    CHECK(timed([&] { alpacacore::test::check_camera_static_reads_not_connected(*driver); }) < kGetterBudget);
     CHECK(timed([&] { CHECK_FALSE(driver->get_connected()); }) < kGetterBudget);
     CHECK(enumerations_while_held.load() == 0);
     CHECK_FALSE(release.load());  // the call is still held, so the timings above are not vacuous
@@ -2762,7 +2793,6 @@ TEST_CASE("GPhoto camera fake - a name refresh that overlapped a connect does no
     refresher.join();
 
     CHECK(driver->get_name() == model);
-    CHECK(driver->get_sensor_name() == model);
     driver->set_connected(false);
 }
 
@@ -2846,7 +2876,7 @@ TEST_CASE("GPhoto camera fake - Name and identity getters answer while a disconn
     REQUIRE(wait_for_flag(entered));
 
     CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_sensor_name(); }) < kGetterBudget);
+    CHECK(timed([&] { alpacacore::test::check_camera_static_reads_not_connected(*driver); }) < kGetterBudget);
     CHECK(timed([&] { CHECK_FALSE(driver->get_connected()); }) < kGetterBudget);
     CHECK(timed([&] {
               require_alpaca_error([&] { (void)driver->get_gain(); }, alpacacore::AlpacaError::NotConnected);
@@ -2981,6 +3011,35 @@ TEST_CASE("GPhoto camera fake - a second model's priming keeps the first model's
     CHECK(decoder.decode_call_count.load() == 2);  // the first model's line survived: no priming capture
     CHECK(again->get_camera_x_size() == decoder.canned_frame.width);
     again->set_connected(false);
+}
+
+// Issue #3371. Falsified by: gphoto_camera_driver.cpp store_cached_sensor_geometry() without its
+// `&& entry_model != model` (the unreadable line stays in the file beside the new one, for good)
+TEST_CASE("GPhoto camera fake - priming replaces the model's unreadable sensor cache line and keeps the others",
+          "[gphoto][camera][unit][fakesdk][issue3371]") {
+    ScopedWorkingDir cwd;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    const std::string model = fake.cameras[0].model;
+    const std::string other = "Canon EOS 250D\t6000\t4000\t0\t0\t16383";
+    std::filesystem::create_directory("config");
+    std::ofstream(kSensorCachePath) << '\n' << model << "\tnot a geometry\n" << other << '\n';
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+
+    CHECK(decoder.decode_call_count.load() == 1);  // the unreadable line is no geometry: a priming capture
+    const auto& frame = decoder.canned_frame;
+    CHECK(driver->get_camera_x_size() == frame.width);
+    driver->set_connected(false);
+
+    std::vector<std::string> lines;
+    std::ifstream in(kSensorCachePath);
+    for (std::string line; std::getline(in, line);) lines.push_back(line);
+    CHECK(lines == std::vector<std::string>{
+                       other, model + '\t' + std::to_string(frame.width) + '\t' + std::to_string(frame.height) + '\t' +
+                                  std::to_string(frame.bayer_offset_x) + '\t' + std::to_string(frame.bayer_offset_y) +
+                                  '\t' + std::to_string(frame.max_adu)});
 }
 
 TEST_CASE("GPhoto camera fake - a model name holding a tab primes but is never written to the sensor cache",
@@ -3137,7 +3196,6 @@ TEST_CASE("GPhoto camera fake - an enumerate failure leaves the default Name at 
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);  // the preload fails
 
     CHECK(driver->get_name() == "GPhoto Camera");  // the refresh fails too
-    CHECK(driver->get_sensor_name().empty());
     CHECK(count_calls(fake, "enumerate_cameras") == 2);
 }
 
@@ -3152,7 +3210,6 @@ TEST_CASE("GPhoto camera fake - a camera plugged in after construction names the
     const std::string model = fake.cameras[0].model;
 
     CHECK(driver->get_name() == model);
-    CHECK(driver->get_sensor_name() == model);
 }
 
 TEST_CASE("FakeGPhotoSDK - close_throws makes the next close throw once and leaves that handle open",
@@ -3236,6 +3293,81 @@ TEST_CASE("GPhoto camera fake - a failed bulb hold reports its own error when th
     CHECK(warns.count_containing("Shutter close after a failed hold also failed: FakeGPhotoSDK: close refused") == 1);
 
     driver->set_connected(false);
+}
+
+// The open command can fail after the camera acted on it (a lost reply), so the shutter may be open: the close goes
+// out, and the exposure reports the open's error.
+TEST_CASE("GPhoto camera fake - a shutter open that fails after the camera acted on it is followed by the close",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.skip_sleeps = true;
+    FakeRawDecoder decoder;
+    // The write that fails, counted over the bulb toggle and eosremoterelease writes; every later one succeeds
+    // unless `close_fails`.
+    int failing_write = 1;
+    bool close_fails = false;
+    int writes = 0;
+    const auto arm = [&] {
+        fake.before_call = [&](const std::string& name) {
+            if (name == "drain_events") clock.advance(std::chrono::milliseconds(100));
+            const bool toggle = name == "set_toggle_value";
+            if (!toggle && !(name == "set_choice_value" && fake.current_widget == "eosremoterelease")) return;
+            ++writes;
+            if (writes == failing_write) {
+                throw AlpacaException("open reply lost", alpacacore::AlpacaError::DriverException);
+            }
+            if (writes == failing_write + 1 && close_fails) {
+                throw AlpacaException("close refused", alpacacore::AlpacaError::DriverException);
+            }
+        };
+    };
+    const auto expose = [&](alpacacore::CameraDriver& driver) {
+        driver.set_connected(true);
+        arm();
+        driver.start_exposure(0.25, true);  // > 1/50 s native ceiling => bulb path
+        wait_for_exposure_to_finish(driver);
+        CHECK(driver.get_camera_state() == alpacacore::CameraState::Idle);
+        require_exposure_failure_reported(driver, "open reply lost");
+        CHECK(fake.bulb_file_polls == 0);
+        driver.set_connected(false);
+    };
+
+    SECTION("bulb toggle") {
+        fake.cameras.push_back(make_bulb_camera());
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+        expose(*driver);
+        CHECK(fake.bulb_toggle_history == std::vector<bool>{false});
+    }
+    SECTION("Canon press") {
+        fake.cameras.push_back(make_canon_camera());
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+        expose(*driver);
+        CHECK(fake.remote_release_history == std::vector<std::string>{"Release Full"});
+    }
+    SECTION("mirror lock-up, first press") {
+        fake.cameras.push_back(make_mlu_camera());
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+        expose(*driver);
+        CHECK(fake.remote_release_history == std::vector<std::string>{"Release Full"});
+    }
+    SECTION("mirror lock-up, second press") {
+        failing_write = 3;
+        fake.cameras.push_back(make_mlu_camera());
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+        expose(*driver);
+        CHECK(fake.remote_release_history == std::vector<std::string>{"Press Full", "Release Full", "Release Full"});
+    }
+    SECTION("the close fails too") {
+        close_fails = true;
+        fake.cameras.push_back(make_bulb_camera());
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+        GPhotoWarnCapture warns;
+        expose(*driver);
+        CHECK(writes == 2);
+        CHECK(warns.count_containing("Shutter close after a failed open also failed: close refused") == 1);
+    }
 }
 
 // A stop that lands while the body polls for the bulb file cuts the wait to the 15 s aborted window, so the file
@@ -3520,6 +3652,43 @@ TEST_CASE("GPhoto camera fake - StartExposure after AbortExposure waits for the 
     driver->set_connected(false);
 }
 
+// As above, with a body that the watchdog failed: the refusal names the exposure still finishing (InvalidOperation),
+// not the failure the session keeps for ImageReady (DriverException).
+// Falsified by: gphoto_camera_driver.cpp start_exposure() losing its `session_.failure() ||` check.
+TEST_CASE("GPhoto camera fake - StartExposure beside a failed body that outlasts the stop wait is InvalidOperation",
+          "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    HeldNativeCapture held;
+    held.install(fake);
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+
+    held.armed.store(true);
+    driver->start_exposure(1.0, true);  // a native shutter choice
+    REQUIRE(held.latch.wait_entered());
+    clock.advance(std::chrono::seconds(62));  // past 1 s + 60 s: the watchdog fails it, the body stays in the SDK
+    const auto waits = clock.wait_count();
+    auto second = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { driver->start_exposure(0.01, true); });
+    });
+    const bool parked = clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5));
+    if (parked) clock.advance(kBodyStopWait);
+    const bool refused = parked && second.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    held.armed.store(false);
+    held.latch.release();
+    REQUIRE(refused);
+    CHECK(second.get() == alpacacore::AlpacaError::InvalidOperation);
+
+    start_once_body_returns(*driver, 0.01);
+    await_exposure_worker(*driver);
+    CHECK(driver->get_image_ready());
+    driver->set_connected(false);
+}
+
 // Decision 0020 rules 5 and 9 (#3331 review): a StartExposure waiting for the aborted native capture holds its
 // reservation, so an AbortExposure sent while it waits is recorded and no second exposure fires once the capture
 // returns.
@@ -3597,8 +3766,9 @@ TEST_CASE("GPhoto camera fake - StartExposure waiting for the native capture rai
 }
 
 // Decision 0020 rule 5 (#3331): a setting refused while the body is busy waits for the aborted body first, so a
-// client's Gain or NumX write right after AbortExposure is not refused. The ISO write never runs beside the capture.
-TEST_CASE("GPhoto camera fake - Gain and NumX after AbortExposure wait for the native capture",
+// client's Gain, NumX or BinX write right after AbortExposure is not refused. The ISO write never runs beside the
+// capture. Falsified by: gphoto_camera_driver.cpp set_bin() losing its wait_until_idle() call.
+TEST_CASE("GPhoto camera fake - Gain, NumX and BinX after AbortExposure wait for the native capture",
           "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
     reset_gphoto_sensor_cache();
     alpacacore::test::FakeTaskClock clock;
@@ -3624,16 +3794,21 @@ TEST_CASE("GPhoto camera fake - Gain and NumX after AbortExposure wait for the n
         std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { driver->set_gain(2); }); });
     auto roi = std::async(std::launch::async,
                           [&] { return alpacacore::test::worker_code_of([&] { driver->set_num_x(num_x - 2); }); });
+    auto bin =
+        std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { driver->set_bin_x(1); }); });
     const bool gain_waited = gain.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout;
     const bool roi_waited = roi.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout;
+    const bool bin_waited = bin.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout;
     const std::string iso_beside_capture = fake.cameras[0].choice_value.at("iso");
     held.armed.store(false);
     held.latch.release();
     CHECK(gain_waited);
     CHECK(roi_waited);
+    CHECK(bin_waited);
     CHECK(iso_beside_capture == "200");
     CHECK(gain.get() == 0);
     CHECK(roi.get() == 0);
+    CHECK(bin.get() == 0);
     CHECK(fake.cameras[0].choice_value.at("iso") == "400");
     CHECK(driver->get_num_x() == num_x - 2);
     driver->set_connected(false);
@@ -3698,15 +3873,30 @@ TEST_CASE("GPhoto camera fake - an empty libgphoto2 version reports no SDK versi
     CHECK_FALSE(driver->get_device_sdk_version().has_value());
 }
 
-TEST_CASE("GPhoto camera fake - the SensorName is preloaded at construction", "[gphoto][camera][unit][fakesdk]") {
+TEST_CASE("GPhoto camera fake - the camera model is preloaded at construction", "[gphoto][camera][unit][fakesdk]") {
     FakeGPhotoSDK fake;
     fake.cameras.push_back(make_camera());
+    fake.cameras[0].model += " (PTP mode)";  // Description carries a qualified model, and does not refresh it
     const std::string model = fake.cameras[0].model;
     FakeRawDecoder decoder;
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
 
-    CHECK(driver->get_sensor_name() == model);  // SensorName does not refresh, so only the preload names it
+    CHECK(driver->get_description() == "DSLR / Mirrorless Camera Driver, " + model);
     CHECK(count_calls(fake, "enumerate_cameras") == 1);
+}
+
+// Issue #3911: libgphoto2 names the camera model, never the sensor part.
+TEST_CASE("GPhoto camera fake - SensorName is empty, not the camera's model", "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    require_alpaca_error([&] { (void)driver->get_sensor_name(); }, alpacacore::AlpacaError::NotConnected);
+    driver->set_connected(true);
+    REQUIRE_FALSE(driver->get_name().empty());
+    CHECK(driver->get_sensor_name().empty());
+    driver->set_connected(false);
 }
 
 TEST_CASE("GPhoto camera fake - the Name refreshes from the bus after a disconnect and not while connected",
@@ -3768,7 +3958,6 @@ TEST_CASE("GPhoto camera fake - a name refresh released during the connect's pri
     REQUIRE(wait_until_connected(*driver));
 
     CHECK(driver->get_name() == model);
-    CHECK(driver->get_sensor_name() == model);
     driver->set_connected(false);
 }
 
@@ -3845,7 +4034,7 @@ TEST_CASE("GPhoto camera fake - a bulb toggle body whose shutter list is only au
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
     driver->set_connected(true);
 
-    require_alpaca_error([&] { driver->start_exposure(1.0, true); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { driver->start_exposure(1.0, true); }, alpacacore::AlpacaError::InvalidOperation);
     wait_for_exposure_to_finish(*driver);
     CHECK(fake.bulb_toggle_history.empty());
     driver->set_connected(false);
@@ -4110,7 +4299,7 @@ TEST_CASE("GPhoto camera fake - the RAW format pick tries the next widget and wa
     driver->set_connected(false);
 }
 
-TEST_CASE("GPhoto camera fake - a connect with no priming resets the geometry and the first frame sets it",
+TEST_CASE("GPhoto camera fake - the geometry getters raise until the first frame sets it",
           "[gphoto][camera][unit][fakesdk]") {
     reset_gphoto_sensor_cache();
     FakeGPhotoSDK fake;
@@ -4120,14 +4309,22 @@ TEST_CASE("GPhoto camera fake - a connect with no priming resets the geometry an
     fake.throw_from.insert("capture_and_download");  // the priming capture fails: the geometry stays unknown
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    CHECK(driver->get_camera_x_size() == 0);
-    CHECK(driver->get_camera_y_size() == 0);
-    CHECK(driver->get_num_x() == 0);
-    CHECK(driver->get_num_y() == 0);
-    CHECK(driver->get_start_x() == 0);
-    CHECK(driver->get_start_y() == 0);
-    CHECK(driver->get_max_adu() == 65535);
-    CHECK(driver->get_sensor_type() == alpacacore::SensorType::RGGB);
+    const std::vector<std::pair<const char*, std::function<void()>>> getters = {
+        {"CameraXSize", [&] { (void)driver->get_camera_x_size(); }},
+        {"CameraYSize", [&] { (void)driver->get_camera_y_size(); }},
+        {"NumX", [&] { (void)driver->get_num_x(); }},
+        {"NumY", [&] { (void)driver->get_num_y(); }},
+        {"StartX", [&] { (void)driver->get_start_x(); }},
+        {"StartY", [&] { (void)driver->get_start_y(); }},
+        {"MaxADU", [&] { (void)driver->get_max_adu(); }},
+        {"SensorType", [&] { (void)driver->get_sensor_type(); }},
+        {"BayerOffsetX", [&] { (void)driver->get_bayer_offset_x(); }},
+        {"BayerOffsetY", [&] { (void)driver->get_bayer_offset_y(); }},
+    };
+    for (const auto& [name, read] : getters) {
+        INFO(name);
+        CHECK(alpacacore::test::error_code_of(read) == alpacacore::AlpacaError::InvalidOperation);
+    }
 
     fake.throw_from.clear();
     driver->start_exposure(0.01, true);
@@ -4139,6 +4336,59 @@ TEST_CASE("GPhoto camera fake - a connect with no priming resets the geometry an
     const auto image = driver->get_image_array();
     CHECK(image.width == 8);
     CHECK(image.height == 6);
+    for (const auto& [name, read] : getters) {
+        INFO(name);
+        CHECK(alpacacore::test::error_code_of(read) == 0);
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE("GPhoto camera fake - a subframe set before the geometry is known survives the first frame",
+          "[gphoto][camera][unit][fakesdk][issue3911]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;  // an 8x6 frame
+    const auto& frame = decoder.canned_frame;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    fake.throw_from.insert("capture_and_download");  // the priming capture fails: the geometry stays unknown
+    driver->set_connected(true);
+    fake.throw_from.clear();
+
+    // NumX is left unset: it covers the rest of the sensor from StartX.
+    driver->set_start_x(3);
+    driver->set_start_y(1);
+    driver->set_num_y(2);
+    CHECK(driver->get_start_x() == 3);
+    CHECK(driver->get_num_y() == 2);
+    require_alpaca_error([&] { (void)driver->get_num_x(); }, alpacacore::AlpacaError::InvalidOperation);
+
+    std::vector<std::int32_t> expected;
+    for (int row = 1; row < 3; ++row) {
+        const auto begin = frame.pixels.begin() + static_cast<std::ptrdiff_t>(row) * frame.width;
+        expected.insert(expected.end(), begin + 3, begin + 8);
+    }
+    for (int exposure = 0; exposure < 2; ++exposure) {
+        CAPTURE(exposure);
+        driver->start_exposure(0.01, true);
+        wait_for_exposure_to_finish(*driver);
+        REQUIRE(driver->get_image_ready());
+        const auto image = driver->get_image_array();
+        CHECK(image.width == 5);
+        CHECK(image.height == 2);
+        CHECK((image.data == expected));
+        CHECK(driver->get_start_x() == 3);
+        CHECK(driver->get_start_y() == 1);
+        CHECK(driver->get_num_x() == 5);
+        CHECK(driver->get_num_y() == 2);
+    }
+
+    // A reconnect starts from the full sensor again.
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(driver->get_start_x() == 0);
+    CHECK(driver->get_num_x() == 8);
+    CHECK(driver->get_num_y() == 6);
     driver->set_connected(false);
 }
 
@@ -4201,3 +4451,14 @@ TEST_CASE("GPhoto camera fake - a software ROI clamps to a frame smaller than th
     CHECK(image.data == c.data);
     driver->set_connected(false);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("GPhoto Camera Driver - the test seams refuse another vendor's driver",
+          "[gphoto][camera][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_camera(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::gphoto::seams_for_testing(*other), std::bad_cast);
+}
+#endif

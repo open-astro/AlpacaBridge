@@ -33,6 +33,8 @@ constexpr std::int32_t INVALID_WHILE_PARKED = alpacacore::AlpacaError::InvalidWh
 constexpr std::int32_t INVALID_WHILE_SLAVED = alpacacore::AlpacaError::InvalidWhileSlaved;
 constexpr std::int32_t INVALID_OPERATION = alpacacore::AlpacaError::InvalidOperation;
 constexpr std::int32_t ACTION_NOT_IMPLEMENTED = alpacacore::AlpacaError::ActionNotImplemented;
+constexpr std::int32_t NOT_IN_CACHE = alpacacore::AlpacaError::NotInCacheException;
+constexpr std::int32_t OPERATION_CANCELLED = alpacacore::AlpacaError::OperationCancelled;
 constexpr std::int32_t DRIVER_ERROR = alpacacore::AlpacaError::DriverException;
 }
 

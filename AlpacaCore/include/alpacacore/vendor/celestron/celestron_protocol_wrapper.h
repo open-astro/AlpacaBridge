@@ -32,16 +32,7 @@ struct CelestronPortInfo {
     std::string firmware_version; // HC firmware version from probe, e.g., "5.35"
 };
 
-// Scans /dev/serial/by-id/ for Prolific/FTDI/CP210x USB-serial adapters,
-// probes each with NexStar echo command to identify Celestron mounts.
-std::vector<CelestronPortInfo> enumerate_celestron_ports();
-
-/// Test seam for enumerate_celestron_ports(): @p roots is where the scan looks. A default-constructed
-/// value restores the real paths.
-struct CelestronScanHooks {
-    catalog::AttachedDeviceRoots roots;
-};
-void set_celestron_scan_hooks_for_testing(CelestronScanHooks hooks);
+std::vector<CelestronPortInfo> enumerate_celestron_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a Celestron mount adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
@@ -86,7 +77,17 @@ struct TimeInfo {
 
 class CelestronProtocolWrapper {
 public:
-    static CelestronProtocolWrapper& instance();
+    /// Each driver owns its wrapper: the port, the loss latch and the lock are this object's own, so no call of one
+    /// configured entry reaches or closes another entry's mount (#3906). connect() refuses while another wrapper has
+    /// the vendor's one link per bridge (util::SingleLink).
+    CelestronProtocolWrapper();
+    /// Disconnects.
+    ~CelestronProtocolWrapper();
+    CelestronProtocolWrapper(const CelestronProtocolWrapper&) = delete;
+    CelestronProtocolWrapper& operator=(const CelestronProtocolWrapper&) = delete;
+
+    /// The connected wrapper, or null: a case reaches the wrapper of the driver under test through it.
+    static CelestronProtocolWrapper* link_holder_for_testing() noexcept;
 
     /// Over TCP the lookup and the connect go through util::connect_tcp() (#2712): they end within 7000 ms,
     /// or within 50 ms of @p cancel being set (the driver's AsyncConnectable::connect_cancel()).
@@ -216,9 +217,6 @@ public:
     bool set_time_if_alignment_checked(const std::function<std::optional<TimeInfo>(const AlignmentAnswer&)>& prepare);
 
 private:
-    CelestronProtocolWrapper();
-    ~CelestronProtocolWrapper();
-
     class Impl;
     std::unique_ptr<Impl> pimpl_;
 };

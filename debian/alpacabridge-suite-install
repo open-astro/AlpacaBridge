@@ -1,0 +1,1180 @@
+#!/bin/bash
+# AlpacaBridge suite install helper (docs/suite-install.md).
+#
+# Runs as root under alpacabridge-suite.service, which the daemon starts over
+# D-Bus for POST /management/v1/suite/install. It installs those of the three
+# packages below that this host does not have, brings the installed ones to the
+# newest version on the download server, starts their services and checks that
+# all three answer. Nothing here is parameterised by the daemon: the packages
+# are the three below, from the apt sources the host already trusts. It never
+# removes a package, touches a kernel or gives a part a lower version: it stops
+# before the first change when apt plans one of these.
+#
+# There is one exception to "nothing changes before the checks". When an
+# earlier installation was cut off, of whatever package, apt does nothing at
+# all, not even a download, until dpkg has finished it. Then
+# `dpkg --configure -a` runs in the step `check`, after the free space and the
+# rig were checked. It finishes every package that dpkg was working on, which
+# may be another one than the three, also a kernel, and it may restart services.
+# When one of the others cannot be finished, nothing is installed.
+#
+# What an earlier installation left of Ara Server or Ara Guider, when dpkg does
+# not call that part installed, is removed before apt installs anything. When it
+# worked all the same, it is one of the old versions that an update can bring back.
+#
+# When an installed part gets a new version, its old package and the settings
+# of all parts are kept in $STATE first, and $STATE/put-back says that the
+# update is under way. When it fails, put_back() brings the old packages and
+# settings back. While $STATE/put-back is there, every start of this helper goes
+# back and does nothing else, and alpacabridge-suite-repair.service starts it
+# after a power cut, before Ara Guider and Ara Server start. The one exception is
+# a way back that another package tool kept out: see go_on_later().
+#
+# The transcript goes to /var/log/alpacabridge-update/suite.log, the unit's own
+# LogsDirectory= (root:root 0755), for the reason update.log does: never a
+# directory the alpacabridge user owns. The daemon parses these kinds of line
+# (AlpacaHTTP/src/util/suite_install.cpp; test_suite_install checks that both
+# sides name the same steps and codes). During an update the daemon and the
+# helper can be of two versions, so they stay as they are:
+#   === AlpacaBridge suite install started <time>
+#   === STEP: <check|download|prepare|install|start|verify> <time>
+#   === PUT BACK: <running|done|failed> <time>
+#   === RESULT: success <time> <text>
+#   === RESULT: failure <time> code=<code> <text>
+# RESULT is the last line. A transcript without one means that the run was
+# killed or the host lost power.
+
+set -u
+
+PACKAGES=(alpacabridge openastroara-server openastro-guider)
+# The order in which they are installed and must answer. Ara Server is last:
+# devices connect to it by themselves, so nothing may be left then that fails.
+ORDER=(alpacabridge openastro-guider openastroara-server)
+# The first Ara Server that this flow can set up; '~~' also admits its betas.
+ARA_SERVER_MINIMUM='0.9.0~~'
+SOURCE_HOST=apt.openastro.net
+LOG=/var/log/alpacabridge-update/suite.log
+# The unit's StateDirectory=. new, old: the packages. settings: one archive for
+# each directory of settings_of(), readable by root alone.
+STATE=/var/lib/alpacabridge-suite
+JOURNAL="$STATE/put-back"
+REFRESH_LIMIT=300
+DOWNLOAD_LIMIT=3600
+HEALTH_WAIT=90
+SERVER_WAIT=30
+DPKG_LOCK_WAIT=300
+SPARE_KB=204800
+KERNEL_PACKAGES='^(linux-(image|headers|modules|dtb|kbuild|u-boot)|raspberrypi-(kernel|bootloader)|raspi-firmware|rpi-eeprom|armbian-(bsp|firmware))'
+APT_OPTS=(-y -q -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold -o Dpkg::Use-Pty=0
+    -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+    -o Dir::Cache::archives="$STATE/new")
+
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+
+stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+# The clock may be set during a run, so waits are counted by this.
+uptime_seconds() { cut -d. -f1 /proc/uptime; }
+# A line that the daemon reads. It is on the disk before the work it names begins.
+mark() {
+    echo "=== $1"
+    sync "$LOG"
+}
+step() { mark "STEP: $1 $(stamp)"; }
+
+# finish <success|failure> <text>: the last line, then what no later run needs.
+# The settings stay until the next update saves them again: the only copy of
+# what they were before this one.
+finish() {
+    mark "RESULT: $1 $(stamp) $2"
+    tidy_up
+}
+tidy_up() {
+    rm -f "$JOURNAL"
+    sync "$STATE"
+    rm -rf "$STATE/new" "$STATE/old" "$STATE/staging"
+}
+
+# fail <code> <text>: the end of a run that did not work, after the way back
+# when an update was under way.
+fail() {
+    [ ! -e "$JOURNAL" ] || put_back "$1" "$2"
+    trap '' TERM INT HUP
+    start_stopped
+    finish failure "code=$1 $2"
+    exit 1
+}
+
+child=""
+# shellcheck disable=SC2329,SC2317 # invoked through trap
+on_signal() {
+    trap '' TERM INT HUP
+    [ -z "$child" ] || kill "$child"
+    # Old and new may be mixed now, and a computer that shuts down starts no
+    # service: the next start goes back, so this one leaves no result.
+    [ ! -e "$JOURNAL" ] || exit 1
+    fail interrupted "The installation was stopped before it finished."
+}
+trap on_signal TERM INT HUP
+
+title() {
+    case "$1" in
+        alpacabridge) echo "AlpacaBridge" ;;
+        openastroara-server) echo "Ara Server" ;;
+        openastro-guider) echo "Ara Guider" ;;
+    esac
+}
+
+package_state() { dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null; }
+installed() { [ "$(package_state "$1")" = installed ]; }
+installed_version() { ! installed "$1" || dpkg-query -W -f='${Version}' "$1"; }
+# in_list <word> <words...>
+in_list() {
+    local word="$1"
+    shift
+    [[ " $* " == *" $word "* ]]
+}
+
+# bounded <seconds> <command...>: runs it with a time limit, in the background
+# so that a stop signal ends it at once. OUTPUT is what it printed.
+OUTPUT=""
+bounded() {
+    local limit="$1" from rc
+    shift
+    from="$(stat -c %s "$LOG")"
+    timeout -k 10 "$limit" "$@" &
+    child=$!
+    wait "$child"
+    rc=$?
+    child=""
+    OUTPUT="$(tail -c "+$((from + 1))" "$LOG")"
+    return "$rc"
+}
+
+fail_locked() { fail other_update_running "Another installation is running on this computer. Try again when it has finished."; }
+
+# fetch <seconds> <apt-get arguments...>: an apt-get that only downloads. While
+# another apt works (the daily timer), it waits and tries again.
+fetch() {
+    local limit="$1" try
+    shift
+    for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        bounded "$limit" apt-get "${APT_OPTS[@]}" "$@" && return 0
+        case "$OUTPUT" in
+            *"Could not get lock"* | *"Unable to lock"*) ;;
+            *) return 1 ;;
+        esac
+        echo "=== another package tool is working, waiting ($try)"
+        sleep 10
+    done
+    fail_locked
+}
+
+# run_dpkg <arguments...>: 2 when another program held dpkg's lock, so that
+# nothing was done; 1 after any other failure. dpkg names that program: "dpkg
+# frontend lock was locked by <program> process with pid <n>", or "by another process".
+# It does that first of all: later such a line is of a package's script that calls dpkg.
+run_dpkg() {
+    local from
+    from="$(stat -c %s "$LOG")"
+    dpkg --force-confold "$@" </dev/null && return 0
+    [[ "$(tail -c "+$((from + 1))" "$LOG" | head -n 1)" != *' was locked by '* ]] || return 2
+    return 1
+}
+# while_locked <command...>: a run_dpkg, tried again as long as it is locked out:
+# dpkg does not wait by itself, and apt's daily timer may work. 2 when that did not end.
+while_locked() {
+    local deadline rc
+    deadline=$(($(uptime_seconds) + DPKG_LOCK_WAIT))
+    while :; do
+        "$@"
+        rc=$?
+        if [ "$rc" != 2 ] || [ "$(uptime_seconds)" -ge "$deadline" ]; then return "$rc"; fi
+        sleep 5
+    done
+}
+
+# unfinished: the packages that dpkg has unpacked and not set up, one a line.
+unfinished() { dpkg-query -W -f='${db:Status-Status} ${Package}\n' | awk '$1 ~ /^(unpacked|half-configured|triggers-)/ {print $2}'; }
+# apt does nothing as long as there is one, or a note of dpkg's that is not in its list yet.
+dpkg_was_cut_off() { [ -n "$(unfinished)$(find /var/lib/dpkg/updates -name '[0-9]*')" ]; }
+# See the top of this file. The rig is asked again before each try.
+finish_packages() {
+    rig_must_be_free
+    echo "=== an earlier installation was cut off, finishing it"
+    run_dpkg --configure -a
+}
+
+# connects <host> <port>: something accepts a connection there.
+connects() {
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$2" 2>/dev/null
+}
+
+# http <method> <host> <port> <path>: the whole reply, status line and headers included.
+http() {
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    timeout 10 bash -c 'exec 3<>"/dev/tcp/$2/$3" &&
+        printf "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" "$1" "$4" "$2" >&3 &&
+        cat <&3' _ "$@"
+}
+
+# A full disk fails any apt call, and tar, each in words of its own.
+disk_full() {
+    case "$OUTPUT" in
+        *"No space left on device"* | *"enough free space"* | *"Wrote only "*) return 0 ;;
+    esac
+    return 1
+}
+fail_if_disk_full() { ! disk_full || fail not_enough_space "The disk of this computer is full."; }
+
+# Why the download server did not work, as "<code> <text>". Its clock is read
+# over plain HTTP, which works with a wrong clock here; the answer only picks
+# the words.
+network_reason() {
+    local date server
+    local clock="clock_wrong The clock of this computer is wrong. Set the time, then try again."
+    if disk_full; then
+        echo "not_enough_space The disk of this computer is full."
+        return
+    fi
+    case "$OUTPUT" in
+        *"is not valid yet"*)
+            echo "$clock"
+            return
+            ;;
+    esac
+    if ! timeout 20 getent ahosts "$SOURCE_HOST" >/dev/null; then
+        echo "no_internet This computer has no internet connection."
+        return
+    fi
+    date="$(http HEAD "$SOURCE_HOST" 80 / 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: *//p' | head -n 1)"
+    if [ -n "$date" ] && server="$(date -d "$date" +%s)"; then
+        echo "=== the server's time is $date" >>"$LOG"
+        server=$((server - $(date +%s)))
+        if [ "${server#-}" -gt 3600 ]; then
+            echo "$clock"
+            return
+        fi
+    elif ! connects "$SOURCE_HOST" 443 && ! connects deb.debian.org 80; then
+        echo "no_internet This computer has no internet connection."
+        return
+    fi
+    echo "server_unreachable The download server does not answer as it should. Try again later."
+}
+fail_network() {
+    local reason
+    reason="$(network_reason)"
+    fail "${reason%% *}" "${reason#* }"
+}
+
+# The host's own apt entries for the download server, alone in one directory:
+# they are refreshed strictly, whatever another source does.
+collect_sources() {
+    local file count=0 host="${SOURCE_HOST//./\\.}"
+    mkdir "$WORK/sources"
+    for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+        [ -f "$file" ] || continue
+        count=$((count + 1))
+        grep -E "^[[:space:]]*deb[[:space:]].*://$host(/|[[:space:]])" "$file" >"$WORK/sources/$count.list"
+    done
+    for file in /etc/apt/sources.list.d/*.sources; do
+        [ -f "$file" ] || continue
+        count=$((count + 1))
+        SUITE_HOST="://$SOURCE_HOST" awk -v RS= -v ORS='\n\n' \
+            'index($0, ENVIRON["SUITE_HOST"]) && !/(^|\n)Enabled:[ \t]*(no|false|off|0)/' \
+            "$file" >"$WORK/sources/$count.sources"
+    done
+    [ -n "$(cat "$WORK"/sources/*)" ]
+}
+
+refresh_openastro() {
+    fetch "$REFRESH_LIMIT" update --error-on=any -o Dir::Etc::sourcelist=/dev/null \
+        -o Dir::Etc::sourceparts="$WORK/sources" -o APT::Get::List-Cleanup=0
+}
+
+# The host's other lists, for the Debian packages the parts need: a new image
+# has none, old ones name files that are gone. Only when the parts cannot be
+# installed without it. One source that fails is no reason to stop, the parts
+# may not need it; plan_or_fail() uses what is remembered here when they do.
+refreshed=""
+refresh_output=""
+refresh_all() {
+    [ -z "$refreshed" ] || return 1
+    refreshed=all
+    echo "=== refreshing every package list"
+    fetch "$REFRESH_LIMIT" update --error-on=any && return
+    refreshed=some
+    refresh_output="$OUTPUT"
+}
+
+# served <package>: its versions on the download server, one a line.
+served() {
+    apt-cache madison "$1" | awk -F ' *[|] *' -v host="://$SOURCE_HOST" \
+        '(index($3, host " ") || index($3, host "/")) && $3 ~ / Packages$/ {print $2}'
+}
+# newest <package>: the highest of them, empty when there is none. An Ara Server
+# from before this flow counts as none.
+newest() {
+    local version best=""
+    while read -r version; do
+        if [ -z "$best" ] || dpkg --compare-versions "$version" gt "$best"; then best="$version"; fi
+    done < <(served "$1")
+    if [ "$1" = openastroara-server ] && [ -n "$best" ] && ! dpkg --compare-versions "$best" ge "$ARA_SERVER_MINIMUM"; then
+        echo "=== the download server has only an old Ara Server ($best)" >>"$LOG"
+        return
+    fi
+    echo "$best"
+}
+
+# name_all <package...>: apt's arguments, in INSTALL, that bring these to their
+# new version. All parts are named every time, because some images turn
+# recommended packages off, so nothing may rely on them. The others are named
+# with the version they have, so apt leaves them alone.
+declare -A target=()
+name_all() {
+    local package version
+    INSTALL=(install --no-install-recommends --fix-broken)
+    for package in "${PACKAGES[@]}"; do
+        if in_list "$package" "$@"; then
+            INSTALL+=("$package=${target[$package]}")
+        elif version="$(installed_version "$package")" && [ -n "$version" ]; then
+            INSTALL+=("$package=$version")
+        fi
+    done
+}
+
+# The parts that are missing and of which dpkg still has a piece: their
+# installation was cut off or failed. apt would finish them first, whatever it is
+# asked for, and so before their turn.
+leftovers=()
+is_leftover() { [[ "$(package_state "$1")" =~ ^(half-installed|unpacked|half-configured)$ ]]; }
+# Until they are gone apt plans and downloads as if they were not there.
+hide_leftovers() {
+    [ "${#leftovers[@]}" -gt 0 ] || return 0
+    awk -v RS= -v ORS='\n\n' -v hidden=" ${leftovers[*]} " 'index(hidden, " " $2 " ") == 0' /var/lib/dpkg/status >"$WORK/status"
+    APT_OPTS+=(-o Dir::State::status="$WORK/status")
+}
+remove_leftovers() {
+    local package
+    [ "${#leftovers[@]}" -gt 0 ] || return 0
+    for package in "${leftovers[@]}"; do
+        # AlpacaBridge is the way in, so it is never away. It comes first, so apt may finish it.
+        [ "$package" != alpacabridge ] || continue
+        # It may run all the same. dpkg stops only one that it had begun to set up.
+        stop_part "$package"
+        while_locked run_dpkg --remove --force-remove-reinstreq "$package" && continue
+        [ "$?" != 2 ] || fail_locked
+        fail apt_refused "What an earlier installation left of $(title "$package") could not be removed."
+    done
+    APT_OPTS+=(-o Dir::State::status=/var/lib/dpkg/status)
+}
+
+# What apt would do now to bring these parts to their new version, in PLAN,
+# checked line by line; stops the run when apt plans more than that and the
+# packages they need.
+PLAN=""
+plan() {
+    local line
+    name_all "$@"
+    if ! bounded "$REFRESH_LIMIT" apt-get "${APT_OPTS[@]}" --simulate "${INSTALL[@]}"; then
+        refresh_all && plan "$@"
+        return
+    fi
+    PLAN="$OUTPUT"
+    line="$(awk '/^Remv /{print $2; exit}' <<<"$PLAN")"
+    [ -z "$line" ] || fail apt_refused "The installation would remove $line from this computer, so nothing was changed."
+    line="$(awk '/^(Inst|Conf) /{print $2}' <<<"$PLAN" | grep -m 1 -E "$KERNEL_PACKAGES")"
+    [ -z "$line" ] || fail apt_refused "The installation would change the system kernel ($line), so nothing was changed."
+    for line in "${PACKAGES[@]}"; do
+        if ! in_list "$line" "$@" && grep -q -E "^Inst $line(:[a-z0-9]+)? " <<<"$PLAN"; then
+            fail apt_refused "The parts cannot be installed one after the other: $(title "$line") would change too early."
+        fi
+    done
+}
+
+# plan(), or stop with the reason. A list that could not be read makes apt say
+# that a part cannot be installed: then the network is the reason, not apt.
+plan_or_fail() {
+    plan "$@" && return
+    fail_if_disk_full
+    if [ "$refreshed" = some ]; then
+        OUTPUT="$refresh_output"
+        fail_network
+    fi
+    fail apt_refused "The package manager cannot install the new parts on this computer."
+}
+
+# Each turn that the installation will have, and the last one, in PLAN, is all of it.
+plan_all() {
+    local package so_far=()
+    if [ "${#updates[@]}" -gt 0 ]; then
+        for package in "${work[@]}"; do
+            so_far+=("$package")
+            plan_or_fail "${so_far[@]}"
+        done
+    else
+        plan_or_fail "${work[@]}"
+    fi
+}
+
+# require_space <kB>: stops unless every disk that a package writes to has that much room.
+require_space() {
+    local need="$1" free dir
+    for dir in /usr /var /opt; do
+        [ -d "$dir" ] || continue
+        free="$(df -Pk "$dir" | awk 'NR == 2 {print $4}')"
+        echo "=== $dir has $free kB free, the installation needs $need kB"
+        if [ "$free" -lt "$need" ]; then
+            fail not_enough_space "The installation needs at least $((need / 1024)) MB of free disk space and $((free / 1024)) MB is free."
+        fi
+    done
+}
+
+# Room for the downloads, the unpacked files and some spare; for an update also
+# for the old packages and the settings, twice: the archive, and unpacked again
+# on the way back.
+check_space() {
+    local versions package directory excluded need=0
+    mapfile -t versions < <(awk '/^Inst /{for (i = 3; i <= NF; ++i) if ($i ~ /^\(/) {print $2 "=" substr($i, 2); break}}' <<<"$PLAN")
+    [ "${#versions[@]}" -gt 0 ] || return 0
+    for package in "${old[@]}"; do
+        ! served "$package" | grep -q -x -F -e "${before[$package]}" || versions+=("$package=${before[$package]}")
+    done
+    if [ "${#updates[@]}" -gt 0 ]; then
+        while read -r directory excluded; do
+            need=$((need + 2 * $(settings_size "$directory" "$excluded")))
+        done < <(settings_of "${PACKAGES[@]}")
+        echo "=== the settings need $need kB"
+    fi
+    require_space "$(apt-cache show "${versions[@]}" |
+        awk -v need="$((need + SPARE_KB))" '/^Installed-Size:/{kb += $2} /^Size:/{kb += $2 / 1024} END{printf "%d", kb + need}')"
+}
+
+# --- the rig ---------------------------------------------------------------
+
+# number_or <default> <text>: a port from a file that anyone may have edited.
+number_or() {
+    case "$2" in
+        '' | *[!0-9]*) echo "$1" ;;
+        *) echo "$2" ;;
+    esac
+}
+# unit_setting <service> <name>: a value that the unit, or a file that somebody added to it, sets in the environment.
+unit_setting() { systemctl show --value -p Environment "$1.service" | tr ' ' '\n' | sed -n "s/^\"\{0,1\}$2=//p" | tail -n 1; }
+# The port AlpacaBridge listens on: its environment, its config file, or the default.
+bridge_port() {
+    local port
+    port="$(unit_setting alpacabridge ALPACAHTTP_PORT)"
+    # shellcheck disable=SC2016 # an awk program
+    [ -n "$port" ] || port="$(timeout 5 awk '/^[^ #]/{http = /^http:/} http && /^ +port:/{print $2; exit}' \
+        /var/lib/alpacabridge/config/default.yaml 2>/dev/null)"
+    number_or 6800 "$port"
+}
+# server_setting <name>: a value of Ara Server's environment, from the file that its unit reads, or from the unit.
+server_setting() {
+    local value
+    value="$(sed -n "s/^[[:space:]]*$1=[\"']\{0,1\}\([^\"']*\).*/\1/p" /etc/openastroara/server.env 2>/dev/null |
+        tail -n 1 | sed 's/[[:space:]]*$//')"
+    echo "${value:-$(unit_setting openastroara-server "$1")}"
+}
+server_port() { number_or 5555 "$(server_setting OPENASTROARA_PORT)"; }
+
+# What AlpacaBridge says about the rig, in RIG: "busy", "tracking", or that only
+# this run is in the way. Empty when it does not say it; an error is no answer.
+RIG=""
+ask_rig() {
+    local try
+    for try in 1 2 3; do
+        [ "$try" = 1 ] || sleep 5
+        RIG="$(http GET 127.0.0.1 "$(bridge_port)" /management/v1/suite/status 2>/dev/null |
+            grep -o -E '"BlockedCode":(null|"(busy|tracking|other_update_running)")')"
+        echo "=== AlpacaBridge says ${RIG:-nothing}"
+        [ -z "$RIG" ] || return 0
+    done
+}
+
+# What Ara Server says about the rig, in SERVER: free, tracking, busy, refused
+# (nobody listens) or unclear.
+SERVER=""
+ask_server() {
+    local reply
+    reply="$(http GET 127.0.0.1 "$(server_port)" /api/v1/server/busy 2>&1)"
+    if [[ "$reply" != HTTP/* ]]; then
+        SERVER=unclear
+        [[ "$reply" != *"Connection refused"* ]] || SERVER=refused
+    elif ! [[ "$reply" =~ ^HTTP/1\.[01]\ 200 ]]; then
+        SERVER=unclear
+    elif grep -q '"busy": *false' <<<"$reply"; then
+        SERVER=free
+    elif grep -q '"busy": *true' <<<"$reply"; then
+        SERVER=busy
+        ! grep -q '"reason": *"tracking"' <<<"$reply" || SERVER=tracking
+    else
+        SERVER=unclear
+    fi
+    echo "=== Ara Server says $SERVER"
+}
+
+# Goes on only when nothing works: AlpacaBridge's own devices, and Ara Server.
+# No answer counts as a working rig, unless AlpacaBridge does not run: then no
+# rig works through it. An Ara Server that is still starting refuses too, so
+# nobody has to listen there for a while.
+rig_must_be_free() {
+    local from try=0
+    from="$(uptime_seconds)"
+    while :; do
+        try=$((try + 1))
+        ask_rig
+        case "$RIG" in
+            *'"busy"') fail busy "The telescope or a camera is working. Try again when it has finished." ;;
+            '') ! systemctl is-active --quiet alpacabridge.service ||
+                fail busy "AlpacaBridge does not say whether the rig is working. Try again later." ;;
+        esac
+        ask_server
+        case "$SERVER" in
+            busy) fail busy "Ara Server is working. Try again when it has finished." ;;
+            unclear) fail busy "Ara Server does not say whether the rig is working. Try again later." ;;
+        esac
+        if [ "$SERVER" = tracking ] || [[ "$RIG" == *'"tracking"' ]]; then
+            fail tracking "The mount is tracking. Stop tracking or disconnect it, then try again."
+        fi
+        if [ "$SERVER" = free ] || ! installed openastroara-server; then return; fi
+        if [ "$try" -ge 3 ] && [ "$(uptime_seconds)" -ge $((from + SERVER_WAIT)) ]; then return; fi
+        sleep 5
+    done
+}
+
+no_other_update() {
+    if systemctl list-units --plain --no-legend --state=active,activating,reloading,deactivating \
+        alpacabridge-update.service 'alpacabridge-channel@*.service' 'openastroara-update@*.service' | grep .; then
+        fail other_update_running "Another update is running on this computer. Try again when it has finished."
+    fi
+}
+
+# --- the services ----------------------------------------------------------
+
+port_of() {
+    case "$1" in
+        alpacabridge) bridge_port ;;
+        openastroara-server) server_port ;;
+        openastro-guider) echo 4400 ;;
+    esac
+}
+healthy() {
+    case "$1" in
+        alpacabridge) http GET 127.0.0.1 "$(port_of "$1")" /management/apiversions 2>/dev/null | grep -q '^HTTP/1\.[01] 200' ;;
+        openastroara-server) http GET 127.0.0.1 "$(port_of "$1")" /healthz 2>/dev/null | grep -q '^HTTP/1\.[01] 200' ;;
+        openastro-guider) connects 127.0.0.1 "$(port_of "$1")" ;;
+    esac
+}
+# wait_for <package>: until it answers, or not within HEALTH_WAIT.
+wait_for() {
+    local deadline
+    deadline=$(($(uptime_seconds) + HEALTH_WAIT))
+    until healthy "$1"; do
+        if [ "$(uptime_seconds)" -ge "$deadline" ]; then
+            systemctl status --no-pager --lines=20 "$1.service"
+            return 1
+        fi
+        sleep 2
+    done
+    echo "=== $1 answers"
+}
+
+# While this computer starts, Ara Guider and Ara Server wait for the repair
+# unit, so a start that respects the order would wait for itself.
+START=(start)
+start_service() {
+    systemctl reset-failed "$1.service"
+    systemctl "${START[@]}" "$1.service"
+}
+
+# The services that this run stopped; they run again however it ends.
+stopped=()
+stop_part() {
+    systemctl is-active --quiet "$1.service" || return 0
+    stopped+=("$1")
+    systemctl stop "$1.service" || fail internal "$(title "$1") could not be stopped."
+}
+start_stopped() {
+    local package
+    for package in "${ORDER[@]}"; do
+        ! in_list "$package" "${stopped[@]}" || start_service "$package"
+    done
+    stopped=()
+}
+
+# all_answer: starts every part, one after the other, and waits for each. "$lost"
+# gets those that have to answer and do not. One that did not before the run
+# either, and did not change, does not have to: "$trouble" tells of it.
+lost=()
+trouble=""
+all_answer() {
+    local package
+    systemctl daemon-reload
+    for package in "${ORDER[@]}"; do
+        has_a_service "$package" || continue
+        start_service "$package"
+        wait_for "$package" && continue
+        trouble="$(title "$package") is installed but does not answer."
+        if [ "${kind[$package]}" = updated ] || [ "${answered[$package]}" = answered ]; then lost+=("$package"); fi
+    done
+    [ "${#lost[@]}" -eq 0 ]
+}
+
+# --- the settings ----------------------------------------------------------
+
+# settings_of <package...>: "<directory> <entries in it that are no settings>".
+# Those are logs, frames, copies and what can be downloaded again. They stay as
+# they are, on the way back too.
+settings_of() {
+    local package
+    for package; do
+        case "$package" in
+            alpacabridge) echo "/var/lib/alpacabridge web" ;;
+            openastroara-server)
+                echo "/var/lib/openastroara sky-data logs backups bug-reports frames updates"
+                echo "/etc/openastroara"
+                ;;
+            openastro-guider) echo "/var/lib/openastro-guider PHD2" ;;
+        esac
+    done
+}
+archive_of() { echo "$STATE/settings/${1//\//_}.tar"; }
+
+# settings_size <directory> <excluded>: in kB, 0 when it is not there.
+settings_size() {
+    local name options=()
+    for name in $2; do options+=(--exclude="./$name"); done
+    { cd "$1" 2>/dev/null && du -skx "${options[@]}" . || echo 0; } | cut -f1
+}
+
+# Saves the settings of every part. An archive gets its name when it is whole
+# and on the disk, so one that was cut off is never taken for a good one.
+save_settings() {
+    local directory excluded archive name try options from
+    rm -rf "$STATE/settings"
+    mkdir -m 700 "$STATE/settings" || fail internal "The settings could not be saved."
+    while read -r directory excluded; do
+        [ -d "$directory" ] || continue
+        archive="$(archive_of "$directory")"
+        options=(--create --file="$archive.part" --directory="$directory" --one-file-system
+            --numeric-owner --acls --xattrs --anchored --no-wildcards)
+        for name in $excluded; do options+=(--exclude="./$name"); done
+        echo "=== saving $directory"
+        for try in 1 2 3; do
+            from="$(stat -c %s "$LOG")"
+            tar "${options[@]}" . && break
+            # 1: a file changed while it was read, AlpacaBridge still runs.
+            if [ "$?" -ne 1 ] || [ "$try" = 3 ]; then
+                OUTPUT="$(tail -c "+$((from + 1))" "$LOG")"
+                fail_if_disk_full
+                fail internal "The settings in $directory could not be saved."
+            fi
+            sleep 1
+        done
+        if ! sync "$archive.part" || ! mv "$archive.part" "$archive"; then
+            fail internal "The settings in $directory could not be saved."
+        fi
+    done < <(settings_of "${PACKAGES[@]}")
+}
+
+# put_tree <from> <to> <entries of it that stay>: everything in <to> goes, also
+# what the new version added, and what is in <from> is moved there. A disk that
+# is mounted somewhere in <to> stays as it is. MOUNTS: every mounted directory, one a line.
+# rm leaves a disk alone too, one that MOUNTS does not have for whatever reason.
+put_tree() {
+    local from="$1" to="$2" stay="$3" real entry rc=0
+    real="$(realpath "$to")"
+    # The slash is for a directory that is a link to another disk.
+    while IFS= read -r -d '' entry; do
+        if in_list "$entry" "$stay" || [[ "$MOUNTS" == *$'\n'"$real/$entry"$'\n'* ]]; then
+            :
+        elif [[ "$MOUNTS" == *$'\n'"$real/$entry/"* ]]; then
+            # A disk somewhere below: the files beside it go back.
+            [ ! -d "$from/$entry" ] || put_tree "$from/$entry" "$to/$entry" "" || rc=1
+        else
+            rm -rf --one-file-system --preserve-root=all "${to:?}/$entry" || rc=1
+            continue
+        fi
+        rm -rf "${from:?}/$entry"
+    done < <(find "$to/" -mindepth 1 -maxdepth 1 -printf '%f\0')
+    while IFS= read -r -d '' entry; do
+        mv -T "$from/$entry" "$to/$entry" || rc=1
+    done < <(find "$from" -mindepth 1 -maxdepth 1 -printf '%f\0')
+    return "$rc"
+}
+
+# restore_settings <package>: puts them back as they were, whoever owns them. A
+# whole copy is unpacked first, in a directory of root alone, so a full disk
+# costs nothing that is there. A cut-off run does it again from the archive.
+restore_settings() {
+    local directory excluded archive rc=0 staging="$STATE/staging/files"
+    # In plain C it would write \xc3\xa9 for an accented letter.
+    MOUNTS=$'\n'"$(LC_ALL=C.UTF-8 findmnt -nlo TARGET)"$'\n'
+    while read -r directory excluded; do
+        archive="$(archive_of "$directory")"
+        [ -e "$archive" ] || continue
+        echo "=== putting back $directory"
+        rm -rf "$STATE/staging"
+        if ! mkdir -m 700 "$STATE/staging" || ! mkdir "$staging" || ! mkdir -p "$directory" ||
+            ! tar --extract --file="$archive" --directory="$staging" --numeric-owner --same-owner \
+                --preserve-permissions --acls --xattrs --xattrs-include='*'; then
+            rc=1
+            continue
+        fi
+        # Everything goes: a database must not meet the write-ahead log (-wal, -shm) of another version.
+        put_tree "$staging" "$directory" "$excluded" || rc=1
+        sync -f "$directory" || rc=1
+    done < <(settings_of "$1")
+    rm -rf "$STATE/staging"
+    return "$rc"
+}
+
+# --- the way back ----------------------------------------------------------
+
+# $JOURNAL: written right before the first installed part changes, gone when the
+# run is over. The helper that reads it after a power cut can be the new one, so
+# its format stays: "started <time>", then for each part
+# "<package> <updated|kept|new> <version before, or -> <answered|silent>".
+# "going-back": the way back has begun, so any part may be the old one already.
+# "locked-out <code> <text>": it was kept out, and this is why the update failed.
+started=""
+declare -A before=() kind=() answered=()
+going_back=""
+locked_out=""
+write_journal() {
+    local package
+    {
+        echo "started $started"
+        for package in "${PACKAGES[@]}"; do
+            echo "$package ${kind[$package]} ${before[$package]:--} ${answered[$package]:-silent}"
+        done
+    } >"$JOURNAL.part"
+    if [ "$(wc -l <"$JOURNAL.part")" != 4 ] || ! sync "$JOURNAL.part" || ! mv "$JOURNAL.part" "$JOURNAL" || ! sync "$STATE"; then
+        fail internal "The update could not be prepared."
+    fi
+}
+read_journal() {
+    local name first second third
+    while read -r name first second third; do
+        case "$name" in
+            started) started="$first" ;;
+            going-back) going_back=1 ;;
+            locked-out) locked_out="$first $second $third" ;;
+            *)
+                kind[$name]="$first"
+                before[$name]="$second"
+                answered[$name]="$third"
+                ;;
+        esac
+    done <"$JOURNAL"
+}
+# comes_back <package>: it has an old version that the way back brings: it was
+# updated, or it worked before the run although dpkg did not call it installed.
+comes_back() { [ "${kind[$1]:-}" = updated ] || { [ "${kind[$1]:-}" = new ] && [ "${answered[$1]:-}" = answered ]; }; }
+present() { [[ "$(package_state "$1")" =~ ^(installed|triggers-.*|half-configured|unpacked)$ ]]; }
+present_version() { dpkg-query -W -f='${Version}' "$1" 2>/dev/null; }
+# is_back <package>: it has that version, and dpkg calls it installed when it did before.
+is_back() {
+    if [ "${kind[$1]}" = new ]; then present "$1"; else installed "$1"; fi && [ "$(present_version "$1")" = "${before[$1]}" ]
+}
+
+# dpkg without apt, which would want the package lists. The services wait: the
+# scripts of the packages start nothing (SYSTEMD_OFFLINE).
+dpkg_offline() { SYSTEMD_OFFLINE=1 run_dpkg --force-downgrade "$@"; }
+
+# Whether the service of this part is started on the way back: one that was here
+# before the run always, whatever dpkg says about its package now.
+has_a_service() { [ "${kind[$1]}" != new ] || installed "$1" || { comes_back "$1" && present "$1"; }; }
+
+# go_on_later <code> <text>: the way back was kept out, and something does not
+# work. The next start of this helper goes on: when a person presses again, or
+# when the computer starts. The journal, the old packages and the settings stay
+# for it. What nobody has touched since is not put back then, so a part that did
+# not change keeps what a person does with it until then: its saved settings go now.
+# It is no failure for systemd, because OnFailure= would try again at once.
+go_on_later() {
+    local package directory
+    echo "=== another package tool did not finish, so the next start goes on with this"
+    {
+        grep -v -E '^(going-back|locked-out)' "$JOURNAL"
+        [ -z "$going_back" ] || echo going-back
+        echo "locked-out $1 $2"
+    } >"$JOURNAL.part"
+    # Without that line the next start takes this for a power cut, and that needs a transcript without a result.
+    if ! grep -q '^locked-out ' "$JOURNAL.part" || ! sync "$JOURNAL.part" || ! mv "$JOURNAL.part" "$JOURNAL"; then exit 0; fi
+    sync "$STATE"
+    if [ -z "$going_back" ]; then
+        for package in "${PACKAGES[@]}"; do
+            if comes_back "$package" && ! is_back "$package"; then continue; fi
+            while read -r directory _; do rm -f "$(archive_of "$directory")"; done < <(settings_of "$package")
+        done
+    fi
+    trap '' TERM INT HUP
+    mark "PUT BACK: failed $(stamp)"
+    mark "RESULT: failure $(stamp) code=$1 $2 $(not_back)"
+    exit 0
+}
+# not_back: what the result says of the parts in "$lost".
+not_back() {
+    local package names=""
+    for package in "${PACKAGES[@]}"; do
+        ! in_list "$package" "${lost[@]}" || names+="${names:+, }$(title "$package")"
+    done
+    echo "The old version could not be put back completely: $names."
+}
+
+# put_back <code> <text>: ends a run that was updating installed parts. All of
+# them get their old version back, AlpacaBridge too, and the settings with them;
+# Ara Server and Ara Guider only ever as a pair. A part that was missing stays.
+put_back() {
+    local package debs=() back=() changed="" bridge="" locked="" unsaved="" kept
+    # A stop during the way back leaves the journal, so the next start goes on.
+    trap on_signal TERM INT HUP
+    read_journal
+    for package in "${ORDER[@]}"; do
+        ! comes_back "$package" || back+=("$package")
+    done
+    if [ -z "$going_back" ]; then
+        for package in "${back[@]}"; do is_back "$package" || changed=1; done
+        if [ -z "$changed" ]; then
+            echo "=== nothing has to go back"
+            for package in "${ORDER[@]}"; do ! has_a_service "$package" || start_service "$package"; done
+            finish failure "code=$1 $2"
+            exit 1
+        fi
+    fi
+
+    mark "PUT BACK: running $(stamp)"
+    [ -n "$going_back" ] || echo going-back >>"$JOURNAL"
+    sync "$JOURNAL"
+    rm -rf "$STATE/new"
+    # AlpacaBridge is the way in for every device. It runs on, with the settings
+    # that it has, when it did not change, and when it answers and there is no
+    # old package of it.
+    if in_list alpacabridge "${back[@]}" &&
+        { [ -e "$STATE/old/alpacabridge.deb" ] || ! healthy alpacabridge; }; then
+        bridge=goes-back
+    fi
+    systemctl stop openastroara-server.service
+    systemctl stop openastro-guider.service
+    for package in "${back[@]}"; do
+        if is_back "$package"; then
+            continue
+        elif [ -e "$STATE/old/$package.deb" ]; then
+            debs+=("$STATE/old/$package.deb")
+        else
+            echo "=== there is no old package of $package"
+        fi
+    done
+    if [ "${#debs[@]}" -gt 0 ]; then
+        while_locked dpkg_offline --install "${debs[@]}"
+        if [ "$?" = 2 ]; then locked=1; else going_back=1; fi
+    fi
+    # Something that an old version needs may be waiting too.
+    if [ -z "$locked" ] && dpkg_was_cut_off; then
+        while_locked dpkg_offline --configure -a
+        if [ "$?" = 2 ]; then
+            for package in "${back[@]}"; do is_back "$package" || locked=1; done
+        fi
+    fi
+    if [ -z "$locked" ]; then
+        # Not before: until here it can say how far the way back is.
+        [ -z "$bridge" ] || systemctl stop alpacabridge.service
+        for package in "${PACKAGES[@]}"; do
+            if [ "$package" = alpacabridge ] && [ -z "$bridge" ]; then continue; fi
+            restore_settings "$package" || { unsaved=1; lost+=("$package"); }
+        done
+    fi
+    if [ -n "$unsaved" ]; then
+        # The next update replaces the others. Links take no room, and each run
+        # has its own. Without the colons, which tar takes for another computer.
+        kept="$STATE/settings-not-restored-${started//:/}"
+        echo "=== the settings are in $kept"
+        [ -e "$kept" ] || cp -al "$STATE/settings" "$kept"
+    fi
+
+    # Kept out before anything went back, and every part works: then it stays so,
+    # and nobody loses what is done with the rig from now on.
+    ! all_answer || [ -n "$going_back" ] || locked=""
+    for package in "${back[@]}"; do is_back "$package" || lost+=("$package"); done
+    [ -z "$locked" ] || go_on_later "$1" "$2"
+    trap '' TERM INT HUP
+    if [ "${#lost[@]}" -eq 0 ]; then
+        mark "PUT BACK: done $(stamp)"
+        finish failure "code=$1 $2 The old version is back."
+    else
+        mark "PUT BACK: failed $(stamp)"
+        finish failure "code=$1 $2 $(not_back)"
+    fi
+    exit 1
+}
+
+# A run that was cut off while it updated installed parts: a power cut, a
+# shutdown, or somebody stopped it. Its transcript goes on, as far as it is still
+# there (some images keep /var/log in memory).
+if [ -e "$JOURNAL" ]; then
+    read_journal
+    # One that was locked out has given its result, so this is a new run.
+    [ -z "$locked_out" ] || started="$(stamp)"
+    if [ -n "$locked_out" ] || ! grep -q -x -F -e "=== AlpacaBridge suite install started $started" "$LOG" 2>/dev/null; then
+        printf '%s\n' "=== AlpacaBridge suite install started $started" "=== STEP: install $started" >"$LOG"
+        chmod 0644 "$LOG"
+    fi
+    exec >>"$LOG" 2>&1
+    # The last line may be cut off too.
+    echo
+    if grep -q '^=== RESULT: ' "$LOG"; then
+        echo "=== the run was over, only its files were left"
+        tidy_up
+        exit 0
+    fi
+    START=(start --job-mode=ignore-dependencies)
+    [ -n "$locked_out" ] || put_back interrupted "The update was cut off."
+    # Somebody may have repaired it since. Then nothing goes back.
+    if [ -z "$going_back" ] && all_answer; then
+        trap '' TERM INT HUP
+        rm -f "$JOURNAL"
+        [ -z "$trouble" ] || fail start_failed "$trouble"
+        finish success "Everything is installed and running."
+        exit 0
+    fi
+    lost=()
+    put_back "${locked_out%% *}" "${locked_out#* }"
+fi
+
+# The directory is the unit's LogsDirectory=; no mkdir here, so a run outside
+# the unit cannot create it with the wrong owner or mode.
+: > "$LOG"
+chmod 0644 "$LOG"
+exec >>"$LOG" 2>&1
+started="$(stamp)"
+mark "AlpacaBridge suite install started $started"
+
+# --- check -----------------------------------------------------------------
+step check
+no_other_update
+# Before anything that takes room itself.
+require_space "$SPARE_KB"
+rm -rf "$STATE/new" "$STATE/old" "$STATE/staging"
+mkdir "$STATE/new" "$STATE/old" || fail internal "The directory $STATE cannot be used."
+repaired=""
+broken="" # a foreign package that dpkg cannot finish
+if dpkg_was_cut_off; then
+    while_locked finish_packages || {
+        [ "$?" != 2 ] || fail_locked
+        broken="$(unfinished | grep -v -x -F -e "$(printf '%s\n' "${PACKAGES[@]}")" | head -n 1)"
+    }
+    repaired=1
+fi
+
+missing=() updates=() silent=() hung=()
+for package in "${PACKAGES[@]}"; do
+    before[$package]="$(installed_version "$package")"
+    if [ -z "${before[$package]}" ]; then
+        missing+=("$package")
+        kind[$package]=new
+        if is_leftover "$package"; then
+            leftovers+=("$package")
+            ! healthy "$package" || answered[$package]=answered
+        fi
+        continue
+    fi
+    kind[$package]=kept
+    for try in 1 2 3; do
+        if healthy "$package"; then
+            answered[$package]=answered
+            continue 2
+        fi
+        # One that runs may still be starting.
+        systemctl is-active --quiet "$package.service" || break
+        [ "$try" = 3 ] || sleep 5
+    done
+    silent+=("$package")
+    if systemctl is-active --quiet "$package.service" && ! connects 127.0.0.1 "$(port_of "$package")"; then
+        hung+=("$package")
+    fi
+done
+echo "=== missing: ${missing[*]:-nothing}"
+echo "=== silent: ${silent[*]:-nothing}"
+
+WORK="$(mktemp -d)" || fail internal "No temporary directory could be made."
+reason=""
+if ! collect_sources; then
+    reason="internal This computer has no package source for $SOURCE_HOST."
+elif ! refresh_openastro; then
+    reason="$(network_reason)"
+fi
+if [ -n "$reason" ]; then
+    # Without the download server there is still something to do when a part that
+    # is here does not run: the last two steps.
+    if [ "${#missing[@]}" -gt 0 ] || { [ "${#silent[@]}" -eq 0 ] && [ -z "$repaired" ]; }; then
+        fail "${reason%% *}" "${reason#* }"
+    fi
+    echo "=== no update now: $reason"
+else
+    for package in "${PACKAGES[@]}"; do
+        latest="$(newest "$package")"
+        echo "=== $package: ${before[$package]:-(none)} here, ${latest:-(none)} on the download server"
+        if [ -z "${before[$package]}" ]; then
+            [ -n "$latest" ] || fail not_on_server "$(title "$package") is not on the download server yet."
+            target[$package]="$latest"
+        elif [ -n "$latest" ] && dpkg --compare-versions "$latest" gt "${before[$package]}"; then
+            updates+=("$package")
+            kind[$package]=updated
+            target[$package]="$latest"
+        fi
+    done
+fi
+work=()
+for package in "${ORDER[@]}"; do
+    [ -z "${target[$package]:-}" ] || work+=("$package")
+done
+# The parts that the way back brings back, when there is one.
+old=()
+if [ "${#updates[@]}" -gt 0 ]; then
+    for package in "${PACKAGES[@]}"; do ! comes_back "$package" || old+=("$package"); done
+    for package in "${leftovers[@]}"; do before[$package]="$(present_version "$package")"; done
+fi
+
+waited=()
+# must_answer <package>: starts it and waits. A part that was here before, gets
+# no new version and did not answer before either is no reason to stop: the run
+# goes on, and says so at its end.
+must_answer() {
+    local text=""
+    if ! start_service "$1"; then
+        text="$(title "$1") is installed but does not start."
+    elif in_list "$1" "${waited[@]}"; then
+        healthy "$1" || text="$(title "$1") is installed but does not answer."
+    else
+        wait_for "$1" || {
+            text="$(title "$1") is installed but does not answer."
+            waited+=("$1")
+        }
+    fi
+    [ -n "$text" ] || return 0
+    if [ "${kind[$1]}" != kept ] || [ "${answered[$1]:-silent}" != silent ]; then
+        fail start_failed "$text"
+    fi
+    trouble="$text"
+}
+
+# apt_install <package...>: brings these to their new version, from what was
+# downloaded. No time limit, and in the foreground: a stop signal waits until
+# dpkg is done. Another package tool gets as long to finish as everywhere here.
+# While apt waits for that it names the lock too, so only its error counts.
+apt_install() {
+    local from
+    name_all "$@"
+    from="$(stat -c %s "$LOG")"
+    apt-get "${APT_OPTS[@]}" -o DPkg::Lock::Timeout="$DPKG_LOCK_WAIT" "${INSTALL[@]}" --no-remove --no-download && return
+    OUTPUT="$(tail -c "+$((from + 1))" "$LOG")"
+    case "$OUTPUT" in
+        *"E: Could not get lock"* | *"E: Unable to acquire the dpkg"* | *"E: Unable to lock"*) fail_locked ;;
+    esac
+    fail_if_disk_full
+    fail apt_refused "The package manager could not install the new parts."
+}
+
+# The version of a part that is here now, for the way back: from the download server,
+# or from apt's own cache. Without one the update goes on, there is no way back
+# for this part then.
+keep_old_package() {
+    local file version="${before[$1]}"
+    if served "$1" | grep -q -x -F -e "$version"; then
+        cd "$STATE/old" || fail internal "The directory $STATE cannot be used."
+        fetch "$DOWNLOAD_LIMIT" download "$1=$version" || fail_network
+        cd /
+        mv "$STATE/old/$1"_*.deb "$STATE/old/$1.deb" && return
+    fi
+    for file in "/var/cache/apt/archives/$1"_*.deb; do
+        if [ "$(dpkg-deb -f "$file" Version 2>/dev/null)" = "$version" ] && dpkg-deb --fsys-tarfile "$file" >/dev/null &&
+            cp "$file" "$STATE/old/$1.deb"; then
+            return
+        fi
+    done
+    echo "=== there is no old package of $1, so it has no way back"
+}
+
+if [ "${#work[@]}" -gt 0 ]; then
+    # apt would try to finish it too, in the first turn, when the services are stopped.
+    [ -z "$broken" ] || fail apt_refused "The package $broken on this computer is broken. Repair or remove it, then try again."
+    if [ "${#updates[@]}" -gt 0 ]; then
+        directory="$(server_setting OPENASTROARA_PROFILE_DIR)"
+        case "$directory" in
+            '' | /var/lib/openastroara | /var/lib/openastroara/) ;;
+            *) fail internal "The settings of Ara Server are in $directory, where an update does not save them." ;;
+        esac
+    fi
+    hide_leftovers
+    plan_all
+    check_space
+
+    # --- download ------------------------------------------------------------
+    step download
+    name_all "${work[@]}"
+    if ! fetch "$DOWNLOAD_LIMIT" "${INSTALL[@]}" --no-remove --download-only; then
+        # Old lists name files that are gone: refresh them once and plan again.
+        { [[ "$OUTPUT" == *"404 "* ]] && refresh_all; } || fail_network
+        plan_all
+        name_all "${work[@]}"
+        fetch "$DOWNLOAD_LIMIT" "${INSTALL[@]}" --no-remove --download-only || fail_network
+    fi
+    for package in "${old[@]}"; do keep_old_package "$package"; done
+
+    # --- prepare ---------------------------------------------------------------
+    # The rig may have started to work during the download: ask once more, right
+    # before the first change.
+    step prepare
+    no_other_update
+    rig_must_be_free
+    if [ "${#updates[@]}" -gt 0 ]; then
+        # Ara Server first, it uses the other two. From here on both are away.
+        for package in openastroara-server openastro-guider; do stop_part "$package"; done
+        save_settings
+        sync -f "$STATE" || fail internal "The settings could not be saved."
+    fi
+
+    # --- install ---------------------------------------------------------------
+    step install
+    [ "${#updates[@]}" -eq 0 ] || write_journal
+    remove_leftovers
+    if [ "${#updates[@]}" -gt 0 ]; then
+        # One after the other, and each must answer before the next one is touched.
+        for package in "${ORDER[@]}"; do
+            ! in_list "$package" "${work[@]}" || apt_install "$package"
+            [ "$package" = openastroara-server ] || must_answer "$package"
+        done
+        stopped=()
+    else
+        apt_install "${work[@]}"
+    fi
+fi
+
+# --- start, verify -------------------------------------------------------------
+# All three, the ones that were here before too, so a second run repairs an
+# installation whose service did not start.
+step start
+if [ "${#updates[@]}" -eq 0 ] && [ "${#hung[@]}" -gt 0 ]; then
+    # They run and nobody listens: a start would do nothing.
+    [ "${#work[@]}" -gt 0 ] || rig_must_be_free
+    for package in "${hung[@]}"; do systemctl restart "$package.service"; done
+fi
+for package in "${ORDER[@]}"; do start_service "$package"; done
+
+step verify
+for package in "${ORDER[@]}"; do must_answer "$package"; done
+
+done_text=""
+for package in "${PACKAGES[@]}"; do
+    [ -z "${target[$package]:-}" ] || done_text+="${done_text:+, }$(title "$package") $(installed_version "$package")"
+done
+trap '' TERM INT HUP
+if [ -n "$trouble" ]; then
+    # The others have their new version and keep it.
+    rm -f "$JOURNAL"
+    fail start_failed "$trouble"
+fi
+finish success "${done_text:+Installed: }${done_text:-Everything is installed and running.}"

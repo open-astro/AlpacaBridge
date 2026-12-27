@@ -264,7 +264,11 @@ private:
     // One exchange with no driver lock held, then publish. The exception text
     // can carry the device's reply; AlpacaCore has no log escaper (CWE-117), so
     // the lines state the fact only.
+    // A lost link is not asked again: an answer would clear the fault the loss is reported with.
     void poll_once() {
+        if (lost_.load()) {
+            return;
+        }
         const auto epoch = current_epoch();
         const auto token = snapshot_.begin_poll();
         std::optional<Frame> frame;
@@ -276,6 +280,9 @@ private:
         }
         {
             std::lock_guard<std::mutex> lock(health_mutex_);
+            if (lost_.load()) {
+                return;  // latched while the probe ran: the loss stands, with its fault
+            }
             if (health_.on_reply()) {
                 ALPACA_LOG_INFO(config_.log_tag, "Communications restored");
             }

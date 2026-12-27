@@ -49,72 +49,67 @@ int baud_of(const DeviceConfig& config) { return static_cast<int>(config.get(kWa
 
 }  // namespace
 
-void register_wandererastro_factory(DeviceCatalog& catalog) {
+void register_wandererastro_factory(DeviceCatalog& catalog, const AttachedDeviceRoots& roots) {
     Factory cover;
     cover.key = DeviceKey{"wandererastro", DeviceType::CoverCalibrator};
-    cover.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
+    cover.create = [roots](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
         refuse_if_invalid(config, kWandererCoverIndex);
         if (is_serial(config)) {
             return vendor::wandererastro::create_wandererastro_covercalibrator(
                 device_number, config.get(kWandererPortPath), baud_of(config));
         }
         return vendor::wandererastro::create_wandererastro_covercalibrator_by_index(
-            device_number, static_cast<int>(config.get(kWandererCoverIndex)));
+            device_number, static_cast<int>(config.get(kWandererCoverIndex)), roots);
     };
-    catalog.add(std::move(cover));
 
     Factory rotator;
     rotator.key = DeviceKey{"wandererastro", DeviceType::Rotator};
-    rotator.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
+    rotator.create = [roots](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
         refuse_if_invalid(config, kWandererRotatorIndex);
         if (is_serial(config)) {
             return vendor::wandererastro::create_wandererastro_rotator(device_number, config.get(kWandererPortPath),
                                                                        baud_of(config));
         }
         return vendor::wandererastro::create_wandererastro_rotator_by_index(
-            device_number, static_cast<int>(config.get(kWandererRotatorIndex)));
+            device_number, static_cast<int>(config.get(kWandererRotatorIndex)), roots);
     };
-    catalog.add(std::move(rotator));
 
     Factory wheel;
     wheel.key = DeviceKey{"wandererastro", DeviceType::FilterWheel};
-    wheel.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
+    wheel.create = [roots](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
         refuse_if_invalid(config, kWandererFilterwheelIndex);
         std::unique_ptr<FilterWheelDriver> driver =
             is_serial(config) ? vendor::wandererastro::create_wandererastro_filterwheel(
                                     device_number, config.get(kWandererPortPath), baud_of(config))
                               : vendor::wandererastro::create_wandererastro_filterwheel_by_index(
-                                    device_number, static_cast<int>(config.get(kWandererFilterwheelIndex)));
+                                    device_number, static_cast<int>(config.get(kWandererFilterwheelIndex)), roots);
         if (auto names = config.find(kWandererFilterNames)) driver->set_names(*names);
         return driver;
     };
-    catalog.add(std::move(wheel));
 
     Factory box;
     box.key = DeviceKey{"wandererastro", DeviceType::Switch};
-    box.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
+    box.create = [roots](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
         refuse_if_invalid(config, kWandererBoxIndex, true);
         if (is_serial(config)) {
             return vendor::wandererastro::create_wandererastro_box_switch(device_number, config.get(kWandererPortPath),
                                                                           baud_of(config));
         }
         return vendor::wandererastro::create_wandererastro_box_switch_by_index(
-            device_number, static_cast<int>(config.get(kWandererBoxIndex)));
+            device_number, static_cast<int>(config.get(kWandererBoxIndex)), roots);
     };
-    catalog.add(std::move(box));
 
     // The attacheddevices listing (#2312): each serial device's USB identity is the
     // token list its raw-node scan filter matches, read from the wrapper.
-    catalog.add_usb_serial_identity({DeviceKey{"wandererastro", DeviceType::CoverCalibrator},
-                                     vendor::wandererastro::wanderer_cover_usb_tokens(),
-                                     {}});
-    catalog.add_usb_serial_identity({DeviceKey{"wandererastro", DeviceType::FilterWheel},
-                                     vendor::wandererastro::wanderer_filterwheel_usb_tokens(),
-                                     {}});
-    catalog.add_usb_serial_identity(
-        {DeviceKey{"wandererastro", DeviceType::Rotator}, vendor::wandererastro::wanderer_rotator_usb_tokens(), {}});
-    catalog.add_usb_serial_identity(
-        {DeviceKey{"wandererastro", DeviceType::Switch}, vendor::wandererastro::wandererbox_usb_tokens(), {}});
+    catalog.add_usb_serial_identity({cover.key, vendor::wandererastro::wanderer_cover_usb_tokens(), {}});
+    catalog.add_usb_serial_identity({wheel.key, vendor::wandererastro::wanderer_filterwheel_usb_tokens(), {}});
+    catalog.add_usb_serial_identity({rotator.key, vendor::wandererastro::wanderer_rotator_usb_tokens(), {}});
+    catalog.add_usb_serial_identity({box.key, vendor::wandererastro::wandererbox_usb_tokens(), {}});
+
+    catalog.add(std::move(cover));
+    catalog.add(std::move(rotator));
+    catalog.add(std::move(wheel));
+    catalog.add(std::move(box));
 }
 
 }  // namespace alpacacore::catalog

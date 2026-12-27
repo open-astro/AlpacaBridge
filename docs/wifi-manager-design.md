@@ -71,7 +71,7 @@ build-deps.
 Management routes (unauthenticated, trusted-LAN model, same as existing
 management endpoints), following the Sync Time pattern
 (`router.cpp` match_route → handle_management → handler; tests in
-`tests/test_routing.cpp`):
+`tests/test_routing_clock_check_wifi_and_responses.cpp`):
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -171,7 +171,7 @@ says yes, and surface activation errors gracefully if an AP attempt fails.
 2. ~~AP subnet~~ — RESOLVED 2026-08-09: pinned `172.24.1.1/24` (the new OPi 4
    Pro image sets `ipv4.addresses` on the shared connection; adopt on all
    images) so mount docs can reference a fixed bridge IP.
-3. Should ethernet-connected users see the WiFi card at all when no WiFi
+3. Should ethernet-connected users see the WiFi section at all when no WiFi
    adapter is present? (Proposal: hide card when NM reports no wifi device.)
 4. ~~SSID scheme~~ — RESOLVED 2026-08-09: `OpenAstro-<last 4 hex of wlan0
    MAC>`, stamped into the NM connection **at image build time by the imager**

@@ -189,6 +189,7 @@ POAErrors POACloseCamera(int camera_id) {
     }
     return with_camera(__func__, camera_id, Access::Listed, [](Camera& camera) {
         camera.open = false;
+        camera.stale_open = false;
         camera.initialized = false;
         camera.exposing = false;
         camera.frame.clear();
@@ -219,7 +220,7 @@ POAErrors POAGetConfig(int camera_id, POAConfig id, POAConfigValue* value, POABo
         const auto control = find_control(camera, id);
         if (control == camera.controls.end()) return POA_ERROR_INVALID_CONFIG;
         if (control->attributes.isReadable != POA_TRUE) return POA_ERROR_CONF_CANNOT_READ;
-        if (!camera.listed && id == POA_TEMPERATURE) {
+        if ((!camera.listed || camera.stale_open) && id == POA_TEMPERATURE) {
             value->floatValue = -300.0;  // a pulled camera's temperature, with POA_OK (rig, #2717)
             *automatic = POA_FALSE;
             return POA_OK;

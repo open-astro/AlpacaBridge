@@ -1221,6 +1221,24 @@ TEST_CASE("Celestron CGX AUX link - serial read and write failures distinguish l
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(path));
 }
 
+// #3371: a pty or tty that reads as end of file is a lost port, and the reason names it.
+// Falsified by: celestron_cgx_protocol_wrapper.cpp read_frame_locked() calling lose_link_locked() with the TCP text for
+// both links (a serial unplug then reports that an adapter closed the connection).
+TEST_CASE("Celestron CGX AUX link - a serial read at end of file loses the link",
+          "[celestron][cgx][protocol][link-lost]") {
+    using namespace alpacacore::vendor::celestron;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    auto io = detail::cgx_posix_io();
+    io.read = [](int, void*, std::size_t) -> ssize_t { return 0; };
+    CelestronCgxProtocol protocol("test CGX", io);
+    protocol.connect_serial(mount.slave_path());
+    require_alpaca_error([&] { (void)protocol.get_axis_position(CgxAxis::RightAscension); },
+                         alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(protocol.link_alive());
+    CHECK(protocol.link_fault().find("end of file") != std::string::npos);
+}
+
 TEST_CASE("Celestron CGX AUX link - a late or failed transmit poll cannot write a request",
           "[celestron][cgx][protocol][integration]") {
     using namespace std::chrono_literals;

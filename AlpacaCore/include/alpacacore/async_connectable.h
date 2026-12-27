@@ -42,9 +42,11 @@ namespace alpacacore {
  *   spawns a thread after shutdown began (a connect racing the destructor
  *   would otherwise leave an unjoined thread -> std::terminate).
  * - A disconnect racing an in-flight connect is NEVER dropped: it is recorded
- *   (pending_disconnect_) and either consumed by the connect at entry (newer
- *   request wins, camera stays disconnected) or run by the task's tail, even
- *   when Connected already reads false (a link lost meanwhile, #1289).
+ *   (pending_disconnect_) and run by the task's tail, even when Connected
+ *   already reads false (a link lost meanwhile, #1289). A connect that finds
+ *   it at entry stays down (newer request wins), and the tail still runs it:
+ *   over a lost link the driver holds the loss reason, and maybe a handle,
+ *   that only set_connected(false) drops (#4020).
  * - A connect racing an in-flight DISCONNECT is likewise never dropped: it is
  *   recorded (pending_connect_) and run by the disconnect task's tail, with
  *   Connecting staying true across the whole teardown+reconnect. This mirror
@@ -53,7 +55,9 @@ namespace alpacacore {
  *   success reply, then calls Connect() is following the Alpaca spec to the
  *   letter, and ConformU 4.4 does exactly that: the dropped connect fails its
  *   ConnectToDevice phase ("connected without error but Connected Get
- *   returned False"). Newer request wins in both directions.
+ *   returned False"). Newer request wins in both directions: a disconnect
+ *   during the disconnect task, asynchronous or on the client's own thread,
+ *   cancels the queued connect.
  *   When both flags are somehow pending, disconnect wins (hardware left
  *   energized unattended is a safety problem; a missed connect is visible).
  * - conn_task_ only transitions to Idle inside the task's tail UNDER
@@ -91,9 +95,12 @@ namespace alpacacore {
  *        if (record_disconnect_if_connect_in_flight(connected_.load())) return;
  * 5. The set_connected(true) body, same position:
  *        if (consume_pending_disconnect(connected_.load())) return;
- *    (newer disconnect wins; consumed only when this is a REAL connect —
- *    a no-op connect on an already-connected device must leave the flag
- *    for the task tail, or the recorded disconnect is silently lost)
+ *    A driver whose link can be lost passes its link-aware value here (false
+ *    over a lost link) and the raw flag in rule 4. The return is enough over a
+ *    lost link too: the task's tail then runs set_connected(false).
+ *    (newer disconnect wins; honored only when this is a REAL connect —
+ *    a no-op connect on an already-connected device goes on to its
+ *    idempotency return, and the tail runs the recorded disconnect)
  * Rules 4/5 keep the driver's own `connected_` reads under the driver's own
  * mutex; the base's pending flag has a dedicated leaf mutex (lock order:
  * driver mutex -> pending flag mutex; never the reverse).
@@ -283,9 +290,15 @@ protected:
     /// disconnect synchronously itself. No stale-flag window (the round-4
     /// TOCTOU: check-then-record without the lock let a finishing tail slip
     /// between, leaving a flag no task would ever honor).
+    ///
+    /// With a disconnect task in flight it cancels the connect queued behind
+    /// that task, as start_connection_task(false) does: the client's newest
+    /// request is this disconnect. The task's own call cancels nothing: a
+    /// connect queued before the task got here is newer than the task.
     bool record_disconnect_if_connect_in_flight(bool connected_now) {
         std::lock_guard<std::mutex> pending_lock(pending_mutex_);
         if (conn_task_.load() != kConnConnect) {
+            if (std::this_thread::get_id() != task_thread_) pending_connect_ = false;
             return false;
         }
         ALPACA_LOG_TRACE(log_tag_, std::string("record_disconnect_if_connect_in_flight: recording, connected_now=") +
@@ -296,9 +309,9 @@ protected:
         // the flag so the in-flight task cannot undo it — a NO-OP connect
         // task that finds the device freshly disconnected would otherwise
         // pass its consume gate empty-handed and RECONNECT at the idempotency
-        // fall-through (round-6 finding). The task consumes the flag at entry
-        // and stays down; the tail then sees no flag and no deferred
-        // disconnect runs (no double-teardown).
+        // fall-through (round-6 finding). The task finds the flag at entry and
+        // stays down; the tail then runs set_connected(false), a no-op on a
+        // driver this caller has torn down.
         pending_disconnect_ = true;
         connect_cancel_.store(true);
         // Skip-hardware only when there is nothing to tear down.
@@ -321,6 +334,12 @@ protected:
     /// connect (device currently disconnected) — the caller must return
     /// without connecting.
     ///
+    /// With a connect task in flight the flag stays set, whichever thread
+    /// asks, and the task's tail runs set_connected(false) (#4020): "currently
+    /// disconnected" can be a lost link, whose reason and handle only that
+    /// teardown drops. With no task in flight the flag is one a driver set
+    /// with record_pending_disconnect(), and this call takes it.
+    ///
     /// A NO-OP connect (device already connected — possible whenever a client
     /// calls Connect/Connected=true on a connected device) must NOT consume
     /// the flag: it performs no hardware transition, so eating the flag here
@@ -334,12 +353,10 @@ protected:
             return false;
         }
         std::lock_guard<std::mutex> pending_lock(pending_mutex_);
-        if (pending_disconnect_) {
-            pending_disconnect_ = false;
-            ALPACA_LOG_TRACE(log_tag_, "consume_pending_disconnect: consumed, connect dropped");
-            return true;
-        }
-        return false;
+        if (!pending_disconnect_) return false;
+        if (conn_task_.load() != kConnConnect) pending_disconnect_ = false;
+        ALPACA_LOG_TRACE(log_tag_, "consume_pending_disconnect: connect dropped");
+        return true;
     }
 
     /// The cancel flag of the connect in flight (#2712): cleared when a connect task starts, set when a Disconnect is
@@ -358,6 +375,10 @@ protected:
 private:
     void run_connection_task(bool connect, std::uint64_t request) {
         ALPACA_LOG_TRACE(log_tag_, std::string("run_connection_task: entry connect=") + (connect ? "true" : "false"));
+        {
+            std::lock_guard<std::mutex> pending_lock(pending_mutex_);
+            task_thread_ = std::this_thread::get_id();
+        }
         bool last_failed = false;
         // Cleared at the start of the attempt, not at the end of the previous
         // one: a client reading the reason has to see it belong to the attempt
@@ -464,6 +485,8 @@ private:
                 // The connect this flag was for has ended; a deferred connect starts with it clear.
                 connect_cancel_.store(false);
                 conn_task_.store(need_disconnect ? kConnDisconnect : need_connect ? kConnConnect : kConnIdle);
+                // A later thread may get this thread's id.
+                if (!need_disconnect && !need_connect) task_thread_ = {};
             }
             ALPACA_LOG_TRACE(log_tag_, std::string("run_connection_task: tail connected_now=") +
                                            (connected_now ? "true" : "false") +
@@ -537,19 +560,20 @@ private:
     std::string log_tag_;
     std::atomic<ConnTaskState> conn_task_{kConnIdle};
     std::mutex connection_mutex_;  // guards shutting_down_, thread spawn, Idle publish
-    std::mutex pending_mutex_;     // leaf lock for pending_disconnect_ only
+    std::mutex pending_mutex_;     // leaf lock for the pending flags and task_thread_
     bool pending_disconnect_ = false;
     bool pending_connect_ = false;  // under pending_mutex_, mirror of the above
+    std::thread::id task_thread_;   // under pending_mutex_: the running task's thread, none while Idle
     std::atomic<bool> connect_cancel_{false};  // see connect_cancel()
     bool shutting_down_ = false;    // under connection_mutex_
     // Leaf lock, taken by nothing else and never held across a driver call.
     // mutable so the accessor can stay const.
     mutable std::mutex connect_error_mutex_;
-    std::string last_connect_error_;  // under connect_error_mutex_
-    std::string connecting_error_;    // under connect_error_mutex_
+    std::string last_connect_error_;                               // under connect_error_mutex_
+    std::string connecting_error_;                                 // under connect_error_mutex_
     std::chrono::steady_clock::time_point connecting_error_at_{};  // under connect_error_mutex_: when it was set
     std::function<std::chrono::steady_clock::time_point()> connecting_error_now_;  // under connect_error_mutex_
-    std::uint64_t request_seq_ = 0;   // under connect_error_mutex_
+    std::uint64_t request_seq_ = 0;                                                // under connect_error_mutex_
     std::thread connection_thread_;
     std::function<std::thread(std::function<void()>)> spawn_;  // test seam; guarded by connection_mutex_
 };

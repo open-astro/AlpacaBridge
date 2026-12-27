@@ -88,7 +88,7 @@ std::map<std::string, std::string> parse_qfocuser_reply(std::string_view text);
  * @brief Enumerate serial ports that host a QHY Q-Focuser.
  *
  * Scans /dev/serial/by-id/ for the focuser's GigaDevice CDC-ACM interface,
- * then falls back to raw /dev/ttyACM0..9 nodes whose USB descriptor matches,
+ * then checks all raw ttyUSB and ttyACM nodes whose USB descriptor matches,
  * probing each with the {"cmd_id":1} handshake. Ports held open by another
  * connected device are skipped. @p roots names the by-id, raw node and sysfs
  * tty directories the scan reads; tests point them at a fake tree.

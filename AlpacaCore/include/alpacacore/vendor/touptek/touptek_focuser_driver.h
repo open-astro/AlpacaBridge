@@ -14,8 +14,8 @@
 
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -59,9 +59,14 @@ std::unique_ptr<FocuserDriver> create_touptek_focuser_by_id(int device_number, c
 /// is a bad_cast.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
 
-/// Test seam (#3253): runs `hook` in a status read whose refill failed, before the staleness check, with no driver
-/// lock held, so a case can reconnect there; null clears it. Set it before any concurrent call. A driver that is not a
-/// ToupTek AAF is a bad_cast.
-void set_read_gap_hook_for_testing(FocuserDriver& driver, std::function<void()> hook);
+/// Test seams of the AAF (issue #3888). Empty in production.
+struct ToupTekFocuserSeams {
+    /// In a status read whose refill failed, before the staleness check, with no driver lock held, so a case can
+    /// reconnect there (#3253).
+    util::TestHook<void()> read_gap;
+};
+
+/// The seams of an AAF from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+ToupTekFocuserSeams& seams_for_testing(FocuserDriver& driver);
 
 } // namespace alpacacore::vendor::touptek

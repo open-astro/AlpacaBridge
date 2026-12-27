@@ -15,6 +15,7 @@
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
 #include <memory>
@@ -43,6 +44,23 @@ std::unique_ptr<RotatorDriver> create_primalucelab_rotator_deferred(
 /// Auto-detect by enumeration index (resolve_primalucelab_by_index() at connect).
 std::unique_ptr<RotatorDriver> create_primalucelab_rotator_by_index(
     int device_number, int index = 0, util::TaskClock& clock = util::default_task_clock());
+
+/// Test seams of the ARCO (issue #3922). Empty in production. None runs with the I/O lock or the state lock held. Where
+/// the initiator lock is held, a hook may call Halt but not a Sync, a Reverse change or a move.
+struct PrimaLuceRotatorSeams {
+    /// On a sync() thread between the angle read and the new offset, with the initiator lock held.
+    util::TestHook<void()> sync_before_apply;
+    /// On a move's thread before it waits for the initiator lock, once a Halt or a Disconnect can cancel it.
+    util::TestHook<void()> move_before_lock;
+    /// On a move's thread after its angle is worked out and before its MOVE_ABS asks for the wire, with the initiator
+    /// lock held.
+    util::TestHook<void()> move_before_send;
+    /// On a halt() thread once it has cancelled the moves not sent yet and before its MOT_STOP asks for the wire.
+    util::TestHook<void()> halt_before_stop;
+};
+
+/// The seams of a rotator from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+PrimaLuceRotatorSeams& seams_for_testing(RotatorDriver& driver);
 
 /// Test seam: reads and clears the rotator's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
 /// `driver` must come from the factories above (anything else throws std::bad_cast).

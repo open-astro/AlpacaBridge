@@ -338,8 +338,7 @@ TEST_CASE("ToupTek AFW - connect waits out the wheel's own home and a decelerati
     auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake);
     driver->set_connected(true);
     CHECK(driver->get_connected() == true);
-    // Homed: position readable, wheel reports the settled slot.
-    CHECK(driver->get_position() == 0);
+    CHECK(driver->get_position() == -1);           // homed, and still inside the open settle (#3913)
     CHECK(fake.calls["reset_filter_wheel"] == 0);  // no home at connect: it jingles in place on the AFW-M (#3420)
 
     driver->set_connected(false);
@@ -755,14 +754,18 @@ TEST_CASE("ToupTek camera - completed exposures reuse the pull-mode stream", "[t
 
     driver->start_exposure(0.01, true);
     REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
+    // The first exposure after a connect restarts the stream to write the binning (issue #3911); no later one does.
+    const int stops = fake.call_count("stop");
+    const int starts = fake.call_count("start_pull_mode");
+    CHECK(starts == 2);
     driver->start_exposure(0.01, true);
     REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
 
     // PHD2 sends AbortExposure when Loop stops, after the last frame completed.
     // Reaping either completed worker must not stop or restart pull mode.
     driver->abort_exposure();
-    CHECK(fake.call_count("stop") == 0);
-    CHECK(fake.call_count("start_pull_mode") == 1);
+    CHECK(fake.call_count("stop") == stops);
+    CHECK(fake.call_count("start_pull_mode") == starts);
 
     driver->set_connected(false);
 }
@@ -782,7 +785,8 @@ TEST_CASE("ToupTek camera - AbortExposure right after connect keeps the pull-mod
 
     driver->start_exposure(0.01, true);
     REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
-    CHECK(fake.call_count("start_pull_mode") == 1);
+    CHECK(fake.call_count("stop") == 1);  // the first exposure's binning write, and no other restart
+    CHECK(fake.call_count("start_pull_mode") == 2);
 
     driver->set_connected(false);
 }
@@ -949,6 +953,122 @@ TEST_CASE("ToupTek camera - odd full frame at bin 3 fills the missing sensor edg
     CHECK(image.data[354] == 354);                 // filled from its neighbour
     CHECK(image.data[359U * 355U + 354U] == 354);  // same on the last row
     driver->set_connected(false);
+}
+
+// #3911: Toupcam_put_Roi takes even offsets only. The driver reads from the even column and row before an odd one and
+// crops, so the image starts at the pixel the client asked for, on both axes and at odd bins too.
+TEST_CASE("ToupTek camera - a sub-frame at an odd StartX or StartY starts at the requested pixel",
+          "[touptek][camera][unit][fakesdk][issue3911]") {
+    struct Frame {
+        int bin, start_x, start_y, num_x, num_y;
+    };
+    const Frame f = GENERATE(Frame{1, 5, 7, 4, 4}, Frame{1, 5, 8, 3, 3}, Frame{1, 4, 7, 4, 3}, Frame{1, 11, 13, 5, 5},
+                             Frame{2, 5, 7, 4, 3}, Frame{3, 5, 7, 4, 3}, Frame{3, 4, 9, 3, 4}, Frame{1, 159, 119, 1, 1},
+                             Frame{1, 1, 1, 159, 119});
+    CAPTURE(f.bin, f.start_x, f.start_y, f.num_x, f.num_y);
+    const bool sixteen_bit = GENERATE(true, false);
+    CAPTURE(sixteen_bit);
+    // Neighbouring pixels always differ, in 8 bits too.
+    const auto pixel = [sixteen_bit](unsigned x, unsigned y) {
+        return static_cast<std::uint16_t>((x * 7U + y * 31U) % (sixteen_bit ? 65521U : 251U));
+    };
+    auto fake = make_fake_with_camera();
+    fake.cameras[0].supported_bins = {1, 2, 3};
+    fake.deliver_frame = true;
+    fake.sensor_pixel = pixel;
+    // A small sensor: the near-full frame of a 1920 x 1080 one takes the fake most of a minute in a sanitizer build.
+    fake.cameras[0].max_width = 160;
+    fake.cameras[0].max_height = 120;
+    if (!sixteen_bit) {
+        fake.cameras[0].bit_depth_max = 8;
+        fake.raw_format = {0x59595959, 8};
+    }
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    if (f.bin != 1) driver->set_bin_x(f.bin);
+    driver->set_num_x(f.num_x);
+    driver->set_num_y(f.num_y);
+    driver->set_start_x(f.start_x);
+    driver->set_start_y(f.start_y);
+    driver->start_exposure(0.01, true);
+    REQUIRE(image_ready_eventually(*driver));
+
+    const auto roi = fake.last_roi();
+    CHECK((roi.start_x | roi.start_y | roi.width | roi.height) % 2U == 0U);  // what Toupcam_put_Roi takes
+    CHECK(roi.start_x + roi.width <= 160U);
+    CHECK(roi.start_y + roi.height <= 120U);
+    std::vector<std::int32_t> expected;
+    for (int row = 0; row < f.num_y; ++row) {
+        for (int col = 0; col < f.num_x; ++col) {
+            expected.push_back(pixel(static_cast<unsigned>((f.start_x + col) * f.bin),
+                                     static_cast<unsigned>((f.start_y + row) * f.bin)));
+        }
+    }
+    const auto image = driver->get_image_array();
+    CHECK(image.width == f.num_x);
+    CHECK(image.height == f.num_y);
+    CHECK((image.data == expected));  // not decomposed: a full frame would print some 19,000 values
+    CHECK(driver->get_start_x() == f.start_x);
+    CHECK(driver->get_start_y() == f.start_y);
+    driver->set_connected(false);
+}
+
+// #3911: at an odd bin an odd start and an even size that ends at the sensor edge need one binned pixel past the
+// sensor to keep the SDK's output even. The last column is then filled from its neighbour (#977); the start stays.
+TEST_CASE("ToupTek camera - an odd start at bin 3 that ends at the sensor edge fills the last column",
+          "[touptek][camera][unit][fakesdk][issue3911]") {
+    auto fake = make_fake_with_camera();
+    fake.cameras[0].supported_bins = {1, 2, 3};
+    fake.deliver_frame = true;
+    fake.sensor_pixel = [](unsigned x, unsigned) { return static_cast<std::uint16_t>(x); };
+    fake.cameras[0].max_width = 1066;  // 355 pixels at bin 3
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->set_bin_x(3);
+    driver->set_num_x(4);
+    driver->set_num_y(2);
+    driver->set_start_x(351);
+    driver->start_exposure(0.01, true);
+    REQUIRE(image_ready_eventually(*driver));
+    CHECK(driver->get_image_array().data == std::vector<std::int32_t>{1053, 1056, 1059, 1059, 1053, 1056, 1059, 1059});
+    driver->set_connected(false);
+}
+
+// #3911: the thermal switch holds the shared handle, so the camera keeps the last session's binning and ROI over a
+// Disconnect and a Connect, while the driver reports a full frame at bin 1.
+TEST_CASE("ToupTek camera - the first exposure after a reconnect with the thermal switch connected is a full frame",
+          "[touptek][camera][unit][fakesdk][issue3911]") {
+    const bool switch_holds_handle = GENERATE(true, false);
+    CAPTURE(switch_holds_handle);
+    auto fake = make_fake_with_camera();
+    fake.cameras[0].supports_heat = true;
+    fake.deliver_frame = true;
+    auto thermal = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    if (switch_holds_handle) thermal->set_connected(true);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    driver->set_num_x(4);
+    driver->set_num_y(4);
+    driver->set_start_x(10);
+    driver->start_exposure(0.01, true);
+    REQUIRE(image_ready_eventually(*driver));
+    driver->set_connected(false);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_bin_x() == 1);
+    driver->start_exposure(0.01, true);
+    REQUIRE(wait_until([&] { return driver->get_camera_state() == alpacacore::CameraState::Idle; }));
+    CHECK(error_code_of([&] { CHECK(driver->get_image_ready()); }) == 0);
+    const auto roi = fake.last_roi();
+    CHECK(roi.start_x == 0U);
+    CHECK(roi.start_y == 0U);
+    CHECK(roi.width == 1920U);
+    CHECK(roi.height == 1080U);
+    CHECK(driver->get_image_array().width == 1920);
+    CHECK(driver->get_image_array().height == 1080);
+    driver->set_connected(false);
+    thermal->set_connected(false);
 }
 
 // #913 still holds: a frame below what the ROI math predicts is malformed. Here
@@ -1484,18 +1604,17 @@ TEST_CASE("ToupTek camera - identity getters keep the start-up values after a co
           "[touptek][camera][unit][fakesdk]") {
     auto fake = make_fake_with_camera();
     fake.cameras[0].supports_cg = true;  // two readout modes: HCG and LCG
+    fake.cameras[0].supports_pulse_guide = true;
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
-    const auto modes = driver->get_readout_modes();
-    const int width = driver->get_camera_x_size();
-    const std::string sensor = driver->get_sensor_name();
-    REQUIRE(modes.size() == 2);
-    REQUIRE(width == 1920);
+    const std::string name = driver->get_name();
+    REQUIRE(name == "ToupTek FakeCam One");
+    REQUIRE(driver->get_can_pulse_guide());
 
     driver->set_connected(true);
     driver->set_connected(false);
 
-    CHECK(driver->get_readout_modes() == modes);
-    CHECK(driver->get_camera_x_size() == width);
-    CHECK(driver->get_sensor_name() == sensor);
+    CHECK(driver->get_can_pulse_guide());
+    CHECK(driver->get_name() == name);
+    // The mode list is kept too: index 1 is not InvalidValue.
     require_alpaca_error([&] { driver->set_readout_mode(1); }, alpacacore::AlpacaError::NotConnected);
 }

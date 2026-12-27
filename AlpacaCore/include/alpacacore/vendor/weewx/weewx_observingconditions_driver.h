@@ -15,14 +15,13 @@
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 
 namespace alpacacore::vendor::weewx {
 
@@ -81,10 +80,23 @@ std::unique_ptr<ObservingConditionsDriver> create_weewx_observingconditions(int 
                                                                             std::shared_ptr<util::HttpClient> http,
                                                                             util::TaskClock& clock);
 
-/// Test seam: replaces the thread factory of the driver's poll slot, so a case can make the poll's start at the end
-/// of a Connect fail. Call only while no Connect is in flight. A driver not from the factories above is ignored.
-void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
-                                std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the WeeWX driver (issue #3888): each field replaces one thread factory.
+struct WeeWxObservingConditionsSeams {
+    /// The poll slot, so a case can make the poll's start at the end of a Connect fail. Set it while no Connect is in
+    /// flight.
+    util::TestSpawn poll_spawn;
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+WeeWxObservingConditionsSeams& seams_for_testing(ObservingConditionsDriver& driver);
+
+/// Test seam (#3025): the observation time the driver stamps a reading of `payload` with, when the bridge's clock
+/// reads `fetched` at the fetch. Throws AlpacaException as a Connect does when the payload has no current block.
+std::chrono::system_clock::time_point parse_weewx_timestamp_for_testing(std::string_view payload,
+                                                                        std::chrono::system_clock::time_point fetched);
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).

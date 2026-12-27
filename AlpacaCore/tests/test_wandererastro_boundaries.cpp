@@ -294,7 +294,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - an expired read window keeps
     config.serial_port = rotator.slave_path();
     wrapper.connect(config);
     monitoring.store(true);
-    wrapper.move_relative(2.0);
+    wrapper.move_to(2.0);
     rotator.push("1.0A2.0A");
     const bool finished = rig::wait_until([&] { return !wrapper.get_state().moving; }, 3s);
     if (!finished) rotator.unplug();  // Bound teardown if the monitor never leaves its read window.

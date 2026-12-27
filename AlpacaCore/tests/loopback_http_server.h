@@ -19,8 +19,9 @@
 //
 // Modes: Answer replies with the status line, extra headers and body set below; Stall holds the connection
 // open without reading or replying (a hung server behind an open socket); DropAfterAccept closes with no bytes;
-// ServerError answers 500 with no body. A responder, when set, builds the Answer reply's status line and body
-// from each request (the fake Alpaca server in fake_alpaca_server.h).
+// ServerError answers 500 with no body; SlowBody sends the Answer reply's headers and the first half of its body,
+// then holds the connection open (a download that stalls mid-body). A responder, when set, builds the Answer reply's
+// status line and body from each request (the fake Alpaca server in fake_alpaca_server.h).
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -46,7 +47,7 @@ namespace alpacacore::test {
 
 class LoopbackHttpServer {
 public:
-    enum class Mode { Answer, Stall, DropAfterAccept, ServerError };
+    enum class Mode { Answer, Stall, DropAfterAccept, ServerError, SlowBody };
 
     LoopbackHttpServer() {
         listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -183,21 +184,23 @@ private:
                 responder = responder_;
             }
             std::optional<std::pair<std::string, std::string>> built;
-            if (mode == Mode::Answer && responder) {
+            const bool answers = mode == Mode::Answer || mode == Mode::SlowBody;
+            if (answers && responder) {
                 built = responder(request);
             }
             std::string reply;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 last_request_ = request;
-                if (mode == Mode::Answer) {
+                if (answers) {
                     const std::string& status_line = built ? built->first : status_line_;
                     const std::string& body = built ? built->second : body_;
                     reply = "HTTP/1.1 " + status_line + "\r\nContent-Type: " + content_type_ + "\r\n" + extra_headers_;
                     if (declare_length_) {
                         reply += "Content-Length: " + std::to_string(body.size()) + "\r\n";
                     }
-                    reply += "Connection: close\r\n\r\n" + body;
+                    reply += "Connection: close\r\n\r\n";
+                    reply += mode == Mode::SlowBody ? body.substr(0, body.size() / 2) : body;
                 }
             }
             if (mode == Mode::ServerError) {
@@ -210,6 +213,10 @@ private:
                     break;
                 }
                 sent += static_cast<std::size_t>(n);
+            }
+            if (mode == Mode::SlowBody) {
+                held_.push_back(fd);  // the rest of the body never comes
+                continue;
             }
             ::close(fd);
         }

@@ -269,8 +269,10 @@ private:
         ble_->start_scan(cancel);
         const auto scan_deadline = std::min(SteadyClock::now() + config_.timing.scan_window, deadline);
         bool heard_without_service_data = false;
-        for (;;) {
-            auto advert = ble_->next_advert(scan_deadline, cancel);
+        // next_advert() hands out an advert that already waits even past its deadline, so the time is checked here too,
+        // after each skipped advert.
+        for (bool time_spent = false;; time_spent = SteadyClock::now() >= scan_deadline) {
+            auto advert = time_spent ? std::nullopt : ble_->next_advert(scan_deadline, cancel);
             if (!advert) {
                 ble_->stop_scan();
                 check_cancel(cancel);
@@ -487,6 +489,21 @@ std::map<std::string, std::weak_ptr<JackeryLink>>& registry() {
     return links;
 }
 
+// Test seam, see set_jackery_waiter_hook_for_testing(); under registry_mutex().
+std::function<void()>& waiter_hook() {
+    static std::function<void()> hook;
+    return hook;
+}
+
+void run_waiter_hook() {
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(registry_mutex());
+        hook = waiter_hook();
+    }
+    if (hook) hook();
+}
+
 }  // namespace
 
 std::shared_ptr<JackeryLink> JackeryLink::acquire(const JackeryLinkConfig& config, const std::atomic<bool>* cancel) {
@@ -521,6 +538,7 @@ std::shared_ptr<JackeryLink> JackeryLink::acquire(const JackeryLinkConfig& confi
         }
         // A waiter: never holds the registry lock, so another unit's Connect, or this unit's Disconnect, is never
         // stuck behind this open.
+        run_waiter_hook();
         if (link->impl_->wait_open(cancel) && link->impl_->attach()) return link;
         // The opener's client cancelled, or the link closed before this caller attached: try again.
     }
@@ -546,6 +564,11 @@ void JackeryLink::declare_link_lost(const std::string& reason) { impl_->declare_
 void reset_jackery_link_registry_for_testing() {
     std::lock_guard<std::mutex> lock(registry_mutex());
     registry().clear();
+}
+
+void set_jackery_waiter_hook_for_testing(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(registry_mutex());
+    waiter_hook() = std::move(hook);
 }
 
 }  // namespace alpacacore::vendor::jackery

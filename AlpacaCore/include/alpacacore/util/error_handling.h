@@ -62,4 +62,15 @@ private:
     bool asked_too_early_ = false;
 };
 
+/**
+ * @brief A command went out and no usable reply came, so the device may have acted on it (issue #3922).
+ *
+ * A vendor wrapper throws it for that case only: not when the device refused the command, and not when the command was
+ * never sent. A driver whose Move ends in it reads IsMoving true until the next poll measures the device.
+ */
+class UnconfirmedCommand : public AlpacaException {
+public:
+    using AlpacaException::AlpacaException;
+};
+
 } // namespace alpacacore

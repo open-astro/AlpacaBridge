@@ -29,7 +29,7 @@ namespace alpacacore::util {
 // slew to arbitrary targets by design) see no refusal.
 struct MotionLimits {
     // Minimum altitude in degrees above the horizon. A goto whose target sits
-    // below it is refused with InvalidValue; the live guard (436b) stops motion
+    // below it is refused with InvalidOperation; the live guard (436b) stops motion
     // that carries the tube from at-or-above to below it.
     std::optional<double> min_altitude_deg;
 

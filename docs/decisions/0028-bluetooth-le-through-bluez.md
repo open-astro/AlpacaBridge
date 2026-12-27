@@ -1,6 +1,6 @@
 # Bluetooth LE through BlueZ over the system D-Bus
 
-Status: proposed
+Status: accepted
 
 ## Context
 
@@ -54,7 +54,7 @@ The rules a change is checked against.
 - **Raw HCI or L2CAP sockets.** They need `CAP_NET_RAW`, a new privilege ([decision 0025](0025-daemon-privilege.md)).
 - **Running `bluetoothctl`, `gatttool` or `rfkill`.** The daemon starts no process (decision 0025 rule 2).
 - **SimpleBLE.** Its BUSL-1.1 licence does not fit the project's AGPL.
-- **Sharing `sd_bus_default_system` with the Wi-Fi manager.** That connection is per thread and owned by AlpacaHTTP.
+- **`sd_bus_default_system` instead of a private connection.** That connection belongs to the thread that opened it, and more than one thread uses a unit session. The Wi-Fi manager in AlpacaHTTP opens its own connection for the same reason (#3969), so there is none to share.
 - **A pump thread per unit with signal callbacks.** It needs a multi-threaded fake, and coverage would depend on timing.
 - **AcquireNotify (a notify file descriptor).** It is unproven on this unit's ESP32-C3, while StartNotify is rig-proven. It can come later behind the seam.
 - **A function-pointer table over sd-bus.** It adds indirection in production, and a missed field would silently use the real bus.

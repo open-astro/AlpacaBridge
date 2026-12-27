@@ -12,9 +12,9 @@
 
 // The Jackery Explorer power gauges as a read-only Switch (decision 0028) over FakeJackeryUnit / FakeJackeryBle, with
 // the poll on the fake task clock (decision 0005). Fake evidence only: no bus, no radio. Cases 3 and 4 (and part of
-// 6) of the required set come from the driver's contract_sweep.h entry; case 9 is in AlpacaHTTP/tests/test_routing.cpp.
-// The cases the Switch shares with the SafetyMonitor on one unit (one session, one query per period, one loss for
-// both) are here too.
+// 6) of the required set come from the driver's contract_sweep.h entry; case 9 is in
+// AlpacaHTTP/tests/test_routing_vendor_config_round_trips.cpp. The cases the Switch shares with the SafetyMonitor on
+// one unit (one session, one query per period, one loss for both) are here too.
 //
 // Every Rig checks at its end that the unit saw no write other than the status query and no second session (decision
 // 0028 rule 7), that every bus it opened was closed, and that no seam call is still running.
@@ -28,6 +28,10 @@
 #include <alpacacore/vendor/jackery/jackery_safetymonitor_driver.h>
 #include <alpacacore/vendor/jackery/jackery_switch_driver.h>
 #include <alpacacore/version.h>
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_switch_driver.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -43,6 +47,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -211,7 +216,7 @@ TEST_CASE("Jackery Switch Driver - Defaults", "[jackery][switch][unit]") {
 TEST_CASE("Jackery Switch Driver - Device metadata", "[jackery][switch][unit]") {
     Rig rig(3, config_of("testjackery0001"));
     CHECK(rig.driver->get_device_number() == 3);
-    const std::string description = "Jackery Explorer power station gauges over Bluetooth LE, serial ...0001";
+    const std::string description = "Jackery power station, serial ...0001";
     CHECK(rig.driver->get_description() == description);
     CHECK(rig.driver->get_driver_info() ==
           "AlpacaCore Jackery Switch driver (read-only gauges, Bluetooth LE through BlueZ)");
@@ -226,7 +231,7 @@ TEST_CASE("Jackery Switch Driver - Device metadata", "[jackery][switch][unit]") 
     // A fault code the unit reports shows in the Description, never the full serial (decision 0028 rule 11).
     rig.unit->set_status(status_json({{"rb", 75}, {"ec", 7}}));
     rig.poll();
-    CHECK(rig.driver->get_description() == description + "; unit reports fault code 7");
+    CHECK(rig.driver->get_description() == description + "; fault code 7");
     CHECK_FALSE(contains(rig.driver->get_description(), kSerial));
     rig.driver->set_connected(false);
     CHECK(rig.driver->get_description() == description);
@@ -332,6 +337,10 @@ TEST_CASE("Jackery Switch Driver - Value range validation", "[jackery][switch][u
         require_alpaca_error([&] { sw.set_switch_value(0, bad); }, AlpacaError::InvalidValue);
         require_alpaca_error([&] { sw.set_async_value(0, bad); }, AlpacaError::InvalidValue);
     }
+    // So is a value outside the gauge's fixed range; one inside it gets the connection check.
+    require_alpaca_error([&] { sw.set_switch_value(0, 101.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { sw.set_switch_value(3, -41.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { sw.set_switch_value(3, -40.0); }, AlpacaError::NotConnected);
     rig.connect();
     for (const int id : {-1, 6}) {
         CAPTURE(id);
@@ -616,9 +625,29 @@ TEST_CASE("Jackery Switch Driver - BlueZ's loss evidence loses both devices at t
     rig.driver->set_connected(false);
 }
 
+// #3371: the other holder of the session found the loss first, so the Switch's poll starts on a link already lost.
+// Falsified by: jackery_switch_driver.cpp probe() not calling state_.lose_link() when it finds the link down (its poll
+// runs on every period for a lost link).
+TEST_CASE("Jackery Switch Driver - a poll that starts on a link already lost sends nothing and ends the poll",
+          "[jackery][switch][unit][link]") {
+    Rig rig;
+    rig.connect();
+    const auto sibling = jackery::JackeryLink::acquire(
+        {kSerial, alpacacore::test::fake_jackery_ble_factory(rig.unit), fast_timing()}, nullptr);
+    sibling->declare_link_lost("lost by the sibling");
+    const auto queries = rig.unit->queries();
+    rig.poll();
+    CHECK(rig.unit->queries() == queries);
+    CHECK(rig.clock.waiter_count() == 0);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.driver->get_link_fault() == "lost by the sibling");
+    sibling->detach();
+    rig.driver->set_connected(false);
+}
+
 // Decision 0009 rule 4 (#1289), the SafetyMonitor's sibling site: a Disconnect queued against a relink over a lost link
 // that has not run yet still reaches the driver.
-// Falsified by: jackery_switch_driver.cpp set_connected() returning on a consumed Disconnect without teardown() (the
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call (the
 // lost session stays held, so LinkFault keeps the loss text after the client's Disconnect).
 TEST_CASE("Jackery Switch Driver - a Disconnect queued against a relink over a lost link disconnects",
           "[jackery][switch][unit][link]") {
@@ -631,7 +660,7 @@ TEST_CASE("Jackery Switch Driver - a Disconnect queued against a relink over a l
     REQUIRE_FALSE(sw.get_connected());
     REQUIRE_FALSE(sw.get_link_fault().empty());
 
-    jackery::set_connection_spawn_for_testing(sw, [&go](std::function<void()> task) {
+    jackery::seams_for_testing(sw).connection_spawn.set([&go](std::function<void()> task) {
         return std::thread([&go, task = std::move(task)] {
             alpacacore::test::hold_until(go);
             task();
@@ -686,3 +715,14 @@ TEST_CASE("Jackery Switch Driver - a Connect waits for the sibling's last Discon
     CHECK(rig.unit->violations().empty());
     rig.driver->set_connected(false);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Jackery Switch Driver - the test seams refuse another vendor's driver",
+          "[jackery][switch][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_switch(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::jackery::seams_for_testing(*other), std::bad_cast);
+}
+#endif

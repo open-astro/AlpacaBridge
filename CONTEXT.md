@@ -14,10 +14,18 @@ not to call it. Module names (Device Catalog, task clock, and so on) live in
   from 0 per (vendor, device type) in the order the SDK lists them (`cameraIndex`,
   `focuserIndex`, `filterwheelIndex`, `rotatorIndex`). It can change when hardware is
   re-plugged; some vendors also take a stable id field (`cameraId`). Serial and network
-  devices have none.
+  devices can have their own auto-detect indices.
 - Avoid: "device index", "camera number", or using either word for the other. A ZWO
   camera and a Player One camera can both be enumeration index 0 while having
   different device numbers.
+
+## Auto-detect scan
+
+A serial auto-detect scan identifies candidate ports at connect time. It counts a
+connected sibling without opening it, so the driver can select the same zero-based
+enumeration index while another unit is in use. The attached-device catalog only
+reads USB metadata. A scan result is distinct from a live connection or a permanent
+device identity. See [decision 0029](docs/decisions/0029-shared-auto-detect-scan.md).
 
 ## API config vs persisted config
 

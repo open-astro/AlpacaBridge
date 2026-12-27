@@ -196,6 +196,14 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
         if (bus) sd_bus_unref(bus);
     }
 
+    // False once the connection has dropped (the system bus restarted). sd-bus sees that only when it reads the
+    // socket, so it reads what waits there first; it never blocks.
+    bool alive() {
+        while (sd_bus_process(bus, nullptr) > 0) {
+        }
+        return sd_bus_is_open(bus) > 0;
+    }
+
     // ---- property helpers -------------------------------------------------
 
     std::string prop_string(const char* path, const char* iface, const char* prop) {
@@ -985,10 +993,12 @@ WifiManager::~WifiManager() { delete bus_; }
 
 void WifiManager::ensure_bus_locked() {
     if (profile_backend_) throw WifiError("operation unavailable with injected Wi-Fi profile backend");
-    if (bus_ && bus_->bus) return;
+    if (bus_ && bus_->alive()) return;
     delete bus_;
     bus_ = new BusHandle();
-    int r = sd_bus_default_system(&bus_->bus);
+    // Its own connection, not sd_bus_default_system(): that one belongs to the thread that opened it, and a request's
+    // thread ends before the connection does.
+    int r = sd_bus_open_system(&bus_->bus);
     if (r < 0) {
         delete bus_;
         bus_ = nullptr;

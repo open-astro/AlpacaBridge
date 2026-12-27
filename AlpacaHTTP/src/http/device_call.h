@@ -50,6 +50,7 @@ double parse_double_value(const std::string& raw, const std::string& param_name)
 int json_int_value(const nlohmann::json& value, const std::string& param_name);
 bool parse_bool_value(const std::string& raw, const std::string& param_name);
 const nlohmann::json* find_json_value(const nlohmann::json& json_obj, const std::string& key);
+// The first form pair with exactly this name, case included (issue #3991).
 std::optional<std::string> get_form_value(std::string_view body, const std::string& key);
 
 // Logs an AlpacaException at the level its error number deserves (an expected
@@ -60,8 +61,7 @@ void log_alpaca_exception(const std::string& context, const alpacacore::AlpacaEx
 // per request by Router::handle_device and handed to the device-type
 // dispatchers. It owns the three things every dispatcher used to repeat:
 //  - parameters: get_*()/find_*() read one parameter by name, query first, then
-//    the JSON body (the name, then "Value"), then the form body (the name, then
-//    "Value"); the body is parsed at most once;
+//    the JSON body, then the form body; the body is parsed at most once;
 //  - the envelope: ok()/ok_void() build the success response with both
 //    transaction ids;
 //  - the error policy: run() is the one place that decides a missing or
@@ -89,7 +89,9 @@ public:
 
     // Raw body access for the few arms whose parameters are not scalars (an
     // array, a JSON object dumped as text): the JSON member or form field
-    // named `name`, nullptr/nullopt when absent. Uses the one body parse.
+    // named `name`, nullptr/nullopt when absent. Uses the one body parse. Names
+    // match with their casing; form_field() throws RequestNotInterpretable when
+    // the body has `name` in another casing only (issue #3991).
     const nlohmann::json* json_field(const std::string& name) const;
     std::optional<std::string> form_field(const std::string& name) const;
 

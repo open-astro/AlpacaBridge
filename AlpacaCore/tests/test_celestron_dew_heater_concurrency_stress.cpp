@@ -22,6 +22,7 @@
 #include <cmath>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -81,9 +82,9 @@ TEST_CASE("Celestron dew heater - concurrent connect/disconnect/operate stress",
 TEST_CASE("Celestron dew heater - getters across reconnects never serve a prior session's frame",
           "[celestron][dewheater][switch][stress]") {
     // A getter that passed its connected check can still be running while set_connected(false) then
-    // set_connected(true) runs. Each session has its own ambient reading (present on even cycles, the -50 C
-    // sentinel on odd ones); a getter that sees the session current before and after its call must read that
-    // session's value.
+    // set_connected(true) runs. Each session has its own ambient answer (a reading on even cycles, no sensor
+    // and so a DriverException on odd ones); a getter that sees the session current before and after its call must
+    // get that session's answer.
     FakeCelestronDewHeater fake;
     REQUIRE(fake.ok());
     auto driver = alpacacore::vendor::celestron::create_celestron_dew_heater_switch(0, fake.slave_path());
@@ -103,11 +104,18 @@ TEST_CASE("Celestron dew heater - getters across reconnects never serve a prior 
                 const int before = epoch.load();
                 try {
                     if (kind == 0) {
-                        const double ambient = sw.get_switch_value(11);
+                        std::optional<double> ambient;
+                        try {
+                            ambient = sw.get_switch_value(11);
+                        } catch (const alpacacore::AlpacaException& ex) {
+                            if (ex.error_code() != alpacacore::AlpacaError::DriverException) throw;
+                        }
                         if (before >= 0 && epoch.load() == before) {
                             ++served;
-                            const double expected = before % 2 == 0 ? 23.123 : -50.0;
-                            if (std::fabs(ambient - expected) > 1e-6) ++stale;
+                            const bool present = before % 2 == 0;
+                            if (ambient.has_value() != present || (ambient && std::fabs(*ambient - 23.123) > 1e-6)) {
+                                ++stale;
+                            }
                         }
                     } else if (kind == 1) {
                         static_cast<void>(sw.get_switch_value(0));

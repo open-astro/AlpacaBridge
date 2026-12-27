@@ -162,6 +162,7 @@ public:
           clock_(clock),
           pulse_slot_("PlayerOne pulse guide", pulse_generation_, clock_),
           session_("PlayerOne", clock_, completion_grace_) {
+        seams_.pulse_spawn.bind(pulse_slot_);
         preload_camera_info();
     }
 
@@ -252,9 +253,9 @@ public:
             // leaves the exposure running: fail() keeps the error for ImageReady, nothing is joined and the
             // camera stays connected.
             // A body failure the SDK stop causes is dropped, not kept (#1745): stop_sdk_exposure() marks it.
-            if (disconnect_stop_gaps_for_testing_.first) disconnect_stop_gaps_for_testing_.first();
+            seams_.before_disconnect_stop();
             exposure_stop_error = stop_sdk_exposure();
-            if (disconnect_stop_gaps_for_testing_.second) disconnect_stop_gaps_for_testing_.second();
+            seams_.after_disconnect_stop();
             if (!exposure_stop_error.empty()) {
                 session_.fail(exposure_stop_error);
             } else {
@@ -274,17 +275,22 @@ public:
             if (exposure_stop_error.empty()) {
                 session_.disconnect_and_join();
             }
-        } else if (!link_.reason().empty()) {
+        }
+        std::unique_lock<std::mutex> lock(mutex_);
+        // Read under mutex_: a call that holds it can be the one that finds the loss (issue #3922). The link cannot
+        // open again while this holds transition_mutex_, so the answer stands after mutex_ is released for the joins.
+        if (connected && !link_.is_open() && !link_.reason().empty()) {
             // A relink after a loss: the failed body is joined before the open it may still use is closed, and so is
             // the lost session's pulse timer, whose turn-off on the old id must never reach the new session (#3639).
+            lock.unlock();
             session_.disconnect_and_join();
             pulse_lifecycle_lock.lock();
             pulse_slot_.cancel_all_and_join();
             // Not held across the handshake below: a PulseGuide that passed its connection check before the loss
             // waits only for the join.
             pulse_lifecycle_lock.unlock();
+            lock.lock();
         }
-        std::unique_lock<std::mutex> lock(mutex_);
         // Base gates BEFORE the idempotency check: a sync disconnect during an
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
@@ -341,6 +347,8 @@ public:
             ALPACA_LOG_INFO("PlayerOne", "Opening camera index " + std::to_string(camera_index_) +
                                              " (id=" + std::to_string(camera_id) + "): " + info.name);
 
+            // The thermal switch can still hold an open from before a pull and a replug (issue #3922).
+            sdk.close_stale_open(camera_id);
             sdk.open_camera(camera_id);
 
             // Guard the whole post-open init: one close here balances the ref-counted open on every failure.
@@ -551,12 +559,16 @@ public:
     }
 
     int get_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return bin_;
     }
     void set_bin_x(int bin_x) override { set_bin_common(bin_x); }
     int get_bin_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return bin_;
     }
     void set_bin_y(int bin_y) override { set_bin_common(bin_y); }
@@ -567,11 +579,15 @@ public:
     }
 
     int get_camera_x_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return camera_info_valid_ ? camera_info_.max_width : 0;
     }
     int get_camera_y_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return camera_info_valid_ ? camera_info_.max_height : 0;
     }
 
@@ -679,7 +695,10 @@ public:
         }
         return static_cast<double>(caps_.exposure_min_us) / 1'000'000.0;
     }
-    double get_exposure_resolution() const override { return 0.000001; }
+    double get_exposure_resolution() const override {
+        ensure_connected();
+        return 0.000001;
+    }
 
     bool get_fast_readout() const override {
         ensure_connected();
@@ -742,7 +761,10 @@ public:
         throw AlpacaException("Gain descriptions not supported", AlpacaError::PropertyNotImplemented);
     }
 
-    bool get_has_shutter() const override { return false; }
+    bool get_has_shutter() const override {
+        ensure_connected();
+        return false;
+    }
     double get_heat_sink_temperature() const override {
         ensure_connected();
         throw AlpacaException("Heat sink temperature not supported", AlpacaError::NotImplemented);
@@ -758,7 +780,10 @@ public:
         }
         return *image;
     }
-    std::string get_image_array_variant() const override { return "Int32"; }
+    std::string get_image_array_variant() const override {
+        ensure_connected();
+        return "Int32";
+    }
 
     bool get_image_ready() const override {
         ensure_connected();
@@ -770,6 +795,10 @@ public:
     bool get_is_pulse_guiding() const override {
         ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
+        if (!camera_info_valid_ || !camera_info_.has_st4_port) {
+            throw AlpacaException("Pulse guide not supported", AlpacaError::PropertyNotImplemented);
+        }
         if (!pulse_guide_failure_.empty()) {
             throw AlpacaException(pulse_guide_failure_, AlpacaError::DriverException);
         }
@@ -790,25 +819,33 @@ public:
     }
 
     int get_max_adu() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         if (!camera_info_valid_ || camera_info_.bit_depth <= 0) return 0;
         return static_cast<int>((1ULL << camera_info_.bit_depth) - 1ULL);
     }
 
     int get_max_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
-        if (camera_info_.supported_bins.empty()) return 1;
+        ensure_connected_locked();
+        // Never empty while connected: the connect refuses a camera whose bin is not in the list.
         return *std::max_element(camera_info_.supported_bins.begin(), camera_info_.supported_bins.end());
     }
     int get_max_bin_y() const override { return get_max_bin_x(); }
 
     int get_num_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return num_x_;
     }
     void set_num_x(int num_x) override { set_roi_size_common(num_x, std::nullopt); }
     int get_num_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return num_y_;
     }
     void set_num_y(int num_y) override { set_roi_size_common(std::nullopt, num_y); }
@@ -867,7 +904,9 @@ public:
     }
 
     double get_pixel_size_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return camera_info_valid_ ? camera_info_.pixel_size_um : 0.0;
     }
     double get_pixel_size_y() const override {
@@ -875,24 +914,35 @@ public:
         return get_pixel_size_x();
     }
 
-    int get_readout_mode() const override { return 0; }
+    int get_readout_mode() const override {
+        ensure_connected();
+        return 0;
+    }
     void set_readout_mode(int mode) override {
         // ReadoutModes is {"Normal"}: any other index is out of range, InvalidValue even while disconnected.
         if (mode != 0) {
             throw AlpacaException("Invalid readout mode", AlpacaError::InvalidValue);
         }
+        ensure_connected();
     }
-    std::vector<std::string> get_readout_modes() const override { return {"Normal"}; }
+    std::vector<std::string> get_readout_modes() const override {
+        ensure_connected();
+        return {"Normal"};
+    }
 
     std::string get_sensor_name() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         if (camera_info_valid_ && !camera_info_.sensor_model.empty()) {
             return camera_info_.sensor_model;
         }
         return std::string();  // unknown: "" (ICameraV4 SensorName)
     }
     SensorType get_sensor_type() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         if (!camera_info_valid_ || !camera_info_.is_color) return SensorType::Monochrome;
         return bayer_to_sensor_type(camera_info_.bayer);
     }
@@ -929,12 +979,16 @@ public:
     }
 
     int get_start_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return start_x_;
     }
     void set_start_x(int start_x) override { set_start_pos_common(start_x, std::nullopt); }
     int get_start_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return start_y_;
     }
     void set_start_y(int start_y) override { set_start_pos_common(std::nullopt, start_y); }
@@ -1009,7 +1063,7 @@ public:
                                   AlpacaError::InvalidValue);
         }
         ensure_connected();
-        if (pulse_gap_for_testing_) pulse_gap_for_testing_();
+        seams_.pulse_gap();
         if (!get_can_pulse_guide()) {
             throw AlpacaException("Pulse guide not supported", AlpacaError::NotImplemented);
         }
@@ -1420,18 +1474,12 @@ public:
                               AlpacaError::MethodNotImplemented);
     }
 
-    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_slot_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_pulse_gap_for_testing(std::function<void()> gap) { pulse_gap_for_testing_ = std::move(gap); }
-
-    void set_disconnect_stop_gaps_for_testing(std::function<void()> before_stop, std::function<void()> after_stop) {
-        disconnect_stop_gaps_for_testing_ = {std::move(before_stop), std::move(after_stop)};
-    }
+    // The test seams, for seams_for_testing().
+    PlayerOneCameraSeams& seams() { return seams_; }
 
 private:
     int device_number_;
+    PlayerOneCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
     PlayerOneSDK& sdk_;
     const std::chrono::steady_clock::duration completion_grace_;
@@ -1470,10 +1518,6 @@ private:
 
     // An SDK exposure is running that the SDK has not yet been told to stop.
     bool sdk_exposure_started_{false};
-
-    // Run by a disconnect just before and just after its SDK stop (issue #3571).
-    std::pair<std::function<void()>, std::function<void()>> disconnect_stop_gaps_for_testing_;
-    std::function<void()> pulse_gap_for_testing_;  // set before the first PulseGuide; see the free function
 
     mutable std::atomic<bool> pulse_guiding_{false};
     std::string pulse_guide_failure_;
@@ -1926,24 +1970,12 @@ private:
     }
 };
 
-void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* playerone = dynamic_cast<PlayerOneCameraDriver*>(&driver)) {
-        playerone->set_pulse_spawn_for_testing(std::move(spawn));
-    }
+PlayerOneCameraSeams& seams_for_testing(CameraDriver& driver) {
+    return dynamic_cast<PlayerOneCameraDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
     return dynamic_cast<PlayerOneCameraDriver&>(driver).consume_link_lost_at_for_testing();
-}
-
-void set_pulse_gap_for_testing(CameraDriver& driver, std::function<void()> gap) {
-    dynamic_cast<PlayerOneCameraDriver&>(driver).set_pulse_gap_for_testing(std::move(gap));
-}
-
-void set_disconnect_stop_gaps_for_testing(CameraDriver& driver, std::function<void()> before_stop,
-                                          std::function<void()> after_stop) {
-    dynamic_cast<PlayerOneCameraDriver&>(driver).set_disconnect_stop_gaps_for_testing(std::move(before_stop),
-                                                                                      std::move(after_stop));
 }
 
 std::unique_ptr<CameraDriver> create_playerone_camera(int device_number, int camera_index) {

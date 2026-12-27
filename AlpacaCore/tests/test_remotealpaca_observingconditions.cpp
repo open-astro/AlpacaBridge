@@ -23,6 +23,10 @@
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
+
+#ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+#include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
+#endif
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
@@ -39,6 +43,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -113,8 +118,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - Defaults", "[remotealpaca]
 TEST_CASE("Remote Alpaca ObservingConditions Driver - Device metadata", "[remotealpaca][observingconditions][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() ==
-          "ObservingConditions of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote ObservingConditions on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca ObservingConditions Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 2);
@@ -339,6 +343,46 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - sensors the upstream lacks
     require_alpaca_error([&] { (void)oc.command_blind("x", false); }, AlpacaError::NotImplemented);
 }
 
+// #3922: ASCOM wants SensorDescription answered while disconnected. Only the upstream knows its sensors, so before the
+// first Connect the answer is NotConnected; after it, what the last Connect read stands through a Disconnect and a
+// loss. No answer calls the upstream.
+TEST_CASE("Remote Alpaca ObservingConditions Driver - SensorDescription answers while disconnected",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.upstream.remove_sensor("StarFWHM");
+    auto& oc = *rig.driver;
+    require_alpaca_error([&] { (void)oc.get_sensor_description("Temperature"); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)oc.get_sensor_description("StarFWHM"); }, AlpacaError::NotConnected);
+    CHECK(rig.http.calls() == 0);
+
+    rig.connect();
+    const auto check_after = [&] {
+        REQUIRE_FALSE(oc.get_connected());
+        const int calls = rig.http.calls();
+        CHECK(oc.get_sensor_description("Temperature") == "Temperature sensor");
+        CHECK(alpaca_error_message([&] { (void)oc.get_sensor_description("StarFWHM"); }, AlpacaError::NotImplemented) ==
+              kPrefix + "Property StarFWHM is not implemented");
+        require_alpaca_error([&] { (void)oc.get_sensor_description("Moonlight"); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)oc.get_temperature(); }, AlpacaError::NotConnected);
+        CHECK(rig.http.calls() == calls);
+    };
+    SECTION("after a Disconnect") {
+        rig.driver->set_connected(false);
+        check_after();
+        // The next Connect reads the sensors again.
+        rig.upstream.remove_sensor("Temperature");
+        rig.connect();
+        rig.driver->set_connected(false);
+        require_alpaca_error([&] { (void)oc.get_sensor_description("Temperature"); }, AlpacaError::NotImplemented);
+    }
+    SECTION("after a loss") {
+        rig.http.fail_next(1000);
+        for (int i = 0; i < 3; ++i) rig.poll();
+        rig.poll(alpacacore::util::kLinkStalenessBound);
+        check_after();
+    }
+}
+
 TEST_CASE("Remote Alpaca ObservingConditions Driver - an upstream error passes through unchanged with its host",
           "[remotealpaca][observingconditions][unit]") {
     Rig rig;
@@ -549,13 +593,13 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a second AveragePeriod wri
     // The first write's body holds after its PUT, before its write-through.
     alpacacore::test::Latch first_body;
     std::atomic<bool> held{false};  // only the first body holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) first_body.block();
     });
     std::thread first([&] { rig.driver->set_average_period(5.0); });
     REQUIRE(first_body.wait_entered());
     alpacacore::test::Latch second_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { second_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { second_waits.block(); });
     std::thread second([&] { rig.driver->set_average_period(0.0); });
     CHECK(second_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(puts_of(rig.http, "/averageperiod") == 1);
@@ -575,13 +619,13 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a second Refresh waits for
     // The first Refresh body holds after its PUT, before it measures.
     alpacacore::test::Latch first_body;
     std::atomic<bool> held{false};  // only the first body holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) first_body.block();
     });
     std::thread first([&] { rig.driver->refresh(); });
     REQUIRE(first_body.wait_entered());
     alpacacore::test::Latch second_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { second_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { second_waits.block(); });
     std::thread second([&] { rig.driver->refresh(); });
     CHECK(second_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.calls("refresh") == 1);
@@ -614,7 +658,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a write sent during a Refr
     std::atomic<bool> triggered{false};
     std::atomic<bool> write_waited{false};
     alpacacore::test::Latch second_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { second_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { second_waits.block(); });
     std::thread second;
     rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
         if (request.method == "GET" && rig.upstream.calls("refresh") == 2 && !triggered.exchange(true)) {
@@ -643,7 +687,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a reconnect rebuilds the D
     rig.upstream.set("description", "\"\"");  // the upstream has no Description: the default stays
     rig.upstream.set("name", "\"Simulator (ObservingConditions, port 2)\"");
     const std::string expected =
-        "ObservingConditions of the upstream Alpaca server 127.0.0.1:11111 device 0 "
+        "Remote ObservingConditions on 127.0.0.1:11111 device 0 "
         "(upstream Name: Simulator (ObservingConditions, port 2))";
     rig.connect();
     CHECK(rig.driver->get_description() == expected);
@@ -758,26 +802,11 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a write racing a reconnect
     Rig rig;
     rig.connect();
     // Issue #2446: the caller passes its NotConnected check, then holds while a Disconnect and a Connect run; its body
-    // starts behind the Connect's join of the command slot and writes once the Connect is sampling its first frame.
+    // starts behind the Connect's join of the command slot, before the Connect has a frame.
     alpacacore::test::Latch caller;
-    alpacacore::test::Latch body;
-    std::atomic<bool> armed{false};
-    std::atomic<bool> writer_done{false};
-    remote::set_caller_hook_for_testing(*rig.driver, [&] { caller.block(); });
-    remote::set_command_hook_for_testing(*rig.driver, [&] { body.block(); });
-    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
-        // Only the sample asks TimeSinceLastUpdate, after the Connect's begin_poll().
-        if (request.url.find("timesincelastupdate") != std::string::npos && armed.exchange(false)) {
-            body.release();
-            const auto deadline = std::chrono::steady_clock::now() + kRendezvous;
-            while (!writer_done.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
-        }
-        return rig.upstream.answer(request);
-    });
-    std::thread writer([&] {
-        rig.driver->set_average_period(0.0);
-        writer_done.store(true);
-    });
+    std::atomic<int> code{0};
+    remote::seams_for_testing(*rig.driver).caller.set([&] { caller.block(); });
+    std::thread writer([&] { code = alpacacore::test::worker_code_of([&] { rig.driver->set_average_period(0.0); }); });
     REQUIRE(caller.wait_entered());
     rig.driver->set_connected(false);
 
@@ -788,16 +817,14 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a write racing a reconnect
     std::thread connect([&] { rig.driver->set_connected(true); });
     REQUIRE(rig.clock.wait_for_wait_count(waits + 1, kRendezvous));
     caller.release();
-    REQUIRE(body.wait_entered());  // the body sent its PUT and holds before its write-through
-    armed.store(true);
+    writer.join();
+    CHECK(code.load() == AlpacaError::NotConnected);  // refused in its body: nothing sent, nothing written
     rig.upstream.set("connecting", "false");
     rig.clock.advance(std::chrono::milliseconds(100));
     connect.join();
-    writer.join();
     REQUIRE(rig.driver->get_connected());
-    // Decision 0010 rule 8: a connected driver holds the Connect's frame.
+    // Decision 0010 rule 8: a connected driver holds the Connect's frame, sampled once (the probe and one sample only).
     CHECK(rig.driver->get_temperature() == 19.0);
-    // The write must not bump the epoch: a dropped first frame costs a second sample (the probe and one sample only).
     CHECK(rig.upstream.calls("temperature") == temperature_calls + 2);
 }
 
@@ -809,7 +836,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a refused Refresh racing a
     // caller answers. The refusal belongs to the link it was sent on: it must not drop the new one, and the caller
     // answers NotConnected, never the bare DriverException.
     bool reconnected = false;
-    remote::set_command_done_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command_done.set([&] {
         if (std::exchange(reconnected, true)) return;
         rig.driver->set_connected(false);
         rig.connect();
@@ -861,7 +888,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - Connect gives up on an ups
 TEST_CASE("Remote Alpaca ObservingConditions Driver - a state poll that cannot start fails the Connect",
           "[remotealpaca][observingconditions][unit]") {
     Rig rig;
-    remote::set_poll_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+    remote::seams_for_testing(*rig.driver).poll_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     const std::string text =
@@ -871,8 +898,9 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a state poll that cannot s
     CHECK(rig.upstream.calls("disconnect") == 1);
     CHECK_FALSE(rig.upstream.upstream_connected());
     // A poll thread again: the next Connect works.
-    remote::set_poll_spawn_for_testing(*rig.driver,
-                                       [](std::function<void()> body) { return std::thread(std::move(body)); });
+    remote::seams_for_testing(*rig.driver).poll_spawn.set([](std::function<void()> body) {
+        return std::thread(std::move(body));
+    });
     rig.connect();
 }
 
@@ -1056,3 +1084,35 @@ TEST_CASE(
     rig.connect();
     CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());  // the Connect consumed it
 }
+
+// Falsified by: remotealpaca_observingconditions_driver.cpp:330 the "any sensor" read's RemoteTransportError caught and
+// dropped (Refresh answers success for a measurement the upstream never finished).
+TEST_CASE("Remote Alpaca ObservingConditions Driver - a Refresh whose last-update read gets no reply keeps the frame",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.connect();
+    std::atomic<bool> silent{true};
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (silent.load() && request.url.find("SensorName=&") != std::string::npos) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    const double before = rig.driver->get_temperature();
+    rig.upstream.set_sensor("Temperature", before + 5.0);
+    require_alpaca_error([&] { rig.driver->refresh(); }, AlpacaError::DriverException);
+    CHECK(rig.driver->get_temperature() == before);  // no part of the failed measurement is served
+    CHECK(rig.driver->get_time_since_last_update("") == 1.5);
+    CHECK(rig.driver->get_link_fault().empty());
+    silent.store(false);
+    rig.driver->refresh();
+    CHECK(rig.driver->get_temperature() == before + 5.0);
+}
+
+#ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+TEST_CASE("Remote Alpaca ObservingConditions Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][observingconditions][unit][test-seams]") {
+    auto other = alpacacore::vendor::primalucelab::create_primalucelab_ecco(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

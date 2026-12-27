@@ -16,13 +16,12 @@
 #include <alpacacore/covercalibrator_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::primalucelab {
 
@@ -51,10 +50,16 @@ std::unique_ptr<CoverCalibratorDriver> create_primalucelab_giotto_deferred(
 PrimaLuceConnectionConfig resolve_primalucelab_giotto_by_index(int giotto_index,
                                                                const catalog::AttachedDeviceRoots& roots = {});
 
-/// Test seam (#2942): replaces the thread a GIOTTO driver's connect and disconnect tasks run on. Set it before the
-/// first connect. Other drivers are left alone.
-void set_giotto_connection_spawn_for_testing(CoverCalibratorDriver& driver,
-                                             std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the GIOTTO (issue #3888).
+struct PrimaLuceGiottoSeams {
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+};
+
+/// The seams of a GIOTTO driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other
+/// driver.
+PrimaLuceGiottoSeams& giotto_seams_for_testing(CoverCalibratorDriver& driver);
 
 /// Test seam (decision 0009 rule 3): the loss time a GIOTTO driver stamped, cleared by the read. Nullopt when no loss
 /// was stamped since the last Connect or read.

@@ -93,10 +93,16 @@
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 #include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_ALLSKY
+#include <alpacacore/vendor/allsky/allsky_observingconditions_driver.h>
+#endif
 #ifdef ALPACACORE_ENABLE_JACKERY
 #include <alpacacore/vendor/jackery/jackery_config.h>
 #include <alpacacore/vendor/jackery/jackery_safetymonitor_driver.h>
 #include <alpacacore/vendor/jackery/jackery_switch_driver.h>
+#endif
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+#include <alpacacore/vendor/conditions/conditions_safetymonitor_driver.h>
 #endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 #include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
@@ -166,6 +172,9 @@
 #endif
 #ifdef ALPACACORE_ENABLE_GPHOTO
 #include <alpacacore/vendor/gphoto/gphoto_camera_driver.h>
+#endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+#include <alpacacore/vendor/rainbowastro/rainbowastro_telescope_driver.h>
 #endif
 
 namespace alpacacore::test::contract {
@@ -543,6 +552,23 @@ inline ContractEntry contract_entry_jackery_switch() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+// The conditions safety monitor (issue #3631) measures nothing: it reads other ObservingConditions devices of the
+// same bridge. Disconnected it touches none of them, so the sweep needs no source registered.
+inline ContractEntry contract_entry_conditions_safetymonitor() {
+    auto e = make_entry(
+        "conditions_safetymonitor", "conditions", "safetymonitor", DeviceType::SafetyMonitor,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            vendor::conditions::ConditionsSafetyConfig cfg;
+            cfg.weather_device = 0;
+            return vendor::conditions::create_conditions_safetymonitor(n, cfg);
+        },
+        kSrcAgents);
+    e.actions = {"status"};  // conditions_safetymonitor_driver.cpp get_supported_actions()
+    return e;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 // The router builds ioptron/camera from the Player One camera driver (iCAM
 // cameras are rebadged Player One), so it is guarded by the Player One flag.
@@ -792,6 +818,20 @@ inline ContractEntry contract_entry_openweather_observingconditions() {
             vendor::openweather::OpenWeatherConfig config;
             config.api_key = "0123456789abcdef0123456789abcdef";
             return vendor::openweather::create_openweather_observingconditions(n, config);
+        },
+        kSrcAgents);
+}
+#endif
+
+#ifdef ALPACACORE_ENABLE_ALLSKY
+// No tier-1 probe reaches the camera: the placeholder URL is never requested.
+inline ContractEntry contract_entry_allsky_observingconditions() {
+    return make_entry(
+        "allsky_observingconditions", "allsky", "observingconditions", DeviceType::ObservingConditions,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            vendor::allsky::AllskyCameraConfig config;
+            config.image_url = "http://allsky.invalid/image.jpg";
+            return vendor::allsky::create_allsky_observingconditions(n, config);
         },
         kSrcAgents);
 }
@@ -1191,6 +1231,25 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+// The Rainbow Astro RST/MC mount over a network endpoint the constructor never opens (#659): the discard port on
+// loopback. One entry: create_rainbowastro_telescope_auto() folds into this factory's name (check_contract_sweep.py
+// FACTORY_VARIANT_SUFFIXES), and the catalog never calls the _deferred factory. No Command* passthrough (base
+// defaults) and no action listed while disconnected (both are listed only while connected), so `actions` stays empty.
+inline ContractEntry contract_entry_rainbowastro_telescope() {
+    return make_entry(
+        "rainbowastro_telescope", "rainbowastro", "telescope", DeviceType::Telescope,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            vendor::rainbowastro::ConnectionInfo conn;
+            conn.type = vendor::rainbowastro::ConnectionType::Network;
+            conn.host = "127.0.0.1";
+            conn.tcp_port = 9;
+            return vendor::rainbowastro::create_rainbowastro_telescope(n, conn);
+        },
+        kSrcAgentsAxis);
+}
+#endif
+
 }  // namespace alpacacore::test::contract
 
 // ---------------------------------------------------------------------------
@@ -1234,6 +1293,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #else
 #define CS_JACKERY(X)
 #endif
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+#define CS_CONDITIONS(X) X(conditions_safetymonitor)
+#else
+#define CS_CONDITIONS(X)
+#endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 #define CS_PLAYERONE(X) X(playerone_camera) X(playerone_filterwheel) X(playerone_switch) X(ioptron_camera)
 #else
@@ -1275,6 +1339,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #define CS_OPENWEATHER(X) X(openweather_observingconditions)
 #else
 #define CS_OPENWEATHER(X)
+#endif
+#ifdef ALPACACORE_ENABLE_ALLSKY
+#define CS_ALLSKY(X) X(allsky_observingconditions)
+#else
+#define CS_ALLSKY(X)
 #endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 #define CS_REMOTEALPACA(X)              \
@@ -1360,6 +1429,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #else
 #define CS_DEEPSKYDAD(X)
 #endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+#define CS_RAINBOWASTRO(X) X(rainbowastro_telescope)
+#else
+#define CS_RAINBOWASTRO(X)
+#endif
 
 // The formatter does not reach a fixed point on this continuation list.
 // clang-format off
@@ -1369,6 +1443,7 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_IOPTRON(X) \
     CS_IOPTRON_POWERBOX(X) \
     CS_JACKERY(X) \
+    CS_CONDITIONS(X) \
     CS_PLAYERONE(X) \
     CS_SYNSCAN(X) \
     CS_SKYWATCHER(X) \
@@ -1377,6 +1452,7 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_BISQUE(X) \
     CS_WEEWX(X) \
     CS_OPENWEATHER(X) \
+    CS_ALLSKY(X) \
     CS_REMOTEALPACA(X) \
     CS_GEMINI(X) \
     CS_SVBONY(X) \
@@ -1388,7 +1464,8 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_WANDERERASTRO(X) \
     CS_ASTROASIS(X) \
     CS_DEEPSKYDAD(X) \
-    CS_PRIMALUCELAB(X)
+    CS_PRIMALUCELAB(X) \
+    CS_RAINBOWASTRO(X)
 // clang-format on
 
 namespace alpacacore::test::contract {
@@ -1448,6 +1525,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"onstep", "focuser", "fake_mount_server.h"},  // the focuser on the controller's shared link (#2223)
     {"onstep", "rotator", "fake_mount_server.h"},  // the rotator on the controller's shared link (#2221)
     {"onstep", "switch", "fake_mount_server.h"},   // the auxiliary features on the controller's shared link (#2222)
+    {"rainbowastro", "telescope", "fake_mount_server.h"},  // FakeRainbowAstroMount behind a FakeMountServer
     {"ioptron", "telescope", "fake_ioptron_mount.h"},
     {"ioptron", "focuser", "fake_ioptron_ieaf.h"},
     {"ioptron", "filterwheel", "fake_ioptron_ieaf.h"},  // the iEFW on the iEAF fake (model code 99)
@@ -1476,6 +1554,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"remotealpaca", "covercalibrator", "fake_http_client.h"},      // the same, as a CoverCalibrator
     {"weewx", "observingconditions", "fake_http_client.h"},         // a scripted WeeWX JSON feed
     {"openweather", "observingconditions", "fake_http_client.h"},   // a scripted OpenWeather reply
+    {"allsky", "observingconditions", "fake_http_client.h"},        // a scripted camera server (HEAD, then the frame)
     {"deepskydad", "covercalibrator", "fake_deepskydad_flatpanel.h"},
     {"gemini", "focuser", "fake_gemini_focuser.h"},
     {"gemini", "covercalibrator", "fake_gemini_flatpanel.h"},       // the Pro firmware: gemini_covercalibrator_pro
@@ -1532,6 +1611,7 @@ inline constexpr SnapshotAdopterRow kSnapshotAdopterRoster[] = {
     {"onstep_focuser", "onstep", "AlpacaCore/src/vendors/onstep/onstep_focuser_driver.cpp"},
     {"onstep_rotator", "onstep", "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp"},
     {"onstep_switch", "onstep", "AlpacaCore/src/vendors/onstep/onstep_switch_driver.cpp"},
+    {"rainbowastro_telescope", "rainbowastro", "AlpacaCore/src/vendors/rainbowastro/rainbowastro_telescope_driver.cpp"},
     {"gemini_focuser", "gemini", "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp"},
     {"qhy_focuser", "qhy", "AlpacaCore/src/vendors/qhy/qhy_focuser_driver.cpp"},
     {"astroasis_focuser", "astroasis", "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp"},

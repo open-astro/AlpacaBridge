@@ -76,7 +76,7 @@ test('the page scripts set no colour literal (#1764 item 6)', () => {
     // number such as '#9432' in a message is neither.
     const colourString = /^.\s*(?:#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?)\([^)]*\))\s*.$/;
     const inlineCss = /(?:color|background|border|fill|stroke|shadow)[\w-]*\s*:[^;]*(?:#[0-9a-fA-F]{3,8}(?![\w-])|(?:rgba?|hsla?)\()/;
-    for (const name of ['app.js', 'format.js', 'catalog_schema.js']) {
+    for (const name of fs.readdirSync(WEB).filter((n) => n.endsWith('.js'))) {
         const src = read(name).replace(/\/\*[\s\S]*?\*\//g, blank);
         const found = [...src.matchAll(/'[^'\n]*'|"[^"\n]*"|`[^`]*`/g)]
             .filter((m) => colourString.test(m[0]) || inlineCss.test(m[0]))

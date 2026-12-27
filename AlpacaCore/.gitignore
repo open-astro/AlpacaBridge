@@ -54,6 +54,7 @@ Thumbs.db
 !external/PlayerOne/**
 !external/libgpiod/**
 !external/libgphoto2/**
+!external/stb/**
 
 # Not built or shipped: CMake links libqhyccd.so, debian/rules ships .so* (#1741).
 external/QHY/*/usr/local/lib/*.a

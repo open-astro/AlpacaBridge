@@ -134,27 +134,26 @@ const nlohmann::json* find_json_value(const nlohmann::json& json_obj, const std:
     return nullptr;
 }
 
-std::optional<std::string> get_form_value(std::string_view body, const std::string& key) {
-    // Alpaca spec: "Parameter names are not case sensitive, so clients and
-    // drivers should be prepared for parameter names to be supplied ... with
-    // any casing." Match PUT form-body parameter names case-insensitively.
-    if (body.empty()) {
-        return std::nullopt;
-    }
-    const std::string target = to_lower_copy(key);
+namespace {
+// The value of the first form pair whose decoded name satisfies `matches`.
+template <typename Matches>
+std::optional<std::string> find_form_pair(std::string_view body, Matches matches) {
     std::istringstream iss{std::string(body)};
     std::string pair;
     while (std::getline(iss, pair, '&')) {
-        auto eq_pos = pair.find('=');
-        if (eq_pos != std::string::npos) {
-            std::string form_key = url_decode(pair.substr(0, eq_pos));
-            std::string value = url_decode(pair.substr(eq_pos + 1));
-            if (to_lower_copy(form_key) == target) {
-                return value;
-            }
+        const auto eq_pos = pair.find('=');
+        if (eq_pos != std::string::npos && matches(url_decode(pair.substr(0, eq_pos)))) {
+            return url_decode(pair.substr(eq_pos + 1));
         }
     }
     return std::nullopt;
+}
+}  // namespace
+
+// Alpaca API Reference s2.2.3: a PUT form parameter has its name in the casing of the API definition, and in no other
+// (issue #3991). GET query names stay case-insensitive (s2.2.2, Request::get_query_param).
+std::optional<std::string> get_form_value(std::string_view body, const std::string& key) {
+    return find_form_pair(body, [&](const std::string& name) { return name == key; });
 }
 
 namespace {
@@ -204,7 +203,10 @@ DeviceCall::DeviceCall(const Request& request, std::uint32_t server_tx_id)
     // the query, anything else is 0.
     if (request_.method() == HttpMethod::PUT && !request_.body().empty()) {
         if (const auto* json = body_json()) {
-            client_tx_id_ = extract_client_transaction_id(*json);
+            // Under its exact name only, as in a form body: extract_client_transaction_id() alone takes any casing.
+            if (find_json_value(*json, "ClientTransactionID") != nullptr) {
+                client_tx_id_ = extract_client_transaction_id(*json);
+            }
         } else if (auto value = get_form_value(request_.body(), "ClientTransactionID")) {
             client_tx_id_ = parse_client_transaction_id(*value);
         }
@@ -230,11 +232,20 @@ const nlohmann::json* DeviceCall::json_field(const std::string& name) const {
 }
 
 std::optional<std::string> DeviceCall::form_field(const std::string& name) const {
-    return get_form_value(request_.body(), name);
+    auto value = get_form_value(request_.body(), name);
+    // A name in another casing is refused, not ignored, so an optional parameter (Raw, Parameters) sent as "raw" does
+    // not run the command with the default.
+    if (!value) {
+        const std::string lowered = to_lower_copy(name);
+        if (find_form_pair(request_.body(),
+                           [&](const std::string& other) { return to_lower_copy(other) == lowered; })) {
+            throw_bad_request("Missing parameter: " + name + " (names in a PUT body are case sensitive)");
+        }
+    }
+    return value;
 }
 
-// The one parameter rule: query, then the JSON body (the name, then "Value"),
-// then the form body (the name, then "Value").
+// The one parameter rule: query, then the JSON body, then the form body, under the parameter's own name only.
 std::optional<DeviceCall::Raw> DeviceCall::find_raw(const std::string& name) const {
     if (request_.has_query_param(name)) {
         return Raw{nullptr, request_.get_query_param(name)};
@@ -243,14 +254,8 @@ std::optional<DeviceCall::Raw> DeviceCall::find_raw(const std::string& name) con
         if (const auto* value = find_json_value(*json, name)) {
             return Raw{value, {}};
         }
-        if (const auto* value = find_json_value(*json, "Value")) {
-            return Raw{value, {}};
-        }
     }
-    if (auto value = get_form_value(request_.body(), name)) {
-        return Raw{nullptr, std::move(*value)};
-    }
-    if (auto value = get_form_value(request_.body(), "Value")) {
+    if (auto value = form_field(name)) {
         return Raw{nullptr, std::move(*value)};
     }
     return std::nullopt;

@@ -15,10 +15,9 @@
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
-#include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,6 +27,11 @@ namespace alpacacore::vendor::wandererastro {
 
 /// Steps per degree for the WandererRotator Mini (V1/V2) worm drive.
 inline constexpr int kRotatorMiniStepsPerDegree = 1142;
+
+/// Every move ends within this many degrees of the unit's zero, either way, so the cables never twist by more (issue
+/// #3912). A full turn in all, so every angle can be reached, plus 5 degrees at each end, so small corrections about
+/// 180 degrees do not turn the camera all the way round each time.
+inline constexpr double kRotatorMiniTravelDegrees = 185.0;
 
 /// Minimum firmware (YYYYMMDD) the Mini protocol implemented here requires.
 inline constexpr int kRotatorMiniMinFirmware = 20240226;
@@ -42,10 +46,9 @@ inline constexpr int kRotatorMiniLatestFirmware = 20261025;
  * is separate and the serial link stays up even when motor power is absent.
  */
 struct RotatorConnectionConfig {
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"
     int baud_rate = 19200;    // WandererRotator fixed protocol baud
     int serial_timeout_s = 3;
-    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
 };
 
 /**
@@ -68,13 +71,15 @@ struct RotatorPortInfo {
  * so position reads never block on serial I/O.
  */
 struct RotatorState {
-    bool valid = false;             // true once the handshake has been parsed
-    std::string model;              // handshake token, e.g. "WandererRotatorMini"
-    int firmware_version = 0;       // YYYYMMDD
-    double mechanical_angle = 0.0;  // mechanical angle in degrees (device-reported or extrapolated)
-    double backlash = 0.0;          // on-device backlash compensation (degrees, 0-3)
-    bool reverse = false;           // hardware reverse flag
-    bool moving = false;            // a move is in flight
+    bool valid = false;        // true once the handshake has been parsed
+    std::string model;         // handshake token, e.g. "WandererRotatorMini"
+    int firmware_version = 0;  // YYYYMMDD
+    // Degrees from the unit's zero (device-reported or extrapolated), signed and adding up over every turn: how far
+    // the cables are twisted, not an angle in 0-360.
+    double mechanical_angle = 0.0;
+    double backlash = 0.0;  // on-device backlash compensation (degrees, 0-3)
+    bool reverse = false;   // the unit's own reverse flag, read at connect and never written
+    bool moving = false;    // a move is in flight
     // The last move's completion report never arrived inside the budget (the
     // classic cause is missing DC power). mechanical_angle then stays at the
     // move start. Cleared by the next move, Halt, Sync or reconnect.
@@ -90,28 +95,21 @@ struct RotatorState {
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
  * probes each with the handshake command ("1500001") and accepts ports whose
- * reply token starts with "WandererRotator" (any version of the product). Falls
- * back to /dev/ttyUSB0..9 if /dev/serial/by-id is absent.
+ * reply token starts with "WandererRotator" (any version of the product).
+ * Also checks matching raw ttyUSB and ttyACM nodes.
  *
- * @param max_results Stop once this many entries are listed (a Connect for match n passes n + 1): a port
- *        probed after the match only delays the Connect, by a handshake and its retry.
  * @return Vector of detected WandererRotator ports
  */
-std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports(
-    std::size_t max_results = std::numeric_limits<std::size_t>::max());
+std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a Wanderer rotator adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
 /// for the attacheddevices listing (#2312), so the two read one list.
 const std::vector<std::string>& wanderer_rotator_usb_tokens();
 
-/// Test seam for enumerate_wanderer_rotator_ports(): @p roots is where the scan looks. A default-constructed value
-/// restores the real paths.
-void set_wanderer_rotator_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
-
 namespace detail {
 /**
- * @brief Why the raw /dev/ttyUSBn pass of enumerate_wanderer_rotator_ports()
+ * @brief Why the raw ttyUSB and ttyACM pass of enumerate_wanderer_rotator_ports()
  *        skips a node whose USB descriptor read gave @p descriptor, or
  *        std::nullopt to probe it (issue #2212).
  *
@@ -197,23 +195,24 @@ public:
     std::optional<std::string> get_firmware_date() const;
 
     /**
-     * @brief Start a relative move (fire-and-forget on the wire).
+     * @brief Turn to an angle (fire-and-forget on the wire).
      *
-     * Sends "(delta_degrees * 1142) + 1000000" and starts the completion
-     * monitor. Throws InvalidOperation if a move is already in flight.
+     * Takes the way round that ends within kRotatorMiniTravelDegrees of the
+     * unit's zero, sends "(delta * 1142) + 1000000" and starts the completion
+     * monitor. A unit already at that angle gets no command, however far it is
+     * wound. A unit wound past the travel comes back by a turn at most a move.
+     * Throws InvalidOperation if a move is already in flight, and
+     * DriverException with nothing sent if the monitor thread cannot start.
      *
-     * @param delta_degrees Signed mechanical offset in degrees
+     * @param angle_degrees Target in the unit's own coordinate; whole turns do not matter
      */
-    void move_relative(double delta_degrees);
+    void move_to(double angle_degrees);
 
     /** @brief Halt an in-flight move. Command "Stop". No-op when idle. */
     void halt();
 
     /// Clear the completion_missing and move_fault faults (the driver's Sync does this).
     void clear_completion_missing();
-
-    /** @brief Set hardware direction reversal. Commands "1700001"/"1700000". */
-    void set_reverse(bool reverse);
 
     /**
      * @brief Set on-device backlash compensation.
@@ -223,6 +222,9 @@ public:
 
     /** @brief Declare the current position as mechanical zero. Command "1500002". */
     void set_zero();
+
+    /// Test seam: the thread a move's monitor runs on. Set it before the first move.
+    void set_monitor_spawn_for_testing(util::TestSpawn::Spawn spawn);
 
 private:
     class Impl;

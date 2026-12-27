@@ -30,12 +30,14 @@
 // hardware, DTR-resetting -- every unrelated serial device on the box.
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -106,6 +108,40 @@ inline std::vector<SerialByIdEntry> list_serial_by_id(const std::filesystem::pat
     std::sort(results.begin(), results.end(),
               [](const SerialByIdEntry& a, const SerialByIdEntry& b) { return a.name < b.name; });
     return results;
+}
+
+// ttyUSB<digits> or ttyACM<digits>: the raw nodes every serial wrapper's
+// fallback scan reads.
+inline bool is_raw_tty_name(std::string_view name) {
+    for (std::string_view prefix : {std::string_view("ttyUSB"), std::string_view("ttyACM")}) {
+        if (name.size() > prefix.size() && name.substr(0, prefix.size()) == prefix &&
+            std::all_of(name.begin() + static_cast<std::ptrdiff_t>(prefix.size()), name.end(),
+                        [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The raw nodes in `dev`, in directory order. Each caller supplies its own ordering. error_code overloads only, so an
+// unplug mid-scan ends the scan with what it found. The result is a by-value parameter its callers leave at its
+// default: a local returned by NRVO leaves its exception cleanup alone on the closing brace, which gcov counts as a
+// line no test runs (#2896).
+inline std::vector<std::filesystem::path> raw_tty_nodes(const std::filesystem::path& dev,
+                                                        std::vector<std::filesystem::path> nodes = {}) {
+    std::error_code ec;
+    for (auto it = std::filesystem::directory_iterator(dev, ec); !ec && it != std::filesystem::directory_iterator();
+         it.increment(ec)) {
+        if (is_raw_tty_name(it->path().filename().string())) nodes.push_back(it->path());
+    }
+    return nodes;
+}
+
+// A by-id name carries udev's spelling of the descriptor strings, so a token
+// is a substring match, as each wrapper's by-id filter reads it.
+inline bool by_id_name_matches(const std::string& name, const std::vector<std::string>& tokens) {
+    return std::any_of(tokens.begin(), tokens.end(),
+                       [&name](const std::string& token) { return name.find(token) != std::string::npos; });
 }
 
 /// USB vendor/manufacturer/product descriptor strings for a tty's physical device.

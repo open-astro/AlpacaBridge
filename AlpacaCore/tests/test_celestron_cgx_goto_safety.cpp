@@ -63,18 +63,10 @@ struct GotoSafetyRig {
         REQUIRE(drive([&] { return driver->get_at_home() && !driver->get_slewing(); }));
     }
 
-    // Waits up to 5 s of real time for `done`, advancing the clock 20 ms whenever a body waits on it, so the virtual
-    // time moves only with the driver's own waits (never past the 30 s frame staleness bound by spinning).
+    // step_until() in 20 ms steps, so virtual time moves only with the driver's own waits (never past the 30 s frame
+    // staleness bound by spinning).
     bool drive(const std::function<bool()>& done) {
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
-        while (!done()) {
-            if (std::chrono::steady_clock::now() >= deadline) return false;
-            if (clock.wait_for_waiters(1, 10ms)) {
-                clock.advance(20ms);
-                if (!clock.wait_for_woken_settled(2s)) return false;
-            }
-        }
-        return true;
+        return alpacacore::test::step_until(clock, done, {.step = 20ms, .limit = 10min, .rendezvous = 5s});
     }
 
     // Runs a call that waits on the task clock (a Sync's settle reads, a stop's polls) and returns or rethrows.
@@ -333,4 +325,26 @@ TEST_CASE("Celestron CGX goto safety - DestinationSideOfPier predicts the side a
         rig.mount.set_auto_complete_motions(true);
         CHECK(lands_as_predicted(rig.ra_at_hour_angle(-1.0), true) == 1);
     }
+}
+
+// #3784: a plain thread in the poll's slot is a body the clock waits for and that never comes, so the held poll must
+// find the fake clock whatever type the case passes it as.
+TEST_CASE("Celestron CGX held state poll - a FakeTaskClock passed as TaskClock& stays quiet",
+          "[celestron][cgx][telescope][task-clock]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    alpacacore::test::FakeTaskClock clock;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    REQUIRE(mount.ok());
+    cgx::CelestronCgxConnectionInfo info;
+    info.port_path = mount.slave_path();
+    alpacacore::util::TaskClock& base = clock;
+    const auto now = [] { return std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)}; };
+    driver = alpacacore::test::create_cgx_telescope_poll_held(0, info, base, now);
+    driver->set_connected(true);
+
+    std::thread sleeper([&] { clock.sleep_for(1s); });
+    CHECK(clock.wait_for_quiescent(2s));
+    clock.advance(1s);
+    sleeper.join();
 }

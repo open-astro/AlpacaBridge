@@ -65,7 +65,7 @@ def self_test():
     check("beta", map_tag("v5.0.0-beta.2") == ("5.0.0~beta2", True, "5.0.0-beta.2"))
     check("beta 10", map_tag("v5.0.0-beta.10")[0] == "5.0.0~beta10")
     # The shared pairs also drive AlpacaHTTP/tests/test_software_update.cpp
-    # (the update card maps a VERSION back to its tag spelling).
+    # (the update status maps a VERSION back to its tag spelling).
     try:
         pairs = read_cases()
     except ValueError as e:

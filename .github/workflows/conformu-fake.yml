@@ -14,7 +14,7 @@
 # iEFW and QHY integrated filter wheels and the remotealpaca and WeeWX ObservingConditions since slice 6, the Jackery
 # SafetyMonitor and gauge Switch, and the ZWO dew heater,
 # ASIAIR Pro and ASIAIR Plus switches and the ToupTek thermal switch, AFW filter
-# wheel and AAF focuser since #2697, and the PrimaLuceLab GIOTTO flat panel; a row runs
+# wheel and AAF focuser since #2697, the PrimaLuceLab GIOTTO flat panel and the SVBONY SV241 Pro switch; a row runs
 # only when its fake can pass ConformU on merit, and every other roster row is
 # pending with its reason),
 # one matrix job per row,
@@ -75,6 +75,8 @@ on:
       - "AlpacaCore/include/alpacacore/vendor/jackery/**"
       - "AlpacaCore/src/vendors/primalucelab/**"
       - "AlpacaCore/include/alpacacore/vendor/primalucelab/**"
+      - "AlpacaCore/src/vendors/rainbowastro/**"
+      - "AlpacaCore/include/alpacacore/vendor/rainbowastro/**"
       # The fakes, clocks and ConformU factories that fake_conformu_server
       # includes.
       - "AlpacaCore/tests/fake_skywatcher_*.h"
@@ -95,6 +97,7 @@ on:
       - "AlpacaCore/tests/nexstar_hc_wire.h"
       - "AlpacaCore/tests/onstep_controller_model.h"
       - "AlpacaCore/tests/fake_onstep_mount.h"
+      - "AlpacaCore/tests/fake_rainbowastro_mount.h"
       - "AlpacaCore/tests/fake_zwo_mount.h"
       - "AlpacaCore/tests/conformu_telescope_factories.h"
       - "AlpacaCore/tests/fake_ioptron_mount.h"
@@ -104,6 +107,7 @@ on:
       - "AlpacaCore/tests/fake_ioptron_ifr.h"
       - "AlpacaCore/tests/fake_primalucelab.h"
       - "AlpacaCore/tests/fake_primalucelab_giotto.h"
+      - "AlpacaCore/tests/fake_primalucelab_unit.h"
       - "AlpacaCore/tests/fake_qhy_qfocuser.h"
       - "AlpacaCore/tests/conformu_filterwheel_factories.h"
       - "AlpacaCore/tests/fake_zwo_efw_sdk.h"
@@ -115,6 +119,7 @@ on:
       - "AlpacaCore/tests/locked_qhy_sdk.h"
       - "AlpacaCore/tests/fake_playerone_sdk.h"
       - "AlpacaCore/tests/fake_svbony_sdk.h"
+      - "AlpacaCore/tests/fake_svbony_sv241.h"
       - "AlpacaCore/tests/conformu_rotator_factories.h"
       - "AlpacaCore/tests/conformu_covercalibrator_factories.h"
       - "AlpacaCore/tests/conformu_dome_factories.h"
@@ -248,7 +253,8 @@ jobs:
           BUILT_BY = {"ifr": ["IOPTRON"], "iguider": ["IOPTRON"], "altair": ["TOUPTEK", "ALTAIR"]}
           # A row whose driver another vendor's option builds: the iOptron iCAM is the Player One camera driver
           # (register_ioptron_icam_factory() in playerone_catalog.cpp), so that row builds and is reached by Player One.
-          ROW_BUILT_BY = {("ioptron", "camera"): ["PLAYERONE"]}
+          # The SV241 Pro power box is its own option, apart from the SVBONY camera SDK.
+          ROW_BUILT_BY = {("ioptron", "camera"): ["PLAYERONE"], ("svbony", "switch"): ["SVBONY_POWER"]}
           ROW_SOURCE_DIRS = {("ioptron", "camera"): ["ioptron", "playerone"]}
           # Vendors whose build requires libgpiod >= 2.0, which the runner's apt does not ship (iOptron's is optional).
           NEEDS_GPIOD = {"zwo"}
@@ -264,7 +270,7 @@ jobs:
                          "iguider": "iOptron", "gphoto": "GPhoto", "gemini": "Gemini", "touptek": "ToupTek",
                          "altair": "Altair", "remotealpaca": "Remote Alpaca", "deepskydad": "DeepSkyDad",
                          "wandererastro": "WandererAstro", "weewx": "WeeWX", "openweather": "OpenWeather", "bisque": "Bisque",
-                         "primalucelab": "PrimaLuceLab", "jackery": "Jackery"}
+                         "primalucelab": "PrimaLuceLab", "jackery": "Jackery", "rainbowastro": "RainbowAstro"}
           # Test files that serve one vendor's rows only, beside its fake_<vendor>_*.h headers, or a few vendors' (a
           # tuple). A fake_*.h that is not named for a vendor counts as the vendor of the run row that names it:
           # fake_mount_server.h serves the ZWO, Celestron, SynScan and OnStep rows, so a change to it selects those
@@ -273,7 +279,7 @@ jobs:
                           "AlpacaCore/tests/conformu_telescope_factories.h": ("ioptron", "synscan", "celestron", "bisque", "zwo",
                                                                               "onstep", "remotealpaca"),
                           "AlpacaCore/tests/fake_mount_motion_model.h": ("ioptron", "synscan", "celestron", "bisque", "zwo",
-                                                                         "onstep", "remotealpaca"),
+                                                                         "onstep", "remotealpaca", "rainbowastro"),
                           "AlpacaCore/tests/nexstar_hc_wire.h": ("synscan", "celestron"),
                           "AlpacaCore/tests/conformu_skywatcher_factory.h": "skywatcher",
                           "AlpacaCore/tests/skywatcher_fake_clock.h": "skywatcher",
@@ -503,6 +509,8 @@ jobs:
           ./conformu --version | tail -1
 
       - name: Run ConformU against the row's fake
+        # Each row runs ConformU's conformance test and then its Alpaca protocol
+        # check (issue #3992); an error or an issue of either fails the row.
         # A full-profile row fails when ConformU exits non-zero or its log lacks
         # the clean-pass line or shows a response-time finding (the checker's own
         # rules). On a pull request a telescope row runs the PR profile (issue

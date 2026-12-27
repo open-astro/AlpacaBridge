@@ -37,7 +37,7 @@ using std::chrono::milliseconds;
 // The controller and its server; the devices a case builds on it are declared after it, so they go first.
 struct Controller {
     std::shared_ptr<OnStepXController> state = std::make_shared<OnStepXController>();
-    alpacacore::test::FakeMountServer server{[s = state](const std::string& chunk) { return s->reply(chunk); }};
+    alpacacore::test::FakeMountServer server{state->responder()};
 
     Controller() { REQUIRE(server.ok()); }
     onstep::ConnectionInfo info() const { return endpoint(server.port()); }
@@ -100,16 +100,17 @@ std::vector<std::string> run_with_a_sibling_at_every_exchange(Controller& contro
     return controller.state->commands();
 }
 
-// Runs `member` on this thread with a Disconnect of `driver` landed right after the member's connection check passed
-// (the AfterConnectionCheck hook, once, on this thread only): the window a TSan storm found (#2222). Returns the
-// error code the member threw, or -1 when it returned.
+// Runs `member` on this thread with a Disconnect of `driver` landed at `at` (once, on this thread only): by default
+// right after the member's connection check passed, the window a TSan storm found (#2222). Returns the error code the
+// member threw, or -1 when it returned.
 template <typename Member>
-int code_with_disconnect_after_check(alpacacore::AlpacaDriver& driver, Member&& member) {
+int code_with_disconnect_after_check(
+    alpacacore::AlpacaDriver& driver, Member&& member,
+    onstep::detail::LinkLossHookPoint at = onstep::detail::LinkLossHookPoint::AfterConnectionCheck) {
     const auto me = std::this_thread::get_id();
     std::atomic<bool> fired{false};
     onstep::detail::set_link_loss_hook([&](onstep::detail::LinkLossHookPoint point) {
-        if (point != onstep::detail::LinkLossHookPoint::AfterConnectionCheck || std::this_thread::get_id() != me ||
-            fired.exchange(true)) {
+        if (point != at || std::this_thread::get_id() != me || fired.exchange(true)) {
             return;
         }
         driver.set_connected(false);
@@ -161,17 +162,6 @@ private:
     bool thrown_ = false;                // under mutex_
     std::vector<std::string> messages_;  // under mutex_
 };
-
-// The code and message of the AlpacaException `fn` throws; {0, ""} when it returns.
-template <typename Fn>
-std::pair<int, std::string> thrown_by(Fn&& fn) {
-    try {
-        fn();
-    } catch (const alpacacore::AlpacaException& e) {
-        return {e.error_code(), e.what()};
-    }
-    return {0, ""};
-}
 
 // Checks that every :GE# in `log` follows a command starting with `prefix`, and counts them.
 inline int ge_pairs_after(const std::vector<std::string>& log, const std::string& prefix) {

@@ -31,6 +31,7 @@
 #include <alpacacore/util/motion_policy.h>
 #include <alpacahttp/config.h>
 #include <alpacahttp/software_update.h>
+#include <alpacahttp/suite_install.h>
 
 #include <atomic>
 #include <chrono>
@@ -66,8 +67,8 @@ class ClientConnectionLedger;  // src/http/client_connection_ledger.h: per-clien
 class Router;
 struct ManagementRoute;
 
-// open-astro#2648: one known sub-path of a sub-routed management row (wifi/{sub}, update/{sub}) and the verbs it
-// accepts. `sub` is the tail; a tail written "prefix/{arg}" is every tail that starts "prefix/".
+// open-astro#2648: one known sub-path of a sub-routed management row (wifi/{sub}, update/{sub}, suite/{sub}) and the
+// verbs it accepts. `sub` is the tail; a tail written "prefix/{arg}" is every tail that starts "prefix/".
 struct ManagementSubRoute {
     const char* sub;
     unsigned verbs;
@@ -76,12 +77,12 @@ struct ManagementSubRoute {
 struct RouteMatch {
     std::string device_type;
     std::uint32_t device_number = 0;
-    // A device method, or the tail of a management path (logfiles/<name>, wifi/<sub>, update/<sub>).
+    // A device method, or the tail of a management path (logfiles/<name>, wifi/<sub>, update/<sub>, suite/<sub>).
     std::string method_name;
     // open-astro#2485: the management route table row the path matched, null for a device path.
     const ManagementRoute* management = nullptr;
-    // #574: set when the path's device-number digits don't fit in a valid
-    // uint32_t range (either overflowed to a wrapped value, or the digit
+    // #574: set when the path's device number is not all digits, or doesn't
+    // fit in a uint32_t (either overflowed to a wrapped value, or the digit
     // string itself overflowed even a 64-bit parse). device_type and
     // method_name are still populated from the match so handle_device can
     // report a specific 400 instead of falling through to a device lookup
@@ -319,6 +320,10 @@ public:
     // endpoints answer NOT_IMPLEMENTED, like restart without its callback.
     void set_software_update_manager(std::unique_ptr<util::SoftwareUpdateManager> manager);
 
+    // Suite install (docs/suite-install.md): the manager behind
+    // /management/v1/suite/*, installed the same way.
+    void set_suite_install_manager(std::unique_ptr<util::SuiteInstallManager> manager);
+
     // Set shutdown callback (called when shutdown endpoint is requested)
     void set_shutdown_callback(std::function<void()> callback);
     // Set restart callback (called when restart endpoint is requested)
@@ -420,6 +425,7 @@ private:
     // Set once at construction by Server (or a test), read by every
     // /management/v1/update/* request; the manager serializes internally.
     std::unique_ptr<util::SoftwareUpdateManager> software_update_;
+    std::unique_ptr<util::SuiteInstallManager> suite_install_;  // the same for /management/v1/suite/*
 
     // Parse route from path
     RouteMatch parse_route(const std::string& path);
@@ -463,6 +469,9 @@ private:
     // Software update (docs/software-update.md); match.method_name carries
     // the sub-endpoint (status/check/install).
     Response handle_software_update(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id);
+    // Suite install (docs/suite-install.md); match.method_name carries the
+    // sub-endpoint (status/check/install).
+    Response handle_suite_install(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id);
     Response handle_log_level(const Request& request, std::uint32_t server_tx_id);
     Response handle_logs(const Request& request, std::uint32_t server_tx_id);
     Response handle_log_files_list(const Request& request, std::uint32_t server_tx_id);
@@ -488,6 +497,13 @@ private:
     // to edit the entry that is at fault. Persisted configs are registered
     // anyway and left for the driver's connect-time guard to refuse.
     class DeviceBeingReplaced;  // router.cpp
+    // Issue #4021: the devices (lowercase type, number) that a configuredevice, removedevice or updatedevice call is
+    // changing now. Only DeviceEdit (router.cpp) uses these; the mutex is a leaf, held for no work.
+    class DeviceEdit;
+    using EditedDevice = std::pair<std::string, int>;
+    std::mutex device_edits_mutex_;
+    std::condition_variable device_edit_ended_;
+    std::set<EditedDevice> device_edits_;
     enum class ConfigSource : std::uint8_t { Api, Persisted };
 
     //
@@ -555,7 +571,8 @@ private:
     // the value. `key` is the persisted camelCase field name. A persisted
     // entry whose `learnSiteFromClient` is false is left alone; an unchanged
     // value is not re-saved; a device with no persisted entry is a no-op.
-    void persist_client_site(const alpacacore::AlpacaDriver& device, const char* key, double value);
+    void persist_client_site(const std::shared_ptr<const alpacacore::AlpacaDriver>& device, const char* key,
+                             double value);
 
     // True while `device` is still the DeviceRegistry's driver for its
     // type/number. Straggler requests that fetched the shared_ptr before a
@@ -589,8 +606,10 @@ private:
         Router* router = nullptr;
     };
     std::shared_ptr<LearnedConfigSink> learned_sink_ = std::make_shared<LearnedConfigSink>();
-    // Merges @p learned into the stored entry @p entry names, then saves. An empty @p unique_id matches any ID.
-    void store_learned_config(const nlohmann::json& entry, const nlohmann::json& learned, const std::string& unique_id);
+    // Merges @p learned into the stored entry of @p driver, which was made from the config @p entry, then saves. Not
+    // when the stored entry now names another unit than @p entry and @p learned do.
+    void store_learned_config(const std::weak_ptr<const alpacacore::AlpacaDriver>& driver, const nlohmann::json& entry,
+                              const nlohmann::json& learned);
 
     // #1969: what the bind hook said about a device that did register (a ZWO
     // camera that learned no identity), keyed by type and number, shown as

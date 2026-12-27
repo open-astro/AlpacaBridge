@@ -1,0 +1,3 @@
+### Fixed
+
+- **IsPulseGuiding answers NotConnected while disconnected on the ZWO, Player One, QHY, ToupTek, Altair and GPhoto cameras**, AlpacaCore camera drivers, issue #3831, decision 0009 rule 3. These cameras returned `false` while disconnected, where every other member throws `NotConnected`. Each now calls its own connection check first, as the SVBONY camera does since #2792; on a lost link that is `NotConnected` with the loss reason. The iOptron iCAM, which is the Player One driver, is fixed with it. Behaviour while connected does not change. The contract sweep now reads IsPulseGuiding while disconnected on every camera and telescope; every telescope driver already answered `NotConnected`.

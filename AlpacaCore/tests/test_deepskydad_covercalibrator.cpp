@@ -21,13 +21,20 @@
 #include <alpacacore/vendor/deepskydad/deepskydad_flatpanel_protocol_wrapper.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_covercalibrator_driver.h>
+#endif
+
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -42,6 +49,7 @@ namespace {
 namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::CalibratorState;
 using alpacacore::CoverState;
+using alpacacore::test::alpaca_error_message;
 using alpacacore::test::FakeDeepSkyDadFlatPanel;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::require_alpaca_error;
@@ -230,10 +238,13 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A flap that stops short is an E
     CHECK(rig.driver->get_cover_state() == CoverState::Error);
     rig.tick(2);
     CHECK(rig.driver->get_cover_state() == CoverState::Error);  // kept, not re-derived
+    CHECK(alpaca_error_message([&] { (void)rig.driver->get_cover_moving(); }, AlpacaError::DriverException) ==
+          "Deep Sky Dad flat panel cover move failed: the flap stopped before reaching its end");
 
     rig.panel.set_jam(false);
     rig.driver->close_cover();  // a new command clears it
     CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    CHECK(rig.driver->get_cover_moving());
     rig.panel.finish_move();
     rig.tick();
     CHECK(rig.driver->get_cover_state() == CoverState::Closed);
@@ -247,25 +258,59 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A move past its time limit is a
     rig.tick(178);  // 89 s: still moving
     CHECK(rig.driver->get_cover_state() == CoverState::Moving);
     rig.tick(4);  // past 90 s
+    // CoverMoving is the first read that sees the failure here.
+    CHECK(alpaca_error_message([&] { (void)rig.driver->get_cover_moving(); }, AlpacaError::DriverException) ==
+          "Deep Sky Dad flat panel cover move failed: the flap did not reach its end within 90 s");
     CHECK(rig.driver->get_cover_state() == CoverState::Error);
 }
 
-TEST_CASE("Deep Sky Dad CoverCalibrator Driver - HaltCover stops reporting the move",
+// Falsified by: deepskydad_covercalibrator_driver.cpp note_settled() keeping the target once a poll finds the flap
+// still at its end, so a move outside the driver more than 90 s after the command reads Error instead of Moving.
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A finished move does not claim a later outside move",
           "[deepskydad][covercalibrator][fake]") {
     Rig rig;
     REQUIRE(rig.connect());
-    rig.driver->halt_cover();  // idle: no effect
+    const bool open = GENERATE(true, false);
+    if (!open) {
+        rig.panel.set_cover_open(true);
+        rig.tick();
+    }
+    open ? rig.driver->open_cover() : rig.driver->close_cover();
+    rig.panel.finish_move();
+    rig.tick(182);  // past the 90 s limit, the flap at its end and still, with no read in between
+
+    rig.panel.start_external_move(open ? 270 : 0);
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    CHECK(rig.driver->get_cover_moving());
+    rig.panel.finish_move();
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == (open ? CoverState::Closed : CoverState::Open));
+    CHECK_FALSE(rig.driver->get_cover_moving());
+    CHECK(rig.panel.count("[SMOV]") == 1);  // the driver sent only its own move
+}
+
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - HaltCover is not implemented and leaves the move reported",
+          "[deepskydad][covercalibrator][fake]") {
+    Rig rig;
+    require_alpaca_error([&] { rig.driver->halt_cover(); }, AlpacaError::NotConnected);
+    REQUIRE(rig.connect());
+    require_alpaca_error([&] { rig.driver->halt_cover(); }, AlpacaError::MethodNotImplemented);
     CHECK(rig.driver->get_cover_state() == CoverState::Closed);
 
     rig.driver->open_cover();
     rig.tick();
     REQUIRE(rig.driver->get_cover_state() == CoverState::Moving);
-    rig.driver->halt_cover();
-    CHECK(rig.driver->get_cover_state() == CoverState::Unknown);  // part-way, no longer Moving
-    CHECK_FALSE(rig.driver->get_cover_moving());
+    require_alpaca_error([&] { rig.driver->halt_cover(); }, AlpacaError::MethodNotImplemented);
+    // The motor still runs: Moving until a poll finds it stopped.
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    CHECK(rig.driver->get_cover_moving());
+    rig.tick(3);
+    CHECK(rig.driver->get_cover_moving());
     rig.panel.finish_move();
     rig.tick();
-    CHECK(rig.driver->get_cover_state() == CoverState::Open);  // the panel's own end once still
+    CHECK(rig.driver->get_cover_state() == CoverState::Open);
+    CHECK_FALSE(rig.driver->get_cover_moving());
 }
 
 TEST_CASE("Deep Sky Dad CoverCalibrator Driver - Calibrator on, zero and off", "[deepskydad][covercalibrator][fake]") {
@@ -394,7 +439,12 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A silent panel faults, then rec
     CHECK(rig.driver->get_cover_state() == CoverState::Unknown);
     CHECK(rig.driver->get_calibrator_state() == CalibratorState::Unknown);
     require_alpaca_error([&]() { (void)rig.driver->get_brightness(); }, AlpacaError::DriverException);
+    require_alpaca_error([&]() { (void)rig.driver->get_cover_moving(); }, AlpacaError::DriverException);
+    require_alpaca_error([&]() { (void)rig.driver->get_calibrator_changing(); }, AlpacaError::DriverException);
+    CHECK(alpacacore::test::device_state_names(*rig.driver) ==
+          std::vector<std::string>{"CalibratorState", "CoverState", "TimeStamp"});  // the raising members are left out
     require_alpaca_error([&]() { rig.driver->open_cover(); }, AlpacaError::DriverException);
+    require_alpaca_error([&]() { rig.driver->halt_cover(); }, AlpacaError::MethodNotImplemented);
     CHECK(rig.driver->get_max_brightness() == 4096);  // static metadata still answers
 
     rig.panel.set_muted(false);
@@ -663,6 +713,7 @@ TEST_CASE("Deep Sky Dad flat panel scan - By-id and raw nodes, a held port count
           "[deepskydad][covercalibrator][fake][scan]") {
     alpacacore::test::FakeUsbSerialTree tree;
     FakeDeepSkyDadFlatPanel by_id_panel;    // a Deep Sky Dad by-id name, and again as a raw ttyACM node
+    FakeDeepSkyDadFlatPanel usb_panel;      // no by-id name, on a high-numbered USB port
     FakeDeepSkyDadFlatPanel raw_panel;      // a raw node whose sysfs descriptor names Deep Sky Dad
     FakeDeepSkyDadFlatPanel other_kind;     // answers [GFRM] as another product
     FakeDeepSkyDadFlatPanel sibling;        // a connected flat panel holds it
@@ -680,13 +731,10 @@ TEST_CASE("Deep Sky Dad flat panel scan - By-id and raw nodes, a held port count
     tree.add_by_id_link("usb-Deep_Sky_Dad_FP2_E-if00", held.slave_path());
     tree.add_by_id_link("usb-Deep_Sky_Dad_FP2_F-if00", not_a_tty.string());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00-port0", unrelated.slave_path());
+    tree.add_linked_port("ttyUSB12", usb_panel.slave_path(), "", "DeepSkyDad", "FP2");
     tree.add_linked_port("ttyACM0", raw_panel.slave_path(), "", "Deep Sky Dad", "FP2");
     tree.add_linked_port("ttyACM1", by_id_panel.slave_path(), "", "Deep Sky Dad", "FP2");
     tree.add_linked_port("ttyACM2", not_candidate.slave_path(), "1a86", "", "USB Serial");
-    dsd::DeepSkyDadFlatPanelScanHooks hooks;
-    hooks.roots = tree.roots();
-    dsd::set_deepskydad_flatpanel_scan_hooks_for_testing(std::move(hooks));
-    ScanHooksReset reset;
 
     dsd::DeepSkyDadFlatPanelProtocolWrapper holder;
     REQUIRE_FALSE(holder.connect(port_config(sibling.slave_path())).empty());
@@ -694,13 +742,27 @@ TEST_CASE("Deep Sky Dad flat panel scan - By-id and raw nodes, a held port count
                                                             "Other device");
     REQUIRE(claim.held());
 
-    const auto ports = dsd::enumerate_deepskydad_flatpanel_ports();
-    REQUIRE(ports.size() == 3);
+    std::atomic<int> found_lines{0};
+    std::atomic<bool> wrong_tag{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info,
+        [&](alpacacore::logging::LogLevel, std::string_view tag, std::string_view message) {
+            if (message.starts_with("Found ")) {
+                ++found_lines;
+                if (tag != "DeepSkyDad") wrong_tag = true;
+            }
+        });
+    const auto ports = dsd::enumerate_deepskydad_flatpanel_ports(tree.roots());
+    CHECK(found_lines.load() == 3);
+    CHECK_FALSE(wrong_tag.load());
+    REQUIRE(ports.size() == 4);
     CHECK(ports[0].port_path == by_id_panel.slave_path());
     CHECK(ports[0].firmware.find("DeepSkyDad.FP2") != std::string::npos);
     CHECK(ports[1].port_path == sibling.slave_path());  // counted, never probed
     CHECK(ports[1].firmware.empty());
-    CHECK(ports[2].port_path == raw_panel.slave_path());
+    CHECK(ports[2].port_path == usb_panel.slave_path());
+    CHECK(ports[2].firmware.find("DeepSkyDad.FP2") != std::string::npos);
+    CHECK(ports[3].port_path == raw_panel.slave_path());
     CHECK(by_id_panel.count("[GFRM]") == 1);  // its raw node was not probed again
     CHECK(other_kind.count("[GFRM]") == 2);   // two attempts, neither a Deep Sky Dad panel
     CHECK(sibling.count("[GFRM]") == 1);      // the holder's own handshake only
@@ -721,7 +783,7 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A synchronous Disconnect before
     FakeDeepSkyDadFlatPanel panel;
     auto held = std::make_shared<alpacacore::test::Latch>();
     auto driver = dsd::create_deepskydad_covercalibrator(0, panel.slave_path());
-    dsd::set_connection_spawn_for_testing(*driver, [held](std::function<void()> body) {
+    dsd::seams_for_testing(*driver).connection_spawn.set([held](std::function<void()> body) {
         return std::thread([held, body = std::move(body)] {
             held->block();
             body();
@@ -736,3 +798,14 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A synchronous Disconnect before
     CHECK_FALSE(driver->get_connected());
     CHECK(panel.commands().empty());  // the Connect never opened the port
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - the test seams refuse another vendor's driver",
+          "[deepskydad][covercalibrator][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_covercalibrator(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::deepskydad::seams_for_testing(*other), std::bad_cast);
+}
+#endif

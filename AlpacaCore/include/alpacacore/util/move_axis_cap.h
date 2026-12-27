@@ -48,12 +48,13 @@ namespace alpacacore::util {
  * - calls cancel() or cancel_all() under its state lock at a stop, AbortSlew or connect/disconnect (never a join,
  *   decision 0006 rule 3), and join() with no driver lock held, under transition_mutex_ or in its destructor.
  *
- * Locks: the shared state is two atomic serials, so arm(), cancel(), cancel_all() and latest() take no lock of the
- * module's beyond the slot mutex that AsyncOperation::cancel() takes as a leaf. start() takes the axis's start lock
- * first, with no driver lock held, and keeps it across the start and a refused start's emergency stop, so two starts
- * on one axis run one at a time. The order is start lock -> driver locks -> slot mutex. The hooks and the outcome run
- * with no lock of the module's held; the emergency stop runs under the start lock. A Body callback never calls start()
- * or join() on the module: start() would take the start lock again, and join() would wait on the calling body.
+ * Locks: the shared state is atomic serials, so arm(), cancel(), cancel_all(), latest() and stop_begun() take no lock
+ * of the module's beyond the slot mutex that AsyncOperation::cancel() takes as a leaf. start() takes the axis's start
+ * lock first, with no driver lock held, and keeps it across the start and a refused start's emergency stop, so two
+ * starts on one axis run one at a time. The order is start lock -> driver locks -> slot mutex. The hooks and the
+ * outcome run with no lock of the module's held; the emergency stop runs under the start lock. A Body callback never
+ * calls start() or join() on the module: start() would take the start lock again, and join() would wait on the calling
+ * body.
  */
 class MoveAxisCap {
 public:
@@ -147,6 +148,14 @@ public:
         cancel(1);
     }
 
+    /// True from the moment the latest arm of `axis` began to stop it, so with the driver's jog flag still set that
+    /// stop is not verified: a Disconnect then owes a stop to the next Connect (#4029). A later arm or a cancel ends
+    /// it, a join() does not.
+    bool stop_begun(int axis) const {
+        const std::uint64_t begun = begun_serials_[axis].load();
+        return begun != 0 && serials_[axis].load() == begun;
+    }
+
     /// With no driver lock held (the bodies take it): cancels and joins both bodies.
     void join() {
         slots_[0].cancel_all_and_join();
@@ -179,10 +188,12 @@ private:
                 if (std::optional<std::string> text = body.early_stop(ctx)) {
                     stopped = *text;
                     prefix = std::move(*text);
+                    begun_serials_[ticket.axis].store(ticket.serial);
                     if (!run_verified_stop(ctx, clock_, hooks)) return;
                     throw AlpacaException(stopped, AlpacaError::DriverException);
                 }
             }
+            begun_serials_[ticket.axis].store(ticket.serial);
             static_cast<void>(enforce_motion_deadline(ctx, clock_, ticket.window, hooks, stopped));
         } catch (const AlpacaException& ex) {
             if (ex.what() == stopped) {
@@ -211,6 +222,7 @@ private:
     TaskClock& clock_;
     std::string stopped_phrase_;
     std::array<std::atomic<std::uint64_t>, 2> serials_{};
+    std::array<std::atomic<std::uint64_t>, 2> begun_serials_{};  // the serial of the last arm whose stop began
     std::array<std::mutex, 2> start_mutexes_;
     // A generation of its own per axis, so a renewal on one axis never supersedes the other's body. The slots are
     // declared last, so they join their bodies before anything a body reads is destroyed.

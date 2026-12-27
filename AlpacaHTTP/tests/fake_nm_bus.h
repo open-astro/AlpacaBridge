@@ -62,6 +62,8 @@
 #include <utility>
 #include <vector>
 
+struct sd_bus;
+
 namespace alpacahttp::test {
 
 // One D-Bus value: a single complete type and its payload.
@@ -208,7 +210,7 @@ public:
     FakeConnection* connection(std::string_view path);
 
     // The next calls matching key fail with these negative errnos (kPass answers
-    // normally). A key is a C function ("sd_bus_default_system",
+    // normally). A key is a C function ("sd_bus_open_system",
     // "sd_bus_message_new_method_call", "socket", "send"), a D-Bus member
     // ("GetSettings"), a property read or write ("Get.Ssid", "Set.WirelessEnabled"),
     // or either at one path ("GetSettings@/org/freedesktop/NetworkManager/Settings/2").
@@ -218,6 +220,10 @@ public:
     std::size_t count(std::string_view member) const;
     const Call* last(std::string_view member) const;
 
+    // The system bus went away (dbus-daemon restarted). As in sd-bus, an open connection notices it only in its next
+    // call (-ECONNRESET, then -ENOTCONN) or sd_bus_process() (checked against libsystemd 257 and a killed dbus-daemon).
+    void drop_buses();
+
     int live_buses() const { return live_buses_; }
     int live_messages() const { return live_messages_; }
     int live_errors() const { return live_errors_; }
@@ -225,6 +231,7 @@ public:
     // Implementation detail of fake_nm_bus.cpp.
     int scripted(const std::string& key);
     int live_buses_ = 0;
+    std::vector<sd_bus*> buses_;
     int live_messages_ = 0;
     int live_errors_ = 0;
     int next_id_ = 1;

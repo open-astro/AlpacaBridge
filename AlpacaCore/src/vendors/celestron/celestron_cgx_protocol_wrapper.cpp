@@ -444,6 +444,10 @@ void CelestronCgxProtocol::fail_serial_locked(const char* operation, int code) {
 
 void CelestronCgxProtocol::resync() {
     std::lock_guard<std::mutex> lock(mutex_);
+    resync_locked();
+}
+
+void CelestronCgxProtocol::resync_locked() {
     if (serial_fd_ < 0) {
         throw AlpacaException("Celestron AUX link is not connected", AlpacaError::NotConnected);
     }
@@ -477,13 +481,28 @@ bool CelestronCgxProtocol::is_connected() const {
     return serial_fd_ >= 0;
 }
 
-AuxFrame CelestronCgxProtocol::exchange(const AuxFrame& request, Timeout requested) {
+std::chrono::milliseconds CelestronCgxProtocol::checked_timeout(Timeout requested) const {
     const auto timeout = requested.value_or(tcp_.load() ? kTcpDefaultTimeout : kUsbDefaultTimeout);
     if (timeout <= std::chrono::milliseconds::zero() || timeout > kMaximumExchangeTimeout) {
         throw AlpacaException("Celestron CGX AUX timeout must be between 1 and 5000 ms", AlpacaError::InvalidValue);
     }
+    return timeout;
+}
 
+AuxFrame CelestronCgxProtocol::exchange(const AuxFrame& request, Timeout requested) {
+    const auto timeout = checked_timeout(requested);
     std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(request, timeout);
+}
+
+AuxFrame CelestronCgxProtocol::resync_and_exchange(const AuxFrame& request, Timeout requested) {
+    const auto timeout = checked_timeout(requested);
+    std::lock_guard<std::mutex> lock(mutex_);
+    resync_locked();
+    return exchange_locked(request, timeout);
+}
+
+AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chrono::milliseconds timeout) {
     if (serial_fd_ < 0) {
         throw AlpacaException(tcp_.load() ? "Celestron CGX TCP is not connected" : "Celestron CGX USB is not connected",
                               AlpacaError::NotConnected);
@@ -528,7 +547,13 @@ AuxFrame CelestronCgxProtocol::exchange(const AuxFrame& request, Timeout request
             before = decode_position(true, query_locked(status_query(wire, 0x01), deadline));
         const auto sent = std::chrono::steady_clock::now();
         write_frame_locked(request_bytes, deadline);
-        if (!confirm) return await_reply_locked(wire, request_bytes, started, deadline);
+        if (!confirm) {
+            try {
+                return await_reply_locked(wire, request_bytes, started, deadline);
+            } catch (const AuxTimeout& error) {
+                throw UnconfirmedCommand(error.what());  // the request is out, only its reply is missing
+            }
+        }
         try {
             return await_reply_locked(wire, request_bytes, sent, std::min(sent + kTcpRetryAfter, deadline));
         } catch (const AuxTimeout&) {
@@ -551,7 +576,8 @@ AuxFrame CelestronCgxProtocol::exchange(const AuxFrame& request, Timeout request
             ++session_generation_;
             healthy_.store(false);
         }
-        throw_link_error(tcp_.load(), std::string("invalid AUX response: ") + error.what());
+        // Only the decode of a reply throws this, so the request is out.
+        throw UnconfirmedCommand(std::string(link_prefix(tcp)) + "invalid AUX response: " + error.what());
     } catch (const std::exception& error) {  // everything an exchange throws is a std::exception
         if (request_started) {
             log_failure(error.what());

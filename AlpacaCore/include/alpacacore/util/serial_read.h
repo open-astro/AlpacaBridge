@@ -61,6 +61,16 @@
 
 namespace alpacacore::util {
 
+/// poll() until @p deadline. A signal (EINTR) does not end the wait: a stop and continue of the process, or a handler,
+/// says nothing about the fds (#4069).
+inline int poll_until(struct pollfd* fds, std::size_t count, std::chrono::steady_clock::time_point deadline) {
+    int ready = 0;
+    do {
+        ready = ::poll(fds, static_cast<nfds_t>(count), detail::wait_ms_until(deadline));
+    } while (ready < 0 && errno == EINTR);
+    return ready;
+}
+
 struct ReadSpec {
     enum class Stop : std::uint8_t {
         Terminator,  ///< any byte of `terminators` ends the read (kept in the result)
@@ -144,7 +154,7 @@ inline ssize_t socket_read_byte(int fd, char* c, int timeout_ms) {
     struct pollfd pfd {};
     pfd.fd = fd;
     pfd.events = POLLIN;
-    const int pr = ::poll(&pfd, 1, timeout_ms);
+    const int pr = poll_until(&pfd, 1, std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
     if (pr < 0) return -1;
     if (pr == 0) return 0;
     if ((pfd.revents & POLLNVAL) != 0) {

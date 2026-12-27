@@ -329,6 +329,56 @@ TEST_CASE("TelescopeDriver watchdog - a stop where every call throws re-arms for
     CHECK(driver.aborts.load() == 2);
 }
 
+// #3921: MoveAxis(axis, 0) on an axis with no jog commands nothing and returns, so it proves no stop. A GOTO that a
+// failed AbortSlew left running is tried again on the next tick.
+TEST_CASE("TelescopeDriver watchdog - a failed abort_slew is retried though the axis stops returned (#3921)",
+          "[telescope][watchdog][unit]") {
+    using namespace std::chrono_literals;
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+    SECTION("standard exception") { driver.abort_throw_countdown.store(1); }
+    SECTION("non-standard exception") {
+        driver.on_abort_slew = [failures = 1]() mutable {
+            if (failures-- > 0) throw 1;
+        };
+    }
+
+    const auto now = std::chrono::steady_clock::time_point{} + 1s;
+    driver.note_client_activity(now);
+    driver.stop_motion_if_client_silent(now + 30s, 30s);
+    REQUIRE(driver.aborts.load() == 1);
+    REQUIRE(driver.slewing.load());
+    CHECK(driver.stop_motion_if_client_silent(now + 31s, 30s));
+    CHECK(driver.aborts.load() == 2);
+    // That one stopped the mount: the next tick has nothing to do.
+    CHECK_FALSE(driver.stop_motion_if_client_silent(now + 32s, 30s));
+    CHECK(driver.aborts.load() == 2);
+}
+
+// #3921: one axis stop returned, perhaps for an axis with no MoveAxis, and the other threw. The jog may run on, so it
+// keeps the MoveAxis silence interval for the retry, and the stop is not reported as done.
+TEST_CASE("TelescopeDriver watchdog - a stop one axis refused keeps the MoveAxis silence interval (#3921)",
+          "[telescope][motion-watchdog][move-axis-lease][watchdog][unit]") {
+    using namespace std::chrono_literals;
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+    driver.abort_throw_countdown.store(1);
+    driver.on_move_axis = [failures = 1](int axis) mutable {
+        if (axis == 0 && failures-- > 0) throw std::runtime_error("simulated stop failure");
+    };
+    auto& book = driver.move_axis_leases();
+    const auto now = std::chrono::steady_clock::time_point{} + 1s;
+    driver.note_client_activity(now);
+    book.note_move_axis("client-1", 0, 1.0, now, book.generation());
+
+    CHECK_FALSE(driver.stop_motion_if_client_silent(now + 10s, 30s));
+    REQUIRE(driver.aborts.load() == 1);
+    CHECK(book.move_axis_running());
+    CHECK(driver.stop_motion_if_client_silent(now + 11s, 30s));
+    CHECK(driver.aborts.load() == 2);
+    CHECK_FALSE(book.move_axis_running());
+}
+
 TEST_CASE("TelescopeDriver watchdog - an unarmed silence check sends no stop", "[telescope][watchdog][unit]") {
     using namespace std::chrono_literals;
     WatchdogUnitStubDriver driver;
@@ -381,7 +431,7 @@ TEST_CASE("TelescopeDriver watchdog - a throwing axis capability check skips tha
 
     const auto now = std::chrono::steady_clock::time_point{} + 1s;
     driver.note_client_activity(now);
-    CHECK(driver.stop_motion_if_client_silent(now + 30s, 30s));
+    CHECK_FALSE(driver.stop_motion_if_client_silent(now + 30s, 30s));  // axis 0 may still move (#3921)
     CHECK(driver.aborts.load() == 1);
     REQUIRE(driver.moves.size() == 1);
     CHECK(driver.moves.front() == std::make_pair(1, 0.0));
@@ -413,7 +463,7 @@ TEST_CASE("TelescopeDriver watchdog - a non-standard stop failure still allows t
 
     const auto now = std::chrono::steady_clock::time_point{} + 1s;
     driver.note_client_activity(now);
-    CHECK(driver.stop_motion_if_client_silent(now + 30s, 30s));
+    CHECK_FALSE(driver.stop_motion_if_client_silent(now + 30s, 30s));  // axis 0 may still move (#3921)
     CHECK(driver.aborts.load() == 1);
     REQUIRE(driver.moves.size() == 2);
     CHECK(driver.moves.front() == std::make_pair(0, 0.0));
