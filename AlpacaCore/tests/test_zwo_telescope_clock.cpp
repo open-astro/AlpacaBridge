@@ -29,6 +29,7 @@
 #include <cmath>
 #include <functional>
 #include <future>
+#include <initializer_list>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -3058,6 +3059,25 @@ TEST_CASE("ZWO telescope - a PulseGuide of 0 ms sends no pulse", "[zwo][telescop
     rig.driver->pulse_guide(0, 0);
     CHECK(rig.mount.count(":Mg") == 0);
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+}
+
+// #4115: a pulse of 0 ms gets the answer of any other pulse on that axis.
+TEST_CASE("ZWO telescope - a PulseGuide of 0 ms is refused only on the axis a MoveAxis moves (#4115)",
+          "[zwo][telescope][unit][moveaxis]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    Rig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->move_axis(axis, 1.0));
+    std::string text;
+    const int first = axis == 0 ? 2 : 0;  // East and West move RA, North and South move Dec
+    for (const int direction : {first, first + 1}) {
+        CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(direction, 0); }, &text) ==
+              AlpacaError::InvalidOperation);
+        CHECK(text.find("MoveAxis is moving") != std::string::npos);
+    }
+    CHECK_NOTHROW(rig.driver->pulse_guide(axis == 0 ? 0 : 2, 0));
+    REQUIRE_NOTHROW(rig.driver->move_axis(axis, 0.0));
 }
 
 // AxisRates comes from get_axis_rate_ranges(); the single-range member stays the base contract's, so read it here.

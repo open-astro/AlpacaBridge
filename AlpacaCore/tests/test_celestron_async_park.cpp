@@ -2207,7 +2207,7 @@ TEST_CASE("Celestron Park at Az 0, Alt 0 - a long slew ends with a GOTO to the t
     const auto sent = rig.clock.now();
     REQUIRE(rig.step_until([&] { return rig.clock.now() - sent >= 120s; }));
     rig.st->goto_never_ends.store(false);
-    // The third stop of tracking is the one after the settle time.
+    // The second stop of tracking follows the arrival of the second GOTO.
     REQUIRE(rig.step_until([&] { return rig.st->command_count('T') == 2; }, 250ms));
     CHECK(rig.st->goto_count.load() == 2);
     const auto [ra, dec] = celestron_goto_ra_dec(rig.st->goto_text());

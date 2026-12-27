@@ -14,6 +14,7 @@
 // check, scan rule or transport rule of zwo_mount_protocol_wrapper.cpp that no other case told apart from its mutant.
 // The mount is FakeZwoMount, a PtyResponder or a raw loopback peer; nothing here waits on a driver timer.
 
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
@@ -47,6 +48,7 @@
 #include "fake_usb_serial_tree.h"
 #include "fake_zwo_mount.h"
 #include "pty_responder.h"
+#include "send_fault_guard.h"
 #include "zwo_mutation_helpers.h"
 
 namespace {
@@ -438,6 +440,36 @@ TEST_CASE("ZWO wrapper - a serial refusal quotes the identity reply cut and clea
     CHECK(error_code_of([&] { (void)rig.wrapper.get_mount_serial_number("A M\x7f"); }, &message) ==
           AlpacaError::DriverException);
     CHECK(has(message, "answered 'A M?'"));
+}
+
+// #4115: the driver keeps an owed stop over a GOTO that never went out, and drops it for one that went out with no
+// answer (util::send_new_motion()).
+TEST_CASE("ZWO wrapper - a :MS that cannot be written is not an unanswered command (#4115)",
+          "[zwo][telescope][unit][wrapper][goto-safety]") {
+    const bool written = GENERATE(false, true);
+    CAPTURE(written);
+    alpacacore::test::FakeMountServer server([](const std::string&) { return std::string(); });
+    REQUIRE(server.ok());
+    server.hang_up_on(":MS");
+    ZWOMountProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(loopback(server.port())));
+    alpacacore::test::SendFaultGuard<ZWOMountProtocolWrapper> fault(
+        EHOSTUNREACH, [&](const std::string& command) { return !written && command.rfind(":MS", 0) == 0; });
+    fault.arm();
+    bool unanswered = false;
+    std::string message;
+    try {
+        (void)wrapper.goto_target();
+    } catch (const alpacacore::util::CommandUnanswered& e) {
+        unanswered = true;
+        message = e.what();
+    } catch (const alpacacore::AlpacaException& e) {
+        message = e.what();
+    }
+    CAPTURE(message);
+    CHECK_FALSE(message.empty());
+    CHECK(unanswered == written);
+    CHECK(fault.failed() == (written ? 0 : 1));
 }
 
 // ---- Connect, close and cancel ---------------------------------------------------------------------------------

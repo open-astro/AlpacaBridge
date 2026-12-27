@@ -17,7 +17,8 @@
 namespace alpacacore::util {
 
 /// A mount's protocol wrapper throws this when a command went out and no answer came: the mount may have taken it. A
-/// command that could not be sent, or that the mount refused, throws a plain AlpacaException.
+/// command that could not be sent, or that the mount refused, throws a plain AlpacaException. It keeps the text and the
+/// error code of `cause`, not its type: a later `catch` of the read error's own subtype does not match it.
 class CommandUnanswered : public AlpacaException {
 public:
     explicit CommandUnanswered(const AlpacaException& cause) : AlpacaException(cause) {}

@@ -1331,6 +1331,7 @@ private:
             case util::ReadOutcome::LinkDead:
                 throw_link_lost(r.err);
             case util::ReadOutcome::Overflow:
+                // To a motion command this is no answer (util::CommandUnanswered): the mount may have taken it.
                 throw AlpacaException("Celestron response too long");
             case util::ReadOutcome::Timeout:
                 if (!require_hash_terminator) return r.bytes;

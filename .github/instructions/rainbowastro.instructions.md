@@ -160,7 +160,8 @@ stale means per getter:
   preset retimes an axis that still moves. A stop that did not go out, an unanswered `:AT#`, or a poll that was
   already failing owes the stop to the next Connect (`relink_stop_`), and the presets wait for that Connect too. So does
   a stop of a time limit that is not verified. Every `:Q#` for a motion is owed from its send until a check verifies it,
-  status polls show the mount at rest or the mount accepts a GOTO, Park or FindHome (`stop_motion_wire_locked()`, #4029).
+  status polls show the mount at rest after a stop that went out, or the mount accepts a GOTO, Park or FindHome
+  (`stop_motion_wire_locked()`, #4029).
   An `AbortSlew` while only a guide pulse runs sends and checks its `:Q#`, but owes it only when that check fails: the
   pulse ends by itself, and the next Connect would stop a GOTO that another client started since
   (`stop_to_owe_locked()`, #4122). A pulse whose turn-off did not go out counts as a motion there.

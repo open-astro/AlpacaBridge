@@ -3522,6 +3522,7 @@ private:
                         return false;
                     }
                     reads = read_stop_state();
+                    seams_.stop_state_read();  // test seam
                     return true;
                 });
                 check_connected();

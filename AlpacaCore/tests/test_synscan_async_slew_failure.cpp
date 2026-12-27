@@ -5616,6 +5616,37 @@ TEST_CASE("SynScan async - a Disconnect during the check of a refused start's st
     driver->set_connected(false);
 }
 
+// #4029, #4115: the client sends AbortSlew again after the last read of the first one's check, and before that check
+// notes its verdict.
+TEST_CASE("SynScan async - a verified stop leaves the stop of a newer AbortSlew owed (#4115)",
+          "[synscan][telescope][async][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = connect_with_hanging_goto(*st, server, clock);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    std::atomic<int> reads{0};
+    std::atomic<bool> aborted{false};
+    alpacacore::vendor::synscan::seams_for_testing(*driver).stop_state_read.set([&] {
+        // The first read after kStillSampleSpacing (two poll intervals) verifies the stop.
+        if (++reads == 3) aborted = alpacacore::test::error_code_of([&] { driver->abort_slew(); }) == 0;
+    });
+    REQUIRE_NOTHROW(driver->abort_slew());
+    const bool done =
+        advance_until(clock, [&] { return aborted.load(); }, alpacacore::util::kStopVerifyPollInterval, 40);
+    driver->set_connected(false);
+    alpacacore::vendor::synscan::seams_for_testing(*driver).stop_state_read.set({});
+    REQUIRE(done);
+    const int stops = st->command_count('M');
+    REQUIRE(stops == 2);
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+    CHECK(st->command_count('M') == stops + 1);
+    driver->set_connected(false);
+}
+
 // #4029: the next Connect would stop a GOTO that another client started since.
 TEST_CASE("SynScan AbortSlew - a stop that fails with the mount at rest is not sent by the next Connect (#4029)",
           "[synscan][telescope][goto-safety]") {

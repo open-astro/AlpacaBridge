@@ -443,7 +443,8 @@ public:
         if (goto_or_move_axis_active) owe();
     }
     /// `sent_at`: when the stop went out; absent while none is known to have, and then no poll ends the record: a
-    /// motion slower than the still tolerance reads as stopped (#3905).
+    /// motion slower than the still tolerance reads as stopped (#3905). Each call starts the test of note_poll() again,
+    /// so only polls after the last stop end the record.
     void owe(std::optional<MotionTime> sent_at = std::nullopt) {
         owed_ = true;
         went_out_ = sent_at.has_value();
