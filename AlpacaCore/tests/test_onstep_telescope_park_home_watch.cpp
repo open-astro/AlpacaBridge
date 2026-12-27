@@ -16,9 +16,12 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 
+#include <atomic>
 #include <chrono>
+#include <exception>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -38,6 +41,8 @@ using alpacacore::test::onstep_telescope::LevelCounter;
 using alpacacore::test::onstep_telescope::lose_and_relink;
 using alpacacore::test::onstep_telescope::Rig;
 using alpacacore::test::onstep_telescope::show;
+using alpacacore::test::onstep_telescope::synchronous_slew;
+using alpacacore::test::onstep_telescope::ThrowAtLog;
 using std::chrono::milliseconds;
 using std::chrono::seconds;
 
@@ -497,6 +502,175 @@ TEST_CASE("OnStep home watch - Slewing follows 'h' through a switch home",
     }
 }
 
+// OnStepX refuses a home while a GOTO runs (10.30h Home.cpp request()), so an 'h' with no GOTO that shows during a
+// synchronous slew's wait is a home a hand controller started after this GOTO ended, between two polls. Slewing
+// follows that 'h', so the wait used to run on to the GOTO bound and stop the home with :Q#, then throw. The wait now
+// ends with the GOTO, and the home is left running.
+// Falsified by: wait_for_slew_complete_locked() waiting on !get_slewing_locked() alone (dropping
+// "other_home_after_goto_locked()": the call never returns before the bound, and :Q# goes out), or
+// other_home_after_goto_locked() always answering false.
+TEST_CASE("OnStep home watch - a hand-controller home that shows after a synchronous GOTO ended does not stop it",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    std::atomic<int> stage{-1};  // -1: the :MS# has not gone out
+    rig.mount->set_on_command([&](const std::string& chunk) {
+        if (chunk.rfind(":MS", 0) == 0) {
+            stage = 0;
+        } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 0) {
+            rig.mount->set_status("npEW180#");  // the GOTO runs
+            stage = 1;
+        } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 1) {
+            rig.mount->set_status("nNphgEW180#");  // it ended; a hand controller's home runs
+            stage = 2;
+        }
+    });
+    CHECK_NOTHROW(synchronous_slew(rig, 12.0, 45.0));  // the fake sits at 12 h +45: the GOTO landed
+    rig.mount->set_on_command(nullptr);
+    CHECK(rig.mount->count(":Q#") == 0);
+    CHECK(rig.mount->count(":hQ#") == 0);
+}
+
+// The same frame ('h', no GOTO) does not end the wait while something else holds Slewing true: a MoveAxis the client
+// started during the slew, or an AbortSlew's stop (a :Q# is owed until its check sees the mount at rest). The home is
+// no part of the slew, but the wait must not return over that motion. The third guard in
+// other_home_after_goto_locked(), slew_hold_, has no section: a frame with no GOTO clears the hold as it is read
+// (refresh_status_locked()), and the dispatch's write-through shows the GOTO until then, so the wait never sees 'h'
+// with the hold armed. Falsified by: dropping "manual_axis_slewing_[0] || manual_axis_slewing_[1] ||" from
+// other_home_after_goto_locked() (the MoveAxis section returns while the move runs), or "relink_stop_.stop_owed() ||"
+// (the AbortSlew section returns while the stop is owed).
+TEST_CASE("OnStep home watch - a hand-controller home does not end a synchronous GOTO's wait over other motion",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    std::atomic<int> stage{-1};  // -1: the :MS# has not gone out; 1: a :GU# showed the GOTO running
+    rig.mount->set_on_command([&](const std::string& chunk) {
+        if (chunk.rfind(":MS", 0) == 0) {
+            stage = 0;
+        } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 0) {
+            rig.mount->set_status("npEW180#");  // the GOTO runs
+            stage = 1;
+        }
+    });
+    std::exception_ptr error;
+    std::atomic<bool> done{false};
+    std::thread slew([&] {
+        try {
+            rig.driver->slew_to_coordinates(12.0, 45.0);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        done = true;
+    });
+    const auto step = [&](int times) {
+        for (int i = 0; i < times && !done.load(); ++i) {
+            if (rig.clock.wait_for_waiters(1, milliseconds(50))) {
+                rig.clock.advance(milliseconds(250));
+                (void)rig.clock.wait_for_woken_settled(seconds(5));
+            }
+        }
+    };
+    for (int i = 0; i < 40 && stage.load() < 1; ++i) {
+        step(1);
+    }
+    REQUIRE(stage.load() == 1);
+    rig.driver->move_axis(0, 1.0);
+    SECTION("a MoveAxis that runs") {
+        rig.mount->set_status("nNphEW180#");  // the GOTO ended; a hand controller's home runs
+        step(8);
+        CHECK_FALSE(done.load());
+        rig.driver->move_axis(0, 0.0);
+        rig.mount->set_status("nNpEW180#");  // everything ended
+    }
+    SECTION("the stop of an AbortSlew that is still owed") {
+        rig.driver->abort_slew();
+        rig.mount->set_status("nNphEW180#");
+        step(4);
+        CHECK_FALSE(done.load());
+        rig.mount->set_status("nNpEW180#");
+    }
+    for (int i = 0; i < 40 && !done.load(); ++i) {
+        step(1);
+    }
+    alpacacore::test::join_or_abort(slew, [&] { return done.load(); }, rig.clock, milliseconds(250));
+    rig.mount->set_on_command(nullptr);
+    CHECK(error == nullptr);
+    CHECK(rig.mount->count(":hQ#") == 0);
+}
+
+// OnStep 4.x has no 'h' in :GU# (Command.ino ~721): its switch home shows 'g'. checkHome() (Home.ino) leaves no frame
+// between the passes or before 'H' on ESP32 (a sub-millisecond window on other boards), so Slewing follows the 'g' of
+// the FindHome this driver started and watches; a frame with no 'g' and no 'H' reads false, and a plain guide 'g' with
+// no such home is no slew.
+// Falsified by: get_slewing_locked() returning true for the whole watch ("watched_motion_->saw_switch_home" in place
+// of "status.is_guide_active": the no-'g' frame reads slewing), dropping the "status.is_guide_active" term (the 'g'
+// frame reads not slewing), dropping the "watched_motion_ && ... MotionKind::Home" test (the guide section reads
+// slewing), its "firmware_identified_" (the unidentified section reads slewing), or its "!onstepx_" (the OnStepX
+// section reads slewing on its no-'h' frame); dropping "!status.is_pulse_guide_active" (the pulse guide section
+// reads slewing).
+TEST_CASE("OnStep home watch - on OnStep 4.x Slewing follows the 'g' of this driver's switch home",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    SECTION("OnStep 4.x: 'g', no 'g', 'g', then 'H'") {
+        connect_rates(rig, "4.24s");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        rig.clock.advance(seconds(3));  // the request window is over
+        show(rig, "nNpEW180#");         // nothing shows the home yet
+        CHECK_FALSE(rig.driver->get_slewing());
+        show(rig, "nNpgEW180#");  // the fast search
+        CHECK(rig.driver->get_slewing());
+        show(rig, "nNpEW180#");  // no 'g' and no 'H': not searching
+        CHECK_FALSE(rig.driver->get_slewing());
+        show(rig, "nNpgEW180#");  // the slow search
+        CHECK(rig.driver->get_slewing());
+        show(rig, "nNpHEo180#");
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("OnStep 4.x: a pulse guide ('g' plus 'G') during the watch is not a slew") {
+        connect_rates(rig, "4.24s");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        rig.clock.advance(seconds(3));
+        show(rig, "nNpEW180#");
+        show(rig, "nNpgEW180#");  // the home's own 'g'
+        CHECK(rig.driver->get_slewing());
+        show(rig, "nNpEW180#");    // the home ended with no 'H'; the watch lives on
+        show(rig, "nNpgGEW180#");  // a PulseGuide
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("OnStep 4.x: a guide 'g' with no FindHome of this driver is no slew") {
+        connect_rates(rig, "4.24s");
+        show(rig, "NpEW180#");
+        show(rig, "nNpgEW180#");
+        CHECK_FALSE(rig.driver->get_slewing());
+        show(rig, "nNpEW180#");
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("firmware whose version did not read: the same frames read not slewing") {
+        connect_rates(rig, "");  // :GVN# gives no version: not identified as 4.x
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        rig.clock.advance(seconds(3));
+        show(rig, "nNpgEW180#");
+        show(rig, "nNpEW180#");
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("OnStepX: the same frames read not slewing") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        rig.clock.advance(seconds(3));
+        show(rig, "nNphgEW180#");
+        CHECK(rig.driver->get_slewing());
+        show(rig, "nNpEW180#");
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+}
+
 // Bug b: a switch home stopped by a limit switch ended with ":GU# nNpvET1:3" and no 'h' or 'H'; it stayed unfailed
 // until the bound. OnStepX writes the limit codes as they stand (Limits.cpp poll()), so code 3 (ERR_LIMIT_SENSE) is a
 // switch holding now and the home fails at once. OnStep 4.x latches its codes: left to the bound. A switch home ending
@@ -596,10 +770,67 @@ TEST_CASE(
         show(rig, "nNpgEW180#");  // OnStep 4.x has no 'h': its home with switches shows 'g'
         show(rig, "nNpEW183#");
         CHECK_NOTHROW(rig.driver->get_at_home());
-        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK_FALSE(rig.driver->get_slewing());  // no 'g': nothing shows a search; the home waits for the bound
         elapse(rig, std::chrono::minutes(21));
         CHECK(contains(thrown_by([&] { (void)rig.driver->get_at_home(); }).second,
                        "did not finish the home within 20 minutes"));
+    }
+}
+
+// Limits::errorCode() ranks a motor fault (1) above a limit switch (3) (10.30h Limits.cpp), and 10.30h
+// Home::guideDone() fails a home on Mount::motorFault() (Home.cpp), so an OnStepX switch home that ends with code 1
+// failed at once, as with code 3: it was left to the bound. 'H' with code 1 standing is a failed home too. Falsified
+// by: note_motion_end_locked() dropping "status.general_error == kGeneralErrorMotorFault" from "switch_limit" (the
+// first two sections read no failure), or the 4.x section failing when "onstepx_" is dropped from it. Before 10.30f
+// the failure also re-zeroed the axes: dropping the motor-fault term from the distrust leaves the 10.30e section
+// reading AtHome true after the new FindHome's stale 'H' (and sending :hC# only once).
+TEST_CASE("OnStep home watch - an OnStepX switch home that ends with a motor fault fails at once",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    SECTION("no 'H', code 1") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        CHECK_NOTHROW(rig.driver->get_at_home());
+        show(rig, "nNpEW181#");
+        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_at_home(); });
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message,
+                       "FindHome failed: the mount ended the home without reaching home "
+                       "(:GU# general error 1, on a motor or driver fault)"));
+    }
+    SECTION("'H' with code 1 standing") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo181#");
+        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_at_home(); });
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message,
+                       "FindHome failed: the mount ended the home on a limit stop "
+                       "(:GU# general error 1, on a motor or driver fault)"));
+    }
+    SECTION("10.30e: the failed home re-zeroed the axes, so FindHome sends :hC# again and AtHome reads false") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo181#");
+        CHECK(thrown_by([&] { (void)rig.driver->get_at_home(); }).first == alpacacore::AlpacaError::DriverException);
+        rig.driver->find_home();
+        CHECK(rig.mount->count(":hC#") == 2);
+        show(rig, "nNpHEo180#");
+        CHECK_FALSE(rig.driver->get_at_home());
+    }
+    SECTION("OnStep 4.x latches its codes: code 1 is left to the bound") {
+        connect_rates(rig, "4.24s");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNpgEW180#");
+        show(rig, "nNpEW181#");
+        CHECK_NOTHROW(rig.driver->get_at_home());
     }
 }
 
@@ -719,7 +950,9 @@ TEST_CASE("OnStep home watch - findhomeissensorsearch follows 'h' from a hand co
 // "home_position_untrusted_ && !watched.saw_motion" (the stale 'H' after the new FindHome ends the watch, so the home
 // that follows leaves AtHome false: the last check of the first section and of the limit-stop case below); dropping the
 // watched or the frame term of "stops_switch_home" (the sense-offset section, the frame-only section); testing
-// home_rezeroed_on_stop_ in no place (the 10.30h section reads AtHome false).
+// home_rezeroed_on_stop_ in no place (the 10.30h section reads AtHome false); the distrust requiring every stop to
+// succeed again ("&& stop_error.empty()" instead of "!abort_failed": the failed-:Qn# section reads AtHome true), or
+// ignoring a failed :Q# (dropping "!abort_failed" to nothing: the failed-:Q# section reads AtHome false).
 TEST_CASE(
     "OnStep home watch - an aborted switch home on OnStepX before 10.30f leaves AtHome false until a home completes",
     "[onstep][telescope][snapshot][limit-stop]") {
@@ -796,6 +1029,30 @@ TEST_CASE(
         CHECK(aborted_home_reads_at_home("10.30f"));
         CHECK(aborted_home_reads_at_home("10.31"));
         CHECK(aborted_home_reads_at_home("11.0"));
+    }
+    SECTION("10.30e: a :Q# that went out distrusts the position although another stop failed") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        {
+            const ThrowAtLog at("CMD :Qn#", [] { throw std::runtime_error("lost"); });
+            CHECK(contains(thrown_by([&] { rig.driver->abort_slew(); }).second, "AbortSlew stop failed: lost"));
+        }
+        show(rig, "nNpHEo180#");
+        CHECK_FALSE(rig.driver->get_at_home());
+    }
+    SECTION("10.30e: a :Q# that failed leaves the position alone") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        {
+            const ThrowAtLog at("CMD :Q#", [] { throw std::runtime_error("lost"); });
+            CHECK(contains(thrown_by([&] { rig.driver->abort_slew(); }).second, "AbortSlew stop failed: lost"));
+        }
+        show(rig, "nNpHEo180#");
+        CHECK(rig.driver->get_at_home());
     }
     SECTION("10.30e: a reconnect forgets it") {
         connect_rates(rig, "10.30e");
