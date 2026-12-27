@@ -3826,11 +3826,14 @@ private:
                 distrust_home_position_locked("a limit switch stopped the switch home");
             }
             if (status.is_at_home && !switch_limit) {
-                // A home that ran and completed trusts the position again. An 'H' before any status showed the home
-                // running is the one the abort left, not this home's.
-                if (watched.saw_motion) {
-                    home_position_untrusted_ = false;
+                // A home that ran and completed trusts the position again. While the position is untrusted, an 'H'
+                // before any status showed the home running is the one the abort left (the first frame after the
+                // re-sent :hC# can still be it), not this home's: the watch stays, to its bound like a home not yet
+                // seen running, so the home that follows is seen to end.
+                if (home_position_untrusted_ && !watched.saw_motion) {
+                    return;
                 }
+                home_position_untrusted_ = false;
                 watched_motion_.reset();
             } else if (status.is_at_home) {
                 fail_watched_motion_locked("the mount ended the home on a limit stop" + code, stop_code);

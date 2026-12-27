@@ -715,9 +715,10 @@ TEST_CASE("OnStep home watch - findhomeissensorsearch follows 'h' from a hand co
 // Falsified by: abort_slew() dropping the distrust_home_position_locked() call (the 10.30e sections read AtHome
 // true); get_at_home() dropping "&& !home_position_untrusted_" (the same); find_home() dropping
 // "!home_position_untrusted_" from its early return (the :hC# count stays 1); the success branch of the home watch
-// dropping "home_position_untrusted_ = false" (the last check of the first section); dropping "watched.saw_motion"
-// from it (the limit-stop case below reads the stale 'H' after the new FindHome as home); dropping the watched or the
-// frame term of "stops_switch_home" (the sense-offset section, the frame-only section); testing
+// dropping "home_position_untrusted_ = false" (the last check of the first section); dropping the early return on
+// "home_position_untrusted_ && !watched.saw_motion" (the stale 'H' after the new FindHome ends the watch, so the home
+// that follows leaves AtHome false: the last check of the first section and of the limit-stop case below); dropping the
+// watched or the frame term of "stops_switch_home" (the sense-offset section, the frame-only section); testing
 // home_rezeroed_on_stop_ in no place (the 10.30h section reads AtHome false).
 TEST_CASE(
     "OnStep home watch - an aborted switch home on OnStepX before 10.30f leaves AtHome false until a home completes",
@@ -734,6 +735,8 @@ TEST_CASE(
         CHECK_FALSE(rig.driver->get_at_home());
         rig.driver->find_home();
         CHECK(rig.mount->count(":hC#") == 2);
+        show(rig, "nNpHEo180#");  // the stale 'H' the abort left, before the new home shows
+        CHECK_FALSE(rig.driver->get_at_home());
         show(rig, "nNphgEW180#");
         CHECK_FALSE(rig.driver->get_at_home());
         show(rig, "nNpHEo180#");
@@ -826,6 +829,9 @@ TEST_CASE("OnStep home watch - a limit-stopped switch home on OnStepX before 10.
         CHECK(rig.mount->count(":hC#") == 2);
         show(rig, "nNpHEo180#");
         CHECK_FALSE(rig.driver->get_at_home());  // the first frame after the command; still the re-zeroed one
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo180#");
+        CHECK(rig.driver->get_at_home());  // the home that ran ends the watch and trusts the position
     }
     SECTION("10.30e: code 3 and no 'H'") {
         connect_rates(rig, "10.30e");
