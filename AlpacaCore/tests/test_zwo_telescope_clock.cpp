@@ -3070,7 +3070,8 @@ TEST_CASE("ZWO telescope - a PulseGuide of 0 ms is refused only on the axis a Mo
     rig.connect();
     REQUIRE_NOTHROW(rig.driver->move_axis(axis, 1.0));
     std::string text;
-    for (const int direction : axis == 0 ? std::initializer_list<int>{2, 3} : std::initializer_list<int>{0, 1}) {
+    const int first = axis == 0 ? 2 : 0;  // East and West move RA, North and South move Dec
+    for (const int direction : {first, first + 1}) {
         CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(direction, 0); }, &text) ==
               AlpacaError::InvalidOperation);
         CHECK(text.find("MoveAxis is moving") != std::string::npos);
