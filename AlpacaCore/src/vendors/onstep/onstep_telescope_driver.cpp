@@ -2695,12 +2695,12 @@ public:
         // whatever a later stop did, so the distrust follows the :Q# alone; the call still throws for another stop that
         // failed.
         bool abort_failed = false;
-        const std::string stop_error = send_stops_locked(
-            true, {0, 1, 2, 3},
-            [&abort_failed](const char* what, const std::string&) {
-                abort_failed = abort_failed || std::string_view(what) == ":Q#";
-            },
-            owed);
+        // Notes a failure of the :Q# itself. Named, not inline: GCC's gcov reports an argument lambda's opening line as
+        // never run.
+        const auto note_abort = [&abort_failed](const char* what, const std::string&) {
+            abort_failed = abort_failed || std::string_view(what) == ":Q#";
+        };
+        const std::string stop_error = send_stops_locked(true, {0, 1, 2, 3}, note_abort, owed);
         if (parking) owed_stop_is_for_park_ = true;
         if (stops_switch_home && !abort_failed) {
             distrust_home_position_locked("AbortSlew stopped a switch home");
