@@ -18,8 +18,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -530,9 +532,78 @@ TEST_CASE("OnStep home watch - a hand-controller home that shows after a synchro
     CHECK(rig.mount->count(":hQ#") == 0);
 }
 
+// The same frame ('h', no GOTO) does not end the wait while something else holds Slewing true: a MoveAxis the client
+// started during the slew, or an AbortSlew's stop (a :Q# is owed until its check sees the mount at rest). The home is
+// no part of the slew, but the wait must not return over that motion. The third guard in
+// other_home_after_goto_locked(), slew_hold_, has no section: a frame with no GOTO clears the hold as it is read
+// (refresh_status_locked()), and the dispatch's write-through shows the GOTO until then, so the wait never sees 'h'
+// with the hold armed. Falsified by: dropping "manual_axis_slewing_[0] || manual_axis_slewing_[1] ||" from
+// other_home_after_goto_locked() (the MoveAxis section returns while the move runs), or "relink_stop_.stop_owed() ||"
+// (the AbortSlew section returns while the stop is owed).
+TEST_CASE("OnStep home watch - a hand-controller home does not end a synchronous GOTO's wait over other motion",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    std::atomic<int> stage{-1};  // -1: the :MS# has not gone out; 1: a :GU# showed the GOTO running
+    rig.mount->set_on_command([&](const std::string& chunk) {
+        if (chunk.rfind(":MS", 0) == 0) {
+            stage = 0;
+        } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 0) {
+            rig.mount->set_status("npEW180#");  // the GOTO runs
+            stage = 1;
+        }
+    });
+    std::exception_ptr error;
+    std::atomic<bool> done{false};
+    std::thread slew([&] {
+        try {
+            rig.driver->slew_to_coordinates(12.0, 45.0);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        done = true;
+    });
+    const auto step = [&](int times) {
+        for (int i = 0; i < times && !done.load(); ++i) {
+            if (rig.clock.wait_for_waiters(1, milliseconds(50))) {
+                rig.clock.advance(milliseconds(250));
+                (void)rig.clock.wait_for_woken_settled(seconds(5));
+            }
+        }
+    };
+    for (int i = 0; i < 40 && stage.load() < 1; ++i) {
+        step(1);
+    }
+    REQUIRE(stage.load() == 1);
+    rig.driver->move_axis(0, 1.0);
+    SECTION("a MoveAxis that runs") {
+        rig.mount->set_status("nNphEW180#");  // the GOTO ended; a hand controller's home runs
+        step(8);
+        CHECK_FALSE(done.load());
+        rig.driver->move_axis(0, 0.0);
+        rig.mount->set_status("nNpEW180#");  // everything ended
+    }
+    SECTION("the stop of an AbortSlew that is still owed") {
+        rig.driver->abort_slew();
+        rig.mount->set_status("nNphEW180#");
+        step(4);
+        CHECK_FALSE(done.load());
+        rig.mount->set_status("nNpEW180#");
+    }
+    for (int i = 0; i < 40 && !done.load(); ++i) {
+        step(1);
+    }
+    alpacacore::test::join_or_abort(slew, [&] { return done.load(); }, rig.clock, milliseconds(250));
+    rig.mount->set_on_command(nullptr);
+    CHECK(error == nullptr);
+    CHECK(rig.mount->count(":hQ#") == 0);
+}
+
 // OnStep 4.x has no 'h' in :GU# (Command.ino ~721): its switch home shows 'g'. checkHome() (Home.ino) leaves no frame
-// between the passes or before 'H', so Slewing follows the 'g' of the FindHome this driver started and watches; a frame
-// with no 'g' and no 'H' reads false, and a plain guide 'g' with no such home is no slew.
+// between the passes or before 'H' on ESP32 (a sub-millisecond window on other boards), so Slewing follows the 'g' of
+// the FindHome this driver started and watches; a frame with no 'g' and no 'H' reads false, and a plain guide 'g' with
+// no such home is no slew.
 // Falsified by: get_slewing_locked() returning true for the whole watch ("watched_motion_->saw_switch_home" in place
 // of "status.is_guide_active": the no-'g' frame reads slewing), dropping the "status.is_guide_active" term (the 'g'
 // frame reads not slewing), dropping the "watched_motion_ && ... MotionKind::Home" test (the guide section reads

@@ -4945,8 +4945,8 @@ private:
         }
     }
 
-    // A frame with no GOTO and 'h' that this driver's own FindHome does not explain: a hand controller started a home
-    // after this GOTO ended (OnStepX refuses a home while a GOTO runs, 10.30h Home.cpp request(): goTo.state !=
+    // A frame with no GOTO and 'h': a home started after this GOTO ended, by a hand controller or by a FindHome on this
+    // driver, whoever started it (OnStepX refuses a home while a GOTO runs, 10.30h Home.cpp request(): goTo.state !=
     // GS_NONE -> CE_SLEW_IN_MOTION). Slewing follows that 'h' (get_slewing_locked()), but it is no part of this
     // slew: the synchronous wait ends with the GOTO, and the home is left running, not stopped at the GOTO bound.
     // Nothing else that holds Slewing true (a MoveAxis, the grace window, a stop owed) is overridden.
