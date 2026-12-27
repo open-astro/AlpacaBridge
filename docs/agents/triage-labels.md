@@ -12,7 +12,7 @@ The engineering skills speak in terms of five canonical triage roles. This file 
 
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
-Every open issue carries one of these labels, and `needs-triage` is the default. The `Issue labels` workflow (`.github/workflows/issue-labels.yml`) adds `needs-triage` to an open issue that has none of the five, whatever type, priority or size labels it has, and removes it when one of the other four is set. So:
+Every open issue that is not exempt (see the end of this section) carries one of these labels, and `needs-triage` is the default. The `Issue labels` workflow (`.github/workflows/issue-labels.yml`) adds `needs-triage` to an open issue that has none of the five, whatever type, priority or size labels it has, and removes it when one of the other four is set. So:
 
 - File an issue that is already briefed with its state label (`ready-for-agent` or `ready-for-human`) in the create command. Leave the state out only when a maintainer still has to evaluate it.
 - To triage an issue, add its new state label; `needs-triage` goes by itself.
