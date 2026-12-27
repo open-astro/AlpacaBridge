@@ -2636,10 +2636,7 @@ public:
         if (motion_owner_.slew_running() || goto_watch_.has_value()) {
             throw AlpacaException(kPulseDuringSlewText, AlpacaError::InvalidOperation);
         }
-        if (settle_.active(clock_.now())) {  // Slewing still reads true, and the settle time runs in full
-            throw AlpacaException("PulseGuide is not allowed until the settle time has ended",
-                                  AlpacaError::InvalidOperation);
-        }
+        util::refuse_pulse_in_settle_time(settle_.active(clock_.now()));
         motion_owner_.check_pulse_axis(axis);  // the owner's jog mirrors jog_[axis] (#3305)
         // The guide speed is slot 0 at its own value; a jog on the other axis through another speed would be retimed
         // by :RG# (DESIGN A.6).

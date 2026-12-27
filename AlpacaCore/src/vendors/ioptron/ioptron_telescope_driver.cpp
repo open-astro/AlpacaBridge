@@ -2321,6 +2321,8 @@ public:
             throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
                                   AlpacaError::InvalidOperation);
         }
+        // Issue #4113: the read above can show the GOTO stopped before the poll lands it and starts the settle time.
+        util::refuse_pulse_in_settle_time(settle_.active(clock_.now()) || (settle_.seconds() > 0 && slew_in_progress_));
         // Issue #4017: on firmware that reads status 2 during a pulse (#843) the check of a stop would take the pulse
         // for motion and stop it. A check that ended with an error (stop_check_failed_) refuses nothing.
         if (stop_check_runs_locked()) {

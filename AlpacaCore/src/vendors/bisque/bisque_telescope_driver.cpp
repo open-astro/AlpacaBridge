@@ -960,9 +960,6 @@ public:
         util::check_pulse_guide_arguments(kCommandLimits, direction, duration);
         std::unique_lock<std::mutex> lock(mutex_);
         util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
-        if (duration == 0) {
-            return;
-        }
         // #2966: until the stop check has verified AbortSlew's stop, a DirectGuide would hold the socket
         // the check reads on, and a re-sent stop would cut the pulse. The check of a MoveAxis stop (#3701) does not
         // refuse the pulse: clients guide right after that stop, so the body waits for the check (below).
@@ -971,6 +968,9 @@ public:
                                   AlpacaError::InvalidOperation);
         }
         check_pulse_motion_locked(direction);
+        if (duration == 0) {
+            return;  // after the state checks (#4113)
+        }
         if (pulse_guiding_ && pulse_guide_error_.empty()) {
             throw AlpacaException("TheSkyX DirectGuide is already guiding; wait for IsPulseGuiding=false",
                                   AlpacaError::InvalidOperation);
@@ -1062,6 +1062,7 @@ public:
             throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
                                   AlpacaError::InvalidOperation);
         }
+        util::refuse_pulse_in_settle_time(settle_.active(clock_.now()));
         if (jog_during_home_ == (direction < 2 ? 1 : 0)) {
             throw AlpacaException("PulseGuide is not allowed on an axis MoveAxis is moving",
                                   AlpacaError::InvalidOperation);

@@ -147,8 +147,7 @@ TEST_CASE("Celestron NexStar - shared motion scenarios", "[celestron][telescope]
     alpacacore::test::MountScenarios::run([=] { return make_sequence(goto_stops_tracking); },
                                           {.skips = {{Scenario::UnseenGoToStopIsOwed, alpacacore::test::kNoCheckAtRest},
                                                      {Scenario::ParkDuringUnpark, kNoUnpark}},
-                                           .one_mount_per_bridge = true,
-                                           .refuses_pulse_in_settle = true});
+                                           .one_mount_per_bridge = true});
 }
 
 // The driver checks the landing and starts tracking again before the settle time (#4015). 30 s: the target drifts when

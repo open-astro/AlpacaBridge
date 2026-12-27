@@ -426,6 +426,24 @@ TEST_CASE("OnStep pier side - Slewing stays true for SlewSettleTime after a flip
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// The :GU# of another command can show the landing before the poll that starts the settle time.
+TEST_CASE("OnStep pier side - a PulseGuide between the landing and its poll is refused with a settle time (#4113)",
+          "[onstep][telescope][pierside][settle]") {
+    Rig rig(false);
+    set_pier(rig, "B");
+    connect_paused(rig);
+    place(rig, kThirdOfAnHour, kWestStatus);
+    rig.driver->set_slew_settle_time(10);
+    REQUIRE_NOTHROW(rig.driver->set_side_of_pier(0));
+    show(rig, kGotoStatus);
+    rig.clock.advance(std::chrono::seconds(3));        // past the slew grace; the paused poll takes no tick
+    rig.mount->set_status(kEastStatus);                // the flip has landed, and no poll has seen it
+    REQUIRE_NOTHROW(rig.driver->set_side_of_pier(0));  // reads the landing, and has nothing to send
+    CHECK(rig.driver->get_slewing());
+    CHECK(error_code_of([&] { rig.driver->pulse_guide(2, 500); }) == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(rig.mount->count(":Mge") == 0);
+}
+
 // Falsified by: a refused flip reporting success, leaving Slewing true, or sending a follow-up command.
 TEST_CASE("OnStep pier side - a refused flip raises and Slewing stays false", "[onstep][telescope][pierside]") {
     Rig rig(false);

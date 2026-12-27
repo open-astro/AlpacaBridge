@@ -129,10 +129,12 @@ angle, needs that, because a mount that tracks leaves it. The stop after the set
 in it does not answer, and the Park fails.
 
 A PulseGuide never ends the settle time: it runs in full (owner decision, 2026-12-24). ITelescopeV4 lets a driver refuse
-a PulseGuide with `InvalidOperation` while `Slewing` is true, and says that `Slewing` must not be true during one, so a new
-driver refuses it in the settle time, before anything is sent and for a zero duration too. Rainbow Astro, Sky-Watcher,
-Celestron NexStar, Celestron CGX and SynScan do. Bisque, iOptron, OnStep and ZWO AM accept the pulse, and the settle time
-goes on. The `SettleOutlastsPulse` scenario holds both answers (`refuses_pulse_in_settle` in a mount's table).
+a PulseGuide with `InvalidOperation` while `Slewing` is true, and says that `Slewing` must not be true during one, so
+every driver refuses it in the settle time, before anything is sent and for a zero duration too (owner decision,
+2026-12-27, #4113). A driver with a `util::SlewSettle` calls `util::refuse_pulse_in_settle_time()` after the checks of
+`util/telescope_command_gate.h`. It also refuses the pulse between a status read that shows the GOTO stopped and the poll
+that lands it, when `SlewSettleTime` is not 0: the settle time has not started yet. The remotealpaca proxy leaves the answer to the upstream mount. The
+`SettleOutlastsPulse` scenario holds every mount with a sequence test to this.
 
 ### Telescope refusal order (all mount drivers)
 
