@@ -204,6 +204,9 @@ public:
     // With wheel_clock set, a move sent less than this long after the wheel's open is dropped as above (#3420).
     std::chrono::milliseconds wheel_busy_after_open{0};
     std::function<std::chrono::steady_clock::time_point()> wheel_clock;
+    // With wheel_clock set, the wheel turns to slot 0 by itself for this long after each open and reads -1 meanwhile,
+    // as the newer AFW does (#4119, 5.7 s from slot 0). A move sent during the turn is dropped as above.
+    std::chrono::milliseconds wheel_turn_after_open{0};
     // After an AAF SETPOSITION, this many ISMOVING reads answer 1 and GETPOSITION answers the start position; the next
     // ISMOVING read lands the focuser on the target. A HALT ends the move at the start position. 0 lands at once.
     int aaf_moving_reads = 0;
@@ -749,6 +752,7 @@ public:
             wheel_dropped_target_.reset();
             wheel_position_ = 0;
         }
+        if (wheel_turn_after_open.count() > 0) wheel_position_ = 0;
         return open_shared(id);
     }
     void close_filter_wheel(HToupcam handle) override {
@@ -777,6 +781,7 @@ public:
         hit("get_filter_wheel_position");
         require_open(h);
         if (sync_->pulled) return 0;
+        if (wheel_clock && wheel_clock() - wheel_opened_at_ < wheel_turn_after_open) return -1;
         if (wheel_moving_left_ > 0) {
             --wheel_moving_left_;
             return -1;
@@ -801,7 +806,8 @@ public:
         if (wheel_dropped_target_ == position) return;  // S_FALSE: the SDK's target already, nothing is sent
         wheel_dropped_target_.reset();
         wheel_position_script.clear();
-        const bool busy = wheel_clock && wheel_clock() - wheel_opened_at_ < wheel_busy_after_open;
+        const bool busy =
+            wheel_clock && wheel_clock() - wheel_opened_at_ < std::max(wheel_busy_after_open, wheel_turn_after_open);
         if (busy || wheel_dropped_moves > 0) {
             if (!busy) --wheel_dropped_moves;
             wheel_dropped_target_ = position;
