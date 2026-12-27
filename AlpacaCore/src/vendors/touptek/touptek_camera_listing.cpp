@@ -24,7 +24,9 @@ namespace alpacacore::catalog {
 void register_touptek_camera_lister(DeviceCatalog& catalog, vendor::touptek::ToupTekSDK& sdk) {
     catalog.add_camera_lister("touptek", [&sdk] {
         std::vector<AttachedCamera> cameras;
-        for (const auto& found : sdk.enumerate_cameras()) cameras.push_back({found.index, found.name, ""});
+        for (const auto& found : sdk.enumerate_cameras()) {
+            cameras.push_back({found.index, found.name, "", /*serial_unread=*/true});
+        }
         return cameras;
     });
 }

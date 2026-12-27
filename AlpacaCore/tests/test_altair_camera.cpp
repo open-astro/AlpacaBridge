@@ -26,6 +26,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "../src/catalog/builtin_descriptors.h"
 #include "catch2_compat.h"
@@ -231,10 +232,33 @@ TEST_CASE("Altair Camera Driver - the catalog factory opens the configured camer
     alpacacore::catalog::DeviceConfig config;
     config.set("cameraIndex", std::int64_t{1});
 
-    auto driver = catalog.create(alpacacore::catalog::DeviceKey{"altair", alpacacore::DeviceType::Camera}, config, 0);
+    const alpacacore::catalog::DeviceKey key{"altair", alpacacore::DeviceType::Camera};
+    auto driver = catalog.bind(key, config, 0, {alpacacore::catalog::Source::Persisted, {}}).driver;
     driver->set_connected(true);
     CHECK(fake.last_opened_id == "altair-178m-1");
     driver->set_connected(false);
+}
+
+// Issue #4124: the entry's serial number picks the camera, in either listing order.
+TEST_CASE("Altair Camera Driver - a stored serial number opens its camera in either order", "[altair][camera][unit]") {
+    auto fake = make_fake_with_178m();
+    fake.cameras.push_back(altair_178m("altair-178m-1"));
+    fake.serials = {{"altair-178m-0", "AL0001"}, {"altair-178m-1", "AL0002"}};
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_altair_schema(catalog);
+    alpacacore::catalog::register_altair_camera_factory(catalog, fake);
+    alpacacore::catalog::DeviceConfig config;
+    config.set("cameraIndex", std::int64_t{0});
+    config.set("serialNumber", std::string("AL0002"));
+    const alpacacore::catalog::DeviceKey key{"altair", alpacacore::DeviceType::Camera};
+    auto driver = catalog.bind(key, config, 0, {alpacacore::catalog::Source::Persisted, {}}).driver;
+    for (int round = 0; round < 2; ++round) {
+        driver->set_connected(true);
+        CHECK(fake.ref_count("altair-178m-1") == 1);
+        CHECK(fake.ref_count("altair-178m-0") == 0);
+        driver->set_connected(false);
+        std::swap(fake.cameras[0], fake.cameras[1]);
+    }
 }
 
 TEST_CASE("Altair Camera Driver - Unsupported actions", "[altair][camera][unit]") {

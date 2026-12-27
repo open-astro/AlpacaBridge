@@ -115,3 +115,18 @@ test('a failed listing still asks, offering the first indexes', () => {
     assert.match(thermalCameraHint(null, '', 'dew heater or fan', 'HTTP 500', null, []),
                  /Could not list the attached cameras: HTTP 500\. Pick the index/);
 });
+
+// #4124: the ToupTek listing opens no camera, so it carries no serials and cannot say whether the saved one is attached.
+test('a saved serial is kept, not called missing, when the listing has no serials', () => {
+    const cameras = [{ Index: 0, Name: 'G3M662C', Serial: '', HasThermal: false },
+        { Index: 1, Name: 'ATR2600M', Serial: '', HasThermal: true }];
+    const saved = { cameraIndex: 0, serialNumber: 'TP2305' };
+    const model = thermalCameraOptions(cameras, saved, 'dew heater or fan', '', []);
+    assert.strictEqual(model.selected, 'saved');
+    assert.strictEqual(model.options[model.options.length - 1].label, 'Saved camera, serial TP2305');
+    assert.strictEqual(thermalCameraHint(cameras, 'saved', 'dew heater or fan', '', saved, []),
+                       'This switch uses the camera with this serial number. Saving keeps it.');
+    assert.deepStrictEqual(thermalCameraSelection('saved', cameras, saved), saved);
+    // Another pick is another camera, so its serial is not the saved one.
+    assert.deepStrictEqual(thermalCameraSelection('cam:1', cameras, saved), { cameraIndex: 1 });
+});

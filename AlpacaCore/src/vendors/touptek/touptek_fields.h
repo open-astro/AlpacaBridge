@@ -27,6 +27,8 @@
 #include <string>
 #include <vector>
 
+#include "camera_identity_fields.h"
+
 // Designated initializers of Field<T> leave most members defaulted on purpose
 // (matches AlpacaHTTP/tests/test_catalog_descriptor.h).
 #if defined(__GNUC__)
@@ -64,6 +66,9 @@ inline const Field<std::int64_t> kTouptekThermalCameraIndex{.key = "cameraIndex"
                                                             .default_value = 0,
                                                             .role = Role::EnumerationIndex,
                                                             .applies_when = AppliesWhen{"switchType", "thermal"}};
+// The thermal switch's camera by serial number (issue #4124); it wins over cameraIndex, as on the camera.
+inline const Field<std::string> kTouptekThermalSerial{
+    .key = kToupCameraSerial.key, .default_value = "", .applies_when = AppliesWhen{"switchType", "thermal"}};
 inline const Field<std::string> kTouptekGpioChip{
     .key = "gpioChip", .default_value = "/dev/gpiochip0", .applies_when = AppliesWhen{"switchType", "stellavita"}};
 inline const Field<std::int64_t> kTouptekPwmFrequencyHz{
@@ -89,7 +94,8 @@ inline const Field<std::vector<DeviceConfig>> kTouptekPorts{.key = "ports",
                                                             .record_fields = touptek_port_fields()};
 
 inline const std::vector<FieldRef>& touptek_camera_fields() {
-    static const std::vector<FieldRef> fields{kTouptekCameraIndex.ref()};
+    static const std::vector<FieldRef> fields{kTouptekCameraIndex.ref(), kToupCameraSerial.ref(),
+                                              kToupCameraName.ref()};
     return fields;
 }
 
@@ -105,9 +111,10 @@ inline const std::vector<FieldRef>& touptek_filterwheel_fields() {
 }
 
 inline const std::vector<FieldRef>& touptek_switch_fields() {
-    static const std::vector<FieldRef> fields{kTouptekSwitchType.ref(), kTouptekThermalCameraIndex.ref(),
-                                              kTouptekGpioChip.ref(),   kTouptekPwmFrequencyHz.ref(),
-                                              kTouptekPorts.ref(),      kTouptekPowerOnState.ref()};
+    static const std::vector<FieldRef> fields{kTouptekSwitchType.ref(),     kTouptekThermalCameraIndex.ref(),
+                                              kTouptekThermalSerial.ref(),  kTouptekGpioChip.ref(),
+                                              kTouptekPwmFrequencyHz.ref(), kTouptekPorts.ref(),
+                                              kTouptekPowerOnState.ref()};
     return fields;
 }
 

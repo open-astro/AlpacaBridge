@@ -18,6 +18,7 @@
 
 namespace alpacacore::vendor::touptek {
 class ToupTekSDK;  // fault-injection seam (touptek_sdk_wrapper.h, issue #104)
+struct ToupCameraBinding;  // touptek_camera_driver.h
 }
 
 namespace alpacacore::vendor::altair {
@@ -37,5 +38,9 @@ std::unique_ptr<CameraDriver> create_altair_camera(int device_number, int camera
 
 // Test seam: identical driver wired to an injected SDK implementation.
 std::unique_ptr<CameraDriver> create_altair_camera(int device_number, int camera_index, touptek::ToupTekSDK& sdk);
+
+/// The same for a config entry's binding: by serial number once one is known (issue #4124).
+std::unique_ptr<CameraDriver> create_altair_camera(int device_number, touptek::ToupCameraBinding binding,
+                                                   touptek::ToupTekSDK& sdk);
 
 }  // namespace alpacacore::vendor::altair

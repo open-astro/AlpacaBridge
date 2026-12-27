@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "../touptek/camera_identity_fields.h"
+
 // Designated initializers of Field<T> leave most members defaulted on purpose
 // (matches AlpacaHTTP/tests/test_catalog_descriptor.h).
 #if defined(__GNUC__)
@@ -39,7 +41,7 @@ inline const Field<std::int64_t> kAltairCameraIndex{
     .key = "cameraIndex", .default_value = 0, .role = Role::EnumerationIndex};
 
 inline const std::vector<FieldRef>& altair_camera_fields() {
-    static const std::vector<FieldRef> fields{kAltairCameraIndex.ref()};
+    static const std::vector<FieldRef> fields{kAltairCameraIndex.ref(), kToupCameraSerial.ref(), kToupCameraName.ref()};
     return fields;
 }
 
