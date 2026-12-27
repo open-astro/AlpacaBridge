@@ -187,7 +187,7 @@ public:
     /// The keep-alive slave handle. It shares one termios with every other
     /// fd open on the slave, so a fake can read back the line speed the
     /// driver configured (FakeSkyWatcherSerialBoard::line_baud()).
-    /// -1 after sever(), but the descriptor stays a live slave until the destructor, on purpose (see sever()).
+    /// -1 after sever(), but the descriptor stays a live slave on purpose, past the destructor too (see ~PtyPair()).
     int keepalive_fd() const { return severed_.load() ? -1 : keepalive_fd_; }
     /// Empty after sever(): the path named a pty that no longer exists. By
     /// value, so a copy taken before the cut is not emptied underneath the
@@ -196,9 +196,9 @@ public:
 
     /// Release the pty master now: the driver's writes on the slave fail with EIO
     /// and its reads return 0 at once from here on, which is what a USB
-    /// unplug looks like (issues #237, #772). Not reversible, and slave_path() is cleared here (not
-    /// in close_all(), which the destructor also runs) so a test that tried
-    /// to reopen the severed pty fails on an empty path.
+    /// unplug looks like (issues #237, #772). Not reversible, and slave_path() is cleared here so a
+    /// test that tried to reopen the severed pty fails on an empty path. (close_all() is only for a
+    /// constructor that fails; the destructor does not run it.)
     ///
     /// The driver still holds the path it was made with, so the keep-alive slave
     /// stays open (issue #3802), past the destructor too: the node is gone with the
