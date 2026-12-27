@@ -1295,7 +1295,7 @@ private:
                  REQUIRE(ended);
              }},
             {Scenario::SettleOutlastsPulse,
-             "A PulseGuide in the settle time is refused and does not end it (#3909, #4113)",
+             "A PulseGuide does not end the settle time, and is refused in it (#3909, #4113)",
              [](MountSequence& m, const ScenarioTable&) {
                  m.connect();
                  constexpr std::chrono::seconds kSettle{90};
