@@ -1,0 +1,2 @@
+### Changed (tooling)
+- **New issues get `needs-triage` until they are triaged** (CI): the `Issue labels` workflow adds `needs-triage` to an open issue that has no triage state label, whatever type, priority or size it has, and removes it when `needs-info`, `ready-for-agent`, `ready-for-human` or `wontfix` is set. Issues opened by a bot, or labelled `dependencies`, `github_actions` or `wayfinder:*`, are left out. `scheduled-failure.yml` sets the label itself on the issues it opens, because GitHub starts no workflow for those.

@@ -33,7 +33,9 @@ import sys
 
 MARKER_RE = re.compile(r"<!-- scheduled-run: (\{.*?\}) -->")
 FAILED = ("failure", "timed_out", "startup_failure")
-LABELS = ("bug", "P3")
+# needs-triage is set here because GitHub starts no workflow for an issue opened
+# with the Actions token, so issue-labels.yml never sees this one open.
+LABELS = ("bug", "P3", "needs-triage")
 # The annotation GitHub puts on a job that reached its `timeout-minutes`.
 TIMEOUT_TEXT = "exceeded the maximum execution time"
 LIST_LIMIT = 500
@@ -240,6 +242,7 @@ def self_test():
         ("close", 1),
         ("create", "Scheduled run failing: Nightly Build", LABELS),
     ])
+    check("a new failure issue waits for triage", "needs-triage" in f.calls[0][2], True)
     check("CodeQL issue still open", [i["number"] for i in f.list_open()], [2, 3])
 
     # A green run that skipped its work proves nothing: the nightly's `check` job
