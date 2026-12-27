@@ -807,7 +807,10 @@ command channel. Nothing scans the network; the host is typed in.
     fails a switch home on code 3. While set, `AtHome` reads false and `FindHome` does not return early on `H` (it still
     does on `h`), so it sends `:hC#` again. A watched home seen running that then completes clears it, and a disconnect
     or reconnect forgets it. Not covered: OnStepX 10.30f and later, OnStep 4.x, tangent-arm and sector-gear mounts, and
-    an abort from a hand controller the driver did not see (AtHome reads the `H`).
+    an abort from a hand controller the driver did not see (AtHome reads the `H`). Two cases err on the safe side: an
+    AbortSlew in a watched home's move to the sense offset sets the flag too, though 10.30e has already set the axes
+    there (`guideDone(true)` resets before that move), and a home a hand controller completes does not clear it; either
+    way AtHome reads false at home until a FindHome completes.
   - **A slew** ends with no GOTO. With no stop code it landed, as before. With one, where the mount is decides, the
     same way on both firmwares, since the code alone is not evidence: OnStepX writes the limits as they stand, so a
     GOTO that lands close to a limit (a target may lie right at it: `Limits::validateTarget()` refuses only one beyond)
