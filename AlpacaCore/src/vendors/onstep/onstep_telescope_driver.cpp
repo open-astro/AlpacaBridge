@@ -3757,7 +3757,8 @@ private:
     //   elsewhere failed. A home with switches ('h' or 'g' without a GOTO) is left to the bound: after the switches
     //   OnStepX moves the axes on to the sense offset (up to 180 degrees, Home.cpp guideDone(), Home.command.cpp :hC1),
     //   with nothing in :GU# before upstream 76a6e0a8 (first released in 10.30f; 'h' from then on,
-    //   get_slewing_locked()), and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE).
+    //   get_slewing_locked()), and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE;
+    //   on boards other than ESP32 the timer interrupt can show a frame in that gap, see get_slewing_locked()).
     //   So is a home not yet seen running. The exception is an OnStepX switch home that ends with a limit switch
     //   code (general error 3, kGeneralErrorLimitSense) or a motor fault (1, kGeneralErrorMotorFault): OnStepX writes
     //   the limit codes as they stand (Limits.cpp poll(): `error.limitSense.axisN.min/max =
@@ -4705,11 +4706,15 @@ private:
         // reads false for it. A failed home with no limit code reads Slewing false at once, not true until the bound.
         // OnStep 4.x has no 'h' in :GU#: its switch home shows 'g' (guideDirAxis1 || guideDirAxis2, Command.ino ~721;
         // the braking 'b' stop of the fast pass reads as 'g' too). checkHome() (Home.ino l.11-45) starts the slow pass
-        // in the same call that sees both axes stopped, and sets atHome in the call that sees the slow pass stop, so no
-        // frame shows a gap between the passes or between the slow pass and 'H'. 'g' with no GOTO is also a plain
-        // guide move, so only a frame that shows 'g' while the FindHome this driver started is watched counts.
-        return status.is_homing || (!onstepx_ && firmware_identified_ && status.is_guide_active && watched_motion_ &&
-                                    watched_motion_->motion == MotionKind::Home);
+        // in the same call that sees both axes stopped, and sets atHome in the call that sees the slow pass stop, so on
+        // ESP32 (timerSupervisor runs in loop2() after checkHome(), OnStep.ino l.445) no frame shows a gap between the
+        // passes or before 'H'. On AVR, Teensy and STM32 the timer interrupt (Timer.ino timerSupervisor) can open a
+        // sub-millisecond window between those steps, where Slewing can read false for one frame. 'g' with no GOTO is
+        // also a plain guide move, so only a frame that shows 'g' while the FindHome this driver started is watched
+        // counts, and not a pulse guide ('g' plus 'G', as shows_motion() below).
+        return status.is_homing ||
+               (!onstepx_ && firmware_identified_ && status.is_guide_active && !status.is_pulse_guide_active &&
+                watched_motion_ && watched_motion_->motion == MotionKind::Home);
     }
 
     static bool shows_motion(const MountStatus& status) {

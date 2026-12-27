@@ -866,8 +866,9 @@ command channel. Nothing scans the network; the host is typed in.
     it keeps `HS_HOMING`, so `h` shows until `H` (DIY OnStepX 10.30h, 0.2 s polling: no gap). OnStep 4.x has no `h` in `:GU#` (`Command.ino` ~721): its switch home shows `g`. Neither is a home not yet seen
     running, so those are left to the bound. On 4.x `Slewing` is true while a frame shows `g` (no GOTO) and the watched
     FindHome is this driver's own, not for the whole watch (`checkHome()` in `Home.ino` starts the slow pass in the call that sees the fast pass
-    stopped and sets `atHome` in the call that sees the slow pass stop, so no frame falls between the passes or before `H`); a frame
-    with no `g` and no `H` reads false, and a bare `g` with no such home is a guide move, not a slew (`get_slewing_locked()`). On OnStepX (not 4.x) a watched switch home whose end frame shows a limit
+    stopped and sets `atHome` in the call that sees the slow pass stop, so on ESP32 no frame falls between the passes or before `H`; on AVR, Teensy and STM32 the timer interrupt can open a
+    sub-millisecond window between those steps, where `Slewing` can read false for one frame); a frame
+    with no `g` and no `H` reads false, and a bare `g` with no such home, or a pulse guide (`g` plus `G`), is a guide move, not a slew (`get_slewing_locked()`). On OnStepX (not 4.x) a watched switch home whose end frame shows a limit
     switch (general error 3) or a motor fault (1: `Limits::errorCode()` ranks it above 3, it is the live `Mount::motorFault()`,
     and `Home::guideDone()` fails the home on it) fails at once ("FindHome failed: the mount ended the home without reaching home (:GU# general error
     N, ...)"): OnStepX writes the limit codes as they stand (`Limits.cpp` `poll()`), so the code is a limit holding

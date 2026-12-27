@@ -537,7 +537,8 @@ TEST_CASE("OnStep home watch - a hand-controller home that shows after a synchro
 // of "status.is_guide_active": the no-'g' frame reads slewing), dropping the "status.is_guide_active" term (the 'g'
 // frame reads not slewing), dropping the "watched_motion_ && ... MotionKind::Home" test (the guide section reads
 // slewing), its "firmware_identified_" (the unidentified section reads slewing), or its "!onstepx_" (the OnStepX
-// section reads slewing on its no-'h' frame).
+// section reads slewing on its no-'h' frame); dropping "!status.is_pulse_guide_active" (the pulse guide section
+// reads slewing).
 TEST_CASE("OnStep home watch - on OnStep 4.x Slewing follows the 'g' of this driver's switch home",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
@@ -557,6 +558,18 @@ TEST_CASE("OnStep home watch - on OnStep 4.x Slewing follows the 'g' of this dri
         show(rig, "nNpHEo180#");
         CHECK_FALSE(rig.driver->get_slewing());
         CHECK(rig.driver->get_at_home());
+    }
+    SECTION("OnStep 4.x: a pulse guide ('g' plus 'G') during the watch is not a slew") {
+        connect_rates(rig, "4.24s");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        rig.clock.advance(seconds(3));
+        show(rig, "nNpEW180#");
+        show(rig, "nNpgEW180#");  // the home's own 'g'
+        CHECK(rig.driver->get_slewing());
+        show(rig, "nNpEW180#");    // the home ended with no 'H'; the watch lives on
+        show(rig, "nNpgGEW180#");  // a PulseGuide
+        CHECK_FALSE(rig.driver->get_slewing());
     }
     SECTION("OnStep 4.x: a guide 'g' with no FindHome of this driver is no slew") {
         connect_rates(rig, "4.24s");
