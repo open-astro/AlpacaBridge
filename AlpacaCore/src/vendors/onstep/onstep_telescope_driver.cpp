@@ -451,6 +451,11 @@ bool same_status(const MountStatus& a, const MountStatus& b) {
 // while a home guides (Limits.cpp poll(), GU_HOME_GUIDE), so the others can stand at a good home.
 constexpr int kGeneralErrorLimitSense = 3;
 
+// The :GU# general error of a motor or driver fault (Limits::errorCode(): ERR_MOTOR_FAULT, from the live
+// Mount::motorFault(), Mount.brake.cpp). It ranks above the limit switch code, so a switch home stopped by a fault
+// that a switch also holds shows this one. A home fails on it (10.30h Home.cpp guideDone(): mount.motorFault()).
+constexpr int kGeneralErrorMotorFault = 1;
+
 // The motion a kept error or a watch belongs to (#2296): AtPark raises only a park's, AtHome only a home's.
 enum class MotionKind : std::uint8_t { Slew, Park, Home };
 
@@ -1577,6 +1582,7 @@ public:
         // set after the mount stops; goto_running_ still covers a GOTO that runs.
         if (changes) {
             goto_target_.reset();
+            goto_first_stop_code_ = 0;  // with the target (#4112)
             goto_seen_slewing_ = false;
         }
     }
@@ -1946,6 +1952,7 @@ public:
         if (!keep_goto_bound) {
             goto_deadline_.reset();
             goto_target_.reset();
+            goto_first_stop_code_ = 0;
             goto_running_ = false;
             goto_seen_slewing_ = false;
         }
@@ -3743,20 +3750,23 @@ private:
     //   with nothing in :GU# before upstream 76a6e0a8 (first released in 10.30f; 'h' from then on,
     //   get_slewing_locked()), and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE).
     //   So is a home not yet seen running. The exception is an OnStepX switch home that ends with a limit switch
-    //   code (general error 3, kGeneralErrorLimitSense): OnStepX writes the limit codes as they stand (Limits.cpp
-    //   poll(): `error.limitSense.axisN.min/max = axisN.motionErrorSensed()` every pass, errorCode()), so code 3 in the
-    //   end frame is a switch holding now, not an older stop, and the home failed at once (the same text as a GOTO
-    //   home's). Any other code stays as before: OnStepX suspends its software limits only while a home guides
-    //   (Limits.cpp ~l.355, GU_HOME_GUIDE), and then works out the horizon, overhead and meridian codes from the live
-    //   position, so a good home can end with 'H' and, say, code 2. OnStep 4.x latches its codes (until :Te#, an
-    //   unpark, a home reset or a reboot), so there a code says nothing about this home: left to the bound. 'H' with
-    //   code 3 standing after a switch home fails too, though it shows at home. A failed switch home re-zeroes the axes
-    //   at home where a limit switch stopped them on OnStepX before upstream 76a6e0a8 (first released in 10.30f,
-    //   "Correct homing lifecycle and coordinate trust": Home.cpp guideDone(false) calls reset(isRequestWithReset), so
-    //   a limit-stopped home shows 'H'; released 10.30e and earlier, the 10.23a HM-17). From 76a6e0a8 a failed switch
-    //   home leaves the axes where they stopped and keeps only `failed` (10.30h guideDone() does not reset(); `H` needs
-    //   isHome(), the trusted coordinates at home), so 'H' is not shown there. Either way code 3, still standing, is
-    //   open now (not latched), so a switch home that ends with 'H' and code 3 did not reach home on its own. A GOTO
+    //   code (general error 3, kGeneralErrorLimitSense) or a motor fault (1, kGeneralErrorMotorFault): OnStepX writes
+    //   the limit codes as they stand (Limits.cpp poll(): `error.limitSense.axisN.min/max =
+    //   axisN.motionErrorSensed()` every pass, errorCode()), so code 3 in the end frame is a switch holding now, not
+    //   an older stop, and code 1 is the live Mount::motorFault() (Mount.brake.cpp), which errorCode() ranks above 3
+    //   and which fails a home (Home.cpp guideDone()). Either way the home failed at once (the same text as a GOTO
+    //   home's, the code suffix names which). Any other code stays as before: OnStepX suspends its software limits only
+    //   while a home guides (Limits.cpp ~l.355, GU_HOME_GUIDE), and then works out the horizon, overhead and meridian
+    //   codes from the live position, so a good home can end with 'H' and, say, code 2. OnStep 4.x latches its codes
+    //   (until :Te#, an unpark, a home reset or a reboot), so there a code says nothing about this home: left to the
+    //   bound. 'H' with code 3 or 1 standing after a switch home fails too, though it shows at home. A failed switch
+    //   home re-zeroes the axes at home where a limit switch stopped them on OnStepX before upstream 76a6e0a8 (first
+    //   released in 10.30f, "Correct homing lifecycle and coordinate trust": Home.cpp guideDone(false) calls
+    //   reset(isRequestWithReset), so a limit-stopped home shows 'H'; released 10.30e and earlier, the 10.23a HM-17).
+    //   From 76a6e0a8 a failed switch home leaves the axes where they stopped and keeps only `failed` (10.30h
+    //   guideDone() does not reset(); `H` needs isHome(), the trusted coordinates at home), so 'H' is not shown there.
+    //   Either way code 3, still standing, is open now (not latched), so a switch home that ends with 'H' and code 3
+    //   did not reach home on its own; a motor fault standing (1) is a failed home whatever the position shows. A GOTO
     //   home ending 'H' with a code stays reached, and so does OnStep 4.x (latched codes). A failure with no limit code
     //   (the search limit, a handset abort) shows nothing and stays with the bound.
     // Every status read reaches here: the poll's before its restore decision, and the control paths' through
@@ -3820,11 +3830,13 @@ private:
             return;
         }
         if (home) {
-            // Only a limit switch (code 3) fails an OnStepX switch home; any other code is left as it was.
+            // Only a limit switch (code 3) or a motor fault (code 1, ranked above it) fails an OnStepX switch home; any
+            // other code is left as it was.
             const bool switch_limit =
-                onstepx_ && watched.saw_switch_home && status.general_error == kGeneralErrorLimitSense;
+                onstepx_ && watched.saw_switch_home &&
+                (status.general_error == kGeneralErrorLimitSense || status.general_error == kGeneralErrorMotorFault);
             if (switch_limit) {
-                distrust_home_position_locked("a limit switch stopped the switch home");
+                distrust_home_position_locked("a limit switch or a motor fault stopped the switch home");
             }
             if (status.is_at_home && !switch_limit) {
                 // A home that ran and completed trusts the position again. While the position is untrusted, an 'H'
@@ -4680,7 +4692,14 @@ private:
         // OnStepX 10.30h at 0.2 s polling: no frame without 'h' before 'H'). Before that commit (released 10.30e and
         // earlier) guideDone() sets HS_NONE before that move (10.30e Home.cpp), so it shows nothing in :GU# and Slewing
         // reads false for it. A failed home with no limit code reads Slewing false at once, not true until the bound.
-        return status.is_homing;
+        // OnStep 4.x has no 'h' (Command.ino :GU#): its switch home shows 'g' (guideDirAxis1 || guideDirAxis2), with an
+        // idle moment between the fast and the slow search (Home.ino FH_IDLE). 'g' with no GOTO is also a plain guide
+        // move, so only the FindHome this driver started and still watches, once a status showed it search, counts:
+        // Slewing stays true through the idle moment until the watch ends (note_motion_end_locked(): 'H', a failure or
+        // the bound).
+        // saw_switch_home is set only by a watched home (note_motion_end_locked()).
+        return status.is_homing ||
+               (!onstepx_ && firmware_identified_ && watched_motion_ && watched_motion_->saw_switch_home);
     }
 
     static bool shows_motion(const MountStatus& status) {
@@ -4911,9 +4930,24 @@ private:
         }
     }
 
+    // A frame with no GOTO and 'h' that this driver's own FindHome does not explain: a hand controller started a home
+    // after this GOTO ended (OnStepX refuses a home while a GOTO runs, 10.30h Home.cpp request(): goTo.state !=
+    // GS_NONE -> CE_SLEW_IN_MOTION). Slewing follows that 'h' (get_slewing_locked()), but it is no part of this
+    // slew: the synchronous wait ends with the GOTO, and the home is left running, not stopped at the GOTO bound.
+    // Nothing else that holds Slewing true (a MoveAxis, the grace window, a stop owed) is overridden.
+    bool other_home_after_goto_locked() const {
+        if (manual_axis_slewing_[0] || manual_axis_slewing_[1] || relink_stop_.stop_owed() ||
+            slew_hold_.active(clock_.now())) {
+            return false;
+        }
+        const MountStatus status = served_status_locked();
+        return status.is_homing && !status.is_slewing &&
+               !(watched_motion_ && watched_motion_->motion == MotionKind::Home);
+    }
+
     void wait_for_slew_complete_locked(StateLock& lock) const {
         for (;;) {
-            wait_for_condition_locked(lock, [this] { return !get_slewing_locked(); });
+            wait_for_condition_locked(lock, [this] { return !get_slewing_locked() || other_home_after_goto_locked(); });
             // False after an AbortSlew or another motion command, which ended this GOTO: no settle time follows.
             const bool lands = goto_unlanded_locked() || settle_.active(clock_.now());
             goto_deadline_.reset();  // landed on the wait's own :GU#, before the next poll tick sees it (#2406)
@@ -5546,6 +5580,7 @@ private:
             } else {
                 goto_deadline_.reset();
                 goto_target_.reset();  // a GOTO never seen running is no longer judged
+                goto_first_stop_code_ = 0;
             }
         }
     }
@@ -5585,6 +5620,7 @@ private:
             target.ra_hours += fixed_hour_angle_ra_drift_hours(goto_commanded_at_, frame.sampled_at);
         }
         goto_target_.reset();
+        const int first_stop_code = std::exchange(goto_first_stop_code_, 0);
         goto_seen_slewing_ = false;
         const double miss = util::axis_miss_arcsec({frame.ra_hours, frame.dec_degrees}, target);
         if (miss <= util::kLandingFarMissArcsec) {
@@ -5594,8 +5630,8 @@ private:
         std::snprintf(text, sizeof(text), "The GOTO ended %.0f arcsec from its target", miss);
         std::string why = text;
         // An end frame with no code, after a status showed one: the stop's cause (a limit that closed before the end).
-        if (limit_stop_reason(frame.status.general_error) == nullptr && goto_first_stop_code_ != 0) {
-            why += stop_code_suffix(goto_first_stop_code_, limit_stop_reason(goto_first_stop_code_));
+        if (limit_stop_reason(frame.status.general_error) == nullptr && first_stop_code != 0) {
+            why += stop_code_suffix(first_stop_code, limit_stop_reason(first_stop_code));
         }
         stop_goto_locked(why);
     }
@@ -5735,6 +5771,7 @@ private:
         alt_az_correction_.reset();
         goto_deadline_.reset();
         goto_target_.reset();
+        goto_first_stop_code_ = 0;
         goto_running_ = false;
         goto_seen_slewing_ = false;
         slew_hold_.clear();
@@ -6200,7 +6237,7 @@ private:
     // (judge_landing_locked()); cleared like goto_deadline_ otherwise. Under mutex_.
     mutable std::optional<util::MountPosition> goto_target_;
     // The first limit stop code a status showed while that GOTO ran (note_motion_end_locked()), 0 for none; reset with
-    // each target. Under mutex_.
+    // each target, and cleared wherever the target is (it never outlives its GOTO). Under mutex_.
     mutable int goto_first_stop_code_ = 0;
     // #3756: when the last GOTO's :MS# was answered, and that it was sent with tracking off, so its landing is judged
     // in hour angle (judge_landing_locked()). Written with goto_target_. Under mutex_.
