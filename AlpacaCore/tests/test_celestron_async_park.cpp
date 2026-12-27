@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <exception>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -2152,7 +2153,11 @@ struct AltAzParkRig {
         st->model_id.store(FakeCelestronHandset::kCpcModel);
         st->tracking_on.store(tracks);
         st->tracking_follows_writes.store(true);
-        server = std::make_unique<alpacacore::test::FakeMountServer>(st->responder());
+        server = std::make_unique<alpacacore::test::FakeMountServer>(
+            [this, answer = st->responder()](const std::string& command) {
+                before_answer(command);
+                return answer(command);
+            });
         REQUIRE(server->ok());
         driver = make_driver(server->port(), clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -2168,6 +2173,16 @@ struct AltAzParkRig {
     bool step_until(const std::function<bool()>& pred, std::chrono::milliseconds step = 1s) {
         return advance_until(clock, pred, step, 1200);
     }
+    // While `race_tracking_off` is set, the second axis stop of an AbortSlew and a T 0 are each answered late (real
+    // time), so a Tracking=false sent during that stop is on the wire when the AbortSlew restores the tracking.
+    std::atomic<bool> race_tracking_off{false};
+    std::atomic<int> axis_stops{0};
+    void before_answer(const std::string& command) {
+        if (!race_tracking_off.load() || command.size() < 2) return;
+        const bool last_stop = command[0] == 'P' && ++axis_stops == 2;
+        if (last_stop || (command[0] == 'T' && command[1] == 0)) std::this_thread::sleep_for(200ms);
+    }
+
     // Parks with a settle time of 60 s and steps to the tracking stop on arrival.
     void park_to_settle_time() {
         driver->set_slew_settle_time(60);
@@ -2271,6 +2286,25 @@ TEST_CASE("Celestron Park at Az 0, Alt 0 - AbortSlew leaves tracking off after T
     CHECK(abort_verified(rig.clock, *rig.driver));  // the check would give the tracking back (#4068)
     CHECK_FALSE(rig.driver->get_tracking());
     CHECK_FALSE(rig.st->tracking_on.load());
+}
+
+// #4115: Tracking=false took no turn at the send gate, so the mode that AbortSlew restores could follow its T 0.
+TEST_CASE("Celestron Park at Az 0, Alt 0 - Tracking=false during an AbortSlew leaves tracking off (#4115)",
+          "[celestron][telescope][park]") {
+    // Which thread gets the wire after the last stop is up to the host: one of these runs meets the wrong order.
+    static_cast<void>(GENERATE(range(0, 6)));
+    AltAzParkRig rig;
+    rig.park_to_settle_time();
+    rig.race_tracking_off.store(true);
+    auto aborted = std::async(std::launch::async, [&] { rig.driver->abort_slew(); });
+    const bool stopping = wait_until([&] { return rig.axis_stops.load() == 2; }, 5s);
+    CHECK_NOTHROW(rig.driver->set_tracking(false));
+    CHECK_NOTHROW(aborted.get());
+    rig.race_tracking_off.store(false);
+    REQUIRE(stopping);
+    CHECK(abort_verified(rig.clock, *rig.driver));  // the tracking comes back after the check of the stop (#4068)
+    CHECK_FALSE(rig.st->tracking_on.load());
+    CHECK_FALSE(rig.driver->get_tracking());
 }
 
 TEST_CASE("Celestron Park at Az 0, Alt 0 - AbortSlew reports a tracking command with no answer (#4114)",

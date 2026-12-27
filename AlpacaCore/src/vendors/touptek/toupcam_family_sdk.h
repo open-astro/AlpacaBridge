@@ -643,6 +643,14 @@ public:
         return serials_[handle] = util::sdk_text(sn);
     }
 
+    std::string get_open_camera_serial(const std::string& id) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto handle = refs_.find(id);
+        if (!handle) return {};
+        const auto known = serials_.find(*handle);
+        return known != serials_.end() ? known->second : std::string();
+    }
+
     // The SDK writes at most fwver[16], hwver[16], fpgaver[16] and pdate[10] (the
     // parameter sizes of Toupcam_get_FwVersion, _HwVersion, _FpgaVersion and
     // _ProductionDate in toupcam.h, and of the Altaircam_ ones in altaircam.h); one

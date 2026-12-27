@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
@@ -217,6 +218,24 @@ struct ConnectedAfw {
         clock.set_sleeps_advance(false);
         if (!in_open_settle) clock.advance(6s);
         base = fake.call_count(kPositionCall);
+    }
+    // Connect a wheel that still turns when the connect's ten slot polls end. Each poll is stepped only once it is
+    // parked on the clock, so the clock stands exactly 1 s after the open, however slow the host is; connect() steps
+    // on real time and can overshoot. Returns the open's time.
+    alpacacore::util::TaskClock::clock::time_point connect_turning() {
+        const auto opened = clock.now();
+        const auto waits = clock.wait_count();
+        auto done = std::async(std::launch::async, [this] { driver->set_connected(true); });
+        for (std::uint64_t poll = 1; poll <= 10 && clock.wait_for_wait_count(waits + poll, 5s); ++poll) {
+            clock.advance(100ms);
+        }
+        // A connect that polls on is stepped to its end, so a wrong driver fails the case and does not hang it.
+        if (done.wait_for(5s) != std::future_status::ready) {
+            while (done.wait_for(1ms) != std::future_status::ready) clock.advance(100ms);
+        }
+        done.get();
+        base = fake.call_count(kPositionCall);
+        return opened;
     }
     ~ConnectedAfw() {
         try {
@@ -1033,19 +1052,86 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a wheel that reports no slots fails
     CHECK(fake.physical_opens == fake.physical_closes);
 }
 
-TEST_CASE("ToupTek AFW Filter Wheel Driver - a wheel that never reads a slot fails the connect after 60 polls",
-          "[touptek][filterwheel][unit][taskclock][coverage]") {
-    alpacacore::test::FakeTaskClock clock;
-    alpacacore::test::FakeToupTekSDK fake;
-    fake.wheels.push_back(fake_wheel());
-    fake.wheel_position_script = {-1};  // moving for ever
-    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
-    std::string message;
-    CHECK(connect_stepping(*driver, clock, &message) == AlpacaError::DriverException);
-    CHECK(message == "Filter wheel did not report a slot within 6 s of connecting");  // no home was sent (#3825)
-    CHECK(fake.call_count("get_filter_wheel_position") == 60);
-    CHECK_FALSE(driver->get_connected());
-    CHECK(fake.ref_count("fake-afw-0") == 0);
+// --- The wheel's own turn after the open (#4153) ---
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a wheel that turns after the open does not hold the connect",
+          "[touptek][filterwheel][unit][taskclock][open-turn]") {
+    // The newer AFW (USB 0547:bf11) turns to slot 0 on each open and reads -1 for 5.7 s (#4119).
+    ConnectedAfw wheel;
+    wheel.driver->set_connected(false);
+    wheel.fake.wheel_clock = [&] { return wheel.clock.now(); };
+    wheel.fake.wheel_turn_after_open = 5715ms;
+    const auto opened = wheel.connect_turning();
+    CHECK(wheel.driver->get_connected());
+    CHECK(wheel.clock.now() - opened < 2s);  // ConformU allows a Connect 5 s
+    CHECK(wheel.driver->get_position() == -1);
+
+    wheel.clock.advance(opened + 5700ms - wheel.clock.now());
+    CHECK(wheel.driver->get_position() == -1);
+    wheel.clock.advance(100ms);
+    CHECK(wheel.driver->get_position() == -1);  // the first slot read: it still centres
+    wheel.clock.advance(kMoveSettle - 1ms);
+    CHECK(wheel.driver->get_position() == -1);
+    wheel.clock.advance(1ms);
+    CHECK(wheel.driver->get_position() == 0);
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a move sent while the wheel turns after the open is held until it settles",
+          "[touptek][filterwheel][unit][taskclock][open-turn]") {
+    // The turn outlasts the 6 s open settle, so only the turn itself can hold the move.
+    ConnectedAfw wheel;
+    wheel.driver->set_connected(false);
+    wheel.fake.wheel_clock = [&] { return wheel.clock.now(); };
+    wheel.fake.wheel_turn_after_open = 8s;
+    const auto opened = wheel.connect_turning();
+    wheel.driver->set_position(2);
+    wheel.clock.advance(opened + 7s - wheel.clock.now());
+    CHECK(wheel.driver->get_position() == -1);
+    wheel.driver->set_position(3);  // replaces the held one, and is held too
+    CHECK(wheel.fake.call_count("set_filter_wheel_position") == 0);
+
+    wheel.clock.advance(1s);
+    CHECK(wheel.driver->get_position() == -1);  // the first slot read
+    wheel.clock.advance(kMoveSettle - 1ms);
+    CHECK(wheel.driver->get_position() == -1);
+    CHECK(wheel.fake.call_count("set_filter_wheel_position") == 0);
+    wheel.clock.advance(1ms);
+    CHECK(wheel.driver->get_position() == -1);  // the refill sends the move
+    CHECK(wheel.fake.call_count("set_filter_wheel_position") == 1);
+    CHECK(wheel.driver->get_position() == -1);  // landed: the move settle
+    wheel.clock.advance(kMoveSettle);
+    CHECK(wheel.driver->get_position() == 3);
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a wheel that never reads a slot fails Position 15 s after the open",
+          "[touptek][filterwheel][unit][taskclock][coverage][open-turn]") {
+    constexpr const char* kNoSlotText =
+        "Filter wheel did not report a slot within 15 s of connecting; check that the wheel turns freely, then "
+        "disconnect and connect it";
+    ConnectedAfw wheel;
+    wheel.driver->set_connected(false);
+    wheel.fake.wheel_clock = [&] { return wheel.clock.now(); };
+    wheel.fake.wheel_turn_after_open = 1h;
+    const int before = wheel.fake.call_count(kPositionCall);
+    const auto opened = wheel.connect_turning();
+    CHECK(wheel.base - before == 10);  // the connect's own polls
+    CHECK(wheel.driver->get_connected());
+    const bool move_held = GENERATE(false, true);
+    if (move_held) wheel.driver->set_position(3);
+    wheel.clock.advance(opened + 15s - 1ms - wheel.clock.now());
+    CHECK(wheel.driver->get_position() == -1);
+    wheel.clock.advance(1ms);
+    CHECK(position_failure(*wheel.driver) == kNoSlotText);
+    wheel.clock.advance(kPastTtl);
+    CHECK(position_failure(*wheel.driver) == kNoSlotText);           // kept
+    CHECK(wheel.fake.call_count("set_filter_wheel_position") == 0);  // a held move is dropped with the turn
+    CHECK(wheel.driver->get_connected());
+
+    // A reconnect clears it.
+    wheel.driver->set_connected(false);
+    wheel.fake.wheel_turn_after_open = 0ms;
+    wheel.connect();
+    CHECK(wheel.driver->get_position() == 0);
 }
 
 TEST_CASE("ToupTek AFW Filter Wheel Driver - a connected slot past the last is InvalidValue",
