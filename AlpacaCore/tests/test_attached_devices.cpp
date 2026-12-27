@@ -324,9 +324,8 @@ DeviceConfig open_only_entry(std::int64_t index, const std::string& serial, cons
     return config;
 }
 
-// The device numbers each listed camera is configured as, in listing order.
-std::vector<std::vector<int>> open_only_marks(const std::vector<AttachedCamera>& cameras,
-                                              const std::vector<ConfiguredDevice>& configured) {
+std::vector<AttachedDevice> open_only_list(const std::vector<AttachedCamera>& cameras,
+                                           const std::vector<ConfiguredDevice>& configured) {
     static const Field<std::string> kSerial{.key = "serialNumber", .default_value = ""};
     static const Field<std::string> kName{.key = "cameraName", .default_value = ""};
     static const std::vector<FieldRef> fields{kCameraIndex.ref(), kSerial.ref(), kName.ref()};
@@ -334,8 +333,14 @@ std::vector<std::vector<int>> open_only_marks(const std::vector<AttachedCamera>&
     DeviceCatalog catalog;
     add_schema(catalog, kOpenOnly, fields);
     catalog.add_camera_lister("kappa", [&cameras] { return cameras; });
+    return list_attached_devices(catalog, configured, tree.roots()).devices;
+}
+
+// The device numbers each listed camera is configured as, in listing order.
+std::vector<std::vector<int>> open_only_marks(const std::vector<AttachedCamera>& cameras,
+                                              const std::vector<ConfiguredDevice>& configured) {
     std::vector<std::vector<int>> marks;
-    for (const AttachedDevice& device : list_attached_devices(catalog, configured, tree.roots()).devices) {
+    for (const AttachedDevice& device : open_only_list(cameras, configured)) {
         marks.emplace_back();
         for (const ConfiguredDeviceRef& ref : device.configured_as) marks.back().push_back(ref.device_number);
     }
@@ -376,6 +381,18 @@ TEST_CASE("Attached devices: two models listed in another order keep their entri
     const std::vector<ConfiguredDevice> configured{{kOpenOnly, 4, open_only_entry(0, "TP1", "G3M662C")},
                                                    {kOpenOnly, 5, open_only_entry(1, "TP2", "ATR2600M")}};
     CHECK(open_only_marks({{0, "ATR2600M", "", true}, {1, "G3M662C", "", true}}, configured) == Marks{{5}, {4}});
+}
+
+// A device added from the row of an open camera is bound to that camera from the start.
+TEST_CASE("Attached devices: the config offered for a camera holds its serial only when it was read",
+          "[attached_devices]") {
+    const auto devices = open_only_list({{0, "G3M662C", "", true}, {1, "ATR2600M", "TP1", true}}, {});
+    REQUIRE(devices.size() == 2);
+    REQUIRE(devices[0].candidates.size() == 1);
+    REQUIRE(devices[1].candidates.size() == 1);
+    CHECK(config_string(devices[0].candidates[0].config, "serialNumber") == "<unset>");
+    CHECK(config_string(devices[1].candidates[0].config, "serialNumber") == "TP1");
+    CHECK(config_string(devices[1].candidates[0].config, "cameraName") == "ATR2600M");
 }
 
 // An entry that never connected has no serial and opens the camera at its index, also when that camera is open here

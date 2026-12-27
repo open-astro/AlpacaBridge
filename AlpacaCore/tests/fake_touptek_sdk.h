@@ -616,15 +616,19 @@ public:
     std::string get_serial_number(HToupcam h) override {
         hit("get_serial_number");
         require_open(h);
+        std::string serial = "FAKESN0001";
         for (const auto& [id, handle] : handles_by_id_) {
-            if (const auto it = serials.find(id); handle == h && it != serials.end()) return it->second;
+            if (const auto it = serials.find(id); handle == h && it != serials.end()) serial = it->second;
         }
-        return "FAKESN0001";
+        read_serials_[h] = serial;
+        return serial;
     }
+    // As the wrapper: empty until a driver has read the serial on this open.
     std::string get_open_camera_serial(const std::string& id) override {
         hit("get_open_camera_serial");
         const auto handle = refs_.find(id);
-        return handle ? get_serial_number(*handle) : std::string();
+        const auto read = handle ? read_serials_.find(*handle) : read_serials_.end();
+        return read != read_serials_.end() ? read->second : std::string();
     }
     std::string get_firmware_version(HToupcam h) override {
         hit("get_firmware_version");
@@ -992,6 +996,7 @@ private:
                 break;
             case Release::Last:
                 ++physical_closes;
+                read_serials_.erase(handle);
                 for (auto it = handles_by_id_.begin(); it != handles_by_id_.end(); ++it) {
                     if (it->second == handle) {
                         handles_by_id_.erase(it);
@@ -1038,6 +1043,7 @@ private:
 
     alpacacore::vendor::touptek::SharedOpenRefs<HToupcam> refs_;
     std::map<std::string, HToupcam> handles_by_id_;
+    std::map<HToupcam, std::string> read_serials_;  // read since the open; an entry ends with its open
     std::uintptr_t next_handle_ = 1;
 
     unsigned exposure_us_ = 100000;

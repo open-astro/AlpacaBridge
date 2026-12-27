@@ -530,6 +530,26 @@ TEST_CASE("FakeToupTekSDK - an AAF move reports ISMOVING for aaf_moving_reads re
     fake.close_focuser(handle);
 }
 
+// #4138, decision 0015 rule 4: the wrapper keeps a serial only once a driver has read it on that open.
+TEST_CASE("FakeToupTekSDK - the serial of an open camera is unknown until it is read on that open",
+          "[touptek][camera][unit][fakesdk]") {
+    FakeToupTekSDK fake;
+    FakeToupTekSDK::ToupCameraInfo camera;
+    camera.id = "fake-serial-0";
+    fake.cameras.push_back(camera);
+    fake.serials[camera.id] = "TP1";
+    CHECK(fake.get_open_camera_serial(camera.id).empty());
+    auto handle = fake.open_camera_by_id(camera.id);
+    CHECK(fake.get_open_camera_serial(camera.id).empty());
+    CHECK(fake.get_serial_number(handle) == "TP1");
+    CHECK(fake.get_open_camera_serial(camera.id) == "TP1");
+    fake.close_camera(handle);
+    CHECK(fake.get_open_camera_serial(camera.id).empty());
+    handle = fake.open_camera_by_id(camera.id);
+    CHECK(fake.get_open_camera_serial(camera.id).empty());
+    fake.close_camera(handle);
+}
+
 TEST_CASE("FakeToupTekSDK - an AFW move reads -1 for wheel_moving_reads reads, then the target",
           "[touptek][filterwheel][unit][fakesdk]") {
     FakeToupTekSDK fake;
