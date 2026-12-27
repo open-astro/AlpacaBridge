@@ -254,7 +254,7 @@ TEST_CASE("Celestron async - SyncToCoordinates is refused while a slew is in pro
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
     REQUIRE(read_slewing(*driver) == SlewingRead::True);
     const int syncs_before = st->received('s').load() + st->received('S').load();
-    require_alpaca_error([&] { driver->sync_to_coordinates(no_flip_ra_hours() + 0.5, 20.0); },
+    require_alpaca_error([&] { driver->sync_to_coordinates(std::fmod(no_flip_ra_hours() + 0.5, 24.0), 20.0); },
                          alpacacore::AlpacaError::InvalidOperation);
     CHECK(st->received('s').load() + st->received('S').load() == syncs_before);
     st->goto_never_ends.store(false);
