@@ -2411,7 +2411,7 @@ public:
             ++expected_mme_;  // the MME this :Q# makes a running GoTo send is the driver's own (B.4)
         }
         const SendResult sent =
-            motion_active_locked()
+            stop_to_owe_locked()
                 ? stop_motion_wire_locked()
                 : wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
         if (!sent.ok()) {
@@ -3023,6 +3023,16 @@ private:
         return frame.has_value() && frame->value.mount_slewing;
     }
 
+    // #4122: whether the next Connect must send the stop of an AbortSlew again when this session ends before a check
+    // has verified it: any motion but a guide pulse, which is short and ends by itself, so that later stop could only
+    // end a slew that another client started since. A pulse whose turn-off did not go out (pulse_error_) does not end
+    // by itself. The check of a stop that is not owed (stop_hold_, stop_slot_) is no motion. Under mutex_.
+    bool stop_to_owe_locked() const {
+        return relink_stop_.stop_owed() || motion_slot_.running() || parking_ || slew_hold_.active(clock_.now()) ||
+               jog_[0] || jog_[1] || pulse_error_[0].has_value() || pulse_error_[1].has_value() ||
+               goto_or_mount_slewing_locked();
+    }
+
     // Whether the slew running now was seen moving the mount: the driver's own (GotoWatch::moved), or a GOTO the mount
     // reports. A stop before that leaves the pier side as it was. Under mutex_.
     bool slew_moved_locked() const {
@@ -3091,7 +3101,8 @@ private:
         keep_motion_failure_locked(claim, family, text, client_caused);
     }
 
-    // :Q# for a motion. The stop is owed until a check verifies it, sent or not (relink_stop_, #4029).
+    // :Q# for a motion other than a guide pulse alone (stop_to_owe_locked()). The stop is owed until a check verifies
+    // it, sent or not (relink_stop_, #4029).
     SendResult stop_motion_wire_locked() {
         const auto owe = [this](SendResult sent) {
             relink_stop_.owe(sent.ok() ? std::optional(clock_.now()) : std::nullopt);
@@ -4000,6 +4011,8 @@ private:
             } catch (const AlpacaException& e) {
                 StateLock lock(lock_gate_, StateLock::Mode::State);
                 if (owns_stop_check_locked(check, ctx)) {
+                    // #4122: a stop that no check could verify is owed, also when it was sent for a guide pulse.
+                    if (!relink_stop_.stop_owed()) relink_stop_.owe(clock_.now());
                     stop_error_ = e.what();
                     ALPACA_LOG_ERROR(kLogTag, check.who + ": " + e.what());
                 }
