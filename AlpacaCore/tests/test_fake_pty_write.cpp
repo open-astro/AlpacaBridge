@@ -187,7 +187,9 @@ TEST_CASE("PtyPair - owns both descriptors: a construct/destroy loop leaves the 
           "[fakes][pty][unit]") {
     // The baseline is taken immediately before the loop and compared
     // immediately after it, with nothing else in between, so only what the
-    // loop itself opened can move the count.
+    // loop itself opened can move the count. A destroyed pair keeps its slave
+    // handle until PtyPair::release_retired(), so its number is not reused.
+    PtyPair::release_retired();
     const int before = open_fd_count();
     if (before < 0) {
         WARN("/proc/self/fd is not available on this host; the ownership check is skipped");
@@ -203,7 +205,9 @@ TEST_CASE("PtyPair - owns both descriptors: a construct/destroy loop leaves the 
         CHECK((fcntl(pty.master_fd(), F_GETFL, 0) & O_NONBLOCK) != 0);
         if (i % 2 == 1) pty.sever();  // a severed pair gives its /dev/null stand-in back too (#3355)
     }
-    // The leak check: the pair must give back exactly what it took.
+    // The leak check: the pairs keep a bounded number of slave handles, then give back exactly what they took.
+    CHECK(open_fd_count() == before + static_cast<int>(PtyPair::kMaxRetired));
+    PtyPair::release_retired();
     CHECK(open_fd_count() == before);
 }
 
@@ -316,6 +320,26 @@ TEST_CASE("PtyPair - a severed pair's old path is not handed to the next pty", "
 
     // Takes the lowest free number: the freed one, unless another process took it first. The old path must not open
     // in either case.
+    const PtyPair next("PtyPair test");
+    CHECK(next.slave_path() != kept);
+    errno = 0;
+    const int fd = ::open(kept.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+    const int open_err = errno;
+    if (fd >= 0) ::close(fd);
+    CHECK(fd < 0);
+    CHECK(open_err == ENOENT);
+}
+
+// The same after a fake is destroyed, which is how a case makes a driver's port vanish between two connects. The driver
+// tries its old path first, and a freed number is soon the port of a fake in another test process.
+// Falsified by: fake_pty_write.h ~PtyPair replace the keep() of the slave handle with ::close() (the next pair gets the
+// old path).
+TEST_CASE("PtyPair - a destroyed pair's old path is not handed to the next pty", "[fakes][pty][unit]") {
+    std::string kept;
+    {
+        const PtyPair gone("PtyPair test");
+        kept = gone.slave_path();
+    }
     const PtyPair next("PtyPair test");
     CHECK(next.slave_path() != kept);
     errno = 0;

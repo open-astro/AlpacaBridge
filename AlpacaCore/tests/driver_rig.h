@@ -217,6 +217,34 @@ std::chrono::microseconds timed(Fn&& fn) {
     return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
 }
 
+// Whether `call` can return within `bound`, a tight real-time limit. A busy host can stop the thread for longer than
+// that, and it only ever makes a call slower, so a slow try is repeated, up to five times, and one fast try is enough.
+// `call` must meet the same state in each try; `prepare` runs before each one, outside its time. Pass the time the
+// fault under test costs as `stall` when a try uses that state up (a held reply that times out): a try that slow fails
+// at once.
+template <typename Fn>
+bool returns_within(std::chrono::nanoseconds bound, Fn&& call, const std::function<void()>& prepare = {},
+                    std::chrono::nanoseconds stall = std::chrono::nanoseconds::max()) {
+    for (int tries = 0; tries < 5; ++tries) {
+        if (prepare) prepare();
+        const auto took = timed(call);
+        if (took < bound) return true;
+        if (took >= stall) return false;
+    }
+    return false;
+}
+
+// Whether one of up to five tries of a check that a busy host can miss is good. `attempt` builds all that it uses (the
+// fake, the link, the driver) again each time: what a missed try left behind, such as a late reply, could make the next
+// one good although the code under test is wrong.
+template <typename Fn>
+bool one_good_try(Fn&& attempt) {
+    for (int tries = 0; tries < 5; ++tries) {
+        if (attempt()) return true;
+    }
+    return false;
+}
+
 // Waits until another thread brings `pred` true: polls it every 1 ms of real time (steady_clock) and once more at
 // the deadline. Returns as soon as it holds, so a passing wait never costs the bound; false after `bound`. A case that
 // asserts something must NOT happen passes its own short bound. Never use it to wait out a driver timer: that goes

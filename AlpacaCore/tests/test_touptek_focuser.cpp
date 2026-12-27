@@ -31,6 +31,7 @@
 #include "driver_rig.h"
 #include "fake_task_clock.h"
 #include "fake_touptek_sdk.h"
+#include "getter_stall_probe.h"
 
 namespace {
 
@@ -93,7 +94,11 @@ std::chrono::microseconds elapsed_of(Fn&& fn) {
 }
 
 constexpr std::chrono::milliseconds kDeviceDelay{300};
-constexpr std::chrono::milliseconds kGetterBound{20};
+
+// answers_while_held() for a getter that may throw an AlpacaException: only the latency matters.
+bool answers_while_held(const std::function<void()>& getter) {
+    return alpacacore::test::answers_while_held([&] { (void)elapsed_of(getter); }, kDeviceDelay);
+}
 
 } // namespace
 
@@ -107,11 +112,11 @@ TEST_CASE("ToupTek AAF Focuser Driver - no-I/O getters do not wait on a status r
     std::thread refill([&] { (void)elapsed_of([&] { (void)driver->get_position(); }); });
     wait_entered(entered);
 
-    CHECK(elapsed_of([&] { (void)driver->get_name(); }) < kGetterBound);
-    CHECK(elapsed_of([&] { (void)driver->get_max_step(); }) < kGetterBound);
-    CHECK(elapsed_of([&] { (void)driver->get_max_increment(); }) < kGetterBound);
-    CHECK(elapsed_of([&] { (void)driver->get_connected(); }) < kGetterBound);
-    CHECK(elapsed_of([&] { (void)driver->get_unique_id(); }) < kGetterBound);
+    CHECK(answers_while_held([&] { (void)driver->get_name(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_max_step(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_max_increment(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_connected(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_unique_id(); }));
 
     refill.join();
     fake.before_call = nullptr;
@@ -130,9 +135,9 @@ TEST_CASE("ToupTek AAF Focuser Driver - no-I/O getters do not wait on a connect"
     std::thread connect([&] { (void)elapsed_of([&] { driver->set_connected(true); }); });
     wait_entered(entered);
 
-    CHECK(elapsed_of([&] { (void)driver->get_name(); }) < kGetterBound);
-    CHECK(elapsed_of([&] { (void)driver->get_connected(); }) < kGetterBound);
-    CHECK(elapsed_of([&] { (void)driver->get_unique_id(); }) < kGetterBound);
+    CHECK(answers_while_held([&] { (void)driver->get_name(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_connected(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_unique_id(); }));
 
     connect.join();
     fake.before_call = nullptr;

@@ -599,8 +599,8 @@ TEST_CASE("ZWO CAA Rotator Driver - Name and UniqueID answer while a connect hol
     driver->connect();
     REQUIRE(wait_for_flag(sdk.open_entered));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { (void)driver->get_name(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_unique_id(); }));
     CHECK(driver->get_connecting());  // the open is still in flight, so the timings above are not vacuous
 
     REQUIRE(wait_until_connected(*driver));
@@ -628,9 +628,9 @@ TEST_CASE("ZWO CAA Rotator Driver - Identity answers while a status read is in f
     });
     REQUIRE(wait_for_flag(sdk.read_entered));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
-    CHECK(timed([&] { CHECK(driver->get_can_reverse()); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { (void)driver->get_name(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_unique_id(); }));
+    CHECK(answers_while_held([&] { CHECK(driver->get_can_reverse()); }));
     CHECK(sdk.busy.load() > 0);  // the refill is still in flight
 
     reader.join();
@@ -849,7 +849,7 @@ TEST_CASE("ZWO CAA Rotator Driver - Firmware answers while a status read is in f
         }
     });
     REQUIRE(wait_for_flag(sdk.read_entered));
-    CHECK(timed([&] { CHECK(driver->get_device_firmware().has_value()); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { CHECK(driver->get_device_firmware().has_value()); }));
     reader.join();
     driver->set_connected(false);
 }
