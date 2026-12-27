@@ -7912,6 +7912,32 @@ TEST_CASE("Bisque MoveAxis - a PulseGuide waiting for a stop check sends nothing
     CHECK(rig.mount.guide_commands.load() == 0);
 }
 
+// #4115: a GOTO that lands while the pulse waits starts the settle time, in which no pulse may move the mount (#4113).
+TEST_CASE("Bisque MoveAxis - a PulseGuide waiting for a stop check fails when a settle time starts (#4115)",
+          "[bisque][telescope][goto-safety][moveaxis][pulseguide]") {
+    ClockedBisque rig;
+    rig.driver->set_slew_settle_time(30);
+    rig.move(0, kJogRate);
+    rig.stop(0);
+    const auto starts = rig.clock.task_start_count();
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(0, 100));
+    rig.wait_for_bodies(starts);
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    // The next slew finds the first one complete, which starts its settle time, and is refused for Tracking off.
+    rig.mount.tracking = false;
+    require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(6.0, 21.0); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    rig.mount.tracking = true;
+    REQUIRE_NOTHROW(rig.driver->set_tracking(true));
+    REQUIRE(rig.driver->get_slewing());
+    rig.advance_caps(std::chrono::seconds(0));
+    std::string message;
+    CHECK(wait_real([&] { return error_code_of([&] { (void)rig.driver->get_is_pulse_guiding(); }, &message) != 0; },
+                    std::chrono::seconds(5)));
+    CHECK(contains(message, "until the settle time has ended"));
+    CHECK(rig.mount.guide_commands.load() == 0);
+}
+
 // Clients stop both axes in a row: the second stop takes over the check the first one owes.
 TEST_CASE("Bisque MoveAxis - a stop of the other axis keeps the check of the first axis's stop",
           "[bisque][telescope][goto-safety][taskclock][moveaxis]") {

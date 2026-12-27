@@ -76,6 +76,10 @@ struct SynScanTelescopeSeams {
     /// On the slew slot's thread as each slew or Park body returns, before the slot counts it as returned, with no
     /// driver lock held, so a case can act while a cancelled body is still winding down (#2586).
     util::TestHook<void()> slew_body_exit;
+    /// After each read of a stop check, before the check takes mutex_ again to apply it, so a case can land a newer
+    /// AbortSlew there. On the slew slot's thread with no driver lock held; on the thread of a command that stops a
+    /// motion itself (a synchronous slew, a refused start), the locks of that command stay held.
+    util::TestHook<void()> stop_state_read;
     /// As each host clock re-sync body ends, with no driver lock held; it is told whether the body wrote the mount
     /// clock (open-astro#2419). Runs in a destructor, so what it throws is dropped.
     util::TestHook<void(bool wrote)> clock_resync_done;

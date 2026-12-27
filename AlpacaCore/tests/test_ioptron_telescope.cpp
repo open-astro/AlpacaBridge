@@ -5060,6 +5060,38 @@ TEST_CASE("iOptron Telescope Driver - a PulseGuide that sees the GOTO land first
     driver->set_connected(false);
 }
 
+// #4115: until the poll has found that the GOTO missed its target, the driver cannot tell it from one that landed.
+TEST_CASE("iOptron Telescope Driver - a PulseGuide after a GOTO that missed is refused until a poll ends it (#4115)",
+          "[ioptron][telescope][unit][fake][pulseguide]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/9000.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = io::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);
+    age_past_connect_grace(clock);
+    driver->set_slew_settle_time(60);
+
+    driver->slew_to_coordinates_async(13.0, 20.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);
+    advance_polling(clock, std::chrono::seconds(6));
+    mount.set_system_status(1);
+    const auto pulses = mount.count(":ZQ");
+    std::string text;
+    CHECK(alpacacore::test::error_code_of([&] { driver->pulse_guide(3, 500); }, &text) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    CHECK(text.find("settle time") != std::string::npos);
+    CHECK(mount.count(":ZQ") == pulses);
+
+    advance_polling(clock, std::chrono::seconds(6));
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_slewing(); }, &text) != 0);
+    CHECK(text.find("the mount stopped") != std::string::npos);
+    CHECK_NOTHROW(driver->pulse_guide(3, 500));  // no settle time started
+    driver->set_connected(false);
+}
+
 // Issue #2063: a status read while the async body waits for mutex_ sees the mount still stopped; the GOTO that goes
 // out after it must clear that stop, or a PulseGuide masks the running slew.
 TEST_CASE("iOptron Telescope Driver - Slewing stays true for a PulseGuide during a GOTO sent after a held body",

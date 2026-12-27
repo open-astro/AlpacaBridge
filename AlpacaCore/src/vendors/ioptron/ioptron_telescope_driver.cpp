@@ -256,7 +256,8 @@ private:
             return call([](auto& p) { return p.slew_to_ra_dec(); });
         }
         // A :Q# is owed until the stop check verifies it, sent or not (relink_stop_, #4029), but not with `owed` false:
-        // the AbortSlew of a mount at rest.
+        // the AbortSlew of a mount at rest. The caller holds the state gate, which guards relink_stop_; the Connect has
+        // no need to (see there).
         void stop_slewing(bool owed = true) const {
             if (owed) driver_.relink_stop_.owe();
             call([](auto& p) { p.stop_slewing(); });
@@ -5514,7 +5515,8 @@ private:
     // Issue #2396 (AB-9): the next Connect that opens the port sends :Q# first. A GOTO or MoveAxis was running when the
     // link was lost, or a stop that the driver sent is not verified (#4029). A verified stop check, polls of a mount at
     // rest or an accepted GOTO, Park or FindHome end it. It brings no Tracking command: the restore of a stop ends with
-    // its session (forget_motion_tracking_locked(), #4032). Under mutex_.
+    // its session (forget_motion_tracking_locked(), #4032). Under mutex_,
+    // but for the Connect's own :Q#: no poll and no stop check runs then.
     mutable util::RelinkMotionStop relink_stop_;
     // Under mutex_: a fresh status showed the mount stopped while slew_in_progress_ was still set (nobody read
     // Slewing). Reset by every GOTO initiator, by dispatch_slew_command_locked() and by a settle trim dispatch.

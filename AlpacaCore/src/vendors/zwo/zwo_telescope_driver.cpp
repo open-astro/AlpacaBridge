@@ -758,7 +758,7 @@ public:
                 if (stop_first) {
                     protocol.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
-                    request_stop_verify_locked();  // checked and sent again, as AbortSlew's (#3348)
+                    request_stop_verify_locked(/*owed=*/true);  // checked and sent again, as AbortSlew's (#3348)
                     ALPACA_LOG_INFO("ZWO", "Connect: sent the :Q that the last session left owed");
                 }
                 const std::uint64_t client_writes_seen = utc_client_writes_copy();
@@ -2158,6 +2158,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             refuse_pulse_during_slew_locked(clock_.now());  // for a zero duration; checked again as the pulse is queued
             if (effective_duration == 0) {
+                motion_owner_.check_pulse_axis(ra_axis ? 0 : 1);  // the claim below refuses the others (#4115)
                 return;
             }
             guide_rate_deg_per_sec = ra_axis ? guide_rate_.ra : guide_rate_.dec;
@@ -4028,7 +4029,8 @@ private:
                     lock.lock();
                     stop_unsent_ = false;
                     if (goto_watch_ && goto_watch_->claim == overdue) goto_watch_.reset();
-                    request_stop_verify_locked();  // #2408, #2966: checked and sent again (run_stop_verify())
+                    request_stop_verify_locked(
+                        /*owed=*/true);  // #2408, #2966: checked and sent again (run_stop_verify())
                     return;
                 }
                 case BoundAction::ParkOverdue: {
@@ -4038,7 +4040,7 @@ private:
                     park_command_active_ = false;  // this Park's bound is spent
                     park_motion_seen_ = false;
                     park_failed_ = true;                // AtPark and Slewing raise it until the next command
-                    request_stop_verify_locked();       // checked and sent again (run_stop_verify())
+                    request_stop_verify_locked(/*owed=*/true);  // checked and sent again (run_stop_verify())
                     last_slew_error_ =
                         "Park did not end within " +
                         std::to_string(
@@ -4054,7 +4056,7 @@ private:
                     protocol_.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
                     home_command_active_ = false;       // this FindHome's bound is spent
-                    request_stop_verify_locked();       // checked and sent again (run_stop_verify())
+                    request_stop_verify_locked(/*owed=*/true);  // checked and sent again (run_stop_verify())
                     last_slew_error_ = "FindHome did not end within " +
                                        std::to_string(util::kMaxHomeSearchDuration.count()) +
                                        " s; the driver stopped it";
@@ -4080,9 +4082,11 @@ private:
     // (clear_last_slew_error_locked(): a new initiator, AbortSlew, a connect or a disconnect) ends it. Unpark and a
     // stop alone (Sync, SetPark, MoveAxis(axis, 0)) do not: a ":Q" after them stops nothing new.
 
-    void request_stop_verify_locked(bool owed = true) {
+    // `owed`: the next Connect repeats the stop until it is verified (#4029); false for the AbortSlew of a mount at
+    // rest.
+    void request_stop_verify_locked(bool owed) {
         stop_verify_pending_ = true;
-        if (owed) relink_stop_.owe(clock_.now());  // #4029: until it is verified
+        if (owed) relink_stop_.owe(clock_.now());
     }
 
     // #4029: before a ":Q" of the driver's own, which can fail: with nothing sent, no poll ends the record.
