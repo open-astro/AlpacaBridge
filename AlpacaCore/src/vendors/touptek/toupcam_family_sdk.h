@@ -646,8 +646,9 @@ public:
     std::string get_open_camera_serial(const std::string& id) override {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto handle = refs_.find(id);
-        const auto known = handle ? serials_.find(*handle) : serials_.end();
-        return known == serials_.end() ? std::string() : known->second;
+        if (!handle) return {};
+        const auto known = serials_.find(*handle);
+        return known != serials_.end() ? known->second : std::string();
     }
 
     // The SDK writes at most fwver[16], hwver[16], fpgaver[16] and pdate[10] (the
