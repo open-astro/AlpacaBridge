@@ -66,6 +66,16 @@ private:
     HoldWindow window_;
 };
 
+/// Refuses a PulseGuide in the settle time after a slew with InvalidOperation. ITelescopeV4: Slewing must not be true
+/// during a PulseGuide. A driver calls it with its Slewing value for the settle time, before it sends anything and for
+/// a zero duration too (#4113).
+inline void refuse_pulse_in_settle_time(bool settling) {
+    if (settling) {
+        throw AlpacaException("PulseGuide is not allowed until the settle time has ended",
+                              AlpacaError::InvalidOperation);
+    }
+}
+
 /// How long a synchronous slew's settle wait can outlast the command that ended it.
 inline constexpr std::chrono::milliseconds kSlewSettleStep{250};
 

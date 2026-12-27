@@ -119,9 +119,6 @@ struct ScenarioTable {
     bool relink_stop_fails_connect = false;
     /// The bridge drives one mount of this vendor at a time: a second entry's Connect is refused (#3906).
     bool one_mount_per_bridge = false;
-    /// A PulseGuide in the settle time after a slew is refused, where other mounts take it. The settle time goes on in
-    /// both cases (decision 0022 rule 6).
-    bool refuses_pulse_in_settle = false;
     /// When not empty, the only scenarios that run: for a second model of a mount that already runs them all.
     std::vector<Scenario> only{};
 };
@@ -387,15 +384,18 @@ private:
 
     static std::vector<Entry> all(const Make& make) {
         return {
-            {Scenario::PulseDuringGoTo, "PulseGuide during a GOTO is refused (#2504, #2459)",
+            {Scenario::PulseDuringGoTo, "PulseGuide during a GOTO is refused (#2504, #2459, #4113)",
              [](MountSequence& m, const ScenarioTable&) {
                  // The steps one by one: a GOTO that landed within the poll would make the pulse one at rest.
                  m.connect();
                  m.go_to(m.state());
                  m.poll();
                  REQUIRE(MountSequence::slewing(m.state()));
-                 const auto code = error_code_of([&] { m.driver().pulse_guide(0, 500); });
-                 REQUIRE(code == AlpacaError::InvalidOperation);
+                 for (int duration : {500, 0}) {
+                     CAPTURE(duration);
+                     const auto code = error_code_of([&] { m.driver().pulse_guide(0, duration); });
+                     REQUIRE(code == AlpacaError::InvalidOperation);
+                 }
                  m.abort(false);
              }},
             {Scenario::PulseAfterGoTo, "A PulseGuide after a GOTO reports the position the GOTO reached (#3921)",
@@ -1294,19 +1294,21 @@ private:
                  }
                  REQUIRE(ended);
              }},
-            {Scenario::SettleOutlastsPulse, "A PulseGuide does not end the settle time (#3909)",
-             [](MountSequence& m, const ScenarioTable& table) {
+            {Scenario::SettleOutlastsPulse,
+             "A PulseGuide does not end the settle time, and is refused in it (#3909, #4113)",
+             [](MountSequence& m, const ScenarioTable&) {
                  m.connect();
                  constexpr std::chrono::seconds kSettle{90};
                  land_go_to(m, kSettle);  // returns with up to 30 s of the settle time left
-                 for (int direction : {0, 1, 2, 3}) {
-                     CAPTURE(direction);
-                     const int code = error_code_of([&] { m.call([&] { m.driver().pulse_guide(direction, 500); }); });
-                     REQUIRE(code == (table.refuses_pulse_in_settle ? AlpacaError::InvalidOperation : 0));
-                     REQUIRE(m.driver().get_slewing());
-                     if (table.refuses_pulse_in_settle) REQUIRE_FALSE(MountSequence::moving(m.state()));
-                     REQUIRE(m.until([&] { return !m.driver().get_is_pulse_guiding(); }));
-                     REQUIRE(m.driver().get_slewing());
+                 for (int duration : {500, 0}) {
+                     for (int direction : {0, 1, 2, 3}) {
+                         CAPTURE(duration, direction);
+                         require_alpaca_error([&] { m.call([&] { m.driver().pulse_guide(direction, duration); }); },
+                                              AlpacaError::InvalidOperation);
+                         REQUIRE_FALSE(MountSequence::moving(m.state()));
+                         REQUIRE_FALSE(m.driver().get_is_pulse_guiding());
+                         REQUIRE(m.driver().get_slewing());
+                     }
                  }
                  REQUIRE_FALSE(m.until([&] { return !m.driver().get_slewing(); }, std::chrono::seconds(10)));
                  REQUIRE(m.until([&] { return stopped(m); }, kSettle));

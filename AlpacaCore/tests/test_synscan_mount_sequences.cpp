@@ -100,8 +100,7 @@ TEST_CASE("SynScan - shared motion scenarios", "[synscan][telescope][unit][mount
                                                    {Scenario::ParkDuringUnpark, kNoUnpark},
                                                },
                                            .relink_stop_fails_connect = true,
-                                           .one_mount_per_bridge = true,
-                                           .refuses_pulse_in_settle = true});
+                                           .one_mount_per_bridge = true});
 }
 
 // #4029: the RA stop ends sidereal tracking, so the owed stop is followed by the tracking mode that the client had.

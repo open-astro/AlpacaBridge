@@ -2153,12 +2153,13 @@ public:
 
         // 0..kDefaultMaxPulseGuideMs: the gate refuses a longer pulse (#2292); it is no longer clamped.
         const int effective_duration = duration;
-        if (effective_duration <= 0) {
-            return;
-        }
         double guide_rate_deg_per_sec = 0.0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            refuse_pulse_during_slew_locked(clock_.now());  // for a zero duration; checked again as the pulse is queued
+            if (effective_duration == 0) {
+                return;
+            }
             guide_rate_deg_per_sec = ra_axis ? guide_rate_.ra : guide_rate_.dec;
         }
         guide_rate_deg_per_sec = std::abs(guide_rate_deg_per_sec);
@@ -3051,7 +3052,8 @@ private:
 
     // #2263, #2459, ITelescopeV4: a PulseGuide is refused while a slew, park or home runs: while its claim is the
     // newest, from that claim until its call returns (PendingCommand) and while this driver's GOTO is in flight, so
-    // also after a jog in the claim gap took an axis from the slew claim. Under mutex_; it only ends a finished claim.
+    // also after a jog in the claim gap took an axis from the slew claim. Refused in the settle time after that GOTO
+    // too (#4113). Under mutex_; it only ends a finished claim.
     void refuse_pulse_during_slew_locked(util::HoldWindow::mono now) {
         if (!slew_motion_running_locked(now)) {
             motion_owner_.finished(slew_claim_);
@@ -3061,6 +3063,7 @@ private:
             throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
                                   AlpacaError::InvalidOperation);
         }
+        util::refuse_pulse_in_settle_time(settle_.active(now));
     }
 
     void clear_jogs_locked() {
