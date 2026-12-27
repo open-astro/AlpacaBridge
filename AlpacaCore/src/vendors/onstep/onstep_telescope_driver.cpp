@@ -4692,14 +4692,13 @@ private:
         // OnStepX 10.30h at 0.2 s polling: no frame without 'h' before 'H'). Before that commit (released 10.30e and
         // earlier) guideDone() sets HS_NONE before that move (10.30e Home.cpp), so it shows nothing in :GU# and Slewing
         // reads false for it. A failed home with no limit code reads Slewing false at once, not true until the bound.
-        // OnStep 4.x has no 'h' (Command.ino :GU#): its switch home shows 'g' (guideDirAxis1 || guideDirAxis2), with an
-        // idle moment between the fast and the slow search (Home.ino FH_IDLE). 'g' with no GOTO is also a plain guide
-        // move, so only the FindHome this driver started and still watches, once a status showed it search, counts:
-        // Slewing stays true through the idle moment until the watch ends (note_motion_end_locked(): 'H', a failure or
-        // the bound).
-        // saw_switch_home is set only by a watched home (note_motion_end_locked()).
-        return status.is_homing ||
-               (!onstepx_ && firmware_identified_ && watched_motion_ && watched_motion_->saw_switch_home);
+        // OnStep 4.x has no 'h' in :GU#: its switch home shows 'g' (guideDirAxis1 || guideDirAxis2, Command.ino ~721;
+        // the braking 'b' stop of the fast pass reads as 'g' too). checkHome() (Home.ino l.11-45) starts the slow pass
+        // in the same call that sees both axes stopped, and sets atHome in the call that sees the slow pass stop, so no
+        // frame shows a gap between the passes or between the slow pass and 'H'. 'g' with no GOTO is also a plain
+        // guide move, so only a frame that shows 'g' while the FindHome this driver started is watched counts.
+        return status.is_homing || (!onstepx_ && firmware_identified_ && status.is_guide_active && watched_motion_ &&
+                                    watched_motion_->motion == MotionKind::Home);
     }
 
     static bool shows_motion(const MountStatus& status) {
@@ -4941,8 +4940,7 @@ private:
             return false;
         }
         const MountStatus status = served_status_locked();
-        return status.is_homing && !status.is_slewing &&
-               !(watched_motion_ && watched_motion_->motion == MotionKind::Home);
+        return status.is_homing && !status.is_slewing;
     }
 
     void wait_for_slew_complete_locked(StateLock& lock) const {

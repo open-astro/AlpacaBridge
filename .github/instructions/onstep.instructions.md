@@ -863,10 +863,11 @@ command channel. Nothing scans the network; the host is typed in.
     not judged from an end frame with no limit code: after the switches OnStepX moves on to the sense offset (up to
     180 degrees, `Home.command.cpp` `:hC1`/`:hC2`) as an axis move. Before upstream 76a6e0a8 (first released in 10.30f) that move shows nothing in `:GU#`
     (10.30e `Home.cpp` `guideDone()` sets `HS_NONE` first), so `Slewing` reads false for it. From that commit
-    it keeps `HS_HOMING`, so `h` shows until `H` (DIY OnStepX 10.30h, 0.2 s polling: no gap). OnStep 4.x has no `h` in `:GU#` (`Command.ino`): its switch home shows `g`, and is idle between its fast and slow search (`Home.ino` `FH_IDLE`). Neither is a home not yet seen
-    running, so those are left to the bound. On 4.x `Slewing` stays true for the FindHome this driver started and watches,
-    once a status showed it search (`g`), through the idle moment until the watch ends (`H`, a failure or the bound); a bare
-    `g` with no such home is a guide move, not a slew (`get_slewing_locked()`). On OnStepX (not 4.x) a watched switch home whose end frame shows a limit
+    it keeps `HS_HOMING`, so `h` shows until `H` (DIY OnStepX 10.30h, 0.2 s polling: no gap). OnStep 4.x has no `h` in `:GU#` (`Command.ino` ~721): its switch home shows `g`. Neither is a home not yet seen
+    running, so those are left to the bound. On 4.x `Slewing` is true while a frame shows `g` (no GOTO) and the watched
+    FindHome is this driver's own, not for the whole watch (`checkHome()` in `Home.ino` starts the slow pass in the call that sees the fast pass
+    stopped and sets `atHome` in the call that sees the slow pass stop, so no frame falls between the passes or before `H`); a frame
+    with no `g` and no `H` reads false, and a bare `g` with no such home is a guide move, not a slew (`get_slewing_locked()`). On OnStepX (not 4.x) a watched switch home whose end frame shows a limit
     switch (general error 3) or a motor fault (1: `Limits::errorCode()` ranks it above 3, it is the live `Mount::motorFault()`,
     and `Home::guideDone()` fails the home on it) fails at once ("FindHome failed: the mount ended the home without reaching home (:GU# general error
     N, ...)"): OnStepX writes the limit codes as they stand (`Limits.cpp` `poll()`), so the code is a limit holding

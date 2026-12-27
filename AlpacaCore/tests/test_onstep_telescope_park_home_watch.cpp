@@ -529,17 +529,18 @@ TEST_CASE("OnStep home watch - a hand-controller home that shows after a synchro
     CHECK(rig.mount->count(":hQ#") == 0);
 }
 
-// OnStep 4.x has no 'h' in :GU# (Command.ino): its switch home shows 'g', with an idle moment between the fast and the
-// slow search (Home.ino FH_IDLE). Slewing stays true for the FindHome this driver started, once a status showed it
-// search, until the watch ends; a plain guide 'g' with no such home is no slew.
-// Falsified by: get_slewing_locked() dropping the OnStep 4.x watched-home term (the idle frame reads not slewing), its
-// "saw_switch_home" test (the frame before any 'g' reads slewing), its "!onstepx_" (the OnStepX section reads
-// slewing through the idle frame), its "firmware_identified_" (the unidentified section reads slewing), or the
-// whole term reduced to "!onstepx_ && firmware_identified_" (the guide section reads slewing: no home is watched).
-TEST_CASE("OnStep home watch - on OnStep 4.x Slewing follows this driver's switch home through its idle moment",
+// OnStep 4.x has no 'h' in :GU# (Command.ino ~721): its switch home shows 'g'. checkHome() (Home.ino) leaves no frame
+// between the passes or before 'H', so Slewing follows the 'g' of the FindHome this driver started and watches; a frame
+// with no 'g' and no 'H' reads false, and a plain guide 'g' with no such home is no slew.
+// Falsified by: get_slewing_locked() returning true for the whole watch ("watched_motion_->saw_switch_home" in place
+// of "status.is_guide_active": the no-'g' frame reads slewing), dropping the "status.is_guide_active" term (the 'g'
+// frame reads not slewing), dropping the "watched_motion_ && ... MotionKind::Home" test (the guide section reads
+// slewing), its "firmware_identified_" (the unidentified section reads slewing), or its "!onstepx_" (the OnStepX
+// section reads slewing on its no-'h' frame).
+TEST_CASE("OnStep home watch - on OnStep 4.x Slewing follows the 'g' of this driver's switch home",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
-    SECTION("OnStep 4.x: 'g', idle, 'g', then 'H'") {
+    SECTION("OnStep 4.x: 'g', no 'g', 'g', then 'H'") {
         connect_rates(rig, "4.24s");
         show(rig, "NpEW180#");
         rig.driver->find_home();
@@ -548,8 +549,8 @@ TEST_CASE("OnStep home watch - on OnStep 4.x Slewing follows this driver's switc
         CHECK_FALSE(rig.driver->get_slewing());
         show(rig, "nNpgEW180#");  // the fast search
         CHECK(rig.driver->get_slewing());
-        show(rig, "nNpEW180#");  // FH_IDLE
-        CHECK(rig.driver->get_slewing());
+        show(rig, "nNpEW180#");  // no 'g' and no 'H': not searching
+        CHECK_FALSE(rig.driver->get_slewing());
         show(rig, "nNpgEW180#");  // the slow search
         CHECK(rig.driver->get_slewing());
         show(rig, "nNpHEo180#");
@@ -564,7 +565,7 @@ TEST_CASE("OnStep home watch - on OnStep 4.x Slewing follows this driver's switc
         show(rig, "nNpEW180#");
         CHECK_FALSE(rig.driver->get_slewing());
     }
-    SECTION("firmware whose version did not read: the same frames read not slewing through the idle one") {
+    SECTION("firmware whose version did not read: the same frames read not slewing") {
         connect_rates(rig, "");  // :GVN# gives no version: not identified as 4.x
         show(rig, "NpEW180#");
         rig.driver->find_home();
@@ -573,7 +574,7 @@ TEST_CASE("OnStep home watch - on OnStep 4.x Slewing follows this driver's switc
         show(rig, "nNpEW180#");
         CHECK_FALSE(rig.driver->get_slewing());
     }
-    SECTION("OnStepX: the same frames read not slewing through the idle one") {
+    SECTION("OnStepX: the same frames read not slewing") {
         connect_rates(rig);
         show(rig, "NpEW180#");
         rig.driver->find_home();
@@ -684,7 +685,7 @@ TEST_CASE(
         show(rig, "nNpgEW180#");  // OnStep 4.x has no 'h': its home with switches shows 'g'
         show(rig, "nNpEW183#");
         CHECK_NOTHROW(rig.driver->get_at_home());
-        CHECK(rig.driver->get_slewing());  // the watched home has not ended: Slewing follows it to the bound
+        CHECK_FALSE(rig.driver->get_slewing());  // no 'g': nothing shows a search; the home waits for the bound
         elapse(rig, std::chrono::minutes(21));
         CHECK(contains(thrown_by([&] { (void)rig.driver->get_at_home(); }).second,
                        "did not finish the home within 20 minutes"));
