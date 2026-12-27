@@ -1,0 +1,2 @@
+### Fixed
+- **Rainbow Astro telescope: the next Connect no longer sends the stop of an `AbortSlew` that ended only a guide pulse** (AlpacaCore, issue #4122). That stop could end a slew that another client started after the disconnect. `AbortSlew` still stops the pulse and checks the stop. When the stop of a guide pulse could not be sent, `AbortSlew` now checks its own stop too. Covered with a simulated mount only; not run on a rig.

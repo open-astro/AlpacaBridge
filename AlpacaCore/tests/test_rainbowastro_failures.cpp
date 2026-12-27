@@ -1046,6 +1046,53 @@ TEST_CASE("Rainbow Astro Telescope Driver - each :Q# that ends a motion is owed 
     CHECK(rig.mount.count(":Q#") == 2);
 }
 
+// #4122: a guide pulse is short and ends by itself. AbortSlew stops it and checks the stop, but the next Connect sends
+// no stop for it: that could end a slew that another client started since. Any motion with the pulse still owes it, and
+// so does a pulse whose turn-off did not go out. The status poll is paused, so no poll ends the record of the stop.
+TEST_CASE("Rainbow Astro Telescope Driver - the next Connect sends no stop for a guide pulse alone (#4122)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    enum class With : std::uint8_t { Nothing, SecondAbort, Jog, OtherClientsGoto, TurnOffNotSent, MotionPastCheck };
+    const auto with = GENERATE(With::Nothing, With::SecondAbort, With::Jog, With::OtherClientsGoto,
+                               With::TurnOffNotSent, With::MotionPastCheck);
+    CAPTURE(with);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    REQUIRE(connect_paused_error(rig).empty());
+    d.pulse_guide(2, 6000);  // East: :Me#
+    REQUIRE(d.get_is_pulse_guiding());
+    REQUIRE(rig.sent(":Me#"));
+    if (with == With::Jog) d.move_axis(1, 0.8 * kSidereal);  // the guide preset, so it may run beside the pulse
+    if (with == With::OtherClientsGoto) {
+        rig.mount.set_cl_override(true);  // sent by the hand controller: only the status poll shows it
+        rig.poll(1);
+        REQUIRE(d.get_slewing());
+    }
+    if (with == With::TurnOffNotSent) {
+        const FailingSends failing(":Qe#", 3);
+        REQUIRE(step_parked(rig, [&] { return throws([&] { return d.get_is_pulse_guiding(); }); }));
+    }
+    if (with == With::MotionPastCheck) rig.mount.set_cl_override(true);
+    d.abort_slew();
+    CHECK(rig.sent(":Q#"));
+    CHECK(d.get_slewing());  // the stop is checked, also when only a pulse ran
+    if (with == With::SecondAbort) {
+        d.abort_slew();
+        CHECK(rig.sent(":Q#", 2));
+        CHECK(d.get_slewing());
+    }
+    if (with == With::MotionPastCheck) {
+        REQUIRE(step_parked(rig, [&] { return throws([&] { return d.get_slewing(); }); }));
+    }
+    rig.call_stepping([&] { d.set_connected(false); });
+    rig.mount.set_cl_override(std::nullopt);
+    const int stops = rig.mount.count(":Q#");
+    rig.call_stepping([&] { d.set_connected(true); });
+    const bool owed = with != With::Nothing && with != With::SecondAbort;
+    CHECK(rig.mount.count(":Q#") == stops + (owed ? 1 : 0));
+}
+
 // The Park has just verified its stop of the GOTO when the client ends the Park, starts a MoveAxis and aborts that.
 // The last AbortSlew cannot be sent.
 TEST_CASE("Rainbow Astro Telescope Driver - a verified stop leaves the stop of a newer AbortSlew owed (#4029)",
