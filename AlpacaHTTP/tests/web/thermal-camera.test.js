@@ -130,3 +130,16 @@ test('a saved serial is kept, not called missing, when the listing has no serial
     // Another pick is another camera, so its serial is not the saved one.
     assert.deepStrictEqual(thermalCameraSelection('cam:1', cameras, saved), { cameraIndex: 1 });
 });
+
+// #4124: a switch that learned its camera's serial is compared by index when the listing carries no serials.
+test('a camera another switch uses is labelled when the listing has no serials', () => {
+    const cameras = [{ Index: 0, Name: 'G3M662C', Serial: '', HasThermal: true },
+        { Index: 1, Name: 'ATR2600M', Serial: '', HasThermal: true }];
+    const taken = [{ cameraIndex: 1, serialNumber: 'TP2305' }];
+    const model = thermalCameraOptions(cameras, null, 'dew heater or fan', '', taken);
+    assert.strictEqual(model.options[1].label, 'G3M662C (index 0), has a dew heater or fan');
+    assert.strictEqual(model.options[2].label,
+                       'ATR2600M (index 1), has a dew heater or fan, used by another switch');
+    assert.strictEqual(thermalCameraHint(cameras, 'cam:1', 'dew heater or fan', '', null, taken),
+                       'Another switch already uses ATR2600M.');
+});
