@@ -41,6 +41,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -143,10 +144,18 @@ public:
     std::uint64_t replies_sent() const { return replies_sent_.load(); }
     unsigned accepted_connections() const { return accepted_connections_.load(); }
 
-    /// Waits (real time, at most `bound`) until the responder has taken every byte a client sent so far. A client's
+    /// Waits (real time, at most 2 s) until the responder has taken every byte a client sent so far. A client's
     /// call that ends on a command with no reply returns while the bytes are still on their way, so a fake that logs
-    /// its commands calls this before it reads the log. It returns true at once on a responder's own thread.
-    bool wait_received(std::chrono::milliseconds bound = std::chrono::seconds(2)) const {
+    /// its commands calls this before it reads the log. It returns true at once on a responder's own thread. A timeout
+    /// writes one line to stderr (#4129): most callers go on without the result, and then read an incomplete state.
+    bool wait_received() const {
+        const std::chrono::milliseconds bound = std::chrono::seconds(2);
+        if (wait_received(bound)) return true;
+        std::cerr << untaken_report(bound) << std::flush;
+        return false;
+    }
+    /// The same with the caller's own bound, for a case that expects the timeout: no line.
+    [[nodiscard]] bool wait_received(std::chrono::milliseconds bound) const {
         if (delivery_ != nullptr) return true;
         const auto deadline = std::chrono::steady_clock::now() + bound;
         while (!all_received()) {
@@ -320,10 +329,23 @@ private:
     bool all_received() const {
         std::lock_guard<std::mutex> lock(conn_mutex_);
         if (untaken_chunks_ != 0 || (listen_fd_ >= 0 && readable(listen_fd_))) return false;
-        return std::all_of(conn_fds_.begin(), conn_fds_.end(), [](int fd) {
-            int unread = 0;
-            return ::ioctl(fd, FIONREAD, &unread) != 0 || unread == 0;
-        });
+        return std::all_of(conn_fds_.begin(), conn_fds_.end(), [](int fd) { return unread_bytes(fd) == 0; });
+    }
+
+    static int unread_bytes(int fd) {
+        int unread = 0;
+        return ::ioctl(fd, FIONREAD, &unread) != 0 ? 0 : unread;
+    }
+
+    // What all_received() still waits for, as one line.
+    std::string untaken_report(std::chrono::milliseconds bound) const {
+        std::lock_guard<std::mutex> lock(conn_mutex_);
+        int unread = 0;
+        for (const int fd : conn_fds_) unread += unread_bytes(fd);
+        return "FakeMountServer (port " + std::to_string(port_) + "): wait_received() timed out after " +
+               std::to_string(bound.count()) + " ms. Not taken by the responder: " + std::to_string(untaken_chunks_) +
+               " chunk(s) read, " + std::to_string(unread) +
+               " byte(s) unread. The state read next can be incomplete.\n";
     }
 
     // Reads the next chunk; the read and the count of untaken chunks are one step for all_received().

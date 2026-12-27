@@ -28,9 +28,11 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -229,6 +231,40 @@ TEST_CASE("FakeMountServer - a hang-up armed while a blind command is on its way
     REQUIRE(server.wait_received());
     std::lock_guard<std::mutex> lock(mutex);
     CHECK(seen == std::vector<std::string>{":GVP#", ":Me#"});
+}
+
+// #4129: most callers drop the result, so the line is the only sign that the state they read can be incomplete.
+TEST_CASE("FakeMountServer - a wait that times out writes one line", "[fake][mount-server][unit]") {
+    std::ostringstream lines;
+    struct CerrTo {
+        explicit CerrTo(std::ostream& to) : saved(std::cerr.rdbuf(to.rdbuf())) {}
+        ~CerrTo() { std::cerr.rdbuf(saved); }
+        std::streambuf* saved;
+    } const redirected(lines);
+    Latch busy;
+    FakeMountServer server([&](const std::string&) {
+        busy.block();
+        return std::string();
+    });
+    REQUIRE(server.ok());
+    const Client client(server.port());
+    client.send(":GVP#");
+    REQUIRE(busy.wait_entered());
+    client.send(":Me#");  // the server is still at the first command
+    const bool in_own_bound = server.wait_received(100ms);
+    const std::string after_own_bound = lines.str();
+    const bool in_time = server.wait_received();
+    const std::string after_timeout = lines.str();
+    busy.release();
+    const bool at_last = server.wait_received();
+    CHECK_FALSE(in_own_bound);
+    CHECK(after_own_bound.empty());
+    CHECK_FALSE(in_time);
+    CHECK(after_timeout == "FakeMountServer (port " + std::to_string(server.port()) +
+                               "): wait_received() timed out after 2000 ms. Not taken by the responder: 1 chunk(s) "
+                               "read, 4 byte(s) unread. The state read next can be incomplete.\n");
+    CHECK(at_last);
+    CHECK(lines.str() == after_timeout);
 }
 
 TEST_CASE("FakeOnStepMount - the log and the motion wait for a command that is still on its way",

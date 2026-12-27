@@ -1,0 +1,2 @@
+### Added (tests)
+- **`FakeMountServer::wait_received()` writes one line when it times out** (AlpacaCore tests, issue #4129): most callers do not check the result, so a timeout on a busy host was not visible, and the test then read an incomplete state. The line gives the port and the bytes that the fake mount has not taken. A caller that expects the timeout gives its own time limit and gets no line.
