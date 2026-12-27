@@ -84,6 +84,10 @@ TEST_CASE("Altaircam C API - temperature, serial, version texts, pixel size and 
     cases::metadata_reads_and_their_refusals<AltaircamBrand>();
 }
 
+TEST_CASE("Altaircam C API - the serial number is read once per open", "[altair][altair-c-api]") {
+    cases::serial_is_read_once_per_open<AltaircamBrand>();
+}
+
 TEST_CASE("Altaircam C API - ST4 pulse guide sends its direction, and the guide state reads S_OK as guiding",
           "[altair][altair-c-api]") {
     cases::st4_guide_and_its_state<AltaircamBrand>();

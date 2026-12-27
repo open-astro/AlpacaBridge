@@ -486,7 +486,7 @@ enumeration. A bare index bound the 5.0.0~beta4 rig's dew heater to an ASI290MM 
 neither camera. The rules:
 
 - **`cameraIndex` -1 is Auto**: the one attached camera with the controls; none or
-  several is a refusal that lists them. A `serialNumber` (ZWO, Player One) binds that
+  several is a refusal that lists them. A `serialNumber` (ZWO, Player One, ToupTek) binds that
   camera only and never falls back to the index. A pinned index binds that camera
   whatever the listing says, so the driver's own probe decides (the ToupTek tail light
   has no flag), and an empty probe throws `util::thermal_capability_refusal()`, which

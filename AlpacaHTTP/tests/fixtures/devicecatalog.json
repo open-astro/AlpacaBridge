@@ -6,7 +6,9 @@
     "available": true,
     "buildOption": "ALPACACORE_ENABLE_ALTAIR",
     "fields": [
-      {"key": "cameraIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"}
+      {"key": "cameraIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"},
+      {"key": "serialNumber", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"},
+      {"key": "cameraName", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"}
     ]
   },
   {
@@ -750,7 +752,9 @@
     "available": true,
     "buildOption": "ALPACACORE_ENABLE_TOUPTEK",
     "fields": [
-      {"key": "cameraIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"}
+      {"key": "cameraIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"},
+      {"key": "serialNumber", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"},
+      {"key": "cameraName", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"}
     ]
   },
   {
@@ -785,6 +789,7 @@
     "fields": [
       {"key": "switchType", "type": "string", "default": "stellavita", "required": false, "secret": false, "role": "Discriminator"},
       {"key": "cameraIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex", "appliesWhen": {"key": "switchType", "value": "thermal"}},
+      {"key": "serialNumber", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain", "appliesWhen": {"key": "switchType", "value": "thermal"}},
       {"key": "gpioChip", "type": "string", "default": "/dev/gpiochip0", "required": false, "secret": false, "role": "Plain", "appliesWhen": {"key": "switchType", "value": "stellavita"}},
       {"key": "pwmFrequencyHz", "type": "int", "default": 100, "required": false, "secret": false, "role": "Plain", "appliesWhen": {"key": "switchType", "value": "stellavita"}},
       {"key": "ports", "type": "recordList", "required": false, "secret": false, "role": "Plain", "appliesWhen": {"key": "switchType", "value": "stellavita"}, "fields": [

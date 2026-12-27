@@ -25,6 +25,7 @@ void register_altair_schema(DeviceCatalog& catalog) {
     schema.display_name = "Altair Camera";
     schema.build_option = "ALPACACORE_ENABLE_ALTAIR";
     schema.fields = altair_camera_fields();
+    schema.normalize = normalize_toup_camera;
     catalog.add(std::move(schema));
 }
 

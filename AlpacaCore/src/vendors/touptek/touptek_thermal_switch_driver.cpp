@@ -36,6 +36,8 @@
 #include <utility>
 #include <vector>
 
+#include "camera_by_serial.h"
+#include "camera_identity_text.h"
 #include "device_check.h"
 
 namespace alpacacore::vendor::touptek {
@@ -96,12 +98,12 @@ public:
         return status_cache_.fault();
     }
 
-    ToupTekThermalSwitchDriver(int device_number, int camera_index, ToupTekSDK& sdk, util::TaskClock& clock)
+    ToupTekThermalSwitchDriver(int device_number, ToupThermalBinding binding, ToupTekSDK& sdk, util::TaskClock& clock)
         : AsyncConnectable(kLogTag),
           sdk_(sdk),
           clock_(clock),
           device_number_(device_number),
-          camera_index_(camera_index),
+          binding_(std::move(binding)),
           camera_name_("ToupTek Camera"),
           // The TTL and the fault stamp read the injected clock (decision 0005), so a test ages both with advance().
           status_cache_("ToupTek thermal switch", kStatusTtl, 3, kLogTag, clock) {}
@@ -176,25 +178,20 @@ public:
             // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a read that captured the
             // old link can no longer drop this one. The relink consumes the loss stamp (rule 3).
             (void)link_.begin_connect();
+            std::string connected_serial;
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 const auto cameras = sdk.enumerate_cameras();
                 const auto candidates = thermal_candidates(cameras);
-                util::ThermalCameraRequest request;
-                request.camera_index = camera_index_;
-                const auto choice = util::choose_thermal_camera(request, candidates, kThermalLabels);
-                if (!choice.chosen.has_value()) {
-                    ALPACA_LOG_WARN(kLogTag, choice.refusal);
-                    throw AlpacaException(choice.refusal, choice.error_code);
-                }
-                const auto& info = cameras[choice.chosen.value()];
-                bound_ = candidates[choice.chosen.value()];
-                listed_ = candidates;
-
                 // Shared, reference-counted open — coexists with the camera device.
-                HToupcam handle = sdk.open_camera_by_id(info.id);
+                const OpenedToupCamera opened = open_bound_camera(cameras, candidates);
+                HToupcam handle = opened.handle;
+                const auto& info = cameras[opened.slot];
+                bound_ = candidates[opened.slot];
+                listed_ = candidates;
                 try {
-                    std::string serial_number = sdk.get_serial_number(handle);
+                    std::string serial_number = binding_.serial.empty() ? sdk.get_serial_number(handle) : opened.serial;
+                    connected_serial = serial_number;
                     std::vector<ThermalElement> elements = build_elements(sdk, handle, info);
                     device_check_ = device_check_usable(sdk, handle, "ToupTek thermal switch", kLogTag);
                     handle_ = handle;
@@ -214,6 +211,7 @@ public:
             // After the I/O lock is released: the cache lock is taken before it, never inside it.
             status_cache_.reset();
             link_.publish_open();
+            remember_camera(connected_serial);
             return;
         }
 
@@ -640,11 +638,46 @@ private:
         return elements;
     }
 
+    // Opens the camera this switch means: by serial once one is known, else by index or Auto. The serial is filled
+    // in only on the first path. Under io_mutex_, mutex_ free; the caller owns the returned open.
+    OpenedToupCamera open_bound_camera(const std::vector<ToupCameraInfo>& cameras,
+                                       const std::vector<util::ThermalCameraCandidate>& candidates) {
+        if (!binding_.serial.empty()) {
+            return open_toup_camera_by_serial(sdk_, cameras, {binding_.serial, "", binding_.camera_index}, kLogTag);
+        }
+        util::ThermalCameraRequest request;
+        request.camera_index = binding_.camera_index;
+        const auto choice = util::choose_thermal_camera(request, candidates, kThermalLabels);
+        if (!choice.chosen.has_value()) {
+            ALPACA_LOG_WARN(kLogTag, choice.refusal);
+            throw AlpacaException(choice.refusal, choice.error_code);
+        }
+        return {*choice.chosen, sdk_.open_camera_by_id(cameras[*choice.chosen].id), ""};
+    }
+
+    // After a successful connect by a pinned index: later connects open this camera and no other (issue #4124), and
+    // the config entry stores its serial. Auto means "the one heater camera", whichever it is, so it learns nothing.
+    // Under transition_mutex_ only. A failed save never fails the connect; the next connect tries it again.
+    void remember_camera(const std::string& serial) {
+        if (binding_.camera_index < 0 || !toup_serial_names_a_camera(serial)) return;
+        if (binding_.serial != serial) serial_unsaved_ = true;
+        binding_.serial = serial;
+        if (!serial_unsaved_ || !binding_.on_serial_learned) return;
+        try {
+            binding_.on_serial_learned(serial);
+            serial_unsaved_ = false;
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN(kLogTag, "Could not store the thermal switch's camera serial: " + std::string(e.what()));
+        }
+    }
+
     // Injected SDK seam (issue #104); see touptek_sdk_wrapper.h.
     ToupTekSDK& sdk_;
     util::TaskClock& clock_;
     int device_number_;
-    int camera_index_;
+    // Which camera to open; the connect fills in the serial it learned. Touched by set_connected() only.
+    ToupThermalBinding binding_;
+    bool serial_unsaved_{false};
     std::string camera_id_;
     std::string serial_number_;
     std::string camera_name_;
@@ -672,13 +705,19 @@ private:
 };
 
 std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, int camera_index) {
-    return std::make_unique<ToupTekThermalSwitchDriver>(device_number, camera_index, ToupTekSDKWrapper::instance(),
-                                                        util::default_task_clock());
+    return create_touptek_thermal_switch(device_number, camera_index, ToupTekSDKWrapper::instance());
 }
 
 std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, int camera_index, ToupTekSDK& sdk,
                                                             util::TaskClock& clock) {
-    return std::make_unique<ToupTekThermalSwitchDriver>(device_number, camera_index, sdk, clock);
+    ToupThermalBinding binding;
+    binding.camera_index = camera_index;
+    return create_touptek_thermal_switch(device_number, std::move(binding), sdk, clock);
+}
+
+std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, ToupThermalBinding binding,
+                                                            ToupTekSDK& sdk, util::TaskClock& clock) {
+    return std::make_unique<ToupTekThermalSwitchDriver>(device_number, std::move(binding), sdk, clock);
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {

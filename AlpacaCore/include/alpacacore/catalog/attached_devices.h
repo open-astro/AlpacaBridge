@@ -30,8 +30,9 @@
 //      other listers found.
 //   5. A result whose port, HID path or camera serial a configured device
 //      names lists that device in `configured_as`. A camera entry with no
-//      `serialNumber` field (Player One, ToupTek) names the camera at its
-//      enumeration index (#3868).
+//      `serialNumber` field (Player One), or a listing that reads no serials
+//      (ToupTek), names the camera at its enumeration index (#3868), when the
+//      entry's stored model name, if any, is that camera's (#4124).
 
 #include <alpacacore/alpaca_defs.h>
 #include <alpacacore/catalog/device_catalog.h>

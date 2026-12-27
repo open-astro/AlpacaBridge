@@ -648,7 +648,7 @@ const THERMAL_AUTO_INDEX = -1;
 const THERMAL_UNLISTED_INDEXES = 4;
 
 function thermalCameraTaken(camera, taken) {
-    return (taken || []).some(t => (t.serialNumber ? t.serialNumber === camera.Serial
+    return (taken || []).some(t => (t.serialNumber && camera.Serial ? t.serialNumber === camera.Serial
                                                    : Number(t.cameraIndex) === camera.Index));
 }
 
@@ -656,6 +656,12 @@ function thermalCameraLabel(camera, controls, taken) {
     return String(camera.Name) + ' (index ' + camera.Index + '), ' +
         (camera.HasThermal ? 'has a ' : 'no ') + controls +
         (camera.HasThermal && thermalCameraTaken(camera, taken) ? ', used by another switch' : '');
+}
+
+// Whether the listing cannot say if the saved camera is attached: it carries no
+// serials (ToupTek, where only an open camera answers its own, #4124).
+function thermalSerialsUnread(cameras) {
+    return Array.isArray(cameras) && cameras.length > 0 && cameras.every(c => !c.Serial);
 }
 
 function thermalSavedIndex(saved) {
@@ -696,7 +702,7 @@ function thermalCameraOptions(cameras, saved, controls, current, taken) {
     const savedValue = thermalSavedValue(cameras, saved);
     if (savedValue === 'saved') {
         const label = saved.serialNumber
-            ? 'Saved camera, serial ' + saved.serialNumber + ' (not attached)'
+            ? 'Saved camera, serial ' + saved.serialNumber + (thermalSerialsUnread(cameras) ? '' : ' (not attached)')
             : 'Saved camera, index ' + saved.cameraIndex + ' (not attached)';
         options.push({ value: 'saved', label, disabled: false });
     }
@@ -728,7 +734,9 @@ function thermalCameraHint(cameras, value, controls, listError, saved, taken) {
             '. Pick the index of the camera this ' + controls + ' is on.';
     }
     if (value === 'saved') {
-        return 'The saved camera is not attached. Saving keeps it.';
+        return saved && saved.serialNumber && thermalSerialsUnread(cameras)
+            ? 'This switch uses the camera with this serial number. Saving keeps it.'
+            : 'The saved camera is not attached. Saving keeps it.';
     }
     const thermal = cameras.filter(c => c.HasThermal);
     if (value === '') {

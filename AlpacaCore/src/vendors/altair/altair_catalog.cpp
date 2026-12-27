@@ -19,7 +19,10 @@
 #include <alpacacore/vendor/altair/altair_camera_driver.h>
 #include <alpacacore/vendor/altair/altair_sdk_wrapper.h>
 
+#include <memory>
+
 #include "../../catalog/builtin_descriptors.h"
+#include "../touptek/camera_binding_config.h"
 #include "altair_fields.h"
 
 namespace alpacacore::catalog {
@@ -27,9 +30,14 @@ namespace alpacacore::catalog {
 void register_altair_camera_factory(DeviceCatalog& catalog, vendor::touptek::ToupTekSDK& sdk) {
     Factory factory;
     factory.key = DeviceKey{"altair", DeviceType::Camera};
-    factory.create = [&sdk](const DeviceConfig& config, int device_number) {
-        const int camera_index = static_cast<int>(config.get(kAltairCameraIndex));
-        return vendor::altair::create_altair_camera(device_number, camera_index, sdk);
+    // A bind factory for BindContext::learned_at_connect: the first connect stores the camera's serial.
+    factory.bind = [&sdk, claims = std::make_shared<vendor::touptek::ToupCameraClaims>()](
+                       const DeviceConfig& config, int device_number, const BindContext& context) {
+        BindResult result;
+        result.driver = vendor::altair::create_altair_camera(
+            device_number,
+            toup_camera_binding(config, static_cast<int>(config.get(kAltairCameraIndex)), claims, context), sdk);
+        return result;
     };
     catalog.add(std::move(factory));
 }

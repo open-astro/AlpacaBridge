@@ -283,7 +283,7 @@ TEST_CASE("Attached devices: a configured port, HID path or camera serial names 
 }
 
 TEST_CASE("Attached devices: a configured index-bound camera names its device", "[attached_devices]") {
-    // #3868: Player One and ToupTek camera entries have no serialNumber field;
+    // #3868: Player One camera entries have no serialNumber field;
     // the saved cameraIndex selects the camera, so it names the listed one.
     static const std::vector<FieldRef> index_only{kCameraIndex.ref()};
     const DeviceKey index_camera{"zeta", DeviceType::Camera};
@@ -309,6 +309,40 @@ TEST_CASE("Attached devices: a configured index-bound camera names its device", 
     REQUIRE(list.devices[1].configured_as.size() == 1);
     CHECK(list.devices[1].configured_as[0].device_number == 3);
     CHECK(list.devices[1].configured_as[0].type == DeviceType::Camera);
+}
+
+// #4124: a listing that reads no serials (ToupTek) names the camera at the index, unless the entry stored the model
+// name of another camera: the order changed since.
+TEST_CASE("Attached devices: a listing without serials matches a serial-bound camera by index and model",
+          "[attached_devices]") {
+    static const Field<std::string> kSerial{.key = "serialNumber", .default_value = ""};
+    static const Field<std::string> kName{.key = "cameraName", .default_value = ""};
+    static const std::vector<FieldRef> fields{kCameraIndex.ref(), kSerial.ref(), kName.ref()};
+    const DeviceKey key{"kappa", DeviceType::Camera};
+    test::FakeUsbSerialTree tree;
+    DeviceCatalog catalog;
+    add_schema(catalog, key, fields);
+    catalog.add_camera_lister(
+        "kappa", [] { return std::vector<AttachedCamera>{{0, "G3M662C", "", true}, {1, "ATR2600M", "", true}}; });
+    DeviceConfig same_order;
+    same_order.set("cameraIndex", std::int64_t{1});
+    same_order.set("serialNumber", std::string("TP1"));
+    same_order.set("cameraName", std::string("ATR2600M"));
+    DeviceConfig order_changed;
+    order_changed.set("cameraIndex", std::int64_t{0});
+    order_changed.set("serialNumber", std::string("TP2"));
+    order_changed.set("cameraName", std::string("ATR2600M"));
+    DeviceConfig never_connected;
+    never_connected.set("cameraIndex", std::int64_t{0});
+    const std::vector<ConfiguredDevice> configured{
+        {key, 4, same_order}, {key, 5, order_changed}, {key, 6, never_connected}};
+
+    const AttachedDeviceList list = list_attached_devices(catalog, configured, tree.roots());
+    REQUIRE(list.devices.size() == 2);
+    REQUIRE(list.devices[0].configured_as.size() == 1);
+    CHECK(list.devices[0].configured_as[0].device_number == 6);
+    REQUIRE(list.devices[1].configured_as.size() == 1);
+    CHECK(list.devices[1].configured_as[0].device_number == 4);
 }
 
 // #3868: an index that is not an integer, saved or declared, and a descriptor with no index field, name no camera.

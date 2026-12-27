@@ -55,3 +55,12 @@ test('catalog save assignments reproduce the hand-written payload for every gene
         }
     }
 });
+
+test('a ToupTek thermal switch sends the serial number its picker kept', async () => {
+    const descriptor = { vendor: 'touptek', deviceType: 'switch', fields: [] };
+    const { fields, elements } = inputs(descriptor, 'defaults', { switchType: 'thermal' });
+    const body = await submit(fields, elements,
+        { touptekThermalPicker: { read: () => ({ cameraIndex: 1, serialNumber: 'TP2305' }) } });
+    assert.equal(body.cameraIndex, 1);
+    assert.equal(body.serialNumber, 'TP2305');
+});
