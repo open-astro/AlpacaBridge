@@ -201,9 +201,11 @@ datagrams before each send so replies cannot get off-by-one.
 - **A `Tracking=false` during a goto holds after the landing (#3903).** The false branch of `set_tracking_locked()` clears
   `restore_tracking_after_slew_`, so the landing starts no drive (the motion-limit guard ended with the write). A
   `Tracking=true` later in the same goto sets it again (`goto_awaits_landing_locked()`): the goto's next leg stops the
-  drive that the write started, and the landing owes the restart. The write still stops or starts RA at once, and the
-  goto re-gotos to its target. Tests: `Tracking=false during a GoTo holds after the landing (#3903)` and
-  `a Tracking write during a GoTo does not end it (#3903)`.
+  drive that the write started, and the landing owes the restart. So does the rollback of a `Tracking=false` whose
+  Dec stop fails, which reads Tracking true again (#4048). The write still stops or starts RA at once, and the
+  goto re-gotos to its target. Tests: `Tracking=false during a GoTo holds after the landing (#3903)`,
+  `a Tracking write during a GoTo does not end it (#3903)` and
+  `a Tracking=false that fails on Dec during a GoTo leaves the landing its restart (#3903)`.
 - **A Tracking write or restore leaves Dec to a MoveAxis, from the MoveAxis's claim on (#4048).** It asks
   `jog_has_axis_locked()` after its wait for RA, and so do a duty burst that would start and the exit stop of a duty
   worker. The end of the MoveAxis re-applies the offset. A `DeclinationRate` or `TrackingRate` write and the end of a
@@ -441,9 +443,13 @@ datagrams before each send so replies cannot get off-by-one.
   `goto_ended_by_jog_`, which the next slot claim clears, and cancels the slot, so the goto's body sends nothing
   more. Not the lost claim: a Tracking or rate write takes one too, and that goto must still re-goto and land. The
   end of a Dec jog restarts the RA drive the goto had stopped (`ra_drive_missing_locked()`), and its time limit turns
-  Tracking off. That predicate requires `ended_goto_left_ra_stopped_`, which only a Dec jog that ends a goto sets and
-  every command that takes the RA drive clears: with no goto, tracking on and an RA rate of zero mean only that a
-  MoveAxis start, a rate write or a duty burst waits for RA to stop. A FindHome is not ended
+  Tracking off. That predicate requires `ended_goto_left_ra_stopped_`, which only a Dec jog that ends a goto sets. A
+  MoveAxis on RA, a Tracking write or restore that reaches `set_tracking_locked()`, a rate write that starts the
+  missing drive, AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that turns Tracking
+  off, the next slot claim and a reconnect clear it; a PulseGuide or a duty burst on RA leaves it set. The predicate
+  also requires a commanded RA rate of zero. `stop_leftover_axis_locked()` sets it to zero, because a goto that the
+  jog ended before its first dispatch had not stopped the drive. With no goto, tracking on and an RA rate of zero
+  mean only that a MoveAxis start, a rate write or a duty burst waits for RA to stop. A FindHome is not ended
   this way: its search goes on after a jog. Tests: `the end of a Dec MoveAxis leaves an RA MoveAxis start alone (#3903)`,
   `the time limit of a Dec MoveAxis leaves Tracking on under an RA MoveAxis start (#3903)`,
   `[motion-owner]`, and `SkyWatcher async - a pulse on the other axis does not supersede a MoveAxis

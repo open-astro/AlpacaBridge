@@ -11135,9 +11135,12 @@ TEST_CASE("SkyWatcher async - a GoTo that a MoveAxis ended does not resume after
 }
 
 // #3903: the jog arrives between the goto's start and its body, which then has nothing to send. In the second section
-// the operation slot is full of held bodies, so the goto has no body yet for the jog to cancel.
+// the operation slot is full of held bodies, so the goto has no body yet for the jog to cancel. RA still tracks then,
+// and the end of a Dec jog stops it as the other axis of the goto, so it has to start again.
 TEST_CASE("SkyWatcher async - a GoTo that a MoveAxis ended before its body ran is never sent (#3903)",
           "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
     alpacacore::test::Latch bodies;  // before the driver, which joins the held bodies
     GotoRig rig;
     sw::set_slew_spawn_for_testing(*rig.driver, [&](std::function<void()> run) {
@@ -11156,13 +11159,13 @@ TEST_CASE("SkyWatcher async - a GoTo that a MoveAxis ended before its body ran i
         REQUIRE(rig.clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));
     }
     rig.mount.set_stop_ramp_ms(0);
-    rig.driver->move_axis(0, 1.0);
+    rig.driver->move_axis(axis, 1.0);
     bodies.release();
     if (waiting.valid()) REQUIRE(waiting.get() == 0);
     rig.run_for(3s);
     CHECK(rig.mount.frames_seen('S') == targets);
-    CHECK(rig.mount.axis_running(1));  // the jog runs on
-    REQUIRE(rig.jog(0, 0.0) == 0);
+    CHECK(rig.mount.axis_running(axis + 1));  // the jog runs on
+    REQUIRE(rig.jog(axis, 0.0) == 0);
     REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
     CHECK(rig.until([&] { return rig.ra_tracks(); }, 5s));
     rig.driver->set_connected(false);
@@ -11233,6 +11236,25 @@ TEST_CASE("SkyWatcher async - Tracking=false during a GoTo holds after the landi
     CHECK_FALSE(rig.driver->get_tracking());
     CHECK_FALSE(rig.mount.axis_running(1));
     CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// #3903: a Tracking=false whose Dec stop fails reads Tracking true again (#4048), so the landing owes the restart
+// again too. Without it the goto landed with Tracking true and RA at rest.
+TEST_CASE("SkyWatcher async - a Tracking=false that fails on Dec during a GoTo leaves the landing its restart (#3903)",
+          "[skywatcher][async][goto-safety]") {
+    GotoRig rig;
+    rig.driver->set_declination_rate(10.0);  // a Dec offset, which a Tracking=false stops after RA
+    rig.start_goto_under_way();
+    rig.mount.hold_running(2, true);  // Dec never reports at rest: the stop-wait of the write times out
+    CHECK(rig.call([&] { rig.driver->set_tracking(false); }) != 0);
+    rig.mount.hold_running(2, false);
+    CHECK(rig.driver->get_tracking());
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }));
+    CHECK(rig.on_target());
+    rig.run_for(3s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
     rig.driver->set_connected(false);
 }
 

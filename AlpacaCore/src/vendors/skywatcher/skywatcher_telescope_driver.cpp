@@ -5006,12 +5006,17 @@ private:
 
     // #3306: ends the jog's leftover goto, FindHome or Park motion with the jog: stops that axis with `stop` and
     // cancels it, so the refusal ends. Nothing when there is none. Under mutex_; throws what the stop throws.
+    // A goto that the jog ended before its first dispatch had not stopped the drive, so the axis may still have a
+    // commanded rate: it ends here, or ra_drive_missing_locked() reads the stopped RA as driven (#3903).
     void stop_leftover_axis_locked(Wire::AxisStop stop) {
         const std::uint8_t axes = leftover_axes_locked();
         if (axes == 0) {
             return;
         }
-        (wire().*stop)(axes == util::MotionOwner::kPrimaryAxis ? kAxisRa : kAxisDec);
+        const int channel = axes == util::MotionOwner::kPrimaryAxis ? kAxisRa : kAxisDec;
+        (wire().*stop)(channel);
+        advance_model_anchor_locked();
+        cmd_axis_rate_deg_s_[channel - 1] = 0.0;
         motion_owner_.cancel(axes);
     }
 
@@ -5638,6 +5643,8 @@ private:
                         // Dec may still move: Tracking reads true, so the next Tracking=false stops it.
                         tracking_ = true;
                         dec_offset_running_ = true;
+                        // The landing of a goto owes the restart again (#3903), or Tracking reads true over RA at rest.
+                        restore_tracking_after_slew_ = goto_awaits_landing_locked();
                     }
                     throw;
                 }
@@ -8147,9 +8154,12 @@ private:
     // #3903: a MoveAxis ended the newest goto; the claim of the next goto, Park or FindHome clears it. A Tracking or
     // rate write also takes an axis claim from a goto, but does not end it: the landing re-gotos.
     bool goto_ended_by_jog_ = false;
-    // #3903: a Dec MoveAxis ended a goto that had stopped the RA drive, and nothing has taken RA since. Cleared by
-    // every command that takes the drive: a MoveAxis on RA, a Tracking write or restore, a rate write that starts the
-    // drive, AbortSlew, the next slot claim and a reconnect. ra_drive_missing_locked() requires it.
+    // #3903: a Dec MoveAxis ended a goto, and none of these has come since, each of which clears it: a MoveAxis on
+    // RA, a Tracking write or restore that reaches set_tracking_locked(), a rate write that starts the missing drive,
+    // AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that turns Tracking off (its time
+    // limit), the next slot claim and a reconnect. A PulseGuide or a duty burst on RA leaves it set. Set whether or
+    // not the goto had stopped the RA drive: ra_drive_missing_locked() requires it and also a commanded RA rate of
+    // zero.
     bool ended_goto_left_ra_stopped_ = false;
     util::AsyncOperation slew_{"SkyWatcher slew", slew_generation_, clock_};
     // Pulse guide, one slot per axis (open-astro#620) with a generation of its
