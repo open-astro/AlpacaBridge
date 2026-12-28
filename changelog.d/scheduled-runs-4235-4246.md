@@ -1,0 +1,4 @@
+### Fixed (CI)
+
+- **The Nightly Build passes again** (#4235). The new ToupTek SDK (#4119) leaks 8 byte blocks in its camera search, which failed 27 tests of the sanitizer run: `scripts/lsan_suppressions.txt` now mutes that SDK call only. The allsky fuzz job allows 60 s for one input, because the largest frames that the driver accepts take 10 to 25 s in the sanitizer build. Four Rainbow Astro checks read `Slewing` at the moment that `AtPark` or `AtHome` turned true, a little before the motion ended; they now wait for `Slewing`. The drivers behave as before.
+- **The scheduled Link check passes again** (#4246). Three `partial` rows of decision 0009 named only closed issues. The QHY and Player One filter wheels are now `adopted`, with their accepted limits in the row. The GPhoto camera names #4247, the idle cable pull that is still to do.
