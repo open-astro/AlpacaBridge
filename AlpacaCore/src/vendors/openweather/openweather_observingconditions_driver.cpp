@@ -122,6 +122,17 @@ double number_field(std::string_view block, std::string_view key) {
     return end == rest.c_str() ? kNaN : value;
 }
 
+// The rate in mm/h of the precipitation block "key" (rain or snow): its 1h member, else the mean rate of its 3h total.
+// OpenWeather leaves the block out while there is none, so no block is 0; a block with no number in it is NaN.
+double precipitation_rate(std::string_view payload, std::string_view key) {
+    const auto block = object_block(payload, key);
+    if (!block) {
+        return 0.0;
+    }
+    const double one_hour = number_field(*block, "1h");
+    return std::isfinite(one_hour) ? one_hour : number_field(*block, "3h") / 3.0;
+}
+
 struct Sensor {
     const char* key;  // normalized ASCOM name
     double OpenWeatherCurrentValues::*member;
@@ -137,7 +148,7 @@ const std::array<Sensor, 9> kSensors{{
     {"winddirection", &OpenWeatherCurrentValues::wind_direction_deg, "Wind direction (OpenWeather wind.deg)"},
     {"windgust", &OpenWeatherCurrentValues::wind_gust_ms, "Wind gust (OpenWeather wind.gust)"},
     {"cloudcover", &OpenWeatherCurrentValues::cloud_cover_pct, "Model cloud cover (OpenWeather clouds.all)"},
-    {"rainrate", &OpenWeatherCurrentValues::rain_rate_mmh, "Rain in the last hour (OpenWeather rain.1h)"},
+    {"rainrate", &OpenWeatherCurrentValues::rain_rate_mmh, "Rain and snow rate (OpenWeather rain and snow)"},
 }};
 
 const Sensor& sensor(std::string_view key) {
@@ -598,7 +609,7 @@ std::optional<OpenWeatherCurrentValues> parse_openweather_current(std::string_vi
     if (!main) {
         return std::nullopt;
     }
-    OpenWeatherCurrentValues c{kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, 0.0, kNaN};
+    OpenWeatherCurrentValues c{kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN};
     c.temperature_c = number_field(*main, "temp");
     c.humidity = number_field(*main, "humidity");
     c.pressure_hpa = number_field(*main, "grnd_level");
@@ -611,9 +622,12 @@ std::optional<OpenWeatherCurrentValues> parse_openweather_current(std::string_vi
     if (const auto clouds = object_block(payload, "clouds")) {
         c.cloud_cover_pct = number_field(*clouds, "all");
     }
-    if (const auto rain = object_block(payload, "rain")) {
-        c.rain_rate_mmh = number_field(*rain, "1h");
-    }
+    // Rain and snow together (#3916). When one block has no number the other still counts while it falls; with nothing
+    // falling in the other the rate is unset, never 0.
+    const double rain = precipitation_rate(payload, "rain");
+    const double snow = precipitation_rate(payload, "snow");
+    const double known = (std::isfinite(rain) ? rain : 0.0) + (std::isfinite(snow) ? snow : 0.0);
+    c.rain_rate_mmh = known > 0.0 ? known : rain + snow;
     c.observed_epoch_s = number_field(payload, "dt");
     return c;
 }

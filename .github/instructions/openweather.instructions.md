@@ -30,8 +30,11 @@ and rain rate come from the reply; DewPoint is computed from temperature and hum
 - **Pressure** is `main.grnd_level`, the pressure at ground level at the location: ASCOM asks for the pressure at the
   observatory, not reduced to sea level, which is what `main.pressure` is. A reply with no `grnd_level` leaves Pressure
   unset.
-- **RainRate** is `rain.1h`. OpenWeather leaves the `rain` block out while it is dry, so no block reads 0; a block with
-  only a 3 h total leaves the rate unset.
+- **RainRate** is rain plus snow (issue #3916): `rain.1h` + `snow.1h`, which OpenWeather documents as precipitation in
+  mm/h. A block with only a 3 h total (not in today's documentation) counts as that total divided by 3. OpenWeather
+  leaves a block out while there is none, so no block reads 0. A block with no number leaves the rate unset, unless
+  the other block is above 0. OpenWeather does not say whether a snow figure is melted water or depth, so while it
+  snows the number shows that something falls, not how much water.
 - **CloudCover** is the model's `clouds.all`, not a measurement at the site.
 - OpenWeather omits a value it has none for (`wind.gust` on a calm day). A sensor is supported from its first value and
   stays supported (the WeeWX rule): `PropertyNotImplemented` before, `ValueNotSet` when a later reply leaves it out.
