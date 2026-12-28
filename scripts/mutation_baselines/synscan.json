@@ -2116,14 +2116,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4824,
-    "mutator": "cxx_le_to_lt",
-    "line": "util::axis_miss_arcsec({ra, dec}, {target_ra_hours_, target_dec_degrees_}) <=",
-    "classification": "equivalent",
-    "reason": "`<=` to `<` differs only when axis_miss_arcsec equals kLandingFarMissArcsec (600.0) exactly. The miss is a computed double from a 24-bit handset reading and an arbitrary target; no fake input yields exactly 600.0 deterministically, so no test can pin the equality."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 4894,
     "mutator": "cxx_init_const",
     "line": "bool finished = false;",
@@ -2541,6 +2533,14 @@
       24,
       "(void)(lock)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 5245,
+    "mutator": "cxx_le_to_lt",
+    "line": "util::landing_miss_arcsec({ra, dec}, {target_ra_hours_, target_dec_degrees_}) <=",
+    "classification": "skipped-gap",
+    "reason": "`<=` to `<` differs only when landing_miss_arcsec equals kLandingFarMissArcsec (600.0) exactly. The miss is a great-circle distance (sin, cos, asin) between a decoded 24-bit reading and the target, so a case has to search for a target that rounds to 600.0. Nothing depends on the side that one value falls on."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
