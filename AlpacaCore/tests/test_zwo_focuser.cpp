@@ -488,8 +488,8 @@ TEST_CASE("ZWO EAF Focuser Driver - Name and UniqueID answer while a connect hol
     driver->connect();
     REQUIRE(wait_for_flag(sdk.open_entered));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { (void)driver->get_name(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_unique_id(); }));
     CHECK(driver->get_connecting());  // the open is still in flight, so the timings above are not vacuous
 
     REQUIRE(wait_until_connected(*driver));
@@ -516,10 +516,10 @@ TEST_CASE("ZWO EAF Focuser Driver - Identity and limits answer while a status re
     });
     REQUIRE(wait_for_flag(sdk.read_entered));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
-    CHECK(timed([&] { CHECK(driver->get_max_step() == 60000); }) < kGetterBudget);
-    CHECK(timed([&] { CHECK(driver->get_max_increment() == 1000); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { (void)driver->get_name(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_unique_id(); }));
+    CHECK(answers_while_held([&] { CHECK(driver->get_max_step() == 60000); }));
+    CHECK(answers_while_held([&] { CHECK(driver->get_max_increment() == 1000); }));
     CHECK(sdk.busy.load() > 0);  // the refill is still in flight
 
     reader.join();
@@ -1116,7 +1116,7 @@ TEST_CASE("ZWO EAF Focuser Driver - Firmware answers while a status read is in f
         }
     });
     REQUIRE(wait_for_flag(sdk.read_entered));
-    CHECK(timed([&] { CHECK(driver->get_device_firmware().has_value()); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { CHECK(driver->get_device_firmware().has_value()); }));
     reader.join();
     driver->set_connected(false);
 }

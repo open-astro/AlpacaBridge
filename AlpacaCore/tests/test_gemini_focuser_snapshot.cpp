@@ -40,13 +40,12 @@
 #include "foreign_driver_stubs.h"
 #include "getter_stall_probe.h"
 
+using alpacacore::test::answers_while_held;
 using alpacacore::test::connect_and_park;
 using alpacacore::test::FakeGeminiFocuser;
 using alpacacore::test::FakeTaskClock;
-using alpacacore::test::kGetterBudget;
 using alpacacore::test::PolledRig;
 using alpacacore::test::tick;
-using alpacacore::test::timed;
 using namespace std::chrono_literals;
 
 namespace {
@@ -164,7 +163,7 @@ TEST_CASE("Gemini Focuser Snapshot - a TempComp read returns within the getter b
     rig.clock().advance(kTick);
     REQUIRE(rig.fake().wait_reply_held(kBound));
 
-    CHECK(timed([&] { CHECK(rig.driver().get_temp_comp() == true); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { CHECK(rig.driver().get_temp_comp() == true); }));
     rig.fake().release_reply();
 }
 

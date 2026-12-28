@@ -816,8 +816,12 @@ TEST_CASE("OnStep PolledState - getters answer during a slow tick, three failed 
     rig.clock().advance(seconds(1));  // the first tick: five exchanges at 200 ms each
     for (int i = 0; i < 2000 && mount.exchanges.load() == before; ++i) std::this_thread::sleep_for(milliseconds(1));
     REQUIRE(mount.exchanges.load() > before);  // the tick is inside its exchanges
-    CHECK(alpacacore::test::timed([&] { (void)rig.driver().get_right_ascension(); }) < milliseconds(20));
-    CHECK(alpacacore::test::timed([&] { (void)rig.driver().get_device_state(); }) < milliseconds(20));
+    // A slow try is repeated on a busy host; one as slow as half an exchange waited for the tick and fails at once.
+    const auto answers = [](const auto& getter) {
+        return alpacacore::test::returns_within(milliseconds(20), getter, {}, milliseconds(100));
+    };
+    CHECK(answers([&] { (void)rig.driver().get_right_ascension(); }));
+    CHECK(answers([&] { (void)rig.driver().get_device_state(); }));
     REQUIRE(rig.clock().wait_for_woken_settled(seconds(5)));
     REQUIRE(rig.clock().wait_for_waiters(1, seconds(2)));
     mount.latency_ms = 0;

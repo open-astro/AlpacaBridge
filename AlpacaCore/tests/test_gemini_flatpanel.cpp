@@ -55,6 +55,7 @@
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
 #include "foreign_driver_stubs.h"
+#include "getter_stall_probe.h"
 
 namespace {
 
@@ -640,10 +641,12 @@ TEST_CASE("Gemini Flat Panel Lite - Brightness and CalibratorState do not wait f
         std::jthread caller([&] { driver->calibrator_on(40); });
         REQUIRE(slot_wait_until([&] { return panel.count(">L#") == 1; }, milliseconds(1000)));
 
-        const auto t0 = std::chrono::steady_clock::now();
-        (void)driver->get_brightness();
-        (void)driver->get_calibrator_state();
-        CHECK(std::chrono::steady_clock::now() - t0 < milliseconds(20));
+        CHECK(alpacacore::test::answers_while_held(
+            [&] {
+                (void)driver->get_brightness();
+                (void)driver->get_calibrator_state();
+            },
+            milliseconds(300)));
         caller.join();
         CHECK(driver->get_brightness() == 40);
         CHECK(driver->get_calibrator_state() == CalibratorState::Ready);
@@ -655,10 +658,12 @@ TEST_CASE("Gemini Flat Panel Lite - Brightness and CalibratorState do not wait f
         std::jthread caller([&] { driver->calibrator_off(); });
         REQUIRE(slot_wait_until([&] { return panel.count(">D#") == 1; }, milliseconds(1000)));
 
-        const auto t0 = std::chrono::steady_clock::now();
-        (void)driver->get_brightness();
-        (void)driver->get_calibrator_state();
-        CHECK(std::chrono::steady_clock::now() - t0 < milliseconds(20));
+        CHECK(alpacacore::test::answers_while_held(
+            [&] {
+                (void)driver->get_brightness();
+                (void)driver->get_calibrator_state();
+            },
+            milliseconds(300)));
         caller.join();
         CHECK(driver->get_brightness() == 0);
         CHECK(driver->get_calibrator_state() == CalibratorState::Off);

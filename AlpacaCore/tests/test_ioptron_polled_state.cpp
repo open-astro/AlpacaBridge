@@ -145,8 +145,7 @@ void check_getters_answer_from_the_frame(TelescopeDriver& driver, FakeIoptronMou
     for (const auto& getter : served_getters()) {
         INFO(getter.label);
         const auto before = sent(mount);
-        const auto elapsed = alpacacore::test::timed([&] { CHECK_NOTHROW(getter.read(driver)); });
-        CHECK(elapsed < kGetterBudget);
+        CHECK(alpacacore::test::returns_within(kGetterBudget, [&] { CHECK_NOTHROW(getter.read(driver)); }));
         CHECK(sent(mount) == before);
     }
 }

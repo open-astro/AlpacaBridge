@@ -2184,10 +2184,10 @@ TEST_CASE("Player One Camera Driver - Name and identity getters answer while a c
     std::thread connector([&] { camera->set_connected(true); });
     const bool entered = wait_for_flag(open_entered);
     if (entered) {
-        CHECK(timed([&] { (void)camera->get_name(); }) < kGetterBudget);
-        CHECK(timed([&] { (void)camera->get_unique_id(); }) < kGetterBudget);
-        CHECK(timed([&] { alpacacore::test::check_camera_static_reads_not_connected(*camera); }) < kGetterBudget);
-        CHECK(timed([&] { CHECK_FALSE(camera->get_connected()); }) < kGetterBudget);
+        CHECK(answers_while_held([&] { (void)camera->get_name(); }));
+        CHECK(answers_while_held([&] { (void)camera->get_unique_id(); }));
+        CHECK(answers_while_held([&] { alpacacore::test::check_camera_static_reads_not_connected(*camera); }));
+        CHECK(answers_while_held([&] { CHECK_FALSE(camera->get_connected()); }));
         CHECK_FALSE(info_read_during_open.load());  // the name getter does not reach the SDK behind the open
         CHECK_FALSE(release_open.load());           // the open is still held, so the timings above are not vacuous
     }
@@ -2224,7 +2224,7 @@ TEST_CASE("Player One Camera Driver - Name on a disconnected camera never enumer
         }
     };
     std::string name;
-    const bool in_budget = timed([&] { name = camera->get_name(); }) < kGetterBudget;
+    const bool in_budget = answers_while_held([&] { name = camera->get_name(); });
     release = true;
     CHECK(in_budget);
     CHECK(name == expected);
