@@ -182,10 +182,15 @@ TEST_CASE("SkyWatcher snapshot - a client write reads back before the next poll 
     };
     for (const auto& c : cases) {
         CAPTURE(c.name);
-        c.write();  // on a fast link: the write may reach the board
-        mount.set_reply_latency(kLatency);
         bool read = false;
-        const bool fast = returns_within(kGetterBudget, [&] { read = c.read_back(); });
+        // Written again before each try: a read-back that asks the mount once after a write is slow in all of them.
+        const bool fast = returns_within(
+            kGetterBudget, [&] { read = c.read_back(); },
+            [&] {
+                mount.set_reply_latency(milliseconds(0));
+                c.write();  // on a fast link: the write may reach the board
+                mount.set_reply_latency(kLatency);
+            });
         mount.set_reply_latency(milliseconds(0));
         CHECK(read);
         CHECK(fast);
