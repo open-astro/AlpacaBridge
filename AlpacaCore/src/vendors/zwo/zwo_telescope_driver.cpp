@@ -1019,7 +1019,36 @@ public:
 
     bool get_tracking() const override { return measured(read_frame().tracking, "Tracking"); }
 
-    void set_tracking(bool tracking) override {
+    void set_tracking(bool tracking) override { write_tracking(tracking, TrackingWriter::Client); }
+
+private:
+    enum class TrackingWriter : std::uint8_t { Client, Park, JogEnd };
+
+    // #4169 (decided by the owner on 2026-12-28): the client's last Tracking write is the state the mount has after a
+    // jog ends. A client write the mount took is therefore the state the running jog's end puts back. It goes to every
+    // jogging axis that holds a saved state, or to a jogging one when none holds any. Caller holds mutex_.
+    void note_client_tracking_write_locked(bool tracking) {
+        ++client_tracking_writes_;
+        client_tracking_ = tracking;
+        bool held = false;
+        for (int axis = 0; axis < 2; ++axis) {
+            if (manual_axis_slewing_[axis] && manual_axis_tracking_restore_[axis].has_value()) {
+                manual_axis_tracking_restore_[axis] = tracking;
+                held = true;
+            }
+        }
+        if (held) return;
+        for (int axis = 0; axis < 2; ++axis) {
+            if (manual_axis_slewing_[axis]) {
+                manual_axis_tracking_restore_[axis] = tracking;
+                return;
+            }
+        }
+    }
+
+    // `client_writes` is JogEnd's: the client write count when the stop took the state it puts back. A client write
+    // since then is newer, so the restore sends nothing.
+    void write_tracking(bool tracking, TrackingWriter writer, std::uint64_t client_writes = 0) {
         check_connected();
         if (tracking) {
             // Per ITelescopeV4 / ConformU: enabling tracking while parked must
@@ -1029,12 +1058,18 @@ public:
             ensure_not_parked("Tracking");
         }
         auto& protocol = protocol_;
+        const auto overtaken_locked = [&] {
+            return writer == TrackingWriter::JogEnd && client_tracking_writes_ != client_writes;
+        };
+        std::unique_lock<std::mutex> write_lock(tracking_write_mutex_);
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (overtaken_locked()) return;
             if (!tracking) {
                 goto_active_ = false;  // a commanded Tracking=false is off, GOTO or not
             }
             if (const auto frame = fresh_frame_locked(); frame && frame->tracking == tracking) {
+                if (writer == TrackingWriter::Client) note_client_tracking_write_locked(tracking);
                 return;  // a no-op write changes nothing, so it must not drop the poll in flight
             }
             snapshot_.write([](PolledFrame&) {});
@@ -1069,7 +1104,11 @@ public:
         };
 
         if (tracking) {
+            write_lock.unlock();  // a Tracking=false never waits for a pulse
             wait_for_pulse_completion(std::chrono::milliseconds(1500));
+            write_lock.lock();
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (overtaken_locked()) return;
         }
 
         std::optional<AlpacaException> last_error;
@@ -1077,6 +1116,10 @@ public:
         try {
             protocol.set_tracking_enabled(tracking);
             command_ok = true;
+            if (writer == TrackingWriter::Client) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                note_client_tracking_write_locked(tracking);
+            }
         } catch (const AlpacaException& e) {
             last_error = e;
         }
@@ -1088,6 +1131,8 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             tracking_state_cached_ = tracking;
             tracking_state_valid_ = true;
+            // The write failed, but the mount reads the written state: it is the client's write all the same.
+            if (!command_ok && writer == TrackingWriter::Client) note_client_tracking_write_locked(tracking);
             write_frame_locked();
             return;
         }
@@ -1104,6 +1149,7 @@ public:
         throw last_error.value();
     }
 
+public:
     double get_focal_length() const override {
         update_link_state();
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1489,8 +1535,10 @@ public:
             }
 
             std::optional<bool> restore_tracking;
+            std::uint64_t client_tracking_writes = 0;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
+                client_tracking_writes = client_tracking_writes_;
                 manual_axis_slewing_[axis] = false;
                 restore_tracking = manual_axis_tracking_restore_[axis];
                 manual_axis_tracking_restore_[axis] = std::nullopt;
@@ -1513,12 +1561,13 @@ public:
                 write_frame_locked();
             }
             initiator_lock.unlock();
+            if (initiator_hook_) initiator_hook_("MoveAxis stopped");
 
             if (restore_tracking.has_value()) {
                 // Tracking can be dropped by stop/abort commands after manual motion; restore prior state.
                 const bool desired_tracking = restore_tracking.value();
                 try {
-                    set_tracking(desired_tracking);
+                    write_tracking(desired_tracking, TrackingWriter::JogEnd, client_tracking_writes);
                 } catch (const std::exception& ex) {
                     ALPACA_LOG_WARN(
                         "ZWO",
@@ -1532,8 +1581,10 @@ public:
         // Use cached tracking state to avoid a mount round-trip that adds latency
         // on Wi-Fi links and can push response time past the STANDARD 1.0s target.
         std::optional<bool> tracking_before_move;
+        std::uint64_t client_tracking_writes = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            client_tracking_writes = client_tracking_writes_;
             // With the other axis already jogging and holding a saved state, the cache is the Tracking that jog
             // dropped: saving it would override the saved one (#3409).
             const int other = 1 - axis;
@@ -1593,6 +1644,14 @@ public:
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
             if (tracking_before_move.has_value()) {
                 manual_axis_tracking_restore_[axis] = tracking_before_move;
+            }
+            // #4169: a client write during the send found this axis not jogging yet, and it is newer than the state
+            // read above.
+            if (client_tracking_writes_ != client_tracking_writes) {
+                const int other = 1 - axis;
+                if (!(manual_axis_slewing_[other] && manual_axis_tracking_restore_[other].has_value())) {
+                    manual_axis_tracking_restore_[axis] = client_tracking_;
+                }
             }
             park_command_active_ = false;
             park_motion_seen_ = false;
@@ -2008,7 +2067,7 @@ public:
         bump_motion_epoch();  // open-astro#1925: before ":Td" and ":hP", after the no-op and AltAz returns
         // open-astro#2097: an AM5 on firmware 1.8.8 ignores ":hP#" while tracking is on (rig: no motion for 30 s, then
         // parked within 6 s of the same ":hP#" after ":Td#"). A parked mount does not track, so stop tracking first.
-        set_tracking(false);
+        write_tracking(false, TrackingWriter::Park);
 
         // decision 0022 rule 2: Slewing is true before ":hP" goes out (after the no-op return, the AltAz refusal and
         // the ":Td", which start no motion); a failed send gives the window back.
@@ -4315,6 +4374,14 @@ private:
     // read-back and re-send. No getter takes it. Order: transition_mutex_, then this, then the protocol
     // wrapper's mutex, then mutex_.
     std::mutex site_write_mutex_;
+    // Serialises every Tracking write to the mount (write_tracking()): the no-op check, the send and the note of a
+    // client write, but not the wait for a guide pulse. A jog's end that puts Tracking back checks under it that no
+    // client write is newer (#4169). No getter takes it. Order: initiator_mutex_, then this, then the protocol
+    // wrapper's mutex, then mutex_.
+    std::mutex tracking_write_mutex_;
+    // Client Tracking writes the mount took, and the newest one's value; guarded by mutex_ (#4169).
+    std::uint64_t client_tracking_writes_ = 0;
+    bool client_tracking_ = false;
     // Serialises every time write with the anchor it sets: set_utc_date() and the
     // connect's time sync. No getter takes it. Order: transition_mutex_, then this,
     // then the protocol wrapper's mutex, then mutex_.
