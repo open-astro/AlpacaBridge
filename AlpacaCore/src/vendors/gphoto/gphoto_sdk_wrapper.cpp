@@ -297,10 +297,14 @@ public:
             int result = gp_camera_wait_for_event(camera, clamp_to_timeout_ms(deadline - now), &event_type, &event_data,
                                                   context_);
             if (result != GP_OK) {
-                // Never throw from the hold loop: the shutter is open and a
-                // throw here would leave nobody to close it. Sleep out the
-                // rest of the slice so the caller's timing still holds.
                 if (event_data != nullptr) free(event_data);
+                // A camera that left the USB bus is a lost link (#4174). The caller's hold still tries to close the
+                // shutter on this way out.
+                if (result == GP_ERROR_IO_USB_FIND) {
+                    throw_gp_error("Event poll during the exposure failed", result);
+                }
+                // Any other failure can pass while the exposure runs on, so it does not end the hold. Sleep out the
+                // rest of the slice so the caller's timing still holds.
                 ALPACA_LOG_DEBUG(kLogTag, std::string("Event poll during bulb hold failed (ignored): ") +
                                               gp_result_as_string(result));
                 const auto remaining = deadline - std::chrono::steady_clock::now();

@@ -131,10 +131,11 @@ public:
      * gphoto_camera_driver.cpp call this in short slices instead of sleeping: a Nikon body expects the host to keep
      * polling its events while a bulb capture is open, exactly what the
      * gphoto2 CLI's `--wait-event` does between `bulb=1` and `bulb=0`
-     * (issue #569). Best-effort for the poll itself: a failed event poll
-     * never throws and sleeps out the remaining budget instead. It may still
-     * throw for an invalid or closed handle (a disconnect racing the hold),
-     * so the caller must send `bulb=0` on the exception path as well; the
+     * (issue #569). A failed event poll sleeps out the remaining budget
+     * instead of throwing, except when the camera is gone from the USB bus,
+     * which throws GPhotoDeviceGoneException (issue #4174). It also throws
+     * for an invalid or closed handle (a disconnect racing the hold), so the
+     * caller must send `bulb=0` on the exception path as well; the
      * driver's hold loop does exactly that. A file-added event seen
      * here cannot belong to the exposure in progress (its shutter is still
      * open), so it is a leftover from an earlier one: the file is deleted

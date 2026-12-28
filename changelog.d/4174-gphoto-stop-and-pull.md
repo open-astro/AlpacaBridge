@@ -1,0 +1,4 @@
+### Fixed
+
+- **DSLR and mirrorless cameras: StopExposure keeps the frame** (AlpacaCore, issue #4175): `CanStopExposure` was true, but StopExposure threw the frame away as AbortExposure does. During a bulb exposure it now closes the shutter, downloads the frame and publishes it, with the time the shutter was open as `LastExposureDuration`. An exposure at one of the camera's own shutter speeds cannot be ended early, so it runs to its end (30 s at most) and its frame is published. AbortExposure still discards the frame.
+- **DSLR and mirrorless cameras: a camera unplugged during a bulb exposure is reported at once** (AlpacaCore, issue #4174): the driver ignored the USB error until the exposure time was over (108 s late in a 120 s exposure on a Canon EOS 70D). It now reports the camera disconnected, with the reason, at the next event poll.
