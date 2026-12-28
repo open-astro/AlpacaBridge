@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Mark open issues that stop moving, and close them if nothing happens after the mark.
 
-An issue with no activity for 30 days gets the `stale` label and a comment.
-After 30 more days with no activity it is closed as not planned. Any activity
+An issue with no activity for 30 days gets the `stale` label and one comment,
+addressed to its reporter, with the date it will be closed. If there is still
+no activity on that date, 30 days later, it is closed as not planned. Any activity
 after the mark removes the label, and the count starts again.
 
 Activity is any event on the issue's timeline, an edit of the issue or of a
@@ -11,7 +12,9 @@ change an issue's `updated_at` for a mention, so actions/stale, which reads only
 that date, would mark an issue that a pull request is working on. A pull request
 that mentions the issue counts until it is closed: its own last update is
 activity while it is open, and its close or merge is activity after that.
-The `stale` label and this script's own comments are not activity.
+The `stale` label and this script's own comments are not activity. Neither are
+the `mentioned` and `subscribed` events GitHub adds when a comment names a
+person: the comment itself counts, and this script's comment names the reporter.
 
 Everything is read before anything is written, and a failed or incomplete read
 fails the run, so it cannot lead to a mark or a close.
@@ -35,9 +38,9 @@ CLOSE_AFTER = timedelta(days=30)
 MAX_CHANGES = 30
 BOT = "github-actions[bot]"
 MARKER = "<!-- stale-issues -->"
-MARK_TEXT = """This issue has had no activity for 30 days and is now marked stale. It will be closed in 30 days \
-unless there is new activity: a comment, an edit, a label change, or a mention in a pull request or another issue. \
-If it still matters, a comment saying so is enough.
+MARK_TEXT = """This issue has had no activity for 30 days, so it is now marked stale. It will be closed on {date} if \
+nothing happens before then. If it still matters, a comment here is enough to keep it open. An edit, a label change, \
+or a mention in a pull request or another issue also keeps it open.
 
 """ + MARKER
 CLOSE_TEXT = """Closed after 30 days marked stale with no activity. If it still matters, comment here to have it \
@@ -50,7 +53,7 @@ QUERY = """query($owner: String!, $name: String!, $endCursor: String) {
     issues(states: OPEN, first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: ASC}) {
       totalCount
       pageInfo { hasNextPage endCursor }
-      nodes { number createdAt updatedAt lastEditedAt labels(first: 100) { nodes { name } } }
+      nodes { number createdAt updatedAt lastEditedAt author { __typename login } labels(first: 100) { nodes { name } } }
     }
   }
 }"""
@@ -88,6 +91,8 @@ def activity(issue, events):
     marked = None
     for e in events:
         kind, when, what = e["event"], date(e["created_at"]), e["event"]
+        if kind in ("mentioned", "subscribed"):
+            continue
         by_bot = (e.get("actor") or {}).get("login") == BOT
         if kind in ("labeled", "unlabeled") and e["label"]["name"].lower() == LABEL:
             if kind == "labeled":
@@ -117,13 +122,20 @@ def decide(labels, last, marked, now):
         return "keep"
     if not marked:
         return "mark"
-    if now - marked >= CLOSE_AFTER and idle >= STALE_AFTER + CLOSE_AFTER:
+    # Whole dates, so that the issue closes on the date its comment gives.
+    if now.date() - marked.date() >= CLOSE_AFTER and now.date() - last.date() >= STALE_AFTER + CLOSE_AFTER:
         return "close"
     return "keep"
 
 
+def mark_text(author, now):
+    """The comment for a mark made at `now`; it names the reporter, unless that is a bot or a deleted account."""
+    text = MARK_TEXT.format(date=(now + CLOSE_AFTER).date())
+    return "@%s %s" % (author["login"], text) if author and author["__typename"] == "User" else text
+
+
 def plan(gh, now):
-    """([(action, issue number)] with unmarks first, whether the stale label exists)."""
+    """([(action, issue)] with unmarks first, whether the stale label exists)."""
     issues, have_label = open_issues(gh)
     actions = []
     for issue in issues:
@@ -138,23 +150,23 @@ def plan(gh, now):
         action = decide(labels, last, marked if is_marked else None, now)
         print("- %s #%d: last activity %s (%s)" % (action, issue["number"], last.date(), what))
         if action != "keep":
-            actions.append((action, issue["number"]))
+            actions.append((action, issue))
     print("%d open issues read" % len(issues))
     return sorted(actions, key=lambda a: ("unmark", "close", "mark").index(a[0])), have_label
 
 
-def apply(gh, actions, have_label):
+def apply(gh, actions, have_label, now):
     if not have_label and any(action == "mark" for action, _ in actions):
         gh("label", "create", LABEL, "--color", "cfd3d7", "--description", "No activity; closes unless something happens")
-    for action, number in actions[:MAX_CHANGES]:
-        n = str(number)
+    for action, issue in actions[:MAX_CHANGES]:
+        n = str(issue["number"])
         if action == "unmark":
             gh("issue", "edit", n, "--remove-label", LABEL)
         elif action == "close":
             gh("issue", "close", n, "--reason", "not planned", "--comment", CLOSE_TEXT)
         else:
             # Comment first: if the second call fails, no issue is marked without a warning.
-            gh("issue", "comment", n, "--body", MARK_TEXT)
+            gh("issue", "comment", n, "--body", mark_text(issue["author"], now))
             gh("issue", "edit", n, "--add-label", LABEL)
 
 
@@ -164,7 +176,7 @@ def run(gh, now, dry_run):
     if dry_run:
         print("DRY RUN: nothing was changed")
     else:
-        apply(gh, actions, have_label)
+        apply(gh, actions, have_label, now)
 
 
 def self_test():
@@ -192,16 +204,19 @@ def self_test():
     class FakeGh:
         """One open issue #1, opened 200 days ago; `fail` is the call number that raises."""
 
-        def __init__(self, events, labels=(), updated=40, edited=None, have_label=True, total=1, fail=None):
+        def __init__(self, events, labels=(), updated=40, edited=None, have_label=True, total=1, fail=None,
+                     author=("User", "reporter")):
             self.pages = [events[i:i + 100] for i in range(0, len(events), 100)] or [[]]
             self.issue = {"number": 1, "createdAt": ago(200), "updatedAt": ago(updated),
                           "lastEditedAt": None if edited is None else ago(edited),
+                          "author": author and dict(zip(("__typename", "login"), author)),
                           "labels": {"nodes": [{"name": n} for n in labels]}}
             self.have_label, self.total, self.fail = have_label, total, fail
-            self.reads, self.writes = [], []
+            self.reads, self.writes, self.texts = [], [], []
 
         def __call__(self, *args):
             if args[0] != "api":
+                self.texts += [args[i + 1] for i, a in enumerate(args) if a in ("--body", "--comment")]
                 self.writes.append(args[:2] + args[3:4] if args[0] == "issue" else args[:2])
                 return ""
             self.reads.append(args)
@@ -216,7 +231,9 @@ def self_test():
     mark = [("issue", "comment", "--body"), ("issue", "edit", "--add-label")]
     unmark = [("issue", "edit", "--remove-label")]
     close = [("issue", "close", "--reason")]
-    own = [comment(31, BOT, MARK_TEXT), label("labeled", 31)]  # the mark this script made 31 days ago
+    # The mark this script made 31 days ago, with the events GitHub adds for the reporter's name in it.
+    own = [comment(31, BOT, "@reporter " + MARK_TEXT), label("labeled", 31), event("mentioned", 30.9, "reporter"),
+           event("subscribed", 30.9, "reporter")]
     for name, gh, want in [
         ("idle and unmentioned", FakeGh([comment(40)]), mark),
         ("idle for 29 days", FakeGh([comment(29)]), []),
@@ -235,6 +252,8 @@ def self_test():
         ("another label is not exempt", FakeGh([], labels=["ready-for-agent"]), mark),
         ("a later page of the timeline counts", FakeGh([comment(60)] * 250 + [comment(2)]), []),
         ("closed 30 days after the mark", FakeGh([comment(70)] + own, [LABEL]), close),
+        ("closed on the date the comment gives, some hours early",
+         FakeGh([label("labeled", 29.5), comment(59.5)], [LABEL]), close),
         ("not closed 29 days after the mark", FakeGh([label("labeled", 29)], [LABEL]), []),
         ("not closed before 60 days without activity",
          FakeGh([comment(45), label("labeled", 31, by="someone")], [LABEL]), []),
@@ -279,8 +298,19 @@ def self_test():
         if gh.writes:
             bad.append("FAIL %s: wrote %r" % (name, gh.writes))
 
+    for name, author, start in [
+        ("a person", ("User", "reporter"), "@reporter This issue has had no activity for 30 days"),
+        ("a bot", ("Bot", "github-actions"), "This issue has had no activity for 30 days"),
+        ("a deleted account", None, "This issue has had no activity for 30 days"),
+    ]:
+        gh = FakeGh([], author=author)
+        run(gh, now, dry_run=False)
+        text = gh.texts[0]
+        if len(gh.texts) != 1 or not text.startswith(start) or "closed on 2027-01-27 if" not in text or MARKER not in text:
+            bad.append("FAIL the comment for %s: %r" % (name, gh.texts))
+
     gh = FakeGh([])
-    apply(gh, [("mark", n) for n in range(100)], True)
+    apply(gh, [("mark", gh.issue)] * 100, True, now)
     if len(gh.writes) != MAX_CHANGES * len(mark):
         bad.append("FAIL the limit per run: %d writes" % len(gh.writes))
 

@@ -852,7 +852,7 @@ The Debian package is built from the `debian/` directory. It installs:
 
 `.github/workflows/stale.yml` runs every day (04:37 UTC) and on dispatch (issue #1363). The policy for contributors:
 
-- An issue with no activity for 30 days is labelled `stale` with a comment. It is closed as not planned after 30 more days with no activity.
+- An issue with no activity for 30 days gets the `stale` label and one comment. The comment names the reporter and gives the date the issue will be closed. If there is still no activity on that date, 30 days later, it is closed as not planned.
 - Activity on an issue is any event on it (a comment, an edit, a label change, an assignment, a reopen), and also a mention in a pull request or in another issue. An open pull request that mentions the issue keeps it active for as long as that pull request itself moves.
 - A pull request with no activity for 30 days is labelled `stale` with a comment, and closed 14 days later. A draft pull request is labelled but never closed.
 - Any activity after the mark removes the `stale` label and starts the count again, so a comment saying the thread still matters is enough to keep it open.
