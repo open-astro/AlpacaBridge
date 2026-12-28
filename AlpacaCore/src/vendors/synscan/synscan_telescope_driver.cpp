@@ -459,7 +459,7 @@ public:
             // (stop_jogs_before_close(), #3904), and leaves a stop that no check has verified on record (#4029): a GOTO
             // the client left running goes on.
             std::lock_guard<std::mutex> lock(mutex_);
-            note_motion_on_lost_link_locked(motion_under_way_locked());
+            note_motion_on_lost_link_locked(relink_motion_locked());
         }
         if (!connected || relink) {
             // closing_ before the initiator wait: the poll already stops at its next exchange boundary, and a probe
@@ -2061,6 +2061,7 @@ public:
                 };
                 // Always sent: connected_ turns false only under initiator_mutex_, which Unpark holds.
                 (void)send_stop();
+                owe_stop_locked(stop_error);  // #3739: owed from its send until verified, as the sibling stops (#4029)
                 if (stop_error.empty()) {
                     // Verified, resent while unverified, as AbortSlew's (#2412).
                     const auto verified = stop_verification_locked(lock, owns, [&] { (void)send_stop(); }, nullptr);
@@ -2898,6 +2899,13 @@ private:
     // Slewing from its own state. mutex_ held.
     bool motion_under_way_locked() const { return slew_.running() || slewing_by_driver_state_locked(); }
 
+    // What a link lost now leaves the next Connect to stop: motion_under_way_locked(), and a pulse guide whose stop
+    // body has not ended (#3739). Kept out of motion_under_way_locked(), which AbortSlew's "was moving" and the clock
+    // re-sync also read. A pulse that ended normally owes nothing. mutex_ held.
+    bool relink_motion_locked() const {
+        return motion_under_way_locked() || pulse_ops_[0].running() || pulse_ops_[1].running();
+    }
+
     // Records the stop the next Connect owes `moving` (decision 0009, #2412). Called after every exchange, because a
     // body or a command that meets the lost link drops its motion state next, long before that Connect (#3709). A
     // body that is joined by the teardown still counts; a handshake's exchanges (connected_ false) do not. mutex_ held.
@@ -3263,7 +3271,7 @@ private:
             std::unique_lock<std::mutex>& lock;
             ~Relock() {
                 lock.lock();
-                driver.note_motion_on_lost_link_locked(driver.motion_under_way_locked());
+                driver.note_motion_on_lost_link_locked(driver.relink_motion_locked());
             }
         } relock{*this, lock};
         lock.unlock();
@@ -5174,7 +5182,7 @@ private:
             }
             lock.lock();
             // The mount may have been disconnected while the lock was released, or the poll may have lost the link.
-            note_motion_on_lost_link_locked(motion_under_way_locked());
+            note_motion_on_lost_link_locked(relink_motion_locked());
             check_connected();
         };
         while (true) {
@@ -5798,7 +5806,7 @@ private:
     // Bumped by every MoveAxis on the axis: the cap's stop touches the axis flags after its send only while this is
     // the move it stopped (decision 0016 rule 6), so a renewal that lands during that exchange keeps its own flags.
     std::uint64_t manual_axis_move_id_[2] = {0, 0};
-    // #2412 (#2396 AB-9): a GOTO, Park or MoveAxis was running when the link dropped. Taken by the
+    // #2412 (#2396 AB-9): a GOTO, Park, MoveAxis or pulse guide was running when the link dropped. Taken by the
     // exchange that met the loss (#3709) or by a Connect or a Disconnect over the lost link, before the motion flags
     // are cleared, and kept until the stops are sent as the first commands after the next Connect's echo test. A stop
     // of this session is owed too, until its check verifies it, the polls show a mount at rest, or the mount accepts a
