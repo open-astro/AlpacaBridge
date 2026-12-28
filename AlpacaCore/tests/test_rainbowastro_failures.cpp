@@ -824,13 +824,14 @@ TEST_CASE("Rainbow Astro Telescope Driver - a motion command in the settle time 
     SECTION("FindHome") {
         d.find_home();
         CHECK(rig.sent(":Ch#"));
-        REQUIRE(step_parked(rig, [&] { return d.get_at_home(); }));
-        CHECK_FALSE(d.get_slewing());
+        // Slewing ends last: AtHome turns true in the motion body, which Slewing counts until it returns (#4235).
+        REQUIRE(step_parked(rig, [&] { return !d.get_slewing(); }));
+        CHECK(d.get_at_home());
     }
     SECTION("Park") {
         d.park();
-        REQUIRE(step_parked(rig, [&] { return d.get_at_park(); }));
-        CHECK_FALSE(d.get_slewing());
+        REQUIRE(step_parked(rig, [&] { return !d.get_slewing(); }));  // ends last, as for FindHome
+        CHECK(d.get_at_park());
         CHECK(rig.mount.count(":Q#") == 0);  // no GOTO to stop first
     }
     SECTION("Unpark") {

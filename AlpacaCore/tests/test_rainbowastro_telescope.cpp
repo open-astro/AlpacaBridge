@@ -629,8 +629,9 @@ TEST_CASE("Rainbow Astro Telescope Driver - Park slews to the park position, sto
 
     d.park();
     CHECK(d.get_slewing());
-    REQUIRE(rig.step_until([&] { return d.get_at_park(); }));
-    CHECK_FALSE(d.get_slewing());
+    // Slewing ends last: AtPark turns true in the motion body, which Slewing counts until it returns (#4235).
+    REQUIRE(rig.step_until([&] { return !d.get_slewing(); }));
+    CHECK(d.get_at_park());
     CHECK_FALSE(d.get_tracking());
     CHECK_FALSE(rig.mount.tracking());
     const auto park_target = rig.mount.target_horizontal();
@@ -716,8 +717,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - FindHome on an RST model searches th
         rig.connect();
         d.find_home();
         CHECK(d.get_slewing());
-        REQUIRE(rig.step_until([&] { return d.get_at_home(); }));
-        CHECK_FALSE(d.get_slewing());
+        REQUIRE(rig.step_until([&] { return !d.get_slewing(); }));  // ends last, as for Park
+        CHECK(d.get_at_home());
         CHECK(rig.sent_exactly(":Ch#", 1));
         CHECK_FALSE(rig.mount.homing());
         // Any motion clears the latch.
