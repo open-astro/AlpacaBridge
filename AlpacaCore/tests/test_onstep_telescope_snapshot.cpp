@@ -850,3 +850,33 @@ TEST_CASE("OnStep PolledState - getters answer during a slow tick, three failed 
     CHECK(error_code_of([&] { (void)rig.driver().get_right_ascension(); }) == alpacacore::AlpacaError::NotConnected);
     CHECK(rig.driver().get_link_fault().find("lost") != std::string::npos);
 }
+
+// The tick that first shows a motion ended reads Alt/Az itself: the Alt/Az read stays on every second tick, and a
+// non-full tick that copied them from a mid-motion frame served "not slewing" beside a position from before the stop
+// (seen on a DIY OnStepX controller, 2026-12-20: 45.130/89.913, then 45.169/90.142 half a second later, mount still).
+// Falsified by: sample_locked() reading :GA#/:GZ# only with `full` (the end frame reports the mid-motion 45/90).
+TEST_CASE("OnStep snapshot - the frame that shows a motion ended carries the Alt/Az read after the stop",
+          "[onstep][telescope][snapshot][altaz-end]") {
+    const char* const moving = GENERATE("pEW180#",     // a GOTO
+                                        "NIpEW180#",   // a park
+                                        "NgpEW180#",   // a MoveAxis
+                                        "NhpEW180#");  // a home search
+    INFO(moving);
+    Rig rig;
+    rig.connect();
+    rig.pause();
+    rig.mount->set_alt_az("+45*00#", "090*00#");
+    show(rig, moving, true);  // a full tick: the mid-motion Alt/Az
+    CHECK(rig.driver->get_altitude() == Approx(45.0).margin(1e-6));
+
+    rig.mount->set_alt_az("+46*30#", "091*00#");  // the mount stopped a little further on
+    show(rig, "NpEW180#", false);                 // a non-full tick shows the end
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.driver->get_altitude() == Approx(46.5).margin(1e-6));
+    CHECK(rig.driver->get_azimuth() == Approx(91.0).margin(1e-6));
+
+    // A tick at rest and not full keeps the frame's Alt/Az: the cadence is unchanged.
+    rig.mount->set_alt_az("+10*00#", "010*00#");
+    show(rig, "NpEW180#", false);
+    CHECK(rig.driver->get_altitude() == Approx(46.5).margin(1e-6));
+}

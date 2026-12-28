@@ -4711,6 +4711,9 @@ private:
         return status.is_slewing || status.is_homing || (status.is_guide_active && !status.is_pulse_guide_active);
     }
 
+    // shows_motion(), or a park under way ('I').
+    static bool moving_or_parking(const MountStatus& status) { return shows_motion(status) || status.is_parking; }
+
     // An Alt/Az slew's request, kept until the :ST0# that follows its landing may owe the correcting GOTO.
     struct AltAzCorrection {
         double altitude;
@@ -5290,7 +5293,10 @@ private:
     std::optional<std::chrono::nanoseconds> device_state_age() const override { return polled_.age(); }
 
     // One mount sample: :GU# first, so a frame that says "not slewing" carries a position read after the stop,
-    // then :GRa#/:GDe#, and with `full` :GA#/:GZ#. Throws at the first failed exchange of the mandatory part
+    // then :GRa#/:GDe#, and with `full`, or when this frame is the first to show a motion ended, :GA#/:GZ#: a
+    // non-full tick that copied Alt/Az from a mid-motion frame would serve "not slewing" beside it until the next full
+    // tick (a motion ends while the previous frame showed it and this one does not: a GOTO, park, home, MoveAxis).
+    // Throws at the first failed exchange of the mandatory part
     // (a tick on a dead link waits out one timeout); a failed Alt/Az read keeps the previous value. Caller holds
     // the operation lock.
     PolledFrame sample_locked(const PolledFrame& previous, bool full) const {
@@ -5306,7 +5312,7 @@ private:
         frame.ra_hours = position.ra_hours;
         frame.dec_degrees = position.dec_degrees;
         frame.equatorial_known = true;
-        if (full) {
+        if (full || (moving_or_parking(previous.status) && !moving_or_parking(frame.status))) {
             try {
                 const AltAz altaz = protocol.get_alt_az();
                 frame.alt_degrees = altaz.altitude_degrees;
