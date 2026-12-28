@@ -189,6 +189,12 @@ constexpr auto kReadbackTickHuntBudget = std::chrono::milliseconds(3400);
 constexpr auto kProbeHoldWaitBound = kPollSampleWaitBound + kReadbackTickHuntBudget;
 constexpr int kReadbackTickHuntJumps = 3;
 constexpr auto kReadbackTickHuntInterval = std::chrono::milliseconds(50);
+// #4173: the closest to a celestial pole that Park aims, in degrees of Dec. A handset can drive the Dec axis away from
+// the pole when a GOTO goes to it: on the EQM-35 Pro (`V` reply 042800) GOTOs at hour angle +6 h landed at Dec -89,
+// -89.5 and -89.75, and ran away at -89.9 and -90.
+constexpr double kMaxParkDecDegrees = 89.5;
+// #4185: the closest to a celestial pole that a client's GOTO is sent, the last Dec that landed in the same probe.
+constexpr double kMaxGotoDecDegrees = 89.75;
 // A rise of at least half a second of RA between consecutive reads is the tick; tracking only lowers RA between.
 constexpr double kReadbackTickJumpHours = 0.5 / 3600.0;
 constexpr auto kReadbackTickValidity = std::chrono::seconds(120);
@@ -1207,6 +1213,11 @@ public:
                 park_target_second = park_dec_degrees_;
                 util::validate_ra_dec(park_target_first, park_target_second, "Park");
             }
+            // #4173: a SetPark made at the home position saves the pole too, so the bound is on the GOTO's target. A
+            // Dec beyond the pole is not a position; it stays as it is, and the GOTO refuses it.
+            if (!park_altaz && std::abs(park_target_second) <= 90.0) {
+                park_target_second = std::clamp(park_target_second, -kMaxParkDecDegrees, kMaxParkDecDegrees);
+            }
             // Nothing below refuses: supersede and claim only now, so a refused Park leaves the body and the pulses
             // in flight alone.
             const bool pulse_stopped = supersede_pulses_for_slew_locked(lock);
@@ -1789,6 +1800,7 @@ public:
         {
             std::unique_lock<std::mutex> lock(mutex_);
             util::check_equatorial_slew_state(kCommandLimits, SlewGateChecks{{*this, "SlewToCoordinates"}, lock});
+            refuse_pole_goto_locked(dec, "SlewToCoordinates");
         }
         std::unique_lock<std::mutex> lock(mutex_);
         check_connected();
@@ -1821,6 +1833,7 @@ public:
             // parking_), so a slew this gate refuses must not have claimed.
             std::unique_lock<std::mutex> lock(mutex_);
             util::check_equatorial_slew_state(kCommandLimits, SlewGateChecks{{*this, "SlewToCoordinatesAsync"}, lock});
+            refuse_pole_goto_locked(dec, "SlewToCoordinatesAsync");
         }
         uint32_t ra_raw = 0;
         uint32_t dec_raw = 0;
@@ -4011,6 +4024,28 @@ private:
         }
     }
 
+    // The closest to a pole a GOTO may go. Only a mount known to be Alt-Az has no Dec axis to run away; an unknown
+    // geometry is bounded like an equatorial one, as in Park. Caller holds mutex_.
+    double max_goto_dec_locked() const {
+        try {
+            return alignment_mode_locked() == AlignmentMode::AltAz ? 90.0 : kMaxGotoDecDegrees;
+        } catch (const AlpacaException&) {
+            return kMaxGotoDecDegrees;
+        }
+    }
+
+    // Refused before the claim, so the motion in flight keeps running. The mount's geometry is known only while
+    // connected, so this follows the state checks. Caller holds mutex_.
+    void refuse_pole_goto_locked(double dec, std::string_view who) const {
+        if (std::abs(dec) > max_goto_dec_locked()) {
+            throw AlpacaException(std::string(who) +
+                                      ": the target is closer than 0.25 degrees to the celestial pole, where the "
+                                      "SynScan hand controller can drive the declination axis away from the pole. "
+                                      "Use a declination between -89.75 and +89.75",
+                                  AlpacaError::InvalidValue);
+        }
+    }
+
     // #2263: the motion owner (util::MotionOwner) decides cancelled versus superseded per axis. A slew or a Park
     // claims both axes, a moving MoveAxis its own; a stop (AbortSlew, MoveAxis(axis, 0), Unpark during a Park, a
     // disconnect, the refused-start stop) claims nothing and cancels its axes. Both wake a synchronous landing nudge
@@ -4214,7 +4249,9 @@ private:
 
     // open-astro#2763: remembers where the mount points before a GOTO is sent ({RA hours, Dec degrees}, or {azimuth,
     // altitude} for an alt/az GOTO), from the polled frame: no exchange. Unknown, stale or unreadable leaves it empty,
-    // and an empty origin never allows the far-miss repeat.
+    // and an empty origin never allows the far-miss repeat. The read at the end of the last motion counts as well as
+    // a poll: it is in the frame, but a write keeps the frame's `measured_at` (decision 0010 rule 2), and the polls
+    // that waited behind the landing were dropped, so a GOTO sent right after a landing would find the frame stale.
     // Only the three initiator GOTOs record it (the sync slew and the async equatorial and alt/az slews): the residual
     // re-GOTO and the far-miss repeat in refine_goto_landing_locked() keep the initiator's origin, as on stable/6.0.
     void record_goto_origin_locked(bool altaz) {
@@ -4222,7 +4259,9 @@ private:
         // read(), not served(): serving a frame past the staleness bound latches the link lost, and a GOTO's start
         // must not do that as a side effect.
         const auto frame = polled_.read();
-        if (!frame || frame->stale) {
+        const bool motion_end_fresh =
+            motion_end_measured_at_ && clock_.now() - *motion_end_measured_at_ <= kSnapshotMaxAge;
+        if (!frame || (frame->stale && !motion_end_fresh)) {
             return;
         }
         if (altaz && frame->value.altaz_known) {
@@ -4338,6 +4377,7 @@ private:
             const PolledFrame frame =
                 decode_sample_locked(*raw, use_precise_commands_, previous ? previous->value : PolledFrame{});
             polled_.write([&frame](PolledFrame& held) { held = frame; });
+            motion_end_measured_at_ = raw->read_at;
             drop_poll_in_flight_locked();  // a poll that sampled before this read must not replace it
         } else {
             polled_.write([](PolledFrame& frame) {
@@ -4811,7 +4851,7 @@ private:
     // hour angle +6 h: at the pole the dec axis lies in the meridian plane at HA +/-6 h, which is the
     // counterweight-down home (kHomeHourAngleOffsetHours in the Sky-Watcher direct driver). HA +6 h is a quarter turn
     // west of the meridian, so the handset's counterweight-never-above-horizontal rule picks the side with the bar
-    // straight down.
+    // straight down. Park aims 0.5 degrees short of the pole (kMaxParkDecDegrees, #4173).
     void store_default_park_position(std::unique_lock<std::mutex>& lock) {
         std::optional<AlignmentMode> alignment;
         try {
@@ -5310,7 +5350,8 @@ private:
                 if (ra_sky_arcsec > kLandingToleranceArcsec) {
                     aim_ra = std::fmod(aim_ra + ra_error_hours + 24.0, 24.0);
                 }
-                aim_dec = std::clamp(aim_dec + dec_error_degrees, -90.0, 90.0);
+                const double dec_limit = max_goto_dec_locked();
+                aim_dec = std::clamp(aim_dec + dec_error_degrees, -dec_limit, dec_limit);
                 set_slewing_locked(true);
                 slew_hold_.arm(clock_.now(), kRefineStartForce);
                 if (!send_goto_in_turn_locked(
@@ -5642,6 +5683,9 @@ private:
     mutable util::HoldWindow slew_hold_;
     // Where the mount pointed when the last GOTO was sent (record_goto_origin_locked); under mutex_.
     std::optional<std::pair<double, double>> goto_origin_;
+    // When publish_measurement_released() last read the position it wrote into the frame, on the task clock; under
+    // mutex_. The frame's own `measured_at` stays the last poll's.
+    mutable std::optional<util::TaskClock::clock::time_point> motion_end_measured_at_;
     mutable util::TaskClock::clock::time_point position_override_until_;
     mutable bool manual_axis_slewing_[2] = {false, false};
     // Bumped by every MoveAxis on the axis: the cap's stop touches the axis flags after its send only while this is
