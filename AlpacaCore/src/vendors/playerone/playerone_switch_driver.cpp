@@ -391,7 +391,7 @@ public:
         ensure_connected();
         const auto element = element_copy(id);
         if (!element.writable) {
-            throw AlpacaException(element.name + " is read-only", AlpacaError::InvalidOperation);
+            throw AlpacaException(element.name + " is read-only", AlpacaError::NotImplemented);
         }
         long value_long = std::lround(value);
         if (value_long < element.min_value || value_long > element.max_value) {

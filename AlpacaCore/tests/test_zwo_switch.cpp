@@ -957,7 +957,13 @@ TEST_CASE("ZWO Dew Heater Switch Driver - a read-only heater refuses a write", "
     sdk.heater_writable = false;
     auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, 3, sdk);
     driver->set_connected(true);
-    require_alpaca_error([&] { driver->set_switch_value(0, 10.0); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_can_write(0));
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_switch(0, true); }) ==
+          alpacacore::AlpacaError::NotImplemented);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_switch_value(0, 10.0); }, &message) ==
+          alpacacore::AlpacaError::NotImplemented);
+    CHECK(message == "Dew heater is read-only");
     CHECK(sdk.heater == 40);
 }
 
