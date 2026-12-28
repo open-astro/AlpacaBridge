@@ -27,6 +27,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "connect_hold_gate.h"
@@ -88,6 +89,8 @@ public:
     std::atomic<bool> fail_reads{false};
     // What a failed read throws while fail_reads is set; set it before the driver reads.
     std::string read_failure_text{"link down"};
+    // The unit takes the next move() or stop() and the call then throws a general error: the USB reply was lost.
+    bool lose_command_reply{false};
     bool fail_temperature{false};
     // Issue #1500: the temperature or step range read reports the unit removed (EAF_ERROR_REMOVED).
     bool temperature_removed{false};
@@ -196,10 +199,16 @@ public:
         return table_.call(focuser_id, [&] { return raw_position(focuser_id); });
     }
     void move(int focuser_id, int target) override {
-        table_.call(focuser_id, [&] { raw_move(focuser_id, target); });
+        table_.call(focuser_id, [&] {
+            raw_move(focuser_id, target);
+            lose_reply("EAFMove");
+        });
     }
     void stop(int focuser_id) override {
-        table_.call(focuser_id, [&] { raw_stop(focuser_id); });
+        table_.call(focuser_id, [&] {
+            raw_stop(focuser_id);
+            lose_reply("EAFStop");
+        });
     }
     void reset_position(int focuser_id, int value) override {
         table_.call(focuser_id, [&] {
@@ -377,6 +386,11 @@ private:
         return true;
     }
 
+    void lose_reply(const std::string& call) {
+        if (std::exchange(lose_command_reply, false)) {
+            throw AlpacaException(call + ": EAF_ERROR_GENERAL_ERROR", AlpacaError::DriverException);
+        }
+    }
     void throw_if_removed() const {
         if (removed) throw AlpacaException("EAF_ERROR_REMOVED", AlpacaError::NotConnected);
     }

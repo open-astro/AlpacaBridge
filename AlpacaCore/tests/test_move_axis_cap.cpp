@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -44,7 +45,27 @@ struct CapRig {
     std::atomic<int> emergency_stops{0};
     std::mutex mutex;
     std::vector<std::pair<MoveAxisCap::Outcome, std::string>> outcomes;  // under mutex
+    // The bodies whose threads have not returned, counted before each thread exists (the slots' spawn seam), so
+    // run_stop() can tell a body that has not reached its wait yet from one that has returned (#3274).
+    std::atomic<int> live{0};
 
+    CapRig() {
+        cap.set_spawn_for_testing([this](std::function<void()> fn) {
+            ++live;
+            try {
+                return std::thread([this, fn = std::move(fn)] {
+                    struct Returned {
+                        std::atomic<int>& live;
+                        ~Returned() { --live; }
+                    } returned{live};
+                    fn();
+                });
+            } catch (...) {
+                --live;
+                throw;
+            }
+        });
+    }
     ~CapRig() { cap.join(); }
 
     MoveAxisCap::Body body() {
@@ -88,12 +109,16 @@ struct CapRig {
     }
 
     // Lets a body past its limit run its verified stop to the end: 250 ms polls, 10 s in all. Call it only once
-    // every body still waiting is past its limit, or it moves their deadlines closer too.
+    // every body still waiting is past its limit, or it moves their deadlines closer too. Each step first waits for a
+    // body to wait on the clock, or for every body to have returned, which ends the stepping (#3274: waiting 100 ms for
+    // a waiter on each step left of the 40 cost about 3 s a case). No waiter alone does not end it: a body whose
+    // thread starts late, after the advance that passed its limit (a renewal's, with the superseded body's stale wait
+    // counted for it before), has not reached its stop yet.
     void run_stop() {
         for (int i = 0; i < 40; ++i) {
-            if (clock.wait_for_waiters(1, 100ms)) {
-                advance(250ms);
-            }
+            REQUIRE(alpacacore::test::wait_until([this] { return clock.waiter_count() > 0 || live.load() == 0; }, 5s));
+            if (clock.waiter_count() == 0) return;
+            advance(250ms);
         }
     }
 
@@ -129,8 +154,14 @@ TEST_CASE("MoveAxisCap - a renewal supersedes the earlier cap and its body sends
     rig.move(1);
     REQUIRE(rig.clock.wait_for_waiters(1, 2s));
     rig.advance(30s);
+    // The renewal cancels the first body, which may still be registered, not yet run, when the renewal's body starts:
+    // a count of one waiter could be the first body's, and the case stepped on before the renewal's body had a wait.
+    // Under load that body then started after every advance below, and run_stop() found no waiter and returned
+    // before its stop (#3274: 3 in 102 full runs of the OnStep binary on a loaded board). The next wait registered
+    // after the cancel is the renewal body's.
+    const auto waits = rig.clock.wait_count();
     rig.move(1);  // renews: its own 60 s from here
-    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, 2s));
     rig.advance(40s);                            // 70 s: past the first move's 60 s
     REQUIRE(rig.clock.wait_for_waiters(1, 2s));  // the renewal's body waits on; the first body has returned
     CHECK(rig.stops.load() == 0);
@@ -225,6 +256,42 @@ TEST_CASE("MoveAxisCap - a cap stop that does not verify reports StopFailed with
     CHECK(rig.outcomes[0].first == MoveAxisCap::Outcome::StopFailed);
     CHECK(rig.outcomes[0].second == std::string("MoveAxis on axis 0 ran 60 s, the longest allowed; the stop failed: ") +
                                         alpacacore::util::kStopNotVerifiedText);
+}
+
+// #4029: a Disconnect asks this before it trusts one more stop of an axis that a cap could not stop.
+TEST_CASE("MoveAxisCap - stop_begun is true from the start of an arm's stop until the next arm or cancel",
+          "[move-axis-cap]") {
+    CapRig rig;
+    CHECK_FALSE(rig.cap.stop_begun(0));  // never armed
+    rig.moving = true;
+    rig.move(0, 20s);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    CHECK_FALSE(rig.cap.stop_begun(0));  // its limit is ahead
+    rig.advance(20s);
+    rig.run_stop();
+    REQUIRE(rig.outcome_count() == 1);
+    CHECK(rig.cap.stop_begun(0));
+    CHECK_FALSE(rig.cap.stop_begun(1));
+    rig.cap.join();
+    CHECK(rig.cap.stop_begun(0));
+    SECTION("a cancel ends it") { rig.cap.cancel(0); }
+    SECTION("the next arm ends it") { static_cast<void>(rig.cap.arm(0, 20s)); }
+    CHECK_FALSE(rig.cap.stop_begun(0));
+}
+
+TEST_CASE("MoveAxisCap - stop_begun is true after an early stop", "[move-axis-cap]") {
+    CapRig rig;
+    rig.moving = true;
+    auto body = rig.body();
+    body.early_stop = [](alpacacore::util::OperationContext&) { return std::optional<std::string>("too low"); };
+    body.early_stop_interval = 1s;
+    rig.cap.start(rig.cap.arm(1, 60s), body);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    CHECK_FALSE(rig.cap.stop_begun(1));
+    rig.advance(1s);
+    rig.run_stop();
+    REQUIRE(rig.outcome_count() == 1);
+    CHECK(rig.cap.stop_begun(1));
 }
 
 TEST_CASE("MoveAxisCap - a cap on one axis leaves the other axis's cap running", "[move-axis-cap]") {

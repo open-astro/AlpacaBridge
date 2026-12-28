@@ -18,6 +18,7 @@
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/poll_settle.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/ttl_status_cache.h>
 #include <alpacacore/util/version_format.h>
@@ -154,6 +155,11 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
+        // A Disconnect that arrived after this connect was requested but before this thread took the transition lock
+        // is newer: it wins, and the connect task's tail runs it.
+        if (connected && consume_pending_disconnect(link_.is_open())) {
+            return;
+        }
         // A Disconnect of a lost link (Connected already reads false) still runs: it drops the kept loss reason
         // (decision 0009 rule 5).
         if (connected == link_.is_open() && (connected || link_.reason().empty())) {
@@ -165,13 +171,6 @@ public:
         if (connected) {
             // waiting_for_slot_ is false here: it is set and cleared inside one hold of
             // transition_mutex_, which this call holds, so a second connect cannot double-open.
-            if (consume_pending_disconnect(link_.is_open())) {
-                // A disconnect arrived AFTER this connect was requested but before
-                // this thread took the transition lock (the spawner publishes the in-flight
-                // state first). The disconnect is newer, so it supersedes this connect:
-                // consume the flag and stay disconnected instead of opening the wheel.
-                return;
-            }
             // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a read that captured the
             // old link can no longer drop this one. The relink consumes the loss stamp (rule 3).
             (void)link_.begin_connect();
@@ -260,6 +259,7 @@ public:
                 // the slot wait: the connect failed, so the device already ends in the
                 // disconnected state that request wanted — and a stale flag must
                 // not abort the user's NEXT (retry) connect at its entry check.
+                // Under a connect task the flag stays for the task's tail, which clears it.
                 consume_pending_disconnect(link_.is_open());
                 throw;
             }
@@ -275,12 +275,7 @@ public:
         // set_names/set_focus_offsets isn't validated against a stale count (e.g. after
         // swapping a 5-slot wheel for a 7-slot before reconnecting). A fresh instance has none either.
         link_.begin_disconnect();  // the loss stamp stays for the next Connect (decision 0009 Alternative E)
-        std::function<void()> link_closed_hook;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            link_closed_hook = after_link_closed_hook_;
-        }
-        if (link_closed_hook) link_closed_hook();  // test seam: holds the Disconnect before status_cache_.reset()
+        seams_.after_link_closed();  // test seam: holds the Disconnect before status_cache_.reset()
         HToupcam close_handle = nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -323,9 +318,10 @@ public:
             throw_closed();
         }
         // The SDK returns -1 while the wheel is in motion, the ASCOM "moving" sentinel. A -1 read is never cached, so
-        // the next poll reads the wheel again. The driver adds its own -1 on top (#3420): a move held after the open
-        // reads -1 until it is sent, and a wheel that has reached its slot, after a move or after the open's own turn
-        // (#4153), reads -1 for kMoveSettle while it centres (judge_move_locked()).
+        // the next poll reads the wheel again. The driver adds its own -1 on top: Position reads -1 for the whole open
+        // settle (#3913) and until a move held after the open is sent (#3420), and a wheel that has reached its slot,
+        // after a move or after the open's own turn (#4153), reads -1 for kMoveSettle while it centres
+        // (judge_move_locked()).
         if (status.position == kMovingPosition) {
             status_cache_.invalidate();
         }
@@ -348,7 +344,6 @@ public:
         if (position < 0) {
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
-        std::function<void()> io_wait_hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             // The connection check: handle_ and the slot count are published and cleared together under
@@ -360,10 +355,9 @@ public:
             if (position >= slots_.slot_count().value_or(0)) {
                 throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
             }
-            io_wait_hook = move_io_wait_hook_;
         }
         bool held = false;
-        if (io_wait_hook) io_wait_hook();  // test seam: the window the I/O-lock check below guards
+        seams_.move_io_wait();  // test seam: the window the I/O-lock check below guards
         try {
             std::lock_guard<std::mutex> io(io_mutex_);
             // Race (invariant B4 i): mutex_ was released after validation, so a disconnect can win the I/O
@@ -425,15 +419,8 @@ public:
         slots_.set_names(names);
     }
 
-    void set_move_io_wait_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        move_io_wait_hook_ = std::move(hook);
-    }
-
-    void set_after_link_closed_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        after_link_closed_hook_ = std::move(hook);
-    }
+    // The test seams, for seams_for_testing().
+    ToupTekFilterWheelSeams& seams() { return seams_; }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_.consume_lost_at();
@@ -463,6 +450,9 @@ private:
                 fresh.closed = true;
                 return fresh;
             }
+            // Sampled before the read: a read that starts inside the open settle is not a slot, even if the settle ends
+            // meanwhile (issue #3913).
+            const bool settling = open_settling();
             fresh.position = sdk_.get_filter_wheel_position(handle);
             // Issue #3635: the SDK can answer a pulled device's reads from the open handle with success (the AAF's
             // read 0), so this device read is what fails while the cable is out. Before the move judgment, so a
@@ -471,23 +461,33 @@ private:
                 sdk_.check_device_answers(handle);
             }
             // Judged before the send: this position ends the open's own turn, which a held move waits for (#4153),
-            // and it was read before the held move went out, so it never judges that one.
+            // and it was read before the held move went out, so it never judges that one. Judged inside the open
+            // settle too, so the turn's end is timed from its first slot read.
+            // TODO(touptek): the AFW-M reads slot 0 right after an open wherever it sits. Which slot it reads once the
+            // settle has ended, from a slot other than 0, is not measured on a rig yet (issue #3913).
             fresh.position = judge_move_locked(fresh.position);
-            if (send_deferred_move_locked(handle)) {
+            if (send_deferred_move_locked(handle) || settling) {
                 fresh.position = kMovingPosition;
             }
             return fresh;
         });
     }
 
-    // True while the wheel would drop a move after the open: inside the open settle (#3420), or while it still turns
-    // or centres on its own (#4153). Caller holds mutex_.
-    bool busy_after_open_locked() const {
-        return (move_ && !move_->target) || (open_settle_until_ && clock_.now() < *open_settle_until_);
+    // True inside the settle that follows an open (kOpenSettle).
+    bool open_settling() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return open_settling_locked();
     }
 
-    // Issue #3420: a move held after the open. While the wheel is busy, Position reads -1 if a move is held
-    // and the judged position otherwise; once it is ready, the held move is sent here and timed like set_position()'s.
+    // Caller holds mutex_.
+    bool open_settling_locked() const { return open_settle_until_ && clock_.now() < *open_settle_until_; }
+
+    // True while the wheel would drop a move after the open: inside the open settle (#3420), or while it still turns
+    // or centres on its own (#4153). Caller holds mutex_.
+    bool busy_after_open_locked() const { return (move_ && !move_->target) || open_settling_locked(); }
+
+    // Issue #3420: a move held after the open. While the wheel is busy, Position reads -1, held move or not (#3913,
+    // #4153); once it is ready, the held move is sent here and timed like set_position()'s.
     // Returns true while a move is held or when one was just sent. Caller holds io_mutex_; the SDK call runs
     // without mutex_ (decision 0016). A refused send is kept as a failed move for Position to raise.
     bool send_deferred_move_locked(HToupcam handle) const {
@@ -574,33 +574,19 @@ private:
     // flight) and no other driver lock. @p captured is the link word the read loaded before its refill, so a Connect
     // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
     void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
-        if (!status_cache_.fault_stale()) {
-            return;
-        }
-        const std::string fault = status_cache_.fault();
-        const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
-        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!link_.mark_lost(
-                captured,
-                "ToupTek AFW did not answer for " + seconds + " s (" + fault + "); Connect again when it answers",
-                clock_.now())) {
-            return;
-        }
-        ALPACA_LOG_WARN(kLogTag, "ToupTek AFW lost: Position fault stood for " + seconds + " s");
-        HToupcam handle = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            handle = std::exchange(handle_, nullptr);
-        }
-        // The wheel may still be attached (a failed read, not a removal), so close it now: best effort, the loss
-        // stands whatever the close does.
-        if (handle) {
-            try {
-                sdk_.close_filter_wheel(handle);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN(kLogTag, std::string("AFW close at a lost link failed: ") + e.what());
-            }
-        }
+        // Decision 0009 rules 3 and 5: the shared step latches the reason and the task-clock stamp with the loss. The
+        // unit may still be attached (a failed read, not a removal), so it is closed: best effort.
+        (void)util::lose_link_if_fault_stale(status_cache_, link_, captured, "ToupTek AFW", kLogTag, clock_.now(),
+                                             [this] {
+                                                 HToupcam handle = nullptr;
+                                                 {
+                                                     std::lock_guard<std::mutex> lock(mutex_);
+                                                     handle = std::exchange(handle_, nullptr);
+                                                 }
+                                                 if (handle) {
+                                                     sdk_.close_filter_wheel(handle);
+                                                 }
+                                             });
     }
 
     // The handle an SDK call may use, read under mutex_ while the caller holds the I/O lock (#2037): a disconnect
@@ -709,6 +695,7 @@ private:
     ToupTekSDK& sdk_;
     util::TaskClock& clock_;
     int device_number_;
+    ToupTekFilterWheelSeams seams_;  // test seams; empty in production
     std::optional<int> wheel_index_;
     std::optional<std::string> wheel_id_;
 
@@ -744,11 +731,6 @@ private:
     std::mutex transition_mutex_;
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
-    // Guarded by mutex_. Test seam (set_move_io_wait_hook_for_testing); empty in production.
-    std::function<void()> move_io_wait_hook_;
-    // Guarded by mutex_. Test seam (set_after_link_closed_hook_for_testing): runs in a Disconnect right after the
-    // link word is closed, before the status cache is reset; empty in production.
-    std::function<void()> after_link_closed_hook_;
     mutable util::TtlStatusCache<Status> status_cache_;
 };
 
@@ -772,16 +754,8 @@ std::unique_ptr<FilterWheelDriver> create_touptek_filterwheel_by_id(int device_n
     return std::make_unique<ToupTekFilterWheelDriver>(device_number, std::nullopt, wheel_id, sdk, clock);
 }
 
-void set_move_io_wait_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
-    if (auto* wheel = dynamic_cast<ToupTekFilterWheelDriver*>(&driver)) {
-        wheel->set_move_io_wait_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_after_link_closed_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
-    if (auto* wheel = dynamic_cast<ToupTekFilterWheelDriver*>(&driver)) {
-        wheel->set_after_link_closed_hook_for_testing(std::move(hook));
-    }
+ToupTekFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<ToupTekFilterWheelDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {

@@ -96,7 +96,7 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(proxy_.connected_flag().load())) {
             return;
         }
-        if (connected && consume_pending_disconnect(proxy_.connected_flag().load())) {
+        if (connected && consume_pending_disconnect(get_connected())) {
             return;
         }
         if (connected) {

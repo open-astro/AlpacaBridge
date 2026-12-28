@@ -11,39 +11,33 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // PrimaLuceLab ALTO cover motor. The sweep entry (contract_sweep.h) covers the NotConnected and unsupported
-// Action/Command codes (cases 3 and 4); this file carries cases 1, 2 and 5-8 over FakePrimaLuceAlto on a
-// FakeTaskClock.
+// Action/Command codes (cases 3 and 4), test_primalucelab_units.cpp the cases it shares with the GIOTTO;
+// this file carries its own, over FakePrimaLuceAlto on a FakeTaskClock.
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
-#include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_alto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_alto_link.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
-#include <alpacacore/version.h>
 
-#include <algorithm>
+#include <atomic>
 #include <chrono>
-#include <filesystem>
-#include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
-#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
-#include "fake_primalucelab.h"
 #include "fake_primalucelab_alto.h"
-#include "fake_pty_write.h"
 #include "fake_task_clock.h"
-#include "fake_usb_serial_tree.h"
 
 namespace {
 
 namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::CalibratorState;
 using alpacacore::CoverState;
+using alpacacore::test::alpaca_error_message;
 using alpacacore::test::FakePrimaLuceAlto;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::require_alpaca_error;
@@ -85,59 +79,6 @@ bool contains(const std::string& s, const std::string& needle) { return s.find(n
 
 }  // namespace
 
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Defaults", "[primalucelab][covercalibrator][unit]") {
-    auto driver = pll::create_primalucelab_alto(0, "/dev/ttyUSB0");
-    REQUIRE(driver->get_device_type() == alpacacore::DeviceType::CoverCalibrator);
-    REQUIRE(driver->get_device_number() == 0);
-    REQUIRE(driver->get_connected() == false);
-    CHECK(driver->get_name() == "PrimaLuceLab ALTO");  // no MODNAME reply has named the model yet
-    CHECK(driver->get_connecting() == false);
-    CHECK(driver->get_device_firmware() == std::nullopt);
-    CHECK(driver->get_link_fault().empty());
-}
-
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Device metadata", "[primalucelab][covercalibrator][unit]") {
-    auto driver = pll::create_primalucelab_alto(3, "/dev/ttyUSB0");
-    CHECK(driver->get_device_number() == 3);
-    CHECK(driver->get_description() == "PrimaLuceLab ALTO telescope cover motor over USB serial");
-    CHECK(driver->get_driver_info() == "AlpacaCore PrimaLuceLab ALTO CoverCalibrator Driver");
-    CHECK(driver->get_driver_version() == alpacacore::kVersion);
-    CHECK(driver->get_interface_version() == 2);
-    CHECK(driver->get_unique_id() == "PRIMALUCELAB_ALTO_3");
-}
-
-// Falsified by: primalucelab_alto_link.cpp primalucelab_is_alto() taking a GIOTTO or focuser MODNAME, or
-// refusing a spelling of ALTO.
-TEST_CASE("PrimaLuceLab ALTO - MODNAME names an ALTO in each spelling", "[primalucelab][covercalibrator][unit]") {
-    CHECK(pll::primalucelab_is_alto("ALTO1"));  // the rig's ALTO-1 and ALTO-2
-    CHECK(pll::primalucelab_is_alto("ALTO2"));
-    CHECK(pll::primalucelab_is_alto("ALTO"));
-    CHECK(pll::primalucelab_is_alto("ALTO-2"));
-    CHECK(pll::primalucelab_is_alto("ALTO 3L"));
-    CHECK(pll::primalucelab_is_alto("Alto_1"));
-    CHECK_FALSE(pll::primalucelab_is_alto("GIOTTO"));
-    CHECK_FALSE(pll::primalucelab_is_alto("ESATTO2"));
-    CHECK_FALSE(pll::primalucelab_is_alto(""));
-}
-
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Device specifics once connected",
-          "[primalucelab][covercalibrator][unit]") {
-    Rig rig;
-    REQUIRE(rig.connect());
-    CHECK(rig.driver->get_name() == "PrimaLuceLab ALTO2");  // the MODNAME reply named the model
-    REQUIRE(rig.driver->get_device_firmware().has_value());
-    CHECK(*rig.driver->get_device_firmware() == "1.03.11");
-    const auto description = rig.driver->get_description();
-    CHECK(contains(description, " on " + rig.alto.slave_path()));
-    CHECK(contains(description, ", SN ALTO200042"));
-    CHECK(rig.alto.count("CAL_ALTO") == 0);  // calibration is never sent
-    CHECK(rig.alto.count("\"set\"") == 0);   // nothing is written to the unit at connect
-
-    rig.driver->set_connected(false);
-    CHECK(rig.driver->get_device_firmware() == std::nullopt);
-    CHECK(rig.driver->get_name() == "PrimaLuceLab ALTO2");  // the model stays known after a disconnect
-}
-
 // Falsified by: primalucelab_alto_link.cpp move_to() sending a position outside 0..100, or status() taking a
 // value far outside it as a position.
 TEST_CASE("PrimaLuceLab ALTO - Value range validation", "[primalucelab][covercalibrator][unit]") {
@@ -158,16 +99,6 @@ TEST_CASE("PrimaLuceLab ALTO - Value range validation", "[primalucelab][covercal
     alto.override_value("POSITION", "5000");
     require_alpaca_error([&] { (void)link.status(); }, AlpacaError::DriverException);
     link.disconnect();
-}
-
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Unsupported members", "[primalucelab][covercalibrator][unit]") {
-    auto driver = pll::create_primalucelab_alto(0, "/dev/ttyUSB0");
-    CHECK(driver->get_supported_actions().empty());
-    CHECK(driver->can_action("anything") == false);
-    require_alpaca_error([&]() { driver->action("test", ""); }, AlpacaError::ActionNotImplemented);
-    require_alpaca_error([&]() { driver->command_blind("test", false); }, AlpacaError::MethodNotImplemented);
-    require_alpaca_error([&]() { driver->command_bool("test", false); }, AlpacaError::MethodNotImplemented);
-    require_alpaca_error([&]() { driver->command_string("test", false); }, AlpacaError::MethodNotImplemented);
 }
 
 // Falsified by: primalucelab_alto_driver.cpp calibrator members answering before the connection check, or with
@@ -271,9 +202,12 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A cover that stops short i
     CHECK(rig.driver->get_cover_state() == CoverState::Error);
     rig.tick(2);
     CHECK(rig.driver->get_cover_state() == CoverState::Error);  // kept, not re-derived
+    CHECK(alpaca_error_message([&] { (void)rig.driver->get_cover_moving(); }, AlpacaError::DriverException) ==
+          "ALTO cover move failed: the ALTO stopped at position 40 before reaching its end");
 
     rig.driver->close_cover();  // a new command clears it
     CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    CHECK(rig.driver->get_cover_moving());
     rig.alto.finish_move();
     rig.tick();
     CHECK(rig.driver->get_cover_state() == CoverState::Closed);
@@ -288,6 +222,9 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A move past its time limit
     rig.tick(238);  // 119 s: still moving
     CHECK(rig.driver->get_cover_state() == CoverState::Moving);
     rig.tick(4);  // past 120 s
+    // CoverMoving is the first read that sees the failure here.
+    CHECK(alpaca_error_message([&] { (void)rig.driver->get_cover_moving(); }, AlpacaError::DriverException) ==
+          "ALTO cover move failed: the ALTO did not reach its end within 120 s");
     CHECK(rig.driver->get_cover_state() == CoverState::Error);
 }
 
@@ -311,6 +248,160 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - HaltCover stops the motor 
     CHECK(rig.driver->get_cover_state() == CoverState::Unknown);
 }
 
+// Falsified by: primalucelab_alto_driver.cpp poll_frame() dropping the halt while the motor still runs down.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A halted motor running down reads Unknown, not Moving",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.set_coast_on_stop(true);
+    rig.driver->halt_cover();
+    REQUIRE(rig.alto.moving());
+    for (int i = 0; i < 3; ++i) {
+        CHECK(rig.driver->get_cover_state() == CoverState::Unknown);
+        CHECK_FALSE(rig.driver->get_cover_moving());
+        rig.tick();
+    }
+    rig.alto.finish_move();
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == CoverState::Open);
+}
+
+// Falsified by: primalucelab_alto_driver.cpp poll_frame() carrying the halt past the first stopped frame.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A move from outside after a halt reads Moving",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.driver->halt_cover();
+    rig.tick();
+    REQUIRE(rig.driver->get_cover_state() == CoverState::Unknown);
+
+    rig.alto.start_external_move(0);
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    CHECK(rig.driver->get_cover_moving());
+    rig.alto.finish_move();
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == CoverState::Closed);
+
+    rig.driver->halt_cover();  // at rest: it claims no later movement either
+    rig.alto.start_external_move(100);
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+}
+
+// Falsified by: primalucelab_alto_driver.cpp halt_cover() sending MOT_STOP once.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A lost stop is sent again",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.ignore("\"MOT_STOP\"", 2);
+    rig.driver->halt_cover();
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 3);
+    CHECK_FALSE(rig.alto.moving());
+    CHECK_FALSE(rig.driver->get_cover_moving());
+}
+
+// Issue #3922: a stop that the port did not take ended the tries, so the cover ran on.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A stop that was never written is sent again",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    SECTION("the last try goes out") {
+        const alpacacore::test::RefusedWrite refused("\"MOT_STOP\"", 2);
+        rig.driver->halt_cover();
+        CHECK(rig.alto.count("\"MOT_STOP\"") == 1);
+        CHECK_FALSE(rig.alto.moving());
+        CHECK_FALSE(rig.driver->get_cover_moving());
+    }
+    SECTION("no try goes out") {
+        const alpacacore::test::RefusedWrite refused("\"MOT_STOP\"", 3);
+        require_alpaca_error([&] { rig.driver->halt_cover(); }, AlpacaError::DriverException);
+        CHECK(rig.alto.count("\"MOT_STOP\"") == 0);  // bounded: a fourth try would go out
+        CHECK(rig.alto.moving());
+        CHECK(rig.driver->get_cover_moving());
+    }
+}
+
+// Falsified by: primalucelab_alto_driver.cpp halt_cover() returning when no MOT_STOP was answered.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A stop never answered throws and the cover stays Moving",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.ignore("\"MOT_STOP\"");
+    const auto why = alpaca_error_message([&] { rig.driver->halt_cover(); }, AlpacaError::DriverException);
+    CHECK(contains(why, "did not answer the stop"));
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 3);  // bounded
+    CHECK(rig.alto.moving());
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    CHECK(rig.driver->get_cover_moving());
+}
+
+// Falsified by: primalucelab_alto_driver.cpp halt_cover() holding mutex_ over the stop exchange.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A stop waiting for its answer does not block CoverState",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.ignore("\"MOT_STOP\"");
+    std::atomic<bool> halted{false};
+    std::atomic<int> code{0};
+    std::jthread halter([&] {
+        code.store(alpacacore::test::error_code_of([&] { rig.driver->halt_cover(); }));
+        halted.store(true);
+    });
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.alto.count("\"MOT_STOP\"") >= 1; }, kBound));
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    CHECK(rig.driver->get_cover_moving());
+    CHECK_FALSE(halted.load());  // both reads answered while the stop still waited
+    halter.join();
+    CHECK(code.load() == AlpacaError::DriverException);
+}
+
+// Falsified by: primalucelab_alto_driver.cpp teardown_locked() unpublishing the unit without command_mutex_.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A Disconnect waits for a stop in flight",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.ignore("\"MOT_STOP\"", 2);  // the first two stops wait out their reply timeouts, the third is answered
+    std::atomic<int> code{-1};
+    std::jthread halter([&] { code.store(alpacacore::test::error_code_of([&] { rig.driver->halt_cover(); })); });
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.alto.count("\"MOT_STOP\"") >= 1; }, kBound));
+    std::jthread disconnecter([&] { rig.driver->set_connected(false); });
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }, kSilentBound));
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 3);  // Connected read true until the stop had its answer
+    disconnecter.join();
+    halter.join();
+    CHECK(code.load() == 0);
+    CHECK_FALSE(rig.alto.moving());
+}
+
+// Falsified by: primalucelab_alto_driver.cpp halt_cover() refusing on a latched fault before it sends the stop.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - The stop is sent while the status poll is faulted",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.ignore("\"POSITION\"");
+    rig.tick(3, kSilentBound);
+    REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+    rig.driver->halt_cover();
+    CHECK_FALSE(rig.alto.moving());
+}
+
 // Falsified by: primalucelab_alto_driver.cpp start_cover_move() / halt_cover() ignoring a refusal.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A refused move or stop throws and keeps the state",
           "[primalucelab][covercalibrator][fake]") {
@@ -325,7 +416,19 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A refused move or stop thr
     rig.alto.set_text_errors(true);
     rig.alto.refuse("\"MOT_STOP\"");
     require_alpaca_error([&] { rig.driver->halt_cover(); }, AlpacaError::DriverException);
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 1);  // a refusal is an answer: not sent again
     CHECK(rig.driver->get_cover_state() == CoverState::Closed);
+}
+
+// Issue #3922: a failed write read as an unanswered command, so OpenCover returned and CoverState read Moving.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A move that was never written throws and is not reported",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    const alpacacore::test::RefusedWrite refused("\"POSITION\":100");
+    require_alpaca_error([&]() { rig.driver->open_cover(); }, AlpacaError::DriverException);
+    CHECK(rig.driver->get_connected());
+    CHECK_FALSE(rig.driver->get_cover_moving());
 }
 
 // Falsified by: primalucelab_alto_driver.cpp cover_state_locked() reporting a move started outside the driver as
@@ -364,135 +467,50 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A finished move does not c
     CHECK(rig.alto.moves_to(0) == 0);  // the driver sent no close
 }
 
-// Falsified by: primalucelab_alto_driver.cpp probe() / PolledState config not faulting after three silent polls,
-// or not recovering once the unit answers again.
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A silent ALTO faults, then recovers",
+// The command passed its connection check before the Disconnect and takes the command lock after it. The held poll
+// keeps the port open meanwhile, so the ALTO would still take the move.
+// #3922: Falsified by: primalucelab_alto_driver.cpp start_cover_move() without the connection check under
+// command_mutex_ (the cover moves after the Disconnect, and the exchange keeps the port from an immediate Connect).
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A cover command a Disconnect overtakes is refused",
           "[primalucelab][covercalibrator][fake]") {
+    const bool open = GENERATE(true, false);
+    alpacacore::test::Latch poll_held;
+    alpacacore::test::Latch command_held;
+    std::atomic<int> reads{0};
     Rig rig;
+    std::future<void> command;
+    std::future<void> disconnect;
+    const alpacacore::test::ReleaseLatchOnExit release_poll{poll_held};
+    const alpacacore::test::ReleaseLatchOnExit release_command{command_held};
     REQUIRE(rig.connect());
-    rig.alto.set_silent(true);
-    rig.tick(3, kSilentBound);
-    CHECK(rig.driver->get_connected());  // a young fault keeps Connected
-    CHECK(rig.driver->get_cover_state() == CoverState::Unknown);
-    CHECK_FALSE(rig.driver->get_link_fault().empty());
-    require_alpaca_error([&]() { rig.driver->open_cover(); }, AlpacaError::DriverException);
-    CHECK(rig.driver->get_calibrator_state() == CalibratorState::NotPresent);  // static: still answers
 
-    rig.alto.set_silent(false);
-    rig.tick(1, kSilentBound);
-    CHECK(rig.driver->get_cover_state() == CoverState::Closed);
-}
-
-// Falsified by: primalucelab_alto_driver.cpp on_lost / probe() not losing the link on a port gone.
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - An unplugged ALTO loses the link",
-          "[primalucelab][covercalibrator][link-lost]") {
-    Rig rig;
-    REQUIRE(rig.connect());
-    rig.alto.unplug();
+    // The poll at its cycle's first clock read: off the wire, with no lock held. The Disconnect joins it.
+    const auto test_thread = std::this_thread::get_id();
+    rig.clock.set_before_now([&] {
+        if (std::this_thread::get_id() != test_thread) poll_held.block();
+    });
     rig.clock.advance(kPeriod);
-    REQUIRE(rig.clock.wait_for_woken_settled(kBound));
-    CHECK_FALSE(rig.driver->get_connected());
-    CHECK_FALSE(rig.driver->get_link_fault().empty());
-    require_alpaca_error([&]() { (void)rig.driver->get_cover_state(); }, AlpacaError::NotConnected);
-    require_alpaca_error([&]() { rig.driver->open_cover(); }, AlpacaError::NotConnected);
-    require_alpaca_error([&]() { rig.driver->calibrator_off(); }, AlpacaError::NotConnected);
-    rig.driver->set_connected(false);  // the teardown over a lost link does not throw
-    CHECK_FALSE(rig.driver->get_connected());
-    CHECK(rig.driver->get_link_fault().empty());  // decision 0009 rule 5
-}
+    REQUIRE(poll_held.wait_entered());
+    // The command at the second clock read of its connection check (the frame's age), with no lock held.
+    rig.clock.set_before_now([&] {
+        if (std::this_thread::get_id() != test_thread && reads.fetch_add(1) == 1) command_held.block();
+    });
+    command = std::async(std::launch::async, [&] { open ? rig.driver->open_cover() : rig.driver->close_cover(); });
+    REQUIRE(command_held.wait_entered());
+    disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }, kBound));
 
-// Falsified by: primalucelab_alto_driver.cpp probe() and the PolledState on_lost callback not calling
-// link_lost_at_.note(), or a Connect not consuming the stamp.
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A lost link stamps its loss time once; a Connect consumes it",
-          "[primalucelab][covercalibrator][fake][link-lost]") {
-    using namespace std::chrono_literals;
-    {
-        Rig rig;  // a port gone: the probe stamps the loss
-        REQUIRE(rig.connect());
-        CHECK_FALSE(pll::consume_primalucelab_alto_link_lost_at_for_testing(*rig.driver).has_value());
-        rig.alto.unplug();
-        rig.clock.advance(kPeriod);
-        const auto lost_at = rig.clock.now();
-        REQUIRE(rig.clock.wait_for_woken_settled(kBound));
-        REQUIRE_FALSE(rig.driver->get_connected());
-        rig.clock.advance(5s);  // a later read keeps the first detection's time
-        CHECK(pll::consume_primalucelab_alto_link_lost_at_for_testing(*rig.driver) == lost_at);
-        CHECK_FALSE(pll::consume_primalucelab_alto_link_lost_at_for_testing(*rig.driver).has_value());
-    }
-    {
-        Rig rig;  // a silent unit past the staleness bound: the on_lost callback stamps it, a Connect consumes it
-        const auto lose = [&] {
-            rig.alto.set_silent(true);
-            rig.tick(3, kSilentBound);
-            rig.clock.advance(31s);
-            const auto lost_at = rig.clock.now();
-            REQUIRE(rig.clock.wait_for_woken_settled(kSilentBound));
-            REQUIRE_FALSE(rig.driver->get_connected());
-            rig.alto.set_silent(false);
-            return lost_at;
-        };
-        REQUIRE(rig.connect());
-        lose();
-        REQUIRE(rig.connect());
-        CHECK_FALSE(pll::consume_primalucelab_alto_link_lost_at_for_testing(*rig.driver).has_value());
-
-        const auto lost_at = lose();
-        CHECK(pll::consume_primalucelab_alto_link_lost_at_for_testing(*rig.driver) == lost_at);
-    }
-}
-
-// Falsified by: primalucelab_alto_link.cpp connect() taking a unit whose MODNAME is not an ALTO.
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A port with no ALTO refuses the connect",
-          "[primalucelab][covercalibrator][fake]") {
-    auto absent = pll::create_primalucelab_alto(0, "/dev/alpacacore-primalucelab-alto-absent");
-    require_alpaca_error([&]() { absent->set_connected(true); }, AlpacaError::NotConnected);
-    CHECK_FALSE(absent->get_connected());
-
-    FakePrimaLuceAlto giotto;
-    giotto.set_modname("GIOTTO");
-    auto driver = pll::create_primalucelab_alto(0, giotto.slave_path());
-    const auto why =
-        alpacacore::test::alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::NotConnected);
-    CHECK(contains(why, "GIOTTO"));
-    CHECK_FALSE(driver->get_connected());
-    CHECK(giotto.count("\"set\"") == 0);
-}
-
-// Falsified by: primalucelab_alto_link.cpp connect() opening an empty port path, or taking a unit that refused
-// every MODNAME get as an ALTO.
-TEST_CASE("PrimaLuceLab ALTO link - connect refuses an empty port and a unit that never names itself",
-          "[primalucelab][covercalibrator][fake]") {
-    pll::AltoLink link;
-    const auto empty =
-        alpacacore::test::alpaca_error_message([&] { (void)link.connect(port_config("")); }, AlpacaError::NotConnected);
-    CHECK(contains(empty, "no serial port"));
-
-    FakePrimaLuceAlto alto;
-    alto.refuse("\"MODNAME\"");
-    const auto why = alpacacore::test::alpaca_error_message([&] { (void)link.connect(port_config(alto.slave_path())); },
-                                                            AlpacaError::NotConnected);
-    CHECK(contains(why, "No PrimaLuceLab ALTO answered"));
-    CHECK(alto.count("\"MODNAME\"") == 3);  // every handshake attempt was sent
-    CHECK(link.link_fault().empty());       // nothing was held
-}
-
-// Falsified by: primalucelab_alto_driver.cpp set_connected(true) taking Connected when PolledState::start() published
-// no frame (the first status poll read no usable position).
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A first status with no usable position refuses the connect",
-          "[primalucelab][covercalibrator][fake]") {
-    FakePrimaLuceAlto alto;
-    alto.override_value("POSITION", "5000");
-    auto driver = pll::create_primalucelab_alto(0, alto.slave_path());
-    const auto why =
-        alpacacore::test::alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::DriverException);
-    CHECK(contains(why, "first status poll"));
-    CHECK_FALSE(driver->get_connected());
-    CHECK(alto.count("\"set\"") == 0);
+    command_held.release();
+    CHECK(alpacacore::test::error_code_of([&] { command.get(); }) == AlpacaError::NotConnected);
+    CHECK(rig.alto.moves_to(open ? 100 : 0) == 0);
+    poll_held.release();
+    disconnect.get();
+    rig.clock.set_before_now(nullptr);
 }
 
 // An ALTO without its 12 V supply answers every MOT1 get with {"ERROR":"12V_PowerSupply_Error"}. Connect said only
 // "did not answer the first status poll", which reads as a dead link (fork rig, 2026-12-12, #3601).
-// Falsified by: primalucelab_alto_driver.cpp set_connected(true) refusing without the last failed poll's reason.
+// Falsified by: primalucelab_unit.h UnitHolder::open() refusing without the last failed poll's reason.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Connect without 12 V names the missing supply",
           "[primalucelab][covercalibrator][fake]") {
     FakePrimaLuceAlto alto;
@@ -508,11 +526,11 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Connect without 12 V names
 
 // An ALTO that answers the handshake and then leaves the MOT1 status get unanswered (hung firmware) fails Connect with
 // the transport's own "did not answer" reason, not the bare "did not answer the first status poll" (#3601).
-// Falsified by: primalucelab_alto_driver.cpp probe() not recording a silent poll's reason for set_connected(true).
+// Falsified by: primalucelab_unit.h UnitHolder::probe() not recording a silent poll's reason for open().
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Connect to an ALTO that never answers the status poll says so",
           "[primalucelab][covercalibrator][fake]") {
     FakePrimaLuceAlto alto;
-    alto.silence("\"MOT1\"");
+    alto.ignore("\"MOT1\"");
     auto driver = pll::create_primalucelab_alto(0, alto.slave_path());
     const auto why =
         alpacacore::test::alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::DriverException);
@@ -520,17 +538,6 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Connect to an ALTO that ne
     CHECK(contains(why, "did not answer"));
     CHECK(contains(why, "MOT1"));
     CHECK_FALSE(driver->get_connected());
-}
-
-// Falsified by: primalucelab_alto_link.cpp connect() refusing a unit that does not answer SN or SWVERS.
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A unit that answers no SN or firmware still connects",
-          "[primalucelab][covercalibrator][fake]") {
-    Rig rig;
-    rig.alto.refuse("\"SN\"");
-    rig.alto.refuse("\"SWVERS\"");
-    REQUIRE(rig.connect());
-    CHECK(rig.driver->get_device_firmware() == std::nullopt);
-    CHECK_FALSE(contains(rig.driver->get_description(), "SN"));
 }
 
 // Falsified by: primalucelab_alto_link.cpp status() requiring the two-key get.
@@ -541,85 +548,6 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A unit that answers one ke
     rig.alto.set_position(100);
     REQUIRE(rig.connect());
     CHECK(rig.driver->get_cover_state() == CoverState::Open);
-}
-
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A deferred driver needs a resolver; it resolves at connect",
-          "[primalucelab][covercalibrator][fake]") {
-    FakeTaskClock clock;
-    require_alpaca_error([&] { (void)pll::create_primalucelab_alto_deferred(0, {}, clock); },
-                         AlpacaError::InvalidValue);
-
-    FakePrimaLuceAlto alto;
-    int resolved = 0;
-    auto driver = pll::create_primalucelab_alto_deferred(
-        0,
-        [&] {
-            ++resolved;
-            return port_config(alto.slave_path());
-        },
-        clock);
-    CHECK(resolved == 0);  // nothing is scanned at construction
-    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
-    CHECK(resolved == 1);
-    driver->set_connected(false);
-
-    auto empty = pll::create_primalucelab_alto_deferred(0, [] { return pll::PrimaLuceConnectionConfig{}; }, clock);
-    require_alpaca_error([&] { empty->set_connected(true); }, AlpacaError::NotConnected);
-}
-
-// Falsified by: primalucelab_alto_driver.cpp resolve_primalucelab_alto_by_index() taking an index past the units
-// found, or an empty scan, as a port.
-TEST_CASE("PrimaLuceLab ALTO - Auto-detect by index refuses an empty scan and an index past it",
-          "[primalucelab][covercalibrator][unit]") {
-    alpacacore::test::FakeUsbSerialTree tree;
-    FakePrimaLuceAlto alto;
-    tree.add_linked_port("ttyUSB0", alto.slave_path(), "10c4", "Silicon Labs", "CP2102N USB to UART Bridge Controller");
-    CHECK(pll::resolve_primalucelab_alto_by_index(0, tree.roots()).serial_port ==
-          std::filesystem::canonical(alto.slave_path()).string());
-    require_alpaca_error([&] { (void)pll::resolve_primalucelab_alto_by_index(1, tree.roots()); },
-                         AlpacaError::InvalidValue);
-    alpacacore::test::FakeUsbSerialTree empty;
-    require_alpaca_error([&] { (void)pll::resolve_primalucelab_alto_by_index(0, empty.roots()); },
-                         AlpacaError::NotConnected);
-    auto by_index = pll::create_primalucelab_alto_by_index(0, 0);
-    CHECK(by_index->get_device_type() == alpacacore::DeviceType::CoverCalibrator);
-}
-
-// Falsified by: primalucelab_alto_link.cpp kAltoOwner equal to the focuser's owner name (the focuser scan would
-// count a connected ALTO's port as its own sibling), or enumerate_primalucelab_alto_ports() probing a port a
-// connected ALTO holds or counting a focuser.
-TEST_CASE("PrimaLuceLab ALTO scan - finds ALTO units only; a connected ALTO's port is skipped by the focuser scan",
-          "[primalucelab][covercalibrator][unit]") {
-    alpacacore::test::FakeUsbSerialTree tree;
-    FakePrimaLuceAlto free_alto;
-    FakePrimaLuceAlto connected_alto;
-    alpacacore::test::FakePrimaLuceLab focuser;  // an ESATTO on a CP210x: the ALTO scan refuses it
-    const char* cp210x = "Silicon Labs";
-    const char* bridge = "CP2102N USB to UART Bridge Controller";
-    tree.add_linked_port("ttyUSB0", free_alto.slave_path(), "10c4", cp210x, bridge);
-    tree.add_linked_port("ttyUSB1", connected_alto.slave_path(), "10c4", cp210x, bridge);
-    tree.add_linked_port("ttyUSB2", focuser.slave_path(), "10c4", cp210x, bridge);
-
-    FakeTaskClock clock;
-    auto driver = pll::create_primalucelab_alto(0, connected_alto.slave_path(), clock);
-    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
-    const int handshakes = connected_alto.count("\"MODNAME\"");
-    const auto canonical = [](const std::string& path) { return std::filesystem::canonical(path).string(); };
-
-    const auto altos = pll::enumerate_primalucelab_alto_ports(tree.roots());
-    std::vector<std::string> found;
-    for (const auto& p : altos) found.push_back(p.port_path);
-    CHECK(altos.size() == 2);
-    CHECK(std::count(found.begin(), found.end(), canonical(free_alto.slave_path())) == 1);
-    CHECK(std::count(found.begin(), found.end(), canonical(connected_alto.slave_path())) == 1);  // kept its place
-
-    const auto focusers = pll::enumerate_primalucelab_ports(tree.roots());
-    REQUIRE(focusers.size() == 1);
-    CHECK(focusers[0].port_path == canonical(focuser.slave_path()));
-    CHECK(connected_alto.count("\"MODNAME\"") == handshakes);  // neither scan probed the held port
-    CHECK(driver->get_connected());
-    driver->set_connected(false);
-    pll::reset_primalucelab_link_registry_for_testing();
 }
 
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A connect after a lost link starts from a clean driver",
@@ -640,27 +568,4 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A connect after a lost lin
     REQUIRE(rig.connect());
     CHECK(rig.driver->get_cover_state() == CoverState::Unknown);  // at rest part-way; the old failure is gone
     CHECK(rig.driver->get_link_fault().empty());
-}
-
-TEST_CASE(
-    "PrimaLuceLab ALTO CoverCalibrator Driver - A synchronous Disconnect before an in-flight Connect keeps it "
-    "down",
-    "[primalucelab][covercalibrator][fake]") {
-    FakePrimaLuceAlto alto;
-    auto held = std::make_shared<alpacacore::test::Latch>();
-    auto driver = pll::create_primalucelab_alto(0, alto.slave_path());
-    pll::set_connection_spawn_for_testing(*driver, [held](std::function<void()> body) {
-        return std::thread([held, body = std::move(body)] {
-            held->block();
-            body();
-        });
-    });
-    driver->connect();
-    REQUIRE(held->wait_entered());
-    REQUIRE(driver->get_connecting());
-    driver->set_connected(false);  // recorded against the held Connect
-    held->release();
-    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
-    CHECK_FALSE(driver->get_connected());
-    CHECK(alto.requests().empty());  // the Connect never opened the port
 }

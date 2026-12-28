@@ -23,9 +23,13 @@
 #include <thread>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "fake_mount_server.h"
 #include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
 #include "fake_zwo_mount.h"
+#include "pty_responder.h"
+#include "signal_storm.h"
 
 namespace {
 
@@ -33,8 +37,8 @@ using alpacacore::test::FakeMountServer;
 using alpacacore::vendor::zwo::ConnectionInfo;
 using alpacacore::vendor::zwo::ConnectionType;
 using alpacacore::vendor::zwo::enumerate_zwo_mounts;
-using alpacacore::vendor::zwo::ZWODeviceInfo;
 using alpacacore::vendor::zwo::ZWOMountProtocolWrapper;
+using alpacacore::vendor::zwo::ZwoWifiTarget;
 
 ConnectionInfo network_info(const std::string& host, int port) {
     ConnectionInfo info;
@@ -50,9 +54,12 @@ std::string mount_reply(const std::string& chunk, const std::string& model) {
     return chunk.find(":GMA#") != std::string::npos ? "012345ABCDEF#" : model + "#";
 }
 
-std::vector<ZWODeviceInfo> candidates(const FakeMountServer& server, const std::string& host = "127.0.0.1") {
-    return {{ConnectionType::Network, "", host, server.port(), "", "loopback"}};
-}
+// The mount's Wi-Fi endpoint on a loopback server.
+ZwoWifiTarget wifi(const FakeMountServer& server) { return {"127.0.0.1", server.port()}; }
+
+// Scan roots with no serial ports, so Auto and discovery reach only the Wi-Fi endpoint.
+const alpacacore::catalog::AttachedDeviceRoots kNoSerial{"/nonexistent/zwo-by-id", "/nonexistent/zwo-dev",
+                                                         "/nonexistent/zwo-tty-class"};
 
 ConnectionInfo auto_info() {
     ConnectionInfo info;
@@ -158,22 +165,24 @@ TEST_CASE("ZWO mount network - invalid hostname cleanup preserves a sibling and 
 TEST_CASE("ZWO mount Auto - skips a held endpoint before probing and reaches a free port",
           "[zwo][network][auto][issue1536]") {
     FakeMountServer held([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
-    FakeMountServer free([](const std::string& chunk) { return mount_reply(chunk, "AM7"); });
     REQUIRE(held.ok());
-    REQUIRE(free.ok());
+    alpacacore::test::PtyResponder free([](const std::string& chunk) { return mount_reply(chunk, "AM7"); });
+    alpacacore::test::FakeUsbSerialTree tree;
+    tree.add_linked_port("ttyACM0", free.slave_path(), "03c3", "ZWO Systems", "ZWO Device");
     ZWOMountProtocolWrapper owner;
     REQUIRE(owner.connect(network_info("localhost", held.port())));
     REQUIRE(owner.get_mount_info() == "AM5");
-    auto inputs = candidates(held);
-    inputs.push_back(candidates(free).front());
-    ZWOMountProtocolWrapper automatic(false, inputs);
+    ZWOMountProtocolWrapper automatic(false, tree.roots(), wifi(held));
     REQUIRE(automatic.connect(auto_info()));
     CHECK(automatic.get_mount_info() == "AM7");
     CHECK(held.accepted_connections() == 1);
     CHECK(owner.get_mount_info() == "AM5");
-    CHECK(enumerate_zwo_mounts(inputs, 150).empty());
+    // The serial mount is now held by a connected sibling (listed, unprobed) and the Wi-Fi endpoint is skipped.
+    const auto found = enumerate_zwo_mounts(150, tree.roots(), wifi(held));
+    REQUIRE(found.size() == 1);
+    CHECK(found.front().type == ConnectionType::Serial);
+    CHECK(found.front().model_name.empty());
     CHECK(held.accepted_connections() == 1);
-    CHECK(free.accepted_connections() == 2);  // one probe, one connected link
 }
 
 TEST_CASE("ZWO mount Auto - held-only failure releases only the closing owner's claim",
@@ -185,7 +194,7 @@ TEST_CASE("ZWO mount Auto - held-only failure releases only the closing owner's 
     REQUIRE(second.connect(network_info("127.0.0.1", server.port())));
     REQUIRE(first.get_mount_info() == "AM5");
     REQUIRE(second.get_mount_info() == "AM5");
-    ZWOMountProtocolWrapper automatic(false, candidates(server));
+    ZWOMountProtocolWrapper automatic(false, kNoSerial, wifi(server));
     CHECK_FALSE(automatic.connect(auto_info()));
     CHECK_FALSE(automatic.is_connected());
     first.disconnect();
@@ -209,14 +218,28 @@ TEST_CASE("ZWO mount Auto - failed discovery probes release endpoint reservation
     FakeMountServer server(
         [&](const std::string& chunk) { return answer.load() ? mount_reply(chunk, "AM5") : std::string(); });
     REQUIRE(server.ok());
-    CHECK(enumerate_zwo_mounts(candidates(server), 50).empty());
+    CHECK(enumerate_zwo_mounts(50, kNoSerial, wifi(server)).empty());
     answer.store(true);
     {
-        ZWOMountProtocolWrapper automatic(false, candidates(server));
+        ZWOMountProtocolWrapper automatic(false, kNoSerial, wifi(server));
         REQUIRE(automatic.connect(auto_info()));
         CHECK(automatic.get_mount_info() == "AM5");
     }
-    CHECK(enumerate_zwo_mounts(candidates(server), 150).size() == 1);
+    CHECK(enumerate_zwo_mounts(5000, kNoSerial, wifi(server)).size() == 1);
+}
+
+// #4069: the probe reads on after a signal, until its deadline.
+TEST_CASE("ZWO mount Auto - discovery finds a mount while signals interrupt its reads (#4069)",
+          "[zwo][network][auto]") {
+    FakeMountServer server([](const std::string& chunk) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the probe waits while the signals come
+        return mount_reply(chunk, "AM5");
+    });
+    REQUIRE(server.ok());
+    const alpacacore::test::SignalStorm signals;
+    const auto devices = enumerate_zwo_mounts(5000, kNoSerial, wifi(server));
+    REQUIRE(devices.size() == 1);
+    CHECK(devices.front().model_name == "AM5");
 }
 
 TEST_CASE("ZWO mount Auto - a failed identity query write releases the endpoint for fresh discovery",
@@ -225,9 +248,9 @@ TEST_CASE("ZWO mount Auto - a failed identity query write releases the endpoint 
     REQUIRE(server.ok());
     {
         alpacacore::test::FailedZwoSend fail(":GVP#");
-        CHECK(enumerate_zwo_mounts(candidates(server), 500).empty());
+        CHECK(enumerate_zwo_mounts(500, kNoSerial, wifi(server)).empty());
     }
-    const auto devices = enumerate_zwo_mounts(candidates(server), 500);
+    const auto devices = enumerate_zwo_mounts(5000, kNoSerial, wifi(server));
     REQUIRE(devices.size() == 1);
     CHECK(devices.front().model_name == "AM5");
 }
@@ -254,7 +277,8 @@ TEST_CASE("ZWO mount Auto - repeated empty and held-only refusals log at DEBUG",
     ZWOMountProtocolWrapper owner;
     REQUIRE(owner.connect(network_info("127.0.0.1", server.port())));
     REQUIRE(owner.get_mount_info() == "AM5");
-    ZWOMountProtocolWrapper empty(false, std::vector<ZWODeviceInfo>{}), held(false, candidates(server));
+    ZWOMountProtocolWrapper empty(false, kNoSerial, ZwoWifiTarget{"127.0.0.1", 1}),
+        held(false, kNoSerial, wifi(server));
     for (int attempt = 0; attempt < 3; ++attempt) {
         CHECK_FALSE(empty.connect(auto_info()));
         CHECK_FALSE(held.connect(auto_info()));
@@ -274,7 +298,7 @@ TEST_CASE("ZWO mount Auto - concurrent attempts cannot share an endpoint",
           "[zwo][network][auto][stress-guard][issue1536]") {
     FakeMountServer server([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
     REQUIRE(server.ok());
-    ZWOMountProtocolWrapper first(false, candidates(server)), second(false, candidates(server));
+    ZWOMountProtocolWrapper first(false, kNoSerial, wifi(server)), second(false, kNoSerial, wifi(server));
     std::barrier start(2);
     bool connected[2]{};
     std::jthread a([&] {
@@ -305,41 +329,29 @@ TEST_CASE("ZWO mount network - refused socket releases its endpoint reservation"
     FakeMountServer replacement([](const std::string& chunk) { return mount_reply(chunk, "AM5"); }, INADDR_LOOPBACK,
                                 static_cast<std::uint16_t>(port));
     REQUIRE(replacement.ok());
-    ZWOMountProtocolWrapper automatic(false, candidates(replacement));
+    ZWOMountProtocolWrapper automatic(false, kNoSerial, wifi(replacement));
     REQUIRE(automatic.connect(auto_info()));
     CHECK(automatic.get_mount_info() == "AM5");
 }
 
 TEST_CASE("ZWO mount Auto - rechecks ownership between discovery and final open", "[zwo][network][auto][issue1536]") {
-    FakeMountServer first([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
-    std::promise<void> probing;
-    std::promise<void> resume;
-    auto released = resume.get_future().share();
-    std::atomic<bool> block{true};
-    FakeMountServer second([&](const std::string& chunk) {
-        if (block.exchange(false)) {
-            probing.set_value();
-            released.wait();
-        }
-        return mount_reply(chunk, "AM7");
-    });
-    REQUIRE(first.ok());
-    REQUIRE(second.ok());
-    auto inputs = candidates(first);
-    inputs.push_back(candidates(second).front());
-    ZWOMountProtocolWrapper automatic(false, inputs), owner;
-    bool connected = false;
-    std::jthread connecting([&] { connected = automatic.connect(auto_info()); });
-    const auto status = probing.get_future().wait_for(std::chrono::seconds(5));
-    const bool owned = owner.connect(network_info("127.0.0.1", first.port()));
-    resume.set_value();
-    connecting.join();
-    REQUIRE(status == std::future_status::ready);
+    FakeMountServer server([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
+    REQUIRE(server.ok());
+    ZWOMountProtocolWrapper automatic(false, kNoSerial, wifi(server)), owner;
+    // Discovery has released its probe; the final open has not started. An explicit entry takes the endpoint here.
+    bool owned = false;
+    alpacacore::test::CaseLogSink log(
+        alpacacore::logging::LogLevel::Info,
+        [&](alpacacore::logging::LogLevel, std::string_view component, std::string_view message) {
+            if (component == "ZWO" && message.starts_with("Auto-detect: found AM5 on WiFi"))
+                owned = owner.connect(network_info("127.0.0.1", server.port()));
+        });
+    const bool connected = automatic.connect(auto_info());
     REQUIRE(owned);
-    REQUIRE(connected);
-    CHECK(automatic.get_mount_info() == "AM7");
+    CHECK_FALSE(connected);
+    CHECK_FALSE(automatic.is_connected());
     CHECK(owner.get_mount_info() == "AM5");
-    CHECK(first.accepted_connections() == 2);  // discovery plus the explicit owner, no stale final open
+    CHECK(server.accepted_connections() == 2);  // discovery plus the explicit owner, no stale final open
 }
 
 TEST_CASE("ZWO mount Auto - deferred close keeps its endpoint reserved", "[zwo][network][auto][issue1536]") {
@@ -367,7 +379,7 @@ TEST_CASE("ZWO mount Auto - deferred close keeps its endpoint reserved", "[zwo][
     });
     const auto status = entered.get_future().wait_for(std::chrono::seconds(5));
     owner.try_disconnect();  // the blocked exchange owns the I/O lock
-    CHECK(enumerate_zwo_mounts(candidates(server), 50).empty());
+    CHECK(enumerate_zwo_mounts(50, kNoSerial, wifi(server)).empty());
     CHECK(server.accepted_connections() == 1);
     resume.set_value();
     reading.join();
@@ -393,7 +405,7 @@ TEST_CASE("ZWO mount network - explicit connect waits for a discovery probe to r
         return mount_reply(chunk, "AM5");
     });
     REQUIRE(server.ok());
-    auto probe = std::async(std::launch::async, [&] { return enumerate_zwo_mounts(candidates(server), 5000); });
+    auto probe = std::async(std::launch::async, [&] { return enumerate_zwo_mounts(5000, kNoSerial, wifi(server)); });
     const auto entered = probing.get_future().wait_for(std::chrono::seconds(2));
     ZWOMountProtocolWrapper explicit_link;
     auto connecting =
@@ -435,7 +447,7 @@ TEST_CASE("ZWO mount network - cancelling a probe wait preserves ownership and p
         return mount_reply(chunk, "AM5");
     });
     REQUIRE(server.ok());
-    auto probe = std::async(std::launch::async, [&] { return enumerate_zwo_mounts(candidates(server), 5000); });
+    auto probe = std::async(std::launch::async, [&] { return enumerate_zwo_mounts(5000, kNoSerial, wifi(server)); });
     const auto entered = probing.get_future().wait_for(std::chrono::seconds(2));
     ZWOMountProtocolWrapper explicit_link;
     auto connecting =
@@ -464,7 +476,7 @@ TEST_CASE("ZWO mount network - cancelling a probe wait preserves ownership and p
     REQUIRE(explicit_link.connect(network_info("127.0.0.1", server.port())));
     CHECK(explicit_link.get_mount_info() == "AM5");
     explicit_link.disconnect();
-    CHECK(enumerate_zwo_mounts(candidates(server), 500).size() == 1);
+    CHECK(enumerate_zwo_mounts(5000, kNoSerial, wifi(server)).size() == 1);
 }
 
 TEST_CASE("ZWO mount network - probe wait expires despite unrelated endpoint releases", "[zwo][network][issue1620]") {
@@ -483,7 +495,7 @@ TEST_CASE("ZWO mount network - probe wait expires despite unrelated endpoint rel
     FakeMountServer other([](const std::string& chunk) { return mount_reply(chunk, "AM7"); }, INADDR_LOOPBACK + 1);
     REQUIRE(server.ok());
     REQUIRE(other.ok());
-    auto probe = std::async(std::launch::async, [&] { return enumerate_zwo_mounts(candidates(server), 5000); });
+    auto probe = std::async(std::launch::async, [&] { return enumerate_zwo_mounts(5000, kNoSerial, wifi(server)); });
     const auto entered = probing.get_future().wait_for(2s);
     ZWOMountProtocolWrapper explicit_link;
     const auto start = std::chrono::steady_clock::now();
@@ -509,7 +521,7 @@ TEST_CASE("ZWO mount network - probe wait expires despite unrelated endpoint rel
     const auto still_probing = probe.wait_for(0ms);
     const auto sockets = server.accepted_connections();
     // A failed waiter must not erase the still-active probe's claim.
-    const auto skipped = enumerate_zwo_mounts(candidates(server), 50);
+    const auto skipped = enumerate_zwo_mounts(50, kNoSerial, wifi(server));
     resume.set_value();
     (void)probe.get();
     REQUIRE(entered == std::future_status::ready);
@@ -543,7 +555,7 @@ TEST_CASE("ZWO mount network - waiting explicit entry refuses an Auto winner", "
         return mount_reply(chunk, "AM5");
     });
     REQUIRE(server.ok());
-    ZWOMountProtocolWrapper automatic(false, candidates(server)), explicit_link;
+    ZWOMountProtocolWrapper automatic(false, kNoSerial, wifi(server)), explicit_link;
     auto auto_connect = std::async(std::launch::async, [&] { return automatic.connect(auto_info()); });
     const auto entered = probing.get_future().wait_for(2s);
     auto connecting =
@@ -562,9 +574,11 @@ TEST_CASE("ZWO mount network - waiting explicit entry refuses an Auto winner", "
     CHECK(automatic.get_mount_info() == "AM5");
     CHECK(server.accepted_connections() == 2);
     // A new explicit caller also refuses immediately, without entering the probe wait.
-    const auto start = std::chrono::steady_clock::now();
-    CHECK_FALSE(explicit_link.connect(network_info("localhost", server.port())));
-    CHECK(std::chrono::steady_clock::now() - start < 500ms);
+    CHECK(alpacacore::test::returns_within(
+        500ms, [&] { CHECK_FALSE(explicit_link.connect(network_info("localhost", server.port()))); }));
+    // The holder may be another vendor's entry since the claim is shared (util/network_endpoint_claim.h).
+    CHECK(explicit_link.last_connect_error() ==
+          "ZWO mount network endpoint is held by another entry on this server or a discovery probe");
     CHECK(automatic.get_mount_info() == "AM5");
     CHECK(server.accepted_connections() == 2);
 }
@@ -580,9 +594,9 @@ TEST_CASE("ZWO mount network - disconnect during probe contention leaves the dri
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeZwoMount mount(clock, "AM5");
     REQUIRE(mount.ok());
-    const std::vector<ZWODeviceInfo> inputs{{ConnectionType::Network, "", "127.0.0.1", mount.port(), "", "loopback"}};
+    const ZwoWifiTarget target{"127.0.0.1", mount.port()};
     mount.hold_reply(":GVP");
-    auto probe = std::async(std::launch::async, [&] { return enumerate_zwo_mounts(inputs, 5000); });
+    auto probe = std::async(std::launch::async, [&] { return enumerate_zwo_mounts(5000, kNoSerial, target); });
     const bool probing = mount.wait_until_held(2s);
     auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, network_info("localhost", mount.port()), clock);
     auto connect = std::async(std::launch::async, [&] {
@@ -592,17 +606,19 @@ TEST_CASE("ZWO mount network - disconnect during probe contention leaves the dri
             driver->connect();
     });
     const auto waited = log.waiting.wait_for(2s);
-    auto getters = std::async(std::launch::async, [&] {
+    // A connect waits up to 1500 ms for the probe to end, so a call that waits for the connect takes about that long.
+    // The bounds below stay well under it, and each starts once the call's thread runs.
+    auto getters = alpacacore::test::async_running([&] {
         return !driver->get_connected() && driver->get_connecting() == !sync_connect && !driver->get_name().empty();
     });
-    const auto responsive = getters.wait_for(300ms);
-    auto disconnect = std::async(std::launch::async, [&] {
+    const auto responsive = getters.wait_for(500ms);
+    auto disconnect = alpacacore::test::async_running([&] {
         if (sync_disconnect)
             driver->set_connected(false);
         else
             driver->disconnect();
     });
-    const auto deferred = disconnect.wait_for(100ms);
+    const auto deferred = disconnect.wait_for(sync_connect ? 100ms : 500ms);
     mount.release();
     (void)probe.get();
     connect.get();
@@ -622,7 +638,7 @@ TEST_CASE("ZWO mount network - disconnect during probe contention leaves the dri
     CHECK(deferred == (sync_connect ? std::future_status::timeout : std::future_status::ready));
     CHECK(finished);
     CHECK(offline);
-    CHECK(enumerate_zwo_mounts(inputs, 500).size() == 1);
+    CHECK(enumerate_zwo_mounts(5000, kNoSerial, target).size() == 1);
 }
 
 TEST_CASE("ZWO mount network - cancellation during Auto discovery prevents final open", "[zwo][network][issue1620]") {
@@ -637,7 +653,7 @@ TEST_CASE("ZWO mount network - cancellation during Auto discovery prevents final
         return mount_reply(chunk, "AM5");
     });
     REQUIRE(server.ok());
-    ZWOMountProtocolWrapper automatic(false, candidates(server));
+    ZWOMountProtocolWrapper automatic(false, kNoSerial, wifi(server));
     auto connecting = std::async(std::launch::async, [&] { return automatic.connect(auto_info()); });
     const auto entered = probing.get_future().wait_for(std::chrono::seconds(2));
     automatic.cancel_pending_io();
@@ -707,11 +723,11 @@ TEST_CASE("ZWO mount network - a slow lookup and a held probe claim still end th
     });
     REQUIRE(server.ok());
     // The probe holds the endpoint claim until the case releases its reply (its own timeout is 10 s).
-    auto probe = std::async(std::launch::async, [&] { return enumerate_zwo_mounts(candidates(server), 10000); });
+    auto probe = std::async(std::launch::async, [&] { return enumerate_zwo_mounts(10000, kNoSerial, wifi(server)); });
     REQUIRE(probing.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     const int port = server.port();
     // A lookup that answers after 6 s, as a slow DNS server does.
-    ZWOMountProtocolWrapper explicit_link(false, std::nullopt, [port](const std::string&, int, int family) {
+    ZWOMountProtocolWrapper explicit_link(false, {}, {}, [port](const std::string&, int, int family) {
         std::this_thread::sleep_for(std::chrono::seconds(6));
         return alpacacore::util::lookup_tcp_host("127.0.0.1", port, family, alpacacore::util::TcpDeadline::in(1000));
     });
@@ -737,7 +753,7 @@ TEST_CASE("ZWO mount network - a cancel ends an explicit Connect to a mount that
     ZWOMountProtocolWrapper wrapper;
     const auto start = std::chrono::steady_clock::now();
     auto connected =
-        std::async(std::launch::async, [&] { return wrapper.connect(network_info("127.0.0.1", silent.port())); });
+        alpacacore::test::async_running([&] { return wrapper.connect(network_info("127.0.0.1", silent.port())); });
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     wrapper.cancel_pending_io();
     CHECK(connected.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
@@ -751,7 +767,7 @@ TEST_CASE("ZWO mount network - a spent connect budget releases the unused endpoi
     FakeMountServer server([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
     REQUIRE(server.ok());
     const auto info = network_info("127.0.0.1", server.port());
-    ZWOMountProtocolWrapper expired(false, std::nullopt, {}, 0);
+    ZWOMountProtocolWrapper expired(false, {}, {}, {}, 0);
     CHECK_FALSE(expired.connect(info));
     CHECK(expired.last_connect_error().find("deadline passed before the TCP connect started") != std::string::npos);
 
@@ -765,7 +781,7 @@ TEST_CASE("ZWO mount network - cancelling pending I/O during lookup avoids openi
     FakeMountServer server([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
     REQUIRE(server.ok());
     std::function<void()> during_lookup;
-    ZWOMountProtocolWrapper wrapper(false, std::nullopt, [&](const std::string&, int port, int family) {
+    ZWOMountProtocolWrapper wrapper(false, {}, {}, [&](const std::string&, int port, int family) {
         during_lookup();
         return alpacacore::util::lookup_tcp_host("127.0.0.1", port, family, alpacacore::util::TcpDeadline::in(1000));
     });

@@ -14,6 +14,7 @@
 
 #include <alpacacore/catalog/attached_devices.h>
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -50,18 +51,16 @@ struct GeminiPortInfo {
 /**
  * @brief Enumerate serial ports that could be Gemini/MyFocuserPro2 focusers.
  *
- * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
- * then probes each with the firmware version handshake (:03#).
- * Only ports that respond with a valid firmware version are returned.
+ * Scans by-id links and matching raw ttyUSB and ttyACM nodes. A connected sibling
+ * keeps its slot without a probe. Free ports must pass the :03# handshake.
  *
  * @return Vector of detected focuser ports
  */
-std::vector<GeminiPortInfo> enumerate_gemini_ports();
+std::vector<GeminiPortInfo> enumerate_gemini_ports(const catalog::AttachedDeviceRoots& roots = {});
 
-/// Test seam for enumerate_gemini_ports(): @p roots is where the scan looks. A default-constructed
-/// value restores the real paths.
+/// Replace the entire focuser scan in driver tests. Default members restore the real scan.
 struct GeminiFocuserScanHooks {
-    catalog::AttachedDeviceRoots roots;
+    std::function<std::vector<GeminiPortInfo>()> enumerate;
 };
 void set_gemini_focuser_scan_hooks_for_testing(GeminiFocuserScanHooks hooks);
 

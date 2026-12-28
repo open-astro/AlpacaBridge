@@ -1,29 +1,5 @@
 [
   {
-    "file": "AlpacaCore/src/vendors/astroasis/astroasis_catalog.cpp",
-    "at": 41,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(factory));",
-    "classification": "misreport",
-    "reason": "catalog registration: the same edit by hand fails 3 Builtin catalog cases (#2959 trial)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/astroasis/astroasis_catalog.cpp",
-    "at": 44,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add_hid_lister(DeviceKey{\"astroasis\", DeviceType::Focuser}, [] {",
-    "classification": "misreport",
-    "reason": "HID lister naming: the same edit by hand fails the Astroasis catalog HID lister case (#2959 trial)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/astroasis/astroasis_catalog.cpp",
-    "at": 47,
-    "mutator": "cxx_remove_void_call",
-    "line": "found.push_back({port.hid_path, \"Astroasis Oasis Focuser\"});",
-    "classification": "misreport",
-    "reason": "HID lister naming: the same edit by hand fails the Astroasis catalog HID lister case (#2959 trial)"
-  },
-  {
     "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
     "at": 66,
     "mutator": "cxx_remove_void_call",
@@ -65,22 +41,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
-    "at": 166,
-    "mutator": "cxx_remove_void_call",
-    "line": "max_step_.store(0);",
-    "classification": "equivalent",
-    "reason": "max_step_ is read only behind ensure_connected(), and the next connect overwrites it"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
-    "at": 186,
-    "mutator": "cxx_remove_void_call",
-    "line": "max_step_.store(0);",
-    "classification": "equivalent",
-    "reason": "max_step_ is read only behind ensure_connected(), and the next connect overwrites it"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
     "at": 270,
     "mutator": "cxx_lt_to_le",
     "line": "if (position < 0) {",
@@ -90,10 +50,26 @@
   {
     "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
     "at": 272,
+    "mutator": "cxx_assign_const",
+    "line": "state_.write([](StateFrame& frame) { frame.commanded = true; });",
+    "classification": "skipped-gap",
+    "reason": "after a failed Halt, only a motor at rest at the target tells them apart: the driver then reads moving until the next poll for a Move to where it is, the safe side; a test would pin that side effect"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
+    "at": 272,
     "mutator": "cxx_gt_to_ge",
     "line": "} else if (position > max_step) {",
     "classification": "equivalent",
     "reason": "at the bound the clamp assigns the value it already has"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
+    "at": 300,
+    "mutator": "cxx_assign_const",
+    "line": "frame.commanded = true;",
+    "classification": "skipped-gap",
+    "reason": "after a Move, only a motor at rest at the target tells them apart: the driver then reads moving until the next poll for a Move to where it is, the safe side; a test would pin that side effect"
   },
   {
     "file": "AlpacaCore/src/vendors/astroasis/astroasis_protocol_wrapper.cpp",
@@ -126,13 +102,5 @@
     "line": "if (payload != nullptr && payload_len > 0) {",
     "classification": "equivalent",
     "reason": "a non-null payload of length 0 copies nothing"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/astroasis/astroasis_schema.cpp",
-    "at": 31,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "classification": "misreport",
-    "reason": "schema registration: the same edit by hand fails 4 catalog cases (#2959 trial)"
   }
 ]

@@ -17,6 +17,9 @@
 #include <alpacacore/vendor/astroasis/astroasis_hid_transport.h>
 #include <alpacacore/vendor/astroasis/astroasis_protocol_wrapper.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_GEMINI
+#include <alpacacore/vendor/gemini/gemini_focuser_driver.h>
+#endif
 #include <hidapi/hidapi.h>
 
 #include <algorithm>
@@ -37,6 +40,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -1313,6 +1317,40 @@ TEST_CASE("Astroasis Focuser Driver - Halt on a closed driver or a lost link is 
     CHECK(state->halts == halts_before);
 }
 
+// A Move that has passed its connection check races a Disconnect that has cleared the driver state and not yet closed
+// the device (#3922): the target sent is the one the client asked for, never 0.
+TEST_CASE("Astroasis Focuser Driver - a Move racing a Disconnect is never sent to position 0",
+          "[astroasis][focuser][unit][test-seams]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    auto& seams = alpacacore::vendor::astroasis::seams_for_testing(rig.driver());
+    alpacacore::test::Latch before_close;
+    seams.teardown_before_close.set([&] { before_close.block(); });
+    std::thread disconnect;
+    seams.move_checked.set([&] {
+        disconnect = std::thread([&] { rig.driver().set_connected(false); });
+        CHECK(before_close.wait_entered());
+    });
+    rig.driver().move(30000);
+    seams.move_checked.set({});
+    before_close.release();
+    disconnect.join();
+    seams.teardown_before_close.set({});
+    CHECK_FALSE(rig.driver().get_connected());
+    std::lock_guard<std::mutex> lock(state->mutex);
+    CHECK(state->moves == 1);
+    CHECK(state->move_target == 30000);
+}
+
+#ifdef ALPACACORE_ENABLE_GEMINI
+TEST_CASE("Astroasis Focuser Driver - the test seams refuse another vendor's driver",
+          "[astroasis][focuser][unit][test-seams]") {
+    auto other = alpacacore::vendor::gemini::create_gemini_focuser(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::astroasis::seams_for_testing(*other), std::bad_cast);
+}
+#endif
+
 // Falsified by: astroasis_focuser_driver.cpp:273 the upper clamp assigns 42 instead of max_step.
 TEST_CASE("Astroasis Focuser Driver - a Move above MaxStep sends MaxStep", "[astroasis][focuser][unit]") {
     AstroasisRig rig;
@@ -1332,6 +1370,50 @@ TEST_CASE("Astroasis Focuser Driver - a Move to the current position does not re
     REQUIRE(rig.connect());
     REQUIRE(rig.driver().get_position() == 1234);
     rig.driver().move(1234);
+    CHECK_FALSE(rig.driver().get_is_moving());
+}
+
+// #3922: after a command, the frame's position is from before it, so it does not show that the motor is at the target.
+TEST_CASE("Astroasis Focuser Driver - a Move back to the last polled position reads moving until the next poll",
+          "[astroasis][focuser][snapshot][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    REQUIRE(rig.driver().get_position() == 1234);
+    SECTION("after a Move") { rig.driver().move(20000); }
+    SECTION("after a Move and a Halt") {
+        rig.driver().move(20000);
+        rig.driver().halt();
+        CHECK_FALSE(rig.driver().get_is_moving());
+    }
+    SECTION("after a Move whose reply was lost") {
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->fail_move = true;
+        }
+        CHECK_THROWS_AS(rig.driver().move(20000), alpacacore::AlpacaException);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->fail_move = false;
+    }
+    SECTION("after a Move and a Halt whose reply was lost") {
+        rig.driver().move(20000);
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->fail_halt = true;
+        }
+        CHECK_THROWS_AS(rig.driver().halt(), alpacacore::AlpacaException);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->fail_halt = false;
+    }
+    rig.driver().move(1234);
+    CHECK(rig.driver().get_is_moving());
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->moving = false;  // back at 1234
+    }
+    rig.tick();
+    CHECK_FALSE(rig.driver().get_is_moving());
+    rig.driver().move(1234);  // measured at rest there since the last command
     CHECK_FALSE(rig.driver().get_is_moving());
 }
 
@@ -1585,6 +1667,8 @@ TEST_CASE("Astroasis Focuser Driver - a loss by silence is stamped when the boun
 // finds it does not run an exchange).
 // Falsified by: astroasis_focuser_driver.cpp probe() without state_.lose_link() in the entry check (the poll stays
 // parked on the clock and the transport is never released).
+// Falsified by: astroasis_focuser_driver.cpp served_frame() without ensure_connected(); probe() without its entry check
+// (a good exchange after the failed Move leaves the loss undeclared) or without the note in it (the stamp comes late).
 TEST_CASE("Astroasis Focuser Driver - a loss latched by a failed Move is stamped by the next poll",
           "[astroasis][focuser][snapshot][unit][link-lost]") {
     using alpacacore::vendor::astroasis::consume_link_lost_at_for_testing;
@@ -1593,17 +1677,56 @@ TEST_CASE("Astroasis Focuser Driver - a loss latched by a failed Move is stamped
     (void)rig.connect();
     REQUIRE(rig.driver().get_connected());
 
+    // Time passes after the poll's failure is logged: a stamp taken any later than the poll's first look shows.
+    alpacacore::test::CaseLogSink late(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view message) {
+        if (message.starts_with("State poll failed")) rig.clock().advance(std::chrono::seconds(1));
+    });
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         state->removed = true;
     }
-    CHECK_THROWS_AS(rig.driver().move(2000), alpacacore::AlpacaException);    // the write fails and latches the loss
+    CHECK_THROWS_AS(rig.driver().move(2000), alpacacore::AlpacaException);  // the write fails and latches the loss
+    // The node answers again, and the latch still stands: no getter serves the frame, before any poll has seen it.
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->removed = false;
+    }
+    require_alpaca_error([&] { (void)rig.driver().get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());  // no poll has seen it yet
 
+    const auto lost_at = rig.clock().now() + kTick;
     rig.settle_tick(kTick);
-    const auto lost_at = rig.clock().now();
     REQUIRE_FALSE(rig.driver().get_connected());
     CHECK(rig.poll_ended());
     CHECK(closes(rig) == 1);
     CHECK(consume_link_lost_at_for_testing(rig.driver()) == lost_at);
+}
+
+// #3922: the device took the Move and its reply was lost.
+TEST_CASE("Astroasis Focuser Driver - a Move whose reply is lost reads moving until the next poll",
+          "[astroasis][focuser][snapshot][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->fail_move = true;
+    }
+    CHECK_THROWS_AS(rig.driver().move(20000), alpacacore::AlpacaException);
+    CHECK(rig.driver().get_is_moving());  // before any poll ran
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->moving = false;
+    }
+    rig.tick();
+    CHECK_FALSE(rig.driver().get_is_moving());
+}
+
+TEST_CASE("Astroasis Focuser Driver - a Move that comes during a Halt reads moving",
+          "[astroasis][focuser][unit][test-seams]") {
+    AstroasisRig rig;
+    REQUIRE(rig.connect());
+    alpacacore::test::move_during_halt(rig.driver(),
+                                       alpacacore::vendor::astroasis::seams_for_testing(rig.driver()).halt_sent, 20000);
+    CHECK(rig.driver().get_is_moving());
 }

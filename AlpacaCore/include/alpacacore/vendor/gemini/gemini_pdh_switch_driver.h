@@ -14,6 +14,7 @@
 
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <memory>
 #include <optional>
@@ -62,5 +63,15 @@ std::unique_ptr<SwitchDriver> create_gemini_pdh_switch_by_index(int device_numbe
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
+
+/// Test seams of the Gemini power hub (issue #3888).
+struct GeminiPdhSwitchSeams {
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+GeminiPdhSwitchSeams& seams_for_testing(SwitchDriver& driver);
 
 }  // namespace alpacacore::vendor::gemini

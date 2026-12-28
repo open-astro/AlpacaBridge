@@ -70,7 +70,9 @@ public:
           device_number_(device_number),
           config_(std::move(config)),
           connection_resolver_(std::move(connection_resolver)),
-          connected_(false) {}
+          connected_(false) {
+        seams_.move_spawn.bind(move_op_);
+    }
 
     ~QhyCfw3FilterWheelDriver() override {
         // Base contract: block new connection tasks and join the in-flight one
@@ -188,7 +190,7 @@ public:
 
     int get_position() const override {
         ensure_connected();
-        run_position_read_gap_hook();
+        seams_.position_read_gap();
         std::lock_guard<std::mutex> lock(mutex_);
         // Re-assert under the lock: a disconnect that landed since the check
         // above has cleared the cache, which must read NotConnected, not the
@@ -294,28 +296,10 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
-    void set_position_read_gap_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(test_hook_mutex_);
-        position_read_gap_hook_ = std::move(hook);
-    }
-
-    void set_move_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        move_op_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    QhyCfw3FilterWheelSeams& seams() { return seams_; }
 
 private:
-    // Test seam: runs in get_position() between its connection check and mutex_, with no driver lock held.
-    void run_position_read_gap_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(test_hook_mutex_);
-            hook = position_read_gap_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
     // Slot body: block on the arrival reply, then publish. Everything that
     // can throw is caught here and kept as move_failure_ (not the slot's last
     // failure: teardown clears it without a start).
@@ -392,6 +376,7 @@ private:
     }
 
     int device_number_;
+    QhyCfw3FilterWheelSeams seams_;  // test seams, bound in the constructor; empty in production
     Cfw3ConnectionConfig config_;
     // Set by the by-index factory; empty for an explicit port. connection_resolved_
     // is true once a connect has run the resolver, so a later connect retries
@@ -432,8 +417,6 @@ private:
     // 0006 rule 4).
     std::mutex move_start_mutex_;
     std::atomic<bool> move_cancel_{false};
-    mutable std::mutex test_hook_mutex_;
-    std::function<void()> position_read_gap_hook_;  // guarded by test_hook_mutex_
     // Declared last: destroyed first, joining the body before any member it
     // touches goes away. The driver refuses a second goto while one is in
     // flight, so the generation is this slot's alone.
@@ -499,16 +482,8 @@ std::optional<std::chrono::steady_clock::time_point> consume_link_lost_at_for_te
     return std::nullopt;
 }
 
-void set_position_read_gap_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
-    if (auto* cfw3 = dynamic_cast<QhyCfw3FilterWheelDriver*>(&driver)) {
-        cfw3->set_position_read_gap_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_spawn_for_testing(FilterWheelDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* cfw3 = dynamic_cast<QhyCfw3FilterWheelDriver*>(&driver)) {
-        cfw3->set_move_spawn_for_testing(std::move(spawn));
-    }
+QhyCfw3FilterWheelSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<QhyCfw3FilterWheelDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::qhy

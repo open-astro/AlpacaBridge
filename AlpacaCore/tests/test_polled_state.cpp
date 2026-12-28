@@ -272,6 +272,52 @@ TEST_CASE("PolledState - served rules: stale is served, faulted and lost throw, 
     rig.state->stop_and_join();
 }
 
+// Issue #3922: the poll after a loss a getter found does not ask the device again, so an answer cannot take the fault
+// text the loss is reported with.
+TEST_CASE("PolledState - the poll after a loss a getter latched keeps the fault text", "[polled_state][unit]") {
+    alpacacore::test::CaseLog log("Test");
+    Rig rig;
+    REQUIRE(rig.state->start());
+    rig.state->pause_for_testing(true);
+    rig.fail = true;
+    for (int i = 0; i < 3; ++i) rig.state->poll_now_for_testing();
+    const std::string fault = rig.state->fault();
+    REQUIRE_FALSE(fault.empty());
+    rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+    CHECK(alpacacore::test::error_code_of([&] { (void)rig.state->served(); }) == AlpacaError::NotConnected);
+    REQUIRE(rig.state->link_lost());
+
+    rig.fail = false;  // the device would answer now
+    const int probes = rig.probes.load();
+    rig.state->poll_now_for_testing();
+    CHECK(rig.probes.load() == probes);
+    CHECK(rig.lost_calls.load() == 1);
+    CHECK(rig.state->fault() == fault);
+    CHECK(log.count("Communications restored") == 0);
+    rig.state->stop_and_join();
+}
+
+// Issue #3922: the same for a loss latched while a probe that answers is running.
+TEST_CASE("PolledState - an answer that lands after the loss was latched keeps the fault text",
+          "[polled_state][unit]") {
+    alpacacore::test::CaseLog log("Test");
+    Rig rig;
+    REQUIRE(rig.state->start());
+    rig.state->pause_for_testing(true);
+    rig.fail = true;
+    for (int i = 0; i < 3; ++i) rig.state->poll_now_for_testing();
+    const std::string fault = rig.state->fault();
+    REQUIRE_FALSE(fault.empty());
+
+    rig.fail = false;
+    rig.during = [&rig] { rig.state->lose_link(); };
+    rig.state->poll_now_for_testing();
+    CHECK(rig.lost_calls.load() == 1);
+    CHECK(rig.state->fault() == fault);
+    CHECK(log.count("Communications restored") == 0);
+    rig.state->stop_and_join();
+}
+
 // Falsified by: polled_state.h:reset() delete `lost_notified_.store(false)`.
 TEST_CASE("PolledState - reset clears the frame, the fault and the loss latch", "[polled_state][unit]") {
     Rig rig;

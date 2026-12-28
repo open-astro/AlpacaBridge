@@ -12,8 +12,9 @@
 
 // The Jackery Explorer SafetyMonitor (decision 0028) over FakeJackeryUnit / FakeJackeryBle, with the poll on the fake
 // task clock (decision 0005). Fake evidence only: no bus, no radio. Cases 3 and 4 (and part of 6) of the required set
-// come from the driver's contract_sweep.h entry; case 9 is in AlpacaHTTP/tests/test_routing.cpp. The cases the
-// SafetyMonitor shares with the Switch on one unit (coalescing, one loss for both) are in test_jackery_switch.cpp.
+// come from the driver's contract_sweep.h entry; case 9 is in
+// AlpacaHTTP/tests/test_routing_vendor_config_round_trips.cpp. The cases the SafetyMonitor shares with the Switch on
+// one unit (coalescing, one loss for both) are in test_jackery_switch.cpp.
 //
 // Every Rig checks at its end that the unit saw no write other than the status query and no second session (decision
 // 0028 rule 7), that every bus it opened was closed, and that no seam call is still running.
@@ -28,6 +29,10 @@
 #include <alpacacore/vendor/jackery/jackery_switch_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_safetymonitor_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -37,8 +42,10 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 
+#include "../src/vendors/jackery/jackery_session.h"
 #include "catch2_compat.h"
 #include "connect_hold_gate.h"
 #include "driver_rig.h"
@@ -132,8 +139,7 @@ TEST_CASE("Jackery SafetyMonitor Driver - Device metadata", "[jackery][safetymon
     // A lower-case serial in the configuration is the same unit: the registry keys it upper-cased.
     Rig rig(3, config_of("testjackery0001", 30, 10));
     CHECK(rig.driver->get_device_number() == 3);
-    const std::string description =
-        "Jackery Explorer power station over Bluetooth LE, serial ...0001; unsafe below 30%, safe again at 40%";
+    const std::string description = "Jackery battery, serial ...0001; unsafe below 30%, safe at 40%";
     CHECK(rig.driver->get_description() == description);
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Jackery SafetyMonitor driver (Bluetooth LE through BlueZ)");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
@@ -477,11 +483,32 @@ TEST_CASE("Jackery SafetyMonitor Driver - BlueZ's loss evidence loses the link a
     }
 }
 
+// #3371: the other holder of the session found the loss first, so this device's poll starts on a link already lost.
+// Falsified by: jackery_safetymonitor_driver.cpp probe() not calling state_.lose_link() when it finds the link down
+// (its poll runs on every period for a lost link).
+TEST_CASE("Jackery SafetyMonitor Driver - a poll that starts on a link already lost sends nothing and ends the poll",
+          "[jackery][safetymonitor][unit][link]") {
+    Rig rig;
+    rig.connect();
+    const auto sibling = jackery::JackeryLink::acquire(
+        {kSerial, alpacacore::test::fake_jackery_ble_factory(rig.unit), fast_timing()}, nullptr);
+    sibling->declare_link_lost("lost by the sibling");
+    const auto queries = rig.unit->queries();
+    rig.poll();
+    CHECK(rig.unit->queries() == queries);
+    CHECK(rig.clock.waiter_count() == 0);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK_FALSE(rig.driver->get_is_safe());
+    CHECK(rig.driver->get_link_fault() == "lost by the sibling");
+    sibling->detach();
+    rig.driver->set_connected(false);
+}
+
 // Decision 0009 rule 4 (#1289): over a lost link Connected already reads false, yet a Disconnect queued against the
 // client's Connect before that Connect runs still reaches the driver. The spawn hook holds the connect task until the
-// Disconnect is recorded, so the task's own entry gate consumes it.
-// Falsified by: jackery_safetymonitor_driver.cpp set_connected() returning on a consumed Disconnect without
-// teardown() (connected_ stays true over the lost session, so IsSafe reads false and LinkFault keeps the loss).
+// Disconnect is recorded, so the task finds it at its own entry gate.
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call (the
+// Disconnect never runs, so IsSafe reads false and LinkFault keeps the loss).
 TEST_CASE("Jackery SafetyMonitor Driver - a Disconnect queued against a relink over a lost link disconnects",
           "[jackery][safetymonitor][unit][link]") {
     std::atomic<bool> go{false};
@@ -493,7 +520,7 @@ TEST_CASE("Jackery SafetyMonitor Driver - a Disconnect queued against a relink o
     REQUIRE_FALSE(sm.get_connected());
     REQUIRE_FALSE(sm.get_link_fault().empty());
 
-    jackery::set_connection_spawn_for_testing(sm, [&go](std::function<void()> task) {
+    jackery::seams_for_testing(sm).connection_spawn.set([&go](std::function<void()> task) {
         return std::thread([&go, task = std::move(task)] {
             alpacacore::test::hold_until(go);
             task();
@@ -530,6 +557,40 @@ TEST_CASE("Jackery SafetyMonitor Driver - a frame past the bound reads unsafe fr
     jackery::set_poll_paused_for_testing(sm, false);
     sm.set_connected(false);
     require_alpaca_error([&] { (void)sm.get_is_safe(); }, AlpacaError::NotConnected);
+}
+
+// The read is past its first link check when the poll finds the loss and closes the session.
+// Falsified by: jackery_safetymonitor_driver.cpp get_is_safe() rethrowing every NotConnected from served() (the client
+// whose read meets the loss gets an error instead of "unsafe").
+TEST_CASE("Jackery SafetyMonitor Driver - a link lost during an IsSafe read reads unsafe",
+          "[jackery][safetymonitor][unit][link]") {
+    Rig rig;
+    rig.connect();
+    auto& sm = *rig.driver;
+    int reads = 0;
+    rig.clock.set_before_now([&, reader = std::this_thread::get_id()] {
+        // The second clock read of a getter's served(): the frame's age, with no lock held.
+        if (std::this_thread::get_id() != reader || ++reads != 2) return;
+        rig.unit->drop_link("org.bluez.Device1 Connected false");
+        rig.poll(alpacacore::util::kLinkStalenessBound);
+    });
+    CHECK_FALSE(sm.get_is_safe());
+    CHECK(reads >= 2);
+    CHECK_FALSE(sm.get_connected());
+    CHECK(sm.get_link_fault() == "Jackery Bluetooth link lost: org.bluez.Device1 Connected false");
+    rig.clock.set_before_now(nullptr);
+}
+
+// A getter can read the holder after a Disconnect has dropped the session.
+// Falsified by: jackery_session.h link_fault() answering no_reply_text() when nothing is held (a client reads a link
+// fault on a unit it has disconnected).
+TEST_CASE("Jackery session holder - no session held has no link fault", "[jackery][safetymonitor][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    jackery::detail::JackerySessionHolder holder(jackery::JackeryLinkConfig{kSerial, {}, {}}, clock);
+    CHECK(holder.link_fault().empty());
+    CHECK_FALSE(holder.alive());
+    holder.close();  // nothing held: a no-op
+    CHECK(holder.link_fault().empty());
 }
 
 // Decision 0009 rule 3, the OnStep switch shape: the loss is found by the sibling Switch's poll while this device's
@@ -581,3 +642,14 @@ TEST_CASE("Jackery SafetyMonitor Driver - a lost link is stamped once on the tas
     sibling->set_connected(false);
     sibling.reset();
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Jackery SafetyMonitor Driver - the test seams refuse another vendor's driver",
+          "[jackery][safetymonitor][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_safetymonitor(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::jackery::seams_for_testing(*other), std::bad_cast);
+}
+#endif

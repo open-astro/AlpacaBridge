@@ -149,38 +149,52 @@ TEST_CASE("QHY Q-Focuser auto-detect scan - probes GD32 ports by by-id name and 
     Fake by_id_focuser;
     Fake bad_reply_focuser;
     Fake raw_focuser;
-    Fake beyond_raw_scan;
+    Fake high_port;
     Fake other;                                                    // another vendor's ACM device: never opened
     Fake without_descriptor;
     add_qfocuser_port(tree, "ttyACM3", by_id_focuser, kGd32ById);  // also a raw node: probed once
     bad_reply_focuser.set_reply(1, R"({"idx":1,"version":20231207})");  // no device ID
     add_qfocuser_port(tree, "ttyACM5", bad_reply_focuser);
-    add_qfocuser_port(tree, "ttyACM9", raw_focuser);  // the last raw node, without a by-id name
-    add_qfocuser_port(tree, "ttyACM10", beyond_raw_scan);
+    add_qfocuser_port(tree, "ttyACM9", raw_focuser);  // a raw node, without a by-id name
+    add_qfocuser_port(tree, "ttyACM10", high_port);
     tree.add_linked_port("ttyACM0", other.slave_path(), "2341", "Arduino", "Mega 2560",
                          "usb-Arduino_Mega_2560_7563-if00");
     std::filesystem::create_symlink(without_descriptor.slave_path(), tree.dev() / "ttyACM2");
     std::filesystem::create_symlink(tree.dev() / "ttyACM11", tree.by_id() / "usb-GigaDevice_GD32-CDC_ACM_gone-if00");
 
     std::atomic<int> probed_ports{0};
-    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+    std::atomic<bool> wrong_tag{false};
+    std::atomic<int> found{0};
+    std::atomic<int> described{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view tag,
+                                                                                std::string_view message) {
+        if (message.find("(firmware 20231207, board 208)") != std::string_view::npos && message.starts_with("Found ")) {
+            ++described;
+        } else if (message.starts_with("Found ")) {
+            if (tag != "QHY") wrong_tag = true;
+            ++found;
+        }
         if (message.starts_with("Probing ") && message.ends_with(" for Q-Focuser...")) ++probed_ports;
     });
     const auto ports = alpacacore::vendor::qhy::enumerate_qfocuser_ports(tree.roots());
 
-    REQUIRE(ports.size() == 2);
+    REQUIRE(ports.size() == 3);
+    CHECK_FALSE(wrong_tag.load());
+    CHECK(found.load() == 3);
+    CHECK(described.load() == 3);
     CHECK(ports[0].port_path == canonical(by_id_focuser.slave_path()));
     CHECK(ports[0].device_id == kGd32ById);
     CHECK(ports[0].info.firmware == 20231207);
     CHECK(ports[0].info.board_version == 208);
     CHECK(ports[1].port_path == canonical(raw_focuser.slave_path()));
     CHECK(ports[1].device_id.empty());
-    CHECK(probed_ports.load() == 3);
+    CHECK(probed_ports.load() == 4);
     CHECK(by_id_focuser.connects() == 1);
     CHECK(bad_reply_focuser.connects() == 2);
     CHECK(other.commands().empty());
     CHECK(without_descriptor.commands().empty());
-    CHECK(beyond_raw_scan.commands().empty());
+    CHECK(ports[2].port_path == canonical(high_port.slave_path()));
+    CHECK(high_port.connects() == 1);
 }
 
 TEST_CASE(

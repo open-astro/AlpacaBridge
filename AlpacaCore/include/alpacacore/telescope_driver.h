@@ -215,10 +215,11 @@ public:
      *            the limit is the shorter of this and
      *            util::kMoveAxisSilenceStopInterval (open-astro#2771).
      * @return true if this call found the mount slewing with no client
-     *         activity for at least @p interval and at least one stop call
-     *         succeeded. false covers every other outcome, including a
-     *         failed probe or a stop where every call threw; both re-arm
-     *         and retry on the next tick.
+     *         activity for at least @p interval and then either AbortSlew
+     *         returned, or at least one axis stop was sent and none failed.
+     *         false covers every other outcome. An AbortSlew that threw
+     *         re-arms the check whatever is returned, as a failed probe
+     *         does, and the next tick tries again.
      */
     bool stop_motion_if_client_silent(std::chrono::steady_clock::time_point now,
                                       std::chrono::milliseconds interval) noexcept {
@@ -316,30 +317,35 @@ protected:
                                           std::to_string(elapsed.count()) + " s (limit " +
                                           std::to_string(limit_s.count()) +
                                           " s) while it was slewing; stopping motion, Connected left true.");
-        // Counts stop calls that returned normally. If none did, nothing was
-        // stopped and the watchdog re-arms to retry on the next tick, for
-        // the same reason a throwing probe does (red-team finding on #547).
-        bool any_stop_succeeded = false;
+        // Every MoveAxis has ended when AbortSlew returned, or every axis stop
+        // did; a GoTo only when AbortSlew returned. One axis stop alone proves
+        // nothing: on an axis with no MoveAxis it commands nothing and returns
+        // (#3921).
+        std::string abort_error;
+        bool aborted = false;
+        int axes_stopped = 0;
+        int axes_failed = 0;
         // open-astro#2922: a MoveAxis noted after this read may have reached the mount after the stop; it keeps its
         // running flag and lease.
         const auto notes_before_stop = move_axis_leases_.notes();
         try {
             abort_slew();
-            any_stop_succeeded = true;
-        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the per-axis stop below still runs
-            // The per-axis stop below is the actual backstop (issue #521
-            // review: a MoveAxis(axis, 0) alone can be a silent no-op on
-            // some vendors, which is why BOTH run) -- swallow so a throwing
-            // abort_slew() does not skip it.
-        } catch (...) {  // NOLINT(bugprone-empty-catch): the per-axis stop below still runs
+            aborted = true;
+        } catch (const std::exception& ex) {
+            // Kept for the log, not rethrown: the per-axis stop below is the
+            // backstop, and a throwing abort_slew() must not skip it (issue
+            // #521 review: a MoveAxis(axis, 0) alone can be a silent no-op on
+            // some vendors, which is why BOTH run).
+            abort_error = ex.what();
+        } catch (...) {
+            abort_error = "unknown error";
         }
         for (int axis = 0; axis < 2; ++axis) {
             bool can_move = false;
             try {
                 can_move = get_can_move_axis(axis);
-            } catch (const std::exception&) {
-                continue;
             } catch (...) {
+                ++axes_failed;
                 continue;
             }
             if (!can_move) {
@@ -347,21 +353,31 @@ protected:
             }
             try {
                 move_axis(axis, 0.0);
-                any_stop_succeeded = true;
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a timer thread must not throw
+                ++axes_stopped;
+            } catch (...) {
                 // Swallow rather than let it escape from a background timer
                 // thread and terminate the process (driver-lifecycle.instructions.md concurrency
                 // checklist: an async tail that can throw must be caught
                 // inline).
-            } catch (...) {  // NOLINT(bugprone-empty-catch): a timer thread must not throw
+                ++axes_failed;
             }
         }
-        if (!any_stop_succeeded) {
+        // A GoTo may still run after an AbortSlew that threw, whatever the axis stops answered: the next tick probes
+        // again, for the same reason a throwing probe does (red-team finding on #547).
+        if (!aborted) {
             silence_check_pending_.store(true);
-            ALPACA_LOG_ERROR("telescope", "Client-silence motion watchdog could not stop " + get_name() + " #" +
-                                              std::to_string(get_device_number()) +
-                                              ": every stop call failed, will retry.");
+        }
+        if (!aborted && (axes_failed > 0 || axes_stopped == 0)) {
+            ALPACA_LOG_ERROR("telescope",
+                             "Client-silence motion watchdog could not stop " + get_name() + " #" +
+                                 std::to_string(get_device_number()) +
+                                 ": AbortSlew failed and not every axis was stopped, will retry: " + abort_error);
             return false;
+        }
+        if (!aborted) {
+            ALPACA_LOG_WARN("telescope", "Client-silence motion watchdog: AbortSlew failed on " + get_name() + " #" +
+                                             std::to_string(get_device_number()) +
+                                             ", every axis stop was accepted, will check again: " + abort_error);
         }
         // open-astro#2856: this stop ended every MoveAxis noted before it, as an AbortSlew does, so a later slew no
         // route started gets the configured interval.

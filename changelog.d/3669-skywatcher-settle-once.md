@@ -1,0 +1,2 @@
+### Fixed
+- **Sky-Watcher telescope: the slew settle time runs once, after tracking has restarted** (AlpacaCore), issue #3669. It used to run after every goto leg with tracking still off, so the sky moved on before the landing was checked: a slew with a 20 s SlewSettleTime sent four gotos instead of one and ended about 280 arcsec off in RA. The meridian and altitude limits now also apply during the settle time, and a synchronous slew that another command overtakes there raises InvalidOperation.

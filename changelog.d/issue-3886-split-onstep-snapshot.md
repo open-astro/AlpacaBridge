@@ -1,0 +1,2 @@
+### Changed (tests)
+- **The OnStep snapshot tests are one file per behaviour** (AlpacaCore, issue #3886): the 197 cases of `test_onstep_telescope_snapshot.cpp` are now in 13 files (rates, rate offsets, offset model, sync, pier side, limit stop, park and home watch, goto safety, Alt/Az correction, hold window, connect reads, snapshot and its failure paths). Their rig is in `onstep_telescope_rig.h` and their log sinks in `onstep_log_probes.h`. `thrown_by()` is now in `driver_rig.h`, in place of two copies. No case or assertion changed.

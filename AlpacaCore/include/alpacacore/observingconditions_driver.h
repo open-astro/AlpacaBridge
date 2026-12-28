@@ -21,6 +21,18 @@
 namespace alpacacore {
 
 /**
+ * @brief CloudCover has no value because the source measures it at night only and it is day or twilight.
+ *
+ * To an Alpaca client it is any other ValueNotSet. A caller on this bridge that must tell daylight from a reading that
+ * is missing or too old (the conditions safety monitor) catches this type. A source throws it from get_cloud_cover()
+ * and only when daylight is known, whatever else is missing.
+ */
+class CloudCoverDaylight : public AlpacaException {
+public:
+    explicit CloudCoverDaylight(const std::string& message) : AlpacaException(message, AlpacaError::ValueNotSet) {}
+};
+
+/**
  * @brief Pure virtual interface for Alpaca ObservingConditions drivers.
  *
  * Follows ASCOM Alpaca ObservingConditions API specification.
@@ -82,7 +94,8 @@ public:
     virtual void set_average_period(double period) = 0;
 
     /**
-     * @brief Get cloud cover percentage (0-100).
+     * @brief Get cloud cover percentage (0-100). A source that measures it at night only throws CloudCoverDaylight
+     * by day.
      */
     virtual double get_cloud_cover() const = 0;
 
@@ -157,7 +170,8 @@ public:
     virtual std::string get_sensor_description(std::string_view property_name) const = 0;
 
     /**
-     * @brief Refresh the sensor values.
+     * @brief Refresh the sensor values. It may return before the new values are there: TimeSinceLastUpdate tells
+     * the age of the ones served.
      */
     virtual void refresh() = 0;
 };

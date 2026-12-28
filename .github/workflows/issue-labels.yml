@@ -1,6 +1,7 @@
 # Comment on an open issue that lacks a type, priority or size label, and
-# remove the comment once all three are set (issue #1361). Nothing is
-# labelled or closed. The rules are in scripts/check_issue_labels.py.
+# remove the comment once all three are set (issue #1361). Add `needs-triage`
+# to an open issue with no triage state label, and remove it once another
+# state is set. Nothing is closed. The rules are in scripts/check_issue_labels.py.
 #
 # issues: the job checks out the default branch only and passes the issue
 # number and author to the script through the environment, never into the
@@ -29,14 +30,14 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      issues: write   # create, edit and delete the one label comment
+      issues: write   # the one label comment, and the needs-triage label
     steps:
       - name: Checkout default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Comment on or clear the label reminder
+      - name: Reconcile the label reminder and needs-triage
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

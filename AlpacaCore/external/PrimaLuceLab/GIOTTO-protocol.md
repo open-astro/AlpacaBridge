@@ -36,7 +36,7 @@ Every GIOTTO key is unit-wide, under no node.
 | get `BRIGHTNESS` | the level the panel holds, 0..`MAX_BRIGHTNESS`, lit or not. During a fade it already reads the new level |
 | set `BRIGHTNESS` n | set the level; answers `"done"` (INDI checks for it) |
 | get `LIGHT` | 1 lit, 0 dark (INDI: `value == 1`) |
-| set `LIGHT` 1 / 0 | light on or off; answers `"done"` on the rig. INDI reads no reply, so this driver still takes no answer as no error and lets the next poll read the panel |
+| set `LIGHT` 1 / 0 | light on or off; answers `"done"` on the rig. INDI reads no reply, so this driver takes no answer as no error at once and lets the next poll check that the panel took the command |
 | get `LIGHT_STATUS` | `off`, `fading` or `lighting` (rig); `on` on a GIOTTO 255 lit at power-up (`LIGHT_ATPWON` 1). This driver only tests for `fading`. Not read by INDI |
 | get with several keys | one reply with every key asked: `{"LIGHT":"","BRIGHTNESS":""}` answers both (rig) |
 

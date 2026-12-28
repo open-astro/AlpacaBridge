@@ -15,6 +15,10 @@
 #include <alpacacore/vendor/playerone/playerone_filterwheel_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_filterwheel_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -23,6 +27,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -485,7 +490,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a Position fault standing for the
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_device_state().empty());
-    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(fake.call_count("close_wheel") == closes + 1);  // the wheel may still be attached
     require_alpaca_error([&] { driver->set_position(1); }, AlpacaError::NotConnected);
     clock.advance(5s);
@@ -514,6 +519,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a wheel gone from USB is lost at 
     namespace AlpacaError = alpacacore::AlpacaError;
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakePlayerOnePWSDK fake;
+    fake.set_identity(0, "FakePhoenixWheel", "fake-pw-0");  // 0 is a handle the loss must close too
     auto driver = create_playerone_filterwheel(0, 0, fake, clock);
     driver->set_connected(true);
     CHECK(driver->get_position() == 0);
@@ -527,6 +533,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a wheel gone from USB is lost at 
     CHECK(driver->get_link_fault().find("Player One PW was removed") != std::string::npos);
     CHECK(driver->get_link_fault().find("no longer on USB") != std::string::npos);
     CHECK(fake.call_count("close_wheel") == closes + 1);
+    CHECK(fake.open_count() == 0);
     const int reads = fake.call_count("get_position");
     clock.advance(kPastTtl);
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
@@ -874,8 +881,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a sync Disconnect while a connect
 }
 
 // Falsified by: playerone_filterwheel_driver.cpp:108 consume_pending_disconnect() is passed true (a held connect of a
-// disconnected wheel opens it before the recorded Disconnect runs); also passed false (a no-op connect of a connected
-// wheel eats the recorded Disconnect and the wheel stays connected).
+// disconnected wheel opens it before the recorded Disconnect runs).
 TEST_CASE("Player One PW Filter Wheel Driver - a Disconnect recorded against a held connect wins",
           "[playerone][filterwheel][unit][fake-sdk]") {
     for (const bool connected_before : {false, true}) {
@@ -938,8 +944,8 @@ TEST_CASE("Player One PW Filter Wheel Driver - a Disconnect between a move's che
     alpacacore::test::FakePlayerOnePWSDK fake;
     auto driver = create_playerone_filterwheel(0, 0, fake);
     driver->set_connected(true);
-    alpacacore::vendor::playerone::set_after_connected_check_for_testing(*driver,
-                                                                         [&] { driver->set_connected(false); });
+    alpacacore::vendor::playerone::seams_for_testing(*driver).after_connected_check.set(
+        [&] { driver->set_connected(false); });
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { driver->set_position(1); }, &message) ==
           alpacacore::AlpacaError::NotConnected);
@@ -959,8 +965,8 @@ TEST_CASE(
     auto driver = create_playerone_filterwheel(0, 0, fake);
     driver->set_connected(true);
     const int before = fake.call_count("get_position");
-    alpacacore::vendor::playerone::set_after_connected_check_for_testing(*driver,
-                                                                         [&] { driver->set_connected(false); });
+    alpacacore::vendor::playerone::seams_for_testing(*driver).after_connected_check.set(
+        [&] { driver->set_connected(false); });
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_position(); }, &message) ==
           alpacacore::AlpacaError::NotConnected);
@@ -1046,4 +1052,38 @@ TEST_CASE("Player One PW Filter Wheel Driver - configured names and offsets are 
     CHECK(fake.call_count("get_focus_offset") == 0);
     CHECK(driver->get_focus_offsets() == std::vector<int>{1, 2, 3, 4, 5});
     driver->set_connected(false);
+}
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Player One PW Filter Wheel Driver - the test seams refuse another vendor's driver",
+          "[playerone][filterwheel][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_filterwheel(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::playerone::seams_for_testing(*other), std::bad_cast);
+}
+#endif
+
+// Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
+TEST_CASE(
+    "Player One PW Filter Wheel Driver - a Disconnect that overtakes a lost wheel's Connect clears the loss (#3922)",
+    "[playerone][filterwheel][unit][link][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake, clock);
+    driver->set_connected(true);
+    fake.set_fail_reads(true);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    const int closes = fake.call_count("close_wheel");
+
+    alpacacore::test::disconnect_overtakes_connect(*driver);
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("close_wheel") == closes);
 }

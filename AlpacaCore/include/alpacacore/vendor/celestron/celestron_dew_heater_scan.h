@@ -14,6 +14,7 @@
 
 #include <alpacacore/catalog/attached_devices.h>
 
+#include <chrono>
 #include <functional>
 #include <string>
 #include <vector>
@@ -40,7 +41,7 @@ bool probe_celestron_dew_heater_port(const std::string& port_path, CelestronDewH
 /**
  * @brief The ports a Celestron Smart DewHeater Controller answers on, in scan order.
  *
- * Candidates: /dev/serial/by-id names containing "Celestron", plus raw /dev/ttyACM0..9 nodes whose sysfs USB
+ * Candidates: /dev/serial/by-id names containing "Celestron", plus raw ttyUSB and ttyACM ports whose USB
  * descriptor matches celestron_dew_heater_usb_tokens(), deduped by canonical path. A port another connected device
  * holds is skipped unopened; a port a connected dew heater holds is listed at its scan position without a probe.
  * The free candidates are probed concurrently. Returns canonical paths.
@@ -51,16 +52,15 @@ std::vector<std::string> enumerate_celestron_dew_heater_ports(const catalog::Att
 /// "Celestron". The catalog registers the same list as the switch's USB identity.
 const std::vector<std::string>& celestron_dew_heater_usb_tokens();
 
-/// The driver's connect-time scan: the test hook's enumerate when set, else enumerate_celestron_dew_heater_ports()
-/// over the hook's roots.
-std::vector<std::string> scan_celestron_dew_heater_ports();
+/// The driver calls the whole-scan test hook when set, otherwise it scans @p roots.
+std::vector<std::string> scan_celestron_dew_heater_ports(const catalog::AttachedDeviceRoots& roots = {});
 
-/// Test seams: on_probe sees each port path before its probe opens it; enumerate replaces the driver's scan;
-/// roots point the driver's scan at a fake tree.
+/// Test seams: on_probe sees each port path before its probe opens it; enumerate replaces the driver's scan; now
+/// replaces the clock of a probe's reply deadline.
 struct CelestronDewHeaterScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<std::string>()> enumerate;
-    catalog::AttachedDeviceRoots roots;
+    std::function<std::chrono::steady_clock::time_point()> now;
 };
 void set_celestron_dew_heater_scan_hooks_for_testing(CelestronDewHeaterScanHooks hooks);
 

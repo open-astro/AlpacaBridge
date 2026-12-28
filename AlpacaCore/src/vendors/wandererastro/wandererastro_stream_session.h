@@ -21,6 +21,7 @@
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <atomic>
 #include <chrono>
@@ -30,6 +31,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::wandererastro::detail {
 
@@ -41,7 +43,8 @@ struct StreamDevice {
     std::string unit;        // "cover": "Connect again once the cover is back"
     std::string fault_note;  // after "cached status is invalid" in the fault log line, e.g. " and reads will fail"
     std::string serial_owner;
-    char terminator = '\n';  // ends every command
+    std::string model_prefix;  // starts this device's own model token; another product's names a stale port
+    char terminator = '\n';    // ends every command
     /// State lock: publish what the connect's feed parsed; true when a frame (or a field of one) landed.
     std::function<bool()> land;
     /// State lock: drop the cached status, the firmware date and any per-session state.
@@ -54,8 +57,8 @@ struct StreamDevice {
 
 /// How old a scan's frame may be, when it lands, and still seed a Connect: the box probe's window (one 3.23 s
 /// WandererBox frame period plus margin), so a seed is about as old as the cache the reader keeps between two box
-/// frames. An older frame (a scan that probed other ports after it, or an open that waited behind another scan's
-/// probe of the port) is dropped and the Connect waits for a frame of its own.
+/// frames. An older frame (a scan that waited for a slower probe of another port, or an open that waited behind another
+/// scan's probe of the port) is dropped and the Connect waits for a frame of its own.
 inline constexpr std::chrono::milliseconds kScanFrameMaxAge{3500};
 
 /// True when a scan frame read at @p read_at may seed a Connect (kScanFrameMaxAge). Read only with a frame in hand:
@@ -97,7 +100,8 @@ public:
     /// with no lock held and returns true when it has something to land; it is the connection's parser, used by the
     /// reader too, so a partial frame carries over. Anything but Ready clears the cache, closes the port and keeps no
     /// loss reason: a session that never started is not lost (decision 0009 rule 4). Throws InvalidOperation while
-    /// connected and NotConnected when the port does not open.
+    /// connected, NotConnected when the port does not open, and util::StaleEndpoint when the port streams the
+    /// complete model token of another WandererAstro product (issue #3605).
     /// @p seed (state lock), when set, stages the frame an auto-detect scan read on this port moments ago, as @p feed
     /// would, and returns true when it staged one (false for a frame that aged out); the session lands it once the port
     /// is open and the cache cleared, and returns Ready without a read when @p ready then holds. A device that streams
@@ -105,7 +109,8 @@ public:
     /// every 3.2 s).
     Handshake handshake(const std::string& port, int timeout_ms, std::function<bool(char)> feed,
                         const std::function<bool()>& ready, const std::function<bool()>& seed = {});
-    /// After Ready: publishes the session and starts the reader.
+    /// After Ready: publishes the session and starts the reader. A thread the system refuses undoes the handshake and
+    /// throws DriverException.
     void publish();
     /// Stops the reader, clears the cache and the loss reason, and closes the port. Also undoes a Ready handshake
     /// the wrapper refuses.
@@ -125,6 +130,8 @@ public:
     void set_byte_hook(std::function<void(char)> hook) { byte_hook_ = std::move(hook); }
     /// Test seam: runs on the reader with each byte the feed reports, before it lands, no lock held.
     void set_frame_hook(std::function<void()> hook) { frame_hook_ = std::move(hook); }
+    /// Test seam: the thread the reader runs on. Set it before publish().
+    void set_reader_spawn(util::TestSpawn::Spawn spawn) { reader_spawn_ = std::move(spawn); }
 
 private:
     struct Pass {
@@ -133,6 +140,7 @@ private:
     };
 
     Pass read_pass(bool on_reader, int window_ms);
+    void note_product(char ch);
     std::optional<std::string> check_link_silence(int fd);
     void reader_loop();
     void end_link_from_reader(const std::string& reason);
@@ -155,9 +163,14 @@ private:
     std::atomic<bool> link_lost_{false};
     util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3; consumed by the next handshake()
 
+    // The handshake's thread only: the token being read, and the model token of another product once one is complete.
+    std::string product_token_;
+    std::string other_product_;
+
     std::function<bool(char)> feed_;  // the connection's parser: the handshake's thread, then the reader's
     std::atomic<bool> running_{false};
     std::thread reader_thread_;
+    util::TestSpawn::Spawn reader_spawn_ = [](std::function<void()> body) { return std::thread(std::move(body)); };
     std::function<void(char)> byte_hook_;
     std::function<void()> frame_hook_;
 };

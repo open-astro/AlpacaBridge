@@ -20,16 +20,20 @@
 //
 // Every call is bounded the way decision 0007 asks of an outbound client: the response body is capped
 // (at kHttpMaxResponseBytes, unless a get_with() call sets its own cap), only http and https are allowed
-// on the request and on every redirect, and each call has its own timeout.
+// on the request and on every redirect, and each call has its own timeout. A get_with() or head() call may
+// also be conditional (If-None-Match, If-Modified-Since) and may be aborted from another thread (issue #3761).
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/error_handling.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace alpacacore::util {
 
@@ -41,23 +45,77 @@ struct HttpResponse {
     long status = 0;           // the final HTTP status, after any redirect
     std::string body;          // at most the call's body cap (kHttpMaxResponseBytes unless get_with() sets one)
     std::string content_type;  // the reply's Content-Type header, empty when it sent none
+    // The final reply's validators, empty when it sent none (a redirect's own are not kept). A later call sends
+    // them back as HttpGetOptions::if_none_match and if_modified_since. The new members carry their own initialisers,
+    // so a brace-initialised response that lists only the first three stays warning-free.
+    std::string etag{};           // the ETag header, as sent (quotes and any W/ prefix kept)
+    std::string last_modified{};  // the Last-Modified header, as sent
+};
+
+// Ends a get_with() or head() call in flight from another thread: abort() makes the call throw HttpAborted within
+// about a second, and a call started while it is set throws at once without connecting. The caller owns it, keeps it
+// alive for the call and clears it with reset() before reusing it. Safe to call from any thread.
+//
+// A caller whose own state says when a call must end passes it as `also`: the call then ends while abort() was called
+// or `also` is true, and nothing has to be reset. It runs on the thread of the call, about once a second, so it takes
+// no lock and does not throw.
+class HttpAbort {
+public:
+    HttpAbort() = default;
+    explicit HttpAbort(std::function<bool()> also) : also_(std::move(also)) {}
+    HttpAbort(const HttpAbort&) = delete;
+    HttpAbort& operator=(const HttpAbort&) = delete;
+    ~HttpAbort() = default;
+
+    void abort() { aborted_.store(true); }
+    void reset() { aborted_.store(false); }
+    bool aborted() const { return aborted_.load() || (also_ && also_()); }
+
+private:
+    std::atomic<bool> aborted_{false};
+    const std::function<bool()> also_;
 };
 
 // What get_with() changes for one GET: an Accept header (empty sends the client's default) and the body cap, which
 // replaces kHttpMaxResponseBytes for that call. The caller sizes the cap for the largest reply it expects (the
 // remotealpaca camera's full-frame ImageBytes reply, issue #2703); every other bound stays as get() has it.
+// head() takes the same options; it reads no body, so its cap does not matter.
 struct HttpGetOptions {
     std::string accept;
     std::size_t max_body_bytes = kHttpMaxResponseBytes;
+    // A conditional request (issue #3761): each is sent as its header when not empty, normally a previous reply's
+    // HttpResponse::etag and last_modified. A server that still has that version answers 304 with no body. A value
+    // with a control byte (CR, LF, NUL and the like) or over kHttpMaxValidatorBytes is refused before anything is sent.
+    std::string if_none_match{};
+    std::string if_modified_since{};
+    // When set, the call can be aborted from another thread through it (HttpAbort). Not owned.
+    const HttpAbort* abort = nullptr;
+};
+
+// The longest If-None-Match or If-Modified-Since value a call sends.
+inline constexpr std::size_t kHttpMaxValidatorBytes = 1024;
+
+// The call ended before any byte of the request went out: no address, no route, a refused connect, or a timeout in the
+// name lookup or the connect. The server cannot have acted on it.
+class HttpNotSent : public AlpacaException {
+public:
+    explicit HttpNotSent(const std::string& message) : AlpacaException(message, AlpacaError::DriverException) {}
 };
 
 // Nothing listens at the host and port: the connect was refused (ECONNREFUSED). A DriverException like any other
 // call with no response, so a caller that does not care catches AlpacaException; a caller that treats a refused
 // connection as positive evidence the server is gone (decision 0009 point 2(a), issue #1753) catches this type. An
 // unreachable host or network, a timeout and a dropped connection are not this type.
-class HttpConnectRefused : public AlpacaException {
+class HttpConnectRefused : public HttpNotSent {
 public:
-    explicit HttpConnectRefused(const std::string& message) : AlpacaException(message, AlpacaError::DriverException) {}
+    explicit HttpConnectRefused(const std::string& message) : HttpNotSent(message) {}
+};
+
+// The call was ended through its HttpAbort. A DriverException like any other call with no response; a caller that
+// aborted on purpose (a Disconnect) catches this type to tell it from a failure.
+class HttpAborted : public AlpacaException {
+public:
+    explicit HttpAborted(const std::string& message) : AlpacaException(message, AlpacaError::DriverException) {}
 };
 
 class HttpClient {
@@ -70,9 +128,16 @@ public:
     // caller reads HttpResponse::status.
     virtual HttpResponse get(const std::string& url, std::chrono::milliseconds timeout) = 0;
 
-    // get() with `options`: the Accept header it sends and its own body cap. Same errors as get().
+    // get() with `options`: the Accept header it sends, its own body cap, the conditional headers and the abort.
+    // Same errors as get(), and HttpAborted when aborted.
     virtual HttpResponse get_with(const std::string& url, std::chrono::milliseconds timeout,
                                   const HttpGetOptions& options) = 0;
+
+    // HEAD `url` with `options` (Accept, the conditional headers, the abort; not the body cap): the status, the
+    // Content-Type and the validators of the reply, with an empty body. Redirects are followed as by get(). Same
+    // errors as get(), and HttpAborted when aborted.
+    virtual HttpResponse head(const std::string& url, std::chrono::milliseconds timeout,
+                              const HttpGetOptions& options) = 0;
 
     // PUT `form_body` (application/x-www-form-urlencoded, already encoded) to `url`. Same bounds and
     // errors as get(), but a redirect is not followed: a PUT is a command, so the 3xx comes back as the
@@ -91,8 +156,9 @@ protected:
 std::shared_ptr<HttpClient> make_curl_http_client(std::string user_agent);
 
 // Test seam (#2896): the next request of a make_curl_http_client() client fails as if libcurl ran out of memory
-// building its handle (Handle) or its Accept header (Headers). One-shot: it clears itself when it fires.
-enum class CurlAllocFault : std::uint8_t { None, Handle, Headers };
+// building its handle (Handle) or its request headers (Headers), or as if copying a reply header ran out of memory
+// (ReplyHeader, issue #3761). One-shot: it clears itself when it fires.
+enum class CurlAllocFault : std::uint8_t { None, Handle, Headers, ReplyHeader };
 void set_curl_alloc_fault_for_testing(CurlAllocFault fault);
 
 }  // namespace alpacacore::util

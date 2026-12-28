@@ -30,14 +30,7 @@ struct SynScanPortInfo {
     std::string firmware_version;
 };
 
-std::vector<SynScanPortInfo> enumerate_synscan_ports();
-
-/// Test seam for enumerate_synscan_ports(): @p roots is where the scan looks. A default-constructed
-/// value restores the real paths.
-struct SynScanScanHooks {
-    catalog::AttachedDeviceRoots roots;
-};
-void set_synscan_scan_hooks_for_testing(SynScanScanHooks hooks);
+std::vector<SynScanPortInfo> enumerate_synscan_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a SynScan mount adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
@@ -82,7 +75,17 @@ struct TimeInfo {
 
 class SynScanProtocolWrapper {
 public:
-    static SynScanProtocolWrapper& instance();
+    /// Each driver owns its wrapper: the port, the loss latch and the lock are this object's own, so no call of one
+    /// configured entry reaches or closes another entry's mount (#3906). connect() refuses while another wrapper has
+    /// the vendor's one link per bridge (util::SingleLink).
+    SynScanProtocolWrapper();
+    /// Disconnects.
+    ~SynScanProtocolWrapper();
+    SynScanProtocolWrapper(const SynScanProtocolWrapper&) = delete;
+    SynScanProtocolWrapper& operator=(const SynScanProtocolWrapper&) = delete;
+
+    /// The connected wrapper, or null: a case reaches the wrapper of the driver under test through it.
+    static SynScanProtocolWrapper* link_holder_for_testing() noexcept;
 
     /// Over TCP the lookup and the connect go through util::connect_tcp() (#2712): they end within 7000 ms,
     /// or within 50 ms of @p cancel being set (the driver's AsyncConnectable::connect_cancel()).
@@ -139,8 +142,8 @@ public:
     void move_axis_variable_rate(int axis, double rate_deg_per_sec);
     /// The last commands before disconnect() (#3904), sent although set_interrupt(true) is on: the rate-0 frames of
     /// each given axis, then @p tracking_mode when it is not 0. The replies together get @p budget; once one is late
-    /// the rest are written without waiting (some firmware does not answer a move). An echo at the end shows whether
-    /// the handset took them; without it they go out again. Throws when a write failed or no echo came in the budget.
+    /// the rest are written without waiting, and an echo then shows whether the handset took them (some firmware does
+    /// not answer a move). Throws when a write failed or the handset answered neither.
     void stop_axes_before_close(bool ra, bool dec, int tracking_mode, std::chrono::milliseconds budget);
 
     std::pair<uint32_t, uint32_t> get_ra_dec_raw(bool precise);
@@ -154,16 +157,13 @@ public:
     TimeInfo get_time();
     void set_time(const TimeInfo& info);
 
-    /// Test seam (#2753): over TCP, @p hook sees each command before it is sent and returns 0 to send it or an errno
-    /// to fail that send with, nothing written and the socket left up, as a send timeout or EHOSTUNREACH fails on a
-    /// live link. A hangup errno (EPIPE, ECONNRESET, ...) loses the link as in production. An empty function clears
-    /// it. The hook runs under the wrapper's exchange lock and must not call the wrapper. No effect over serial.
-    void set_send_fault_for_testing(std::function<int(const std::string& command)> hook);
+    /// Test seam (#2753): over TCP, @p hook sees each command of every wrapper before it is sent and returns 0 to send
+    /// it or an errno to fail that send with, nothing written and the socket left up, as a send timeout or EHOSTUNREACH
+    /// fails on a live link. A hangup errno (EPIPE, ECONNRESET, ...) loses the link as in production. An empty function
+    /// clears it. The hook runs under the wrapper's exchange lock and must not call the wrapper. No effect over serial.
+    static void set_send_fault_for_testing(std::function<int(const std::string& command)> hook);
 
 private:
-    SynScanProtocolWrapper();
-    ~SynScanProtocolWrapper();
-
     class Impl;
     std::unique_ptr<Impl> pimpl_;
 };

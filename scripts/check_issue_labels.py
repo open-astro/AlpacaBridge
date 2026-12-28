@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep one comment on an open issue while it lacks a type, priority or size label.
+"""Comment on an open issue that lacks a type, priority or size label, and keep its triage state label.
 
 The repository labels every issue with a type, a priority and a size, but
 nothing enforced it (issue #1361). The workflow .github/workflows/issue-labels.yml
@@ -8,8 +8,14 @@ runs this script when an issue is opened, reopened, labeled or unlabeled.
 - An open issue missing one or more of the three label groups gets ONE comment
   naming the missing groups; a later run edits that comment in place.
 - When all three groups are present the comment is deleted.
-- Nothing is labelled or closed, a closed issue is left alone, and an issue
-  opened by a bot or labelled `dependencies` or `github_actions` is exempt.
+- An open issue with no triage state label (TRIAGE_STATES) gets `needs-triage`,
+  whatever type, priority or size it has. When another state label is set,
+  `needs-triage` is removed. To send an issue back to triage, remove its state
+  label: `needs-triage` returns by itself.
+- No other label is changed, nothing is closed and a closed issue is left alone.
+- An issue opened by a bot or labelled `dependencies` or `github_actions` gets
+  no comment and no `needs-triage`; a `wayfinder:*` planning ticket gets no
+  `needs-triage`. `needs-triage` still goes from them when another state is set.
 
 The comment is found by a marker string and only if the workflow's own bot
 wrote it, so a copied marker in someone else's comment is never edited. The
@@ -37,6 +43,10 @@ GROUPS = (
     ("priority", ("P1", "P2", "P3", "P4", "P5")),
     ("size", ("XS", "S", "M", "L", "XL")),
 )
+NEEDS_TRIAGE = "needs-triage"
+# The other triage states (docs/agents/triage-labels.md): with one of these the issue is triaged.
+TRIAGE_STATES = ("needs-info", "ready-for-agent", "ready-for-human", "wontfix")
+PLANNING_PREFIX = "wayfinder:"
 
 
 def missing_groups(labels):
@@ -48,6 +58,15 @@ def missing_groups(labels):
 def exempt(labels, author_login, author_type):
     """True for an issue opened by a bot or carrying a bot-issue label."""
     return author_type == "Bot" or author_login.endswith("[bot]") or bool(set(labels).intersection(EXEMPT_LABELS))
+
+
+def triage_change(labels, is_exempt):
+    """'add', 'remove' or None: what to do with `needs-triage` on an open issue with `labels`."""
+    if set(labels).intersection(TRIAGE_STATES):
+        return "remove" if NEEDS_TRIAGE in labels else None
+    if NEEDS_TRIAGE in labels or is_exempt or any(label.startswith(PLANNING_PREFIX) for label in labels):
+        return None
+    return "add"
 
 
 def comment_body(missing):
@@ -68,12 +87,23 @@ def find_comment(comments):
 
 
 def reconcile(number, issue, comments, author_login, author_type, client):
-    """Apply the rule to one issue through `client`; return a one-line summary."""
+    """Apply both rules to one issue through `client`; return a one-line summary."""
     if issue["state"].lower() != "open":
         return "#%d is closed: nothing to do" % number
     labels = issue["labels"]
+    is_exempt = exempt(labels, author_login, author_type)
+    triage = triage_change(labels, is_exempt)
+    if triage == "add":
+        client.add_label(number, NEEDS_TRIAGE)
+    elif triage == "remove":
+        client.remove_label(number, NEEDS_TRIAGE)
+    summary = reconcile_comment(number, [] if is_exempt else missing_groups(labels), comments, client)
+    return summary + {"add": "; added needs-triage", "remove": "; removed needs-triage", None: ""}[triage]
+
+
+def reconcile_comment(number, missing, comments, client):
+    """Create, edit or delete the label comment for the `missing` groups; return a one-line summary."""
     existing = find_comment(comments)
-    missing = [] if exempt(labels, author_login, author_type) else missing_groups(labels)
     if not missing:
         if existing:
             client.delete_comment(existing["id"])
@@ -109,6 +139,12 @@ class GhIssues:
     def comments(self, number):
         out = self._gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/issues/%d/comments" % number)
         return [c for page in json.loads(out or "[]") for c in page]
+
+    def add_label(self, number, label):
+        self._gh("issue", "edit", str(number), "--add-label", label, write=True)
+
+    def remove_label(self, number, label):
+        self._gh("issue", "edit", str(number), "--remove-label", label, write=True)
 
     def create_comment(self, number, text):
         self._gh("issue", "comment", str(number), "--body-file", "-", stdin=text, write=True)
@@ -162,6 +198,13 @@ def self_test():
     class Fake:
         def __init__(self):
             self.calls = []
+            self.label_calls = []
+
+        def add_label(self, number, label):
+            self.label_calls.append(("add", number, label))
+
+        def remove_label(self, number, label):
+            self.label_calls.append(("remove", number, label))
 
         def create_comment(self, number, text):
             self.calls.append(("create", number, text))
@@ -192,6 +235,28 @@ def self_test():
     check("bot author is exempt", run([], login="dependabot[bot]", kind="Bot"), [])
     check("exempt label removes a stale comment", run(["dependencies"], [own]), [("delete", 11)])
 
+    def run_labels(labels, state="OPEN", login="alice", kind="User"):
+        f = Fake()
+        reconcile(5, {"state": state, "labels": labels}, [], login, kind, f)
+        return f.label_calls
+
+    added, removed = [("add", 5, "needs-triage")], [("remove", 5, "needs-triage")]
+    for name, got, want in [
+        ("no labels", run_labels([]), added),
+        ("type, priority and size are no triage state", run_labels(full), added),
+        ("already waiting for triage", run_labels(full + ["needs-triage"]), []),
+        ("closed", run_labels([], state="CLOSED"), []),
+        ("bot author", run_labels([], login="dependabot[bot]", kind="Bot"), []),
+        ("exempt label", run_labels(["dependencies"]), []),
+        ("planning ticket", run_labels(["wayfinder:task"]), []),
+        ("bot issue once triaged", run_labels(["needs-triage", "ready-for-agent"], login="github-actions[bot]",
+                                              kind="Bot"), removed),
+    ]:
+        check("needs-triage: " + name, got, want)
+    for state in ("needs-info", "ready-for-agent", "ready-for-human", "wontfix"):
+        check("needs-triage: %s is a triage state" % state, run_labels([state]), [])
+        check("needs-triage: %s replaces it" % state, run_labels(["needs-triage", state]), removed)
+
     ran, stdins = [], []
     real_run = subprocess.run
 
@@ -207,6 +272,8 @@ def self_test():
     try:
         dry = GhIssues(dry_run=True)
         with contextlib.redirect_stdout(io.StringIO()):
+            dry.add_label(5, "needs-triage")
+            dry.remove_label(5, "needs-triage")
             dry.create_comment(5, "text")
             dry.update_comment(3, "text")
             dry.delete_comment(3)
@@ -215,6 +282,10 @@ def self_test():
         check("a read calls gh", [c[:2] for c in ran], [["gh", "api"]])
         live = GhIssues(dry_run=False)
         for name, write, want in [
+            ("add label", lambda: live.add_label(5, "needs-triage"),
+             (["gh", "issue", "edit", "5", "--add-label", "needs-triage"], None)),
+            ("remove label", lambda: live.remove_label(5, "needs-triage"),
+             (["gh", "issue", "edit", "5", "--remove-label", "needs-triage"], None)),
             ("create", lambda: live.create_comment(5, "text"),
              (["gh", "issue", "comment", "5", "--body-file", "-"], "text")),
             ("update", lambda: live.update_comment(3, "text"),

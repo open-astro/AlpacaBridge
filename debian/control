@@ -43,5 +43,4 @@ Description: ASCOM Alpaca HTTP server for astronomical devices
  plug-and-play USB device access. Runs as the alpacabridge system user
  and starts automatically via systemd on each boot.
  .
- Open the Alpaca management interface at http://localhost:6800/management/
- and the device API at http://localhost:6800/ after installation.
+ Open the web UI at http://localhost:6800/ after installation.

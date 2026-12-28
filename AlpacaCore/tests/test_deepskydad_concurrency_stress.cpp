@@ -36,7 +36,8 @@ TEST_CASE("Deep Sky Dad flat panel - concurrent connect/disconnect/operate stres
     // NotConnected while a lifecycle thread has the driver down; DriverException when a command
     // lands while the poll is faulted by the churn (a reply cut off by a disconnect).
     alpacacore::test::StressCallGuard guard(
-        {alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::DriverException});
+        {alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::DriverException,
+         alpacacore::AlpacaError::MethodNotImplemented});  // HaltCover: the panel has no stop
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) {
         auto& panel_driver = static_cast<alpacacore::CoverCalibratorDriver&>(d);
         guard([&] { static_cast<void>(panel_driver.get_cover_state()); });

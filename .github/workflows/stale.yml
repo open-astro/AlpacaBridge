@@ -1,13 +1,21 @@
 # Mark issues and pull requests that stop moving, and close them if nothing
-# happens after the mark (issue #1363). Issues go stale after 90 days without
-# activity and close 30 days later; pull requests go stale after 30 days and
-# close 14 days later. A comment, a push or a label change removes the `stale`
-# label (the action's default), and the count starts again.
+# happens after the mark (issue #1363). Two jobs, one for each kind, so no
+# thread is handled twice.
 #
-# DRY RUN: `debug-only: 'true'` makes both steps log what they would mark and
-# close without touching a thread. The maintainer creates the `stale` label,
-# reads two weeks of these logs, and a later PR sets `debug-only` to
-# 'false' in both steps.
+# ISSUES (live): scripts/stale_issues.py marks an issue after 30 days without
+# activity and closes it as not planned 30 days later. It is our own script
+# because actions/stale reads only `updated_at`, which GitHub does not change
+# when a pull request or another issue mentions the issue, so it would mark an
+# issue that somebody is working on. A run by hand is a dry run unless the
+# `dry-run` box is cleared.
+#
+# PULL REQUESTS (dry run): actions/stale marks a pull request after 30 days
+# without activity and closes it 14 days later. `debug-only: 'true'` makes both
+# steps log what they would mark and close without touching a thread; the
+# maintainer reads the logs, and a later PR sets `debug-only` to 'false' in both
+# steps. In both, the `-1` days and `exempt-issue-labels: stale` keep the action
+# away from issues: without the second it would still remove the `stale` label
+# from an issue that was updated after its mark.
 #
 # Never marked: issues and PRs labelled P1, P2, `on hold`, `testing` or
 # `safe-to-review`. A draft PR is marked but never closed: the first step skips
@@ -30,6 +38,11 @@ on:
   schedule:
     - cron: '37 4 * * *'
   workflow_dispatch:
+    inputs:
+      dry-run:
+        description: 'Issues: log what would change, change nothing'
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -38,38 +51,54 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  stale:
-    name: Mark and close inactive threads
+  issues:
+    name: Mark and close inactive issues
     if: github.repository == 'open-astro/AlpacaBridge'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
-      issues: write          # label, comment on and close issues
+      contents: read
+      issues: write         # label, comment on and close issues
+      pull-requests: read   # the pull requests that mention an issue
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Mark, unmark and close issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # Empty on the schedule, which has no inputs.
+          DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
+        # pipefail: the default `bash -e` would let tee hide a failed gh call.
+        run: |
+          set -o pipefail
+          python3 scripts/stale_issues.py ${DRY_RUN:+"$DRY_RUN"} | tee -a "${GITHUB_STEP_SUMMARY}"
+
+  stale:
+    name: Mark and close inactive pull requests
+    if: github.repository == 'open-astro/AlpacaBridge'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      issues: write          # pull request labels and comments use the issues API
       pull-requests: write   # label, comment on and close pull requests
     steps:
-      - name: Mark and close issues and ready pull requests
+      - name: Mark and close ready pull requests
         uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93  # v11.0.0
         with:
           debug-only: 'true'
           operations-per-run: '300'
-          stale-issue-label: stale
           stale-pr-label: stale
-          days-before-issue-stale: '90'
-          days-before-issue-close: '30'
+          days-before-issue-stale: '-1'
+          days-before-issue-close: '-1'
+          exempt-issue-labels: stale
           days-before-pr-stale: '30'
           days-before-pr-close: '14'
-          exempt-issue-labels: 'P1,P2,on hold,testing,safe-to-review'
           exempt-pr-labels: 'P1,P2,on hold,testing,safe-to-review'
           exempt-draft-pr: 'true'
-          stale-issue-message: >
-            This issue has had no activity for 90 days and is now marked stale.
-            It will be closed in 30 days unless someone comments or the labels
-            change. If it still matters, a comment saying so is enough.
-          close-issue-message: >
-            Closed after 30 days marked stale. If the problem is still there,
-            reopen this issue or open a
-            [new issue](https://github.com/open-astro/AlpacaBridge/issues/new/choose)
-            that links this one.
           stale-pr-message: >
             This pull request has had no activity for 30 days and is now marked
             stale. It will be closed in 14 days unless someone comments or pushes
@@ -86,6 +115,7 @@ jobs:
           stale-pr-label: stale
           days-before-issue-stale: '-1'
           days-before-issue-close: '-1'
+          exempt-issue-labels: stale
           days-before-pr-stale: '30'
           days-before-pr-close: '-1'
           exempt-pr-labels: 'P1,P2,on hold,testing,safe-to-review'

@@ -41,8 +41,8 @@
 #include <vector>
 
 #include "catch2_compat.h"
-#include "celestron_landing_model.h"
 #include "driver_rig.h"
+#include "fake_celestron_handset.h"
 #include "fake_mount_server.h"
 #include "fake_task_clock.h"
 
@@ -59,95 +59,19 @@ const HostClockEvent kBecameTrusted{HostClockEvent::Kind::BecameTrusted, std::ch
 // the host, so a UTCDate that reads the host time proves the re-sync wrote it.
 constexpr std::chrono::seconds kMountBehind{6 * 3600 + 48 * 60};
 
-// The NexStar hand controller, enough for a connect, a MoveAxis and the time commands.
-struct ClockMount {
-    alpacacore::test::CelestronLanding landing;
-    std::atomic<int> time_writes{0};        // "H"
-    std::atomic<int> time_reads{0};         // "h"
-    std::atomic<int> site_writes{0};        // "W"
-    std::atomic<int> transactions{0};       // every command
-    std::atomic<bool> h_mute{false};        // the time write goes unanswered
-    std::atomic<bool> p_mute{false};        // the pier-side read goes unanswered
-    std::atomic<bool> w_hold{false};        // the location read blocks on w_latch (the connect's last read)
-    std::atomic<bool> goto_held{false};     // a GOTO stays in progress until this clears
-    std::atomic<bool> aligned{false};       // "J": the hand controller holds a star alignment
-    std::atomic<bool> j_mute{false};        // "J" goes unanswered
-    std::atomic<bool> j_garbled{false};     // "J" answers with a byte that is neither 0 nor 1
-    std::atomic<int> alignment_queries{0};  // "J"
-    alpacacore::test::Latch w_latch;
-};
-
-std::string clock_reply(ClockMount& st, const std::string& chunk) {
-    st.transactions.fetch_add(1);
-    if (chunk.empty()) return "0#";
-    switch (chunk[0]) {
-        case 'm':  // CGX-L: German equatorial
-            return std::string(1, static_cast<char>(24)) + "#";
-        case 'V':
-            return std::string("\x05\x23#", 3);
-        case 'w':
-            if (st.w_hold.load()) st.w_latch.block();
-            return std::string(8, '\0') + "#";
-        case 'W':
-            st.site_writes.fetch_add(1);
-            return "#";
-        case 'e':
-        case 'E':
-            return st.landing.position() + "#";
-        case 'z':
-        case 'Z':
-            return "20AB0500,10000500#";
-        case 'r':
-        case 'R':
-        case 'b':
-        case 'B':                    // GOTO
-            st.landing.land(chunk);  // #2409: the reported position moves to the GOTO's target
-            return "#";
-        case 'L':  // GOTO in progress
-            return st.goto_held.load() ? "1#" : "0#";
-        case 'J':
-            st.alignment_queries.fetch_add(1);
-            if (st.j_mute.load()) return "";
-            if (st.j_garbled.load()) return "?#";
-            return st.aligned.load() ? "1#" : "0#";
-        case 'p':
-            if (st.p_mute.load()) return "";
-            return "W#";
-        case 't':
-            return std::string("\x02#");
-        case 'h': {  // the mount's own clock, kMountBehind behind the host, zone 0
-            st.time_reads.fetch_add(1);
-            const std::time_t mount = Clock::to_time_t(Clock::now() - kMountBehind);
-            std::tm utc{};
-            gmtime_r(&mount, &utc);
-            std::string reply;
-            for (const int field :
-                 {utc.tm_hour, utc.tm_min, utc.tm_sec, utc.tm_mon + 1, utc.tm_mday, utc.tm_year % 100, 0, 0}) {
-                reply.push_back(static_cast<char>(field));
-            }
-            return reply + "#";
-        }
-        case 'H':
-            st.time_writes.fetch_add(1);
-            if (st.h_mute.load()) return "";
-            return "#";
-        case 'P': {  // AUX passthrough: P len dev op ...
-            const unsigned char op = chunk.size() > 3 ? static_cast<unsigned char>(chunk[3]) : 0;
-            const unsigned char device = chunk.size() > 2 ? static_cast<unsigned char>(chunk[2]) : 0;
-            if (op == 0xFE && device == 0x32) return std::string("\x01\x00#", 3);  // the autoguider port
-            if (op == 0xFE) return std::string("\x00\x00#", 3);                    // no other bus accessories
-            if (op == 0x26) return "#";                                            // MC_AUX_GUIDE
-            if (op == 0x02 || op == 0x17) {  // MC_GOTO_FAST / SLOW; #2409: a flip's pair moves the position
-                st.landing.land(chunk);
-                return "#";
-            }
-            if (op == 0x13) return st.goto_held.load() ? std::string("\x00#", 2) : std::string("\xFF#");
-            return std::string("\xFF#");
-        }
-        default:
-            return "#";
+// The shared hand controller as these cases need it: not star aligned, tracking, its clock kMountBehind. The members
+// are the names the cases' assertions use.
+struct ClockMount : alpacacore::test::FakeCelestronHandset {
+    explicit ClockMount(alpacacore::util::TaskClock& clock)
+        : FakeCelestronHandset(clock, alpacacore::test::CelestronTracking::EqNorth, "12AB0500,20000500#") {
+        aligned = false;
+        clock_offset_s = -kMountBehind.count();
     }
-}
+    std::atomic<int>& time_writes = received('H');
+    std::atomic<int>& time_reads = received('h');
+    std::atomic<int>& site_writes = received('W');
+    std::atomic<int>& alignment_queries = received('J');
+};
 
 using alpacacore::test::wait_until;
 
@@ -193,8 +117,8 @@ constexpr auto kAlignmentQueryFailed = "the hand controller's alignment query (J
 // calls the step hook) goes before the counters and the server.
 struct ClockRig {
     FakeTaskClock clock;
-    std::shared_ptr<ClockMount> st = std::make_shared<ClockMount>();
-    alpacacore::test::FakeMountServer server{[st = st](const std::string& c) { return clock_reply(*st, c); }};
+    std::shared_ptr<ClockMount> st = std::make_shared<ClockMount>(clock);
+    alpacacore::test::FakeMountServer server{st->responder()};
     std::atomic<int> decided{0};
     std::atomic<int> written{0};
     std::atomic<int> finished{0};
@@ -211,7 +135,7 @@ struct ClockRig {
         info.response_timeout_ms = response_timeout_ms;
         driver = cel::create_celestron_telescope_with_site(0, info, -33.856784, 151.215297, 42.0, sync_time,
                                                            cel::CelestronAlignmentSetting::Auto, clock);
-        cel::set_clock_resync_hook_for_testing(*driver, [this](cel::ClockResyncStep step) {
+        cel::nexstar_seams_for_testing(*driver).clock_resync.set([this](cel::ClockResyncStep step) {
             std::function<void(cel::ClockResyncStep)> action;
             {
                 std::lock_guard<std::mutex> lock(step_mutex);
@@ -224,7 +148,7 @@ struct ClockRig {
         });
     }
     ~ClockRig() {
-        if (driver) driver->set_connected(false);  // the wrapper is a process-wide singleton
+        if (driver) CHECK_NOTHROW(driver->set_connected(false));  // one Celestron link per process
     }
     ClockRig(const ClockRig&) = delete;
     ClockRig& operator=(const ClockRig&) = delete;
@@ -244,21 +168,15 @@ struct ClockRig {
         clock.advance(by);
         REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
     }
-    // Steps the task clock a quarter second at a time, once a body is parked on it, until `pred` holds.
-    template <typename Pred>
-    bool advance_until(Pred pred) {
-        for (int step = 0; step < 400; ++step) {
-            if (pred()) return true;
-            (void)clock.wait_for_waiters(1, std::chrono::milliseconds(100));
-            clock.advance(std::chrono::milliseconds(250));
-            (void)clock.wait_for_woken_settled(std::chrono::seconds(5));
-        }
-        return pred();
+    // step_until() for this rig's clock.
+    bool advance_until(const std::function<bool()>& pred) {
+        return alpacacore::test::step_until(
+            clock, pred, {.limit = std::chrono::seconds(100), .rendezvous = std::chrono::seconds(5)});
     }
 };
 
 // An RA one hour west of the meridian: the GOTO needs no forced meridian flip, which #2767 refuses. The driver takes
-// the site it reads back at Connect, and clock_reply() answers that read with longitude 0, not the rig's 151.2 deg.
+// the site it reads back at Connect, and the fake answers that read with longitude 0, not the rig's 151.2 deg.
 // An hour west of the meridian at the driver's own SiderealTime: since #3378 the pier-side rules take it from the
 // UTCDate source (here the mount clock, kMountBehind behind the host), not from the host clock.
 double west_of_meridian_ra_hours(const alpacacore::TelescopeDriver& driver) {
@@ -300,24 +218,37 @@ TEST_CASE("Celestron host clock - a refused re-sync worker reports the failure a
           "[celestron][clock][telescope][unit]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
     CelestronLog log;
+    int starts = 0;  // only the gate holder invokes the spawn hook
     ClockRig rig;
     rig.connect();
     alpacacore::util::HostClockTrust::mark_set("test");
     const bool standard_exception = GENERATE(false, true);
-    cel::set_clock_resync_spawn_for_testing(
-        *rig.driver, [first = true, standard_exception](std::function<void()> body) mutable {
-            if (std::exchange(first, false)) {
-                if (standard_exception)
-                    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-                throw 42;
-            }
-            return std::thread(std::move(body));
-        });
+    const bool while_busy = GENERATE(false, true);
+    cel::nexstar_seams_for_testing(*rig.driver)
+        .clock_resync_spawn.set(
+            [&starts, standard_exception, while_busy, driver = rig.driver.get()](std::function<void()> body) mutable {
+                if (++starts == 1) {
+                    if (while_busy) {
+                        // The gate is still held. Its owner must recheck the pending flag after the refused start.
+                        // The joined timer returns only because on_host_clock_changed() takes the gate with
+                        // std::try_to_lock; a blocking lock there would deadlock this case instead of failing it.
+                        std::thread timer([driver] { driver->on_host_clock_changed(kStepped); });
+                        timer.join();
+                    }
+                    if (standard_exception)
+                        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+                    throw 42;
+                }
+                return std::thread(std::move(body));
+            });
     rig.driver->on_host_clock_changed(kBecameTrusted);
-    CHECK(rig.st->time_writes.load() == 0);
     CHECK(log.contains("Could not start the mount clock re-sync"));
     CHECK(log.contains("Could not start the mount clock re-sync: ") == standard_exception);
-    rig.driver->on_host_clock_changed(kStepped);
+    if (!while_busy) {
+        CHECK(rig.st->time_writes.load() == 0);
+        rig.driver->on_host_clock_changed(kStepped);
+    }
+    REQUIRE(starts == 2);
     REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);
 }
@@ -347,6 +278,7 @@ TEST_CASE("Celestron host clock - a host clock step while connected re-syncs the
     ClockRig rig;
     rig.connect();
     REQUIRE(rig.st->time_writes.load() == 1);
+    rig.st->j_ascii = true;  // '0', not chr(0)
 
     rig.driver->on_host_clock_changed(kStepped);
     REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
@@ -372,6 +304,7 @@ TEST_CASE("Celestron host clock - a re-sync leaves an aligned hand controller's 
     CelestronLog log;
     ClockRig rig;
     rig.st->aligned = true;
+    rig.st->j_ascii = true;  // '1', not chr(1)
     rig.connect();
     REQUIRE(rig.st->time_writes.load() == 0);
 
@@ -568,7 +501,7 @@ TEST_CASE("Celestron host clock - a re-sync waits out a GOTO and writes once it 
     CelestronLog log;
     ClockRig rig;
     rig.connect();
-    rig.st->goto_held = true;
+    rig.st->goto_never_ends = true;
     rig.st->aligned = true;  // the slew-safety gate
     rig.driver->slew_to_coordinates_async(west_of_meridian_ra_hours(*rig.driver), -40.0);
     REQUIRE(rig.driver->get_slewing());
@@ -584,7 +517,7 @@ TEST_CASE("Celestron host clock - a re-sync waits out a GOTO and writes once it 
     CHECK(rig.driver->get_slewing());
     CHECK(rig.st->time_writes.load() == 0);
 
-    rig.st->goto_held = false;
+    rig.st->goto_never_ends = false;
     REQUIRE(rig.advance_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);
     CHECK_FALSE(rig.driver->get_slewing());
@@ -602,14 +535,14 @@ TEST_CASE("Celestron host clock - a re-sync after a GOTO that landed with no cli
     ClockRig rig;
     rig.connect();
     REQUIRE(rig.st->time_writes.load() == 1);  // the trusted connect's own write
-    rig.st->goto_held = true;
+    rig.st->goto_never_ends = true;
     rig.st->aligned = true;  // the slew-safety gate
     rig.driver->slew_to_coordinates_async(west_of_meridian_ra_hours(*rig.driver), -40.0);
     REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the paused poll and the slew body
     for (int step = 0; step < 4; ++step) rig.advance(std::chrono::milliseconds(250));  // the body sees it under way
 
     // The GOTO lands; the body reads it and ends. Nothing in the case reads Slewing.
-    rig.st->goto_held = false;
+    rig.st->goto_never_ends = false;
     bool landed = false;
     for (int step = 0; step < 80 && !landed; ++step) {
         rig.advance(std::chrono::milliseconds(250));
@@ -1081,7 +1014,7 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates that times out ho
     ClockRig rig;
     rig.connect();
     REQUIRE(rig.st->time_writes.load() == 1);
-    rig.st->goto_held = true;  // the GOTO never lands
+    rig.st->goto_never_ends = true;  // the GOTO never lands
     rig.st->aligned = true;    // the slew-safety gate
     std::atomic<bool> done{false};
     std::string error;
@@ -1093,20 +1026,18 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates that times out ho
         }
         done = true;
     });
-    for (int step = 0; step < 200 && !done.load(); ++step) {
-        (void)rig.clock.wait_for_waiters(2, std::chrono::milliseconds(200));  // the paused poll and the wait
-        rig.clock.advance(std::chrono::seconds(1));
-        (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
-    }
-    REQUIRE(wait_until([&] { return done.load(); }));
-    slewing.join();
-    // #2699: the timeout's stop is verified on its own slot, and Slewing holds until it is. The mount takes the stop
-    // (L reads no GOTO from here on); let the check finish.
-    rig.st->goto_held = false;
-    for (int step = 0; step < 20 && rig.clock.wait_for_waiters(2, std::chrono::milliseconds(200)); ++step) {
-        rig.clock.advance(std::chrono::milliseconds(250));
-        (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
-    }
+    const auto returned = [&] { return done.load(); };
+    CHECK(alpacacore::test::wait_for_caller(rig.clock, slewing.get_id(), returned));
+    const bool finished = alpacacore::test::step_until(
+        rig.clock, returned, {.step = std::chrono::seconds(1), .limit = std::chrono::seconds(200)});
+    alpacacore::test::join_or_abort(slewing, returned, rig.clock, std::chrono::seconds(1));
+    REQUIRE(finished);
+    // The poll has been paused for 120 s. The check behind the stop starts tracking again (#4068) from a fresh frame.
+    REQUIRE(cel::poll_status_now_for_testing(*rig.driver));
+    // #2699: the timeout's stop is verified on its own slot, and the re-sync waits for it. The stop's cancel (M) ended
+    // the GOTO; let the check finish, however late its body starts: only the paused poll is then on the clock.
+    REQUIRE(rig.advance_until(
+        [&] { return rig.clock.waiter_count() == 1 && rig.clock.wait_for_quiescent(std::chrono::milliseconds(0)); }));
     rig.st->aligned = false;  // the re-sync leaves an aligned hand controller alone
     CHECK(error.find("Slew timed out") != std::string::npos);
     CHECK_THROWS(rig.driver->get_slewing());  // the failure is kept for Slewing

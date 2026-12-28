@@ -1,2 +1,5 @@
 ### Fixed
 - **Sky-Watcher telescope (direct motor controller): `Tracking` = false stops RA when a very small RA drive rate runs in bursts** (AlpacaCore), issue #4034. A `RightAscensionRate` that nearly cancels the drive runs RA in short bursts. When a burst started or ended while `Tracking` = false waited for the mount to stop, the call failed with "Tracking change superseded by a concurrent motion command", `Tracking` stayed true and the bursts went on. The burst worker, its stop at exit and the rate check after a slew now leave RA to the `Tracking` = false that is in progress.
+
+### Fixed (tests)
+- **Three nightly cases no longer depend on the build or on the host's load** (AlpacaCore), issue #4034. The two Sky-Watcher cases for a pulse with no live drive rate use a rate that runs RA in bursts on every build (on arm64 Release the cancelling rate left a rounding remainder, and thus bursts, only there), and the board-restart rig waits for every task that a clock step woke. The Celestron CGX late-ACK case makes an attempt again when the host stopped the driver or the fake adapter for longer than the driver's 300 ms window.

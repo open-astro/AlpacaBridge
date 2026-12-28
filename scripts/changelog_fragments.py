@@ -7,6 +7,8 @@ Only the release step writes CHANGELOG.md. The format is in
 ``changelog.d/README.md``.
 
   --check                    validate every fragment (CI and pre-flight)
+  --check-pr BASE            fail when the diff from BASE to HEAD adds or edits
+                             no fragment (CI, on a PR; #3438)
   --preview [--version V]    print the section --release would write (no date)
   --bump                     print the proposed next version (categories of the
                              fragments and of a legacy UNRELEASED section; its
@@ -187,6 +189,32 @@ def check(directory: Path) -> int:
         return 1
     print("changelog fragments OK (%d file(s))." % len(fragment_files(directory)))
     return 0
+
+
+def fragment_changed(name_status: str, directory: str = "changelog.d") -> bool:
+    """True when ``git diff --name-status --no-renames`` output adds or edits a fragment (deleting one does not count)."""
+    for line in name_status.splitlines():
+        status, _, path = line.partition("\t")
+        folder, _, name = path.rpartition("/")
+        if status in ("A", "M") and folder == directory and name != "README.md" and name.endswith(".md"):
+            return True
+    return False
+
+
+def check_pr(base: str) -> int:
+    # base...HEAD: only what the PR changed, not what landed on the base since.
+    r = subprocess.run(["git", "diff", "--name-status", "--no-renames", "%s...HEAD" % base],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR: git diff against %r failed: %s" % (base, r.stderr.strip()), file=sys.stderr)
+        return 2
+    if fragment_changed(r.stdout):
+        print("changelog fragment present.")
+        return 0
+    print("ERROR: this PR adds no changelog fragment. Add changelog.d/<branch-slug>.md (the branch name after its "
+          "last '/', lowercased); the rule is in AGENTS.md (\"Every PR adds a `changelog.d/<branch-slug>.md` "
+          "fragment\"), the format in changelog.d/README.md.", file=sys.stderr)
+    return 1
 
 
 # ---------------------------------------------------------------- CHANGELOG.md
@@ -444,6 +472,16 @@ def self_test() -> int:
     # a fence under a nested bullet measures from that bullet's content column
     nested = "### Fixed\n- x\n  - y\n\n      ```\n      code\n      ```\n"
     expect(validate("a.md", nested) == [], "fence under a nested bullet read as an indented code block")
+    # --check-pr: only an added or edited fragment counts
+    for diff, want, why in (
+        ("A\tchangelog.d/x.md\nM\tREADME.md\n", True, "an added fragment"),
+        ("M\tchangelog.d/x.md\n", True, "an edited fragment"),
+        ("D\tchangelog.d/x.md\n", False, "a deleted fragment"),
+        ("M\tchangelog.d/README.md\n", False, "the directory's README"),
+        ("A\tdocs/changelog.d/x.md\nA\tchangelog.d/x.txt\n", False, "a file elsewhere or not Markdown"),
+        ("", False, "an empty diff"),
+    ):
+        expect(fragment_changed(diff) is want, "--check-pr misread " + why)
     # validation
     good = "### Fixed\n- **x** (issue #1)\n\n### Added (tests)\n- **y**\n  - more\n"
     expect(validate("a-b.c-d.md", good) == [], "valid fragment rejected")
@@ -703,6 +741,9 @@ def main() -> int:
     mode = modes.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="validate every fragment (CI and pre-flight)")
     mode.add_argument(
+        "--check-pr", metavar="BASE", help="exit 1 when the diff from BASE to HEAD adds or edits no fragment"
+    )
+    mode.add_argument(
         "--preview", action="store_true", help="print the section --release would write, without a date"
     )
     mode.add_argument(
@@ -746,6 +787,8 @@ def main() -> int:
         return 2
     if args.check:
         return check(args.fragments)
+    if args.check_pr is not None:
+        return check_pr(args.check_pr)
 
     text = args.changelog.read_text(encoding="utf-8")
     lines = text.split("\n")

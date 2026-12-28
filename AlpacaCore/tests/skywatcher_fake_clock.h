@@ -38,9 +38,8 @@
 // The pumps also serve a driver on the same clock (clocked_driver() in
 // test_skywatcher_motion_limits.cpp): before a goto jump pump_until() waits,
 // bounded, for the driver's poll and goto body to park on the clock. Cases
-// that step the clock only after the driver's waiters park on it use their
-// own helpers (step_until() in test_skywatcher_backlash.cpp, run_clock_until()
-// in test_skywatcher_async.cpp).
+// that step the clock only after the driver's waiters park on it use
+// step_until() in driver_rig.h.
 
 #include <chrono>
 #include <functional>
@@ -110,5 +109,11 @@ inline bool follow_until(FakeTaskClock& clock, const std::function<bool()>& pred
     follow_wall_clock(clock, real_bound, pred);
     return pred();
 }
+
+// A driver on the fake's own clock (open-astro#1221) is stepped with step_until() in driver_rig.h, so the landing
+// settle, the hold for the sky, the post-slew rate check and a pulse's hold all pass in virtual time. Pointing time
+// stays host time (decision 0001), so a goto stepped there passes its hold for the sky while the LST barely moves: it
+// lands a few seconds of RA ahead of where a wall-clock landing ends. A case whose subject is that timing (the
+// aim-ahead, the landing time, the measured goto overhead) keeps pump_until() and a driver on the wall clock.
 
 }  // namespace alpacacore::test::skywatcher_clock

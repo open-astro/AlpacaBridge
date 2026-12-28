@@ -73,6 +73,7 @@ Failing this check means guiding will fail at runtime, no matter how green the A
 
 - Package files live in `debian/` (control, rules, copyright, service file, maintainer scripts).
 - **`debian/changelog` is generated, never edited.** It is untracked/gitignored and derived from the root `CHANGELOG.md` by `scripts/changelog_to_deb.py` (same design as the OpenAstro Guider). Build the package with `scripts/build_deb.sh`, which generates the changelog (version from the `VERSION` file, validated with `dpkg-parsechangelog`) and then runs `dpkg-buildpackage -us -uc -b`. Do not run `dpkg-buildpackage` directly on a fresh checkout — it will fail on the missing `debian/changelog`. In-progress work is the `changelog.d/` fragments (see the changelog rule below) plus any legacy `## [X.Y.Z] - UNRELEASED` section still in `CHANGELOG.md`; the generator synthesizes an `UNRELEASED` stanza from them when `VERSION` has not been released yet, and warns when `VERSION` (a beta by its base version: `5.0.0~beta1` matches `[5.0.0]`) and a legacy section label disagree. A beta `VERSION` (`X.Y.Z~betaN`) gets a `beta` stanza instead, dated noon UTC on the README badge date (`build_deb.sh` passes it as `--date`, which the generator requires for a beta), so a beta `.deb` is reproducible rather than stamped with the build time.
+- **Hardening flags reach CMake only through `debian/rules`.** CMake does not read dpkg's `CPPFLAGS`, so `override_dh_auto_configure` passes it in `CMAKE_C_FLAGS` and `CMAKE_CXX_FLAGS`: it holds `-D_FORTIFY_SOURCE=2` and the `-D_GLIBCXX_ASSERTIONS` that `DEB_CPPFLAGS_MAINT_APPEND` adds. The `package-deb` CI job fails when `CMakeCache.txt` lacks either (issue #3428).
 - The `.deb` installs to:
   - `/usr/bin/alpacabridge` — server binary.
   - `/usr/lib/alpacabridge/` — vendor shared libraries (e.g. `libqhyccd.so`, `libASICamera2.so`).
@@ -88,19 +89,19 @@ Failing this check means guiding will fail at runtime, no matter how green the A
 
 Development stays on `main`; a release is not cut from `main` alone. `/bump-release` cuts
 `stable/X.Y` from `main`, tags betas `vX.Y.Z-beta.N` on it (`VERSION` `X.Y.Z~betaN`, the Debian
-spelling; `release.yml` maps the tag through `scripts/release_tag.py`), promotes the same branch
-to `vX.Y.Z`, and every beta tag and the promotion are merged back into `main` with a merge commit
-(never squash). A merge down keeps the receiving branch's `VERSION` and README badge, so `main` never
-carries a beta `VERSION`; only a stable release newer than `main`'s comes across. The stable branch
-takes bug and stability fixes only, landed on the branch (PR with `--base stable/X.Y`), never
-cherry-picked; a fix is admitted only when it repairs a defect or regression introduced after the
-previous stable release (the last stable tag before `X.Y.0`), which therefore did not have it: a
-defect that release also had, a feature, a refactor, a new driver, a test, tooling or docs change
-targets `main`, whatever its severity or milestone, and so does a fix that adds a new SDK seam or
-fake, a client-visible capability-flag change, an exposure or slew state-machine rewrite, or a
-driver change that needs a fresh ConformU run, unless the maintainer admits that fix by name on the
-promotion milestone; `stable/X.Y` retires when the next release is promoted, not when its branch
-is cut.
+spelling; `release.yml` maps the tag through `scripts/release_tag.py`), promotes the same branch to
+`vX.Y.Z`, and every beta tag and the promotion are merged back into `main` with a merge commit
+(never squash). A merge down keeps the receiving branch's `VERSION` and README badge, so `main`
+never carries a beta `VERSION`; only a stable release newer than `main`'s comes across. The stable
+branch takes bug and stability fixes only, landed on the branch (PR with `--base stable/X.Y`), never
+cherry-picked or ported from `main`. A fix is admitted when the branch has the defect, and the
+defect was introduced after the previous stable release (the last stable tag before `X.Y.0`) or is
+`P1` or `P2`, whatever its age. An older `P3` to `P5` defect, a feature, a refactor, a new driver, a
+test, tooling or docs change targets `main`, and so does a fix that adds a new SDK seam or fake, a
+client-visible capability-flag change, an exposure or slew state-machine rewrite, or a driver change
+that needs a fresh ConformU run, unless the maintainer admits that fix by name on the promotion
+milestone. Decide the branch before the work starts. `stable/X.Y` retires when the next release is
+promoted, not when its branch is cut.
 Cutting, tagging, promoting and the merge-down PR stay with the upstream maintainer and
 diegopereiran. Branch model, promotion criteria, opt-in steps and the three version spellings:
 [docs/beta-channel.md](../../docs/beta-channel.md).
@@ -129,6 +130,12 @@ when it is the fix. `scripts/changelog_fragments.py --check`
 validates every fragment (the `static-checks` CI job and pre-flight run it with `--self-test`), and
 apart from such corrections only `/bump-release` writes `CHANGELOG.md`, through `--release`.
 
+On a PR, `static-checks` also runs `--check-pr`, which fails when the PR adds or edits no fragment
+(issue #3438). Three kinds of PR are exempt, and no others: a PR Dependabot opened, a release PR
+(head `release/*` in this repository, which consumes the fragments), and a merge down that
+`scripts/merge_down.py` accepts (its fragments came with the fix PRs). A PR that changes only CI,
+tests or docs still needs a fragment.
+
 ## Privileged operations from the daemon (polkit + root helper unit)
 
 The service runs as the `alpacabridge` user with `NoNewPrivileges=true`, so
@@ -142,13 +149,15 @@ the operation needs, never add a fourth without changing
   `debian/alpacabridge.service`; keep `CapabilityBoundingSet` equal to the
   ambient set.
 - **A polkit rule on a system D-Bus service** the daemon already talks to
-  in-process over sd-bus (NetworkManager for the WiFi card,
+  in-process over sd-bus (NetworkManager for the WiFi section,
   `debian/alpacabridge.polkit-rules`).
 - **A root-owned oneshot systemd unit started over sd-bus, authorised by a
   polkit rule scoped to that one unit and the `start` verb** (the software
   update, `debian/alpacabridge-update.service` +
   `debian/alpacabridge-software-update` + `debian/alpacabridge-update.polkit-rules`,
-  `docs/software-update.md`). Use this for anything that must run as root and
+  `docs/software-update.md`; the suite install,
+  `debian/alpacabridge-suite.service` + `debian/alpacabridge-suite-install` +
+  `debian/alpacabridge-suite-repair.service`, `docs/suite-install.md`). Use this for anything that must run as root and
   has no D-Bus API (apt, dpkg, mount, mkfs). Rules that came out of building it:
   - **The daemon passes no arguments.** What runs is fixed in the unit's
     `ExecStart`; parameters travel through a file the daemon writes and the

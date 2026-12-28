@@ -5,8 +5,24 @@
 # the root CHANGELOG.md so release history is maintained in exactly one
 # place. dpkg-buildpackage reads debian/changelog before debian/rules runs,
 # so it must be generated here, not inside the rules file.
+#
+# --sanitize (first argument, issue #3430) builds an ASan+UBSan .deb for a rig
+# session: version X.Y.Z+asan, binary unstripped, with the systemd drop-in that
+# sends the sanitizer reports to /var/log/alpacabridge. Never published: it
+# refuses to run under GitHub Actions, where every .deb build feeds a release.
+# Any other argument goes to dpkg-buildpackage.
 
 set -euo pipefail
+
+SANITIZE=0
+if [ "${1:-}" = "--sanitize" ]; then
+    shift
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        echo "ERROR: --sanitize builds a rig-only .deb and never runs in CI, where a .deb is published." >&2
+        exit 1
+    fi
+    SANITIZE=1
+fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
@@ -31,6 +47,13 @@ if [ "${beta_rc}" -eq 0 ]; then
   # The same parser docs-drift check 16 uses, so the two cannot drift apart.
   BADGE_DATE="$(python3 scripts/check_docs_drift.py --badge-date)"
   DATE_ARGS=(--date "${BADGE_DATE}")
+fi
+
+if [ "${SANITIZE}" -eq 1 ]; then
+  # A later upstream version still replaces it; debian/rules reads the other two.
+  VERSION="${VERSION}+asan"
+  export ALPACABRIDGE_SANITIZE=1
+  export DEB_BUILD_OPTIONS="${DEB_BUILD_OPTIONS:+${DEB_BUILD_OPTIONS} }nostrip"
 fi
 
 echo "[STEP] Generating debian/changelog from CHANGELOG.md (version ${VERSION})..."

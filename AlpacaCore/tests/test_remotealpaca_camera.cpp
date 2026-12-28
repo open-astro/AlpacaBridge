@@ -28,22 +28,34 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_ZWO
+#include <alpacacore/vendor/zwo/zwo_camera_driver.h>
+
+#include "fake_zwo_sdk.h"
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
+#include "../src/vendors/remotealpaca/upstream_proxy.h"
 #include "alpaca_upstream_script.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_http_client.h"
 #include "fake_task_clock.h"
+#include "loopback_http_server.h"
 
 namespace {
 
@@ -147,6 +159,153 @@ double nan() { return std::numeric_limits<double>::quiet_NaN(); }
 
 }  // namespace
 
+TEST_CASE("Remote Alpaca Camera Driver - synchronous Disconnect while Connect is queued",
+          "[remotealpaca][camera][unit]") {
+    alpacacore::test::Latch queued;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view message) {
+        if (message == "run_connection_task: entry connect=true") queued.block();
+    });
+    Rig rig;
+    rig.connect();
+    auto& camera = *rig.driver;
+    const bool lost = GENERATE(false, true);
+    CAPTURE(lost);
+    if (lost) {
+        rig.http.refuse_next(1);
+        rig.poll();
+        REQUIRE_FALSE(camera.get_link_fault().empty());
+    }
+    const auto reason = camera.get_link_fault();
+    camera.connect();
+    const bool entered = queued.wait_entered();
+    camera.set_connected(false);
+    const bool connected = camera.get_connected();
+    const auto fault = camera.get_link_fault();
+    const int disconnects = rig.upstream.calls("disconnect");
+    queued.release();
+    REQUIRE(entered);
+    CHECK_FALSE(connected);
+    CHECK(fault == reason);
+    CHECK(disconnects == (lost ? 0 : 1));
+    REQUIRE(alpacacore::test::wait_until([&] { return !camera.get_connecting(); }, kRendezvous));
+    CHECK_FALSE(camera.get_connected());
+    CHECK(rig.upstream.calls("connect") == 1);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - commands queued before Disconnect cannot change the next Connect",
+          "[remotealpaca][camera][unit]") {
+    alpacacore::test::Latch first;
+    alpacacore::test::Latch queued;
+    bool finished = false;
+    Rig rig;
+    std::future<void> earlier;
+    std::future<void> command;
+    struct Release {
+        alpacacore::test::Latch& gate;
+        ~Release() { gate.release(); }
+    } release_first{first}, release_queued{queued};
+    rig.connect();
+    auto& camera = *rig.driver;
+    const auto during_reconnect = [&](std::function<void()> call) {
+        // Hold the earlier command until the second caller has checked the connection and waits for the slot.
+        remote::seams_for_testing(camera).command.set([&] { first.block(); });
+        remote::seams_for_testing(camera).command_waiting.set([&] { queued.block(); });
+        earlier = std::async(std::launch::async, [&] { camera.set_cooler_on(false); });
+        REQUIRE(first.wait_entered());
+        command = std::async(std::launch::async, std::move(call));
+        const bool waiting = queued.wait_entered();
+        first.release();
+        earlier.get();
+        REQUIRE(waiting);
+        camera.set_connected(false);
+        // The seed is published when the poll starts, but Connected is still false. Finish the old command here.
+        remote::seams_for_testing(camera).poll_spawn.set([&](std::function<void()> poll) {
+            queued.release();
+            finished = command.wait_for(kRendezvous) == std::future_status::ready;
+            return std::thread(std::move(poll));
+        });
+        rig.connect();
+        command.get();
+        REQUIRE(finished);
+    };
+    SECTION("download") {
+        camera.start_exposure(1.0, true);
+        rig.upstream.finish_exposure();
+        rig.poll();
+        REQUIRE(camera.get_image_ready());
+        // A reader from before the Disconnect downloads nothing over the next link (issue #3924).
+        int code = 0;
+        during_reconnect([&] { code = alpacacore::test::worker_code_of([&] { (void)camera.get_image_array(); }); });
+        CHECK(code == AlpacaError::NotConnected);
+        REQUIRE(rig.upstream.calls("imagearray") == 0);
+        (void)camera.get_image_array();
+        CHECK(rig.upstream.calls("imagearray") == 1);
+    }
+    // A command from before the Disconnect is refused and never sent (issue #3918).
+    const auto refused = [&](const char* member, const std::function<void()>& call) {
+        int code = 0;
+        during_reconnect([&] { code = alpacacore::test::worker_code_of(call); });
+        CHECK(code == AlpacaError::NotConnected);
+        const auto puts = rig.puts();
+        CHECK(std::count(puts.begin(), puts.end(), member) == 0);
+    };
+    SECTION("start exposure") {
+        refused("startexposure", [&] { camera.start_exposure(1.0, true); });
+        CHECK(camera.get_camera_state() == CameraState::Idle);
+    }
+    SECTION("frame write") {
+        refused("pulseguide", [&] { camera.pulse_guide(2, 500); });
+        CHECK_FALSE(camera.get_is_pulse_guiding());
+    }
+    SECTION("setting write") {
+        refused("gain", [&] { camera.set_gain(7); });
+        CHECK(camera.get_gain() != 7);
+    }
+}
+
+TEST_CASE("Remote Alpaca proxy - stopping or disconnecting joins the active command", "[remotealpaca][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeHttpClient http;
+    remote::detail::UpstreamProxy<int> proxy({"camera", "Camera", 4, [] { return 0; }},
+                                             Rig::config(std::chrono::seconds(1)), http.client(), {}, clock);
+    const bool disconnect = GENERATE(false, true);
+    CAPTURE(disconnect);
+    std::atomic<bool> cancelled{false};
+    std::atomic<bool> done{false};
+    int error = 0;
+    std::thread caller([&] {
+        error = alpacacore::test::worker_code_of([&] {
+            proxy.run_command(
+                [&](alpacacore::util::OperationContext& ctx) { cancelled = !ctx.wait_for(std::chrono::seconds(1)); });
+        });
+        done = true;
+    });
+    const bool parked = clock.wait_for_waiters(1, kRendezvous);
+    if (disconnect) {
+        proxy.disconnect();
+    } else {
+        proxy.stop();
+    }
+    const bool cancelled_on_return = cancelled.load();
+    alpacacore::test::join_or_abort(caller, [&] { return done.load(); }, clock, std::chrono::seconds(1));
+    REQUIRE(parked);
+    REQUIRE(error == 0);
+    CHECK(cancelled_on_return);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - Connect reports the first frame's upstream error",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+        if (request.url.find("/camerastate?") != std::string::npos) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    const auto text = alpaca_error_message([&] { rig.driver->set_connected(true); }, AlpacaError::DriverException);
+    CHECK(text.find("HTTP status 500 for camerastate") != std::string::npos);
+}
+
 TEST_CASE("Remote Alpaca Camera Driver - Defaults", "[remotealpaca][camera][unit]") {
     Rig rig;
     REQUIRE(rig.driver->get_device_type() == alpacacore::DeviceType::Camera);
@@ -172,7 +331,7 @@ TEST_CASE("Remote Alpaca Camera Driver - Defaults", "[remotealpaca][camera][unit
 TEST_CASE("Remote Alpaca Camera Driver - Device metadata", "[remotealpaca][camera][unit]") {
     Rig rig({}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "Camera of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote Camera on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca Camera Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 4);
@@ -426,6 +585,274 @@ TEST_CASE("Remote Alpaca Camera Driver - the poll runs while the image downloads
     CHECK(code == 0);
 }
 
+namespace {
+
+// How long a call that ends a stalled download may take here. The fake asks the abort every millisecond, so this only
+// leaves room for a loaded host; it is well under the fake's own stall limit.
+constexpr std::chrono::seconds kStallEnds{5};
+
+// A client's ImageArray on its own thread, its download stalled in the upstream.
+struct StalledReader {
+    Rig& rig;
+    std::atomic<int> code{-2};  // -2 while the call runs
+    std::string text;           // read after join()
+    std::thread thread;
+
+    explicit StalledReader(Rig& r) : rig(r) {
+        rig.http.stall("/imagearray");
+        thread = std::thread([this] {
+            int result = 0;
+            try {
+                (void)rig.driver->get_image_array();
+            } catch (const alpacacore::AlpacaException& e) {
+                text = e.what();
+                result = e.error_code();
+            }
+            code.store(result);
+        });
+    }
+    StalledReader(const StalledReader&) = delete;
+    StalledReader& operator=(const StalledReader&) = delete;
+    ~StalledReader() { join(); }
+
+    bool stalled() const {
+        return alpacacore::test::wait_until([this] { return rig.http.stalled() == 1; }, kRendezvous);
+    }
+    void join() {
+        rig.http.release_stall();
+        if (thread.joinable()) thread.join();
+    }
+};
+
+// One exposure to its image in the upstream.
+void expose_to_ready(Rig& rig) {
+    rig.driver->start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    REQUIRE(rig.driver->get_image_ready());
+}
+
+}  // namespace
+
+// Issue #3924: the download holds the command slot that AbortExposure, StopExposure and Disconnect wait for.
+TEST_CASE("Remote Alpaca Camera Driver - a stop or a Disconnect ends a stalled image download",
+          "[remotealpaca][camera][unit][issue3924]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    expose_to_ready(rig);
+    StalledReader reader(rig);
+    REQUIRE(reader.stalled());
+    const auto began = std::chrono::steady_clock::now();
+    int expected = AlpacaError::InvalidOperation;
+    SECTION("AbortExposure") {
+        c.abort_exposure();
+        CHECK(rig.upstream.calls("abortexposure") == 1);
+    }
+    SECTION("StopExposure") {
+        c.stop_exposure();
+        CHECK(rig.upstream.calls("stopexposure") == 1);
+    }
+    SECTION("Connected = false") {
+        expected = AlpacaError::NotConnected;
+        c.set_connected(false);
+        CHECK_FALSE(c.get_connected());
+    }
+    SECTION("Disconnect") {
+        expected = AlpacaError::NotConnected;
+        c.disconnect();
+        CHECK(alpacacore::test::wait_until([&] { return !c.get_connecting(); }, 3 * kStallEnds));
+        CHECK_FALSE(c.get_connected());
+    }
+    CHECK(std::chrono::steady_clock::now() - began < kStallEnds);
+    CHECK(alpacacore::test::wait_until([&] { return reader.code.load() != -2; }, kRendezvous));
+    reader.join();
+    CHECK(reader.code.load() == expected);
+    CHECK(rig.upstream.calls("imagearray") == 0);  // the stalled request never answered
+    // Not a link fault, and the next exposure works.
+    CHECK(c.get_link_fault().empty());
+    if (expected == AlpacaError::NotConnected) rig.connect();
+    REQUIRE(c.get_connected());
+    expose_to_ready(rig);
+    check_image(c.get_image_array(), 8, 6);
+}
+
+// The upstream's refusal at the poll loses the link while its image download still stalls: the reader gets the loss,
+// and Connect, which joins the command slot, relinks.
+TEST_CASE("Remote Alpaca Camera Driver - a lost link ends a stalled image download and Connect relinks",
+          "[remotealpaca][camera][unit][issue3924]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    expose_to_ready(rig);
+    StalledReader reader(rig);
+    REQUIRE(reader.stalled());
+    rig.http.refuse_next(1);
+    const auto began = std::chrono::steady_clock::now();
+    rig.poll();
+    CHECK_FALSE(c.get_connected());
+    const std::string fault = c.get_link_fault();
+    CHECK(fault.find("connection refused") != std::string::npos);
+    CHECK(alpacacore::test::wait_until([&] { return reader.code.load() != -2; }, kStallEnds));  // before any Connect
+    CHECK(reader.text.find("connection refused") != std::string::npos);
+    c.set_connected(true);
+    CHECK(std::chrono::steady_clock::now() - began < kStallEnds);
+    reader.join();
+    CHECK(reader.code.load() == AlpacaError::NotConnected);
+    CHECK(c.get_link_fault().empty());
+    REQUIRE(rig.clock.wait_for_waiters(1, kRendezvous));
+    expose_to_ready(rig);
+    check_image(c.get_image_array(), 8, 6);
+}
+
+// Device removal drops the registry's reference while a client's request holds the last one: the driver dies when that
+// request returns.
+TEST_CASE("Remote Alpaca Camera Driver - set_image_downloads_allowed(false) ends a stalled download",
+          "[remotealpaca][camera][unit][issue3924]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    expose_to_ready(rig);
+    StalledReader reader(rig);
+    REQUIRE(reader.stalled());
+    c.set_image_downloads_allowed(false);
+    CHECK(alpacacore::test::wait_until([&] { return reader.code.load() != -2; }, kStallEnds));
+    CHECK(reader.code.load() == AlpacaError::InvalidOperation);
+    reader.join();
+    const auto began = std::chrono::steady_clock::now();
+    // Refused until allowed again, and then not as "asked too early": there is an image.
+    int code = 0;
+    bool too_early = true;
+    try {
+        (void)c.get_image_array();
+    } catch (const alpacacore::AlpacaException& e) {
+        code = e.error_code();
+        too_early = e.is_asked_too_early();
+    }
+    CHECK(code == AlpacaError::InvalidOperation);
+    CHECK_FALSE(too_early);
+    CHECK(rig.upstream.calls("imagearray") == 0);
+    c.set_image_downloads_allowed(true);
+    check_image(c.get_image_array(), 8, 6);
+    rig.driver.reset();
+    CHECK(std::chrono::steady_clock::now() - began < kStallEnds);
+}
+
+// A reader that enters while an AbortExposure waits for its turn must not hold it with a new stalled download; one that
+// enters once the abort runs is a new request and downloads.
+TEST_CASE("Remote Alpaca Camera Driver - a waiting AbortExposure ends the download that got in before it",
+          "[remotealpaca][camera][unit][issue3924]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    expose_to_ready(rig);
+    alpacacore::test::Latch first;
+    alpacacore::test::Latch abort_waits;
+    std::atomic<bool> held{false};
+    remote::seams_for_testing(c).command.set([&] {
+        if (!held.exchange(true)) first.block();
+    });
+    remote::seams_for_testing(c).command_waiting.set([&] { abort_waits.block(); });
+    std::thread cooler([&] { c.set_cooler_on(false); });
+    CHECK(first.wait_entered());
+    std::thread aborter([&] { c.abort_exposure(); });
+    CHECK(abort_waits.wait_entered());
+    first.release();
+    cooler.join();
+    {
+        // The slot is free and the abort has not taken it yet.
+        rig.http.stall("/imagearray");
+        const int code = error_code_of([&] { (void)c.get_image_array(); });
+        CHECK(code == AlpacaError::InvalidOperation);
+        rig.http.release_stall();
+    }
+    abort_waits.release();
+    aborter.join();
+    CHECK(rig.upstream.calls("abortexposure") == 1);
+    CHECK(rig.upstream.calls("imagearray") == 0);
+    expose_to_ready(rig);
+    check_image(c.get_image_array(), 8, 6);
+}
+
+// A reader that passed its connection check, then waited for the command slot across a whole Disconnect and Connect.
+TEST_CASE("Remote Alpaca Camera Driver - a reader from before a reconnect downloads nothing",
+          "[remotealpaca][camera][unit][issue3924]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    expose_to_ready(rig);
+    alpacacore::test::Latch first;
+    alpacacore::test::Latch reader_waits;
+    std::atomic<bool> held{false};
+    remote::seams_for_testing(c).command.set([&] {
+        if (!held.exchange(true)) first.block();
+    });
+    remote::seams_for_testing(c).command_waiting.set([&] { reader_waits.block(); });
+    std::thread cooler([&] { c.set_cooler_on(false); });
+    CHECK(first.wait_entered());
+    int code = -2;
+    std::thread reader([&] { code = alpacacore::test::worker_code_of([&] { (void)c.get_image_array(); }); });
+    CHECK(reader_waits.wait_entered());
+    first.release();
+    cooler.join();
+    c.set_connected(false);
+    c.set_connected(true);
+    CHECK(c.get_connected());
+    reader_waits.release();
+    reader.join();
+    CHECK(code == AlpacaError::NotConnected);
+    CHECK(rig.upstream.calls("imagearray") == 0);
+    check_image(c.get_image_array(), 8, 6);
+}
+
+// A download that is only slow is not cut: not by its length, not by the polls, not by a getter or a queued setter.
+TEST_CASE("Remote Alpaca Camera Driver - a slow image download is not cut", "[remotealpaca][camera][unit][issue3924]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    expose_to_ready(rig);
+    StalledReader reader(rig);
+    REQUIRE(reader.stalled());
+    alpacacore::test::Latch setter_waits;
+    remote::seams_for_testing(c).command_waiting.set([&] { setter_waits.block(); });
+    std::thread setter([&] { c.set_cooler_on(false); });
+    CHECK(setter_waits.wait_entered());
+    setter_waits.release();
+    for (int i = 0; i < 60; ++i) rig.poll();  // a minute on the driver's clock
+    c.set_connected(true);                    // connected already: changes nothing
+    CHECK(c.get_image_ready());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));  // the fake asks the abort every millisecond
+    CHECK(reader.code.load() == -2);
+    reader.join();
+    setter.join();
+    CHECK(reader.code.load() == 0);
+    CHECK(rig.upstream.calls("imagearray") == 1);
+    CHECK(c.get_link_fault().empty());
+    check_image(c.get_image_array(), 8, 6);  // the held image
+    CHECK(rig.upstream.calls("imagearray") == 1);
+}
+
+// Over real libcurl: the server sends half the body and then nothing. RemoteCallAborted is not a RemoteTransportError,
+// which a driver may take for a lost link.
+TEST_CASE("Remote Alpaca client - an abort ends a stalled get_image_array", "[remotealpaca][client][unit][issue3924]") {
+    alpacacore::test::LoopbackHttpServer server;
+    server.set_body(std::string(1000, 'x'));
+    server.set_mode(alpacacore::test::LoopbackHttpServer::Mode::SlowBody);
+    remote::RemoteAlpacaClient client(alpacacore::util::make_curl_http_client("AlpacaBridge-test/1.0"),
+                                      {"127.0.0.1", server.port(), "camera", 0}, 7);
+    alpacacore::util::HttpAbort abort;
+    const auto get = [&] { (void)client.get_image_array(std::size_t{1} << 20, std::chrono::seconds(20), &abort); };
+    std::thread aborter([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));  // into the body
+        abort.abort();
+    });
+    const auto began = std::chrono::steady_clock::now();
+    CHECK_THROWS_AS(get(), remote::RemoteCallAborted);
+    aborter.join();
+    CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(5));
+    CHECK_THROWS_AS(get(), remote::RemoteCallAborted);  // set before the start
+}
+
 // The upstream is a shared Alpaca server: another of its clients may expose too. A poll that reads ImageReady false
 // drops the held image, so once the other client's exposure reads ready, the next read downloads its image, not the
 // one held from before.
@@ -480,7 +907,7 @@ TEST_CASE("Remote Alpaca Camera Driver - a second ImageArray reader takes the im
     std::thread reader([&] { first_code = alpacacore::test::worker_code_of([&] { first = c.get_image_array(); }); });
     CHECK(download.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     alpacacore::test::Latch second_waits;
-    remote::set_command_waiting_hook_for_testing(c, [&] { second_waits.block(); });
+    remote::seams_for_testing(c).command_waiting.set([&] { second_waits.block(); });
     std::thread other([&] { second_code = alpacacore::test::worker_code_of([&] { second = c.get_image_array(); }); });
     CHECK(second_waits.wait_entered());
     second_waits.release();
@@ -569,14 +996,14 @@ TEST_CASE("Remote Alpaca Camera Driver - an AbortExposure sent during a StartExp
     rig.connect();
     alpacacore::test::Latch start_body;
     std::atomic<bool> held{false};  // only the first body (the start's) holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) start_body.block();
     });
     std::thread starter([&] { rig.driver->start_exposure(10.0, true); });
     REQUIRE(start_body.wait_entered());
     // The abort's caller finds the start's command running and waits for it: the hook marks the moment.
     alpacacore::test::Latch abort_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { abort_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { abort_waits.block(); });
     std::thread aborter([&] { rig.driver->abort_exposure(); });
     CHECK(abort_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.calls("abortexposure") == 0);
@@ -664,6 +1091,123 @@ TEST_CASE("Remote Alpaca Camera Driver - StartY, FastReadout and SubExposureDura
     CHECK(std::count(puts.begin(), puts.end(), "starty") == 1);
     CHECK(std::count(puts.begin(), puts.end(), "fastreadout") == 1);
     CHECK(std::count(puts.begin(), puts.end(), "subexposureduration") == 1);
+}
+
+// The upstream's limits for another mode or bin: each differs from the scripted camera's own.
+struct NewLimits {
+    const char* member;
+    const char* value;
+};
+constexpr NewLimits kNewLimits[] = {{"cameraxsize", "12"},
+                                    {"cameraysize", "10"},
+                                    {"maxadu", "4095"},
+                                    {"maxbinx", "3"},
+                                    {"maxbiny", "5"},
+                                    {"gainmin", "11"},
+                                    {"gainmax", "77"},
+                                    {"offsetmin", "3"},
+                                    {"offsetmax", "33"},
+                                    {"electronsperadu", "0.4"},
+                                    {"fullwellcapacity", "1234.0"},
+                                    {"exposuremin", "0.5"},
+                                    {"exposuremax", "600.0"},
+                                    {"exposureresolution", "0.25"},
+                                    {"gains", R"(["Low","High"])"},
+                                    {"offsets", R"(["Dark"])"},
+                                    {"numx", "9"},
+                                    {"numy", "7"},
+                                    {"startx", "2"},
+                                    {"starty", "1"},
+                                    {"gain", "12"},
+                                    {"offset", "4"}};
+
+TEST_CASE("Remote Alpaca Camera Driver - a readout mode, fast readout or bin write reads the upstream's limits again",
+          "[remotealpaca][camera][unit][issue3911]") {
+    const std::string write = GENERATE("ReadoutMode", "FastReadout", "BinX", "BinY");
+    CAPTURE(write);
+    Rig rig;
+    std::atomic<bool> changed{false};
+    // The write itself changes the limits, so a read-back that ran before it would miss them.
+    rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+        const bool limits_write = request.method == "PUT" && (request.url.find("/readoutmode") != std::string::npos ||
+                                                              request.url.find("/fastreadout") != std::string::npos ||
+                                                              request.url.find("/bin") != std::string::npos);
+        if (!limits_write) return rig.upstream.answer(request);
+        for (const auto& limit : kNewLimits) rig.upstream.set(limit.member, limit.value);
+        changed.store(true);
+        return alpacacore::util::HttpResponse{
+            200, R"({"ClientTransactionID":0,"ServerTransactionID":1,"ErrorNumber":0,"ErrorMessage":""})", {}};
+    });
+    rig.connect();
+    auto& c = *rig.driver;
+    REQUIRE(c.get_max_adu() == 65535);
+    require_alpaca_error([&] { (void)c.get_gains(); }, AlpacaError::NotImplemented);
+    if (write == "ReadoutMode") {
+        c.set_readout_mode(1);
+    } else if (write == "FastReadout") {
+        c.set_fast_readout(true);
+    } else if (write == "BinX") {
+        c.set_bin_x(2);
+    } else {
+        c.set_bin_y(2);
+    }
+    REQUIRE(changed.load());
+    CHECK(c.get_camera_x_size() == 12);
+    CHECK(c.get_camera_y_size() == 10);
+    CHECK(c.get_max_adu() == 4095);
+    CHECK(c.get_max_bin_x() == 3);
+    CHECK(c.get_max_bin_y() == 5);
+    CHECK(c.get_gain_min() == 11);
+    CHECK(c.get_gain_max() == 77);
+    CHECK(c.get_offset_min() == 3);
+    CHECK(c.get_offset_max() == 33);
+    CHECK(c.get_electrons_per_adu() == 0.4);
+    CHECK(c.get_full_well_capacity() == 1234.0);
+    CHECK(c.get_exposure_min() == 0.5);
+    CHECK(c.get_exposure_max() == 600.0);
+    CHECK(c.get_exposure_resolution() == 0.25);
+    CHECK(c.get_gains() == std::vector<std::string>{"Low", "High"});
+    CHECK(c.get_offsets() == std::vector<std::string>{"Dark"});
+    CHECK(c.get_num_x() == 9);
+    CHECK(c.get_num_y() == 7);
+    CHECK(c.get_start_x() == 2);
+    CHECK(c.get_start_y() == 1);
+    CHECK(c.get_gain() == 12);
+    CHECK(c.get_offset() == 4);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a bin write on an ICameraV1 upstream asks for no later member",
+          "[remotealpaca][camera][unit][issue3911]") {
+    Rig rig;
+    rig.upstream.set("interfaceversion", "1");
+    rig.connect();
+    rig.upstream.set("maxadu", "4095");
+    rig.driver->set_bin_x(2);
+    CHECK(rig.driver->get_max_adu() == 4095);
+    for (const char* member :
+         {"gain", "gainmax", "gainmin", "gains", "exposuremax", "offset", "offsetmax", "offsets"}) {
+        INFO(member);
+        CHECK(rig.upstream.calls(member) == 0);
+    }
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - the image cap follows a sensor size a readout mode changed",
+          "[remotealpaca][camera][unit][issue3911]") {
+    Rig rig;
+    rig.upstream.set("sensortype", "0");
+    rig.connect();
+    rig.upstream.set("cameraxsize", "6248");
+    rig.upstream.set("cameraysize", "4176");
+    rig.driver->set_readout_mode(1);
+    rig.driver->start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    (void)rig.driver->get_image_array();
+    std::size_t cap = 0;
+    for (const auto& request : rig.http.requests()) {
+        if (request.url.find("/imagearray") != std::string::npos) cap = request.max_body_bytes;
+    }
+    CHECK(cap == remote::image_fetch_bounds(6248, 4176, 1).max_body_bytes);
 }
 
 // A read-back after a command the upstream took gets no usable reply: the command does not fail, the value held stays
@@ -1428,9 +1972,9 @@ TEST_CASE("Remote Alpaca Camera Driver - a held image is read without waiting fo
     check_image(c.get_image_array(), 8, 6);
     REQUIRE(rig.upstream.calls("imagearray") == 1);
     alpacacore::test::Latch body;
-    remote::set_command_hook_for_testing(c, [&] { body.block(); });
+    remote::seams_for_testing(c).command.set([&] { body.block(); });
     std::atomic<bool> queued{false};
-    remote::set_command_waiting_hook_for_testing(c, [&] { queued = true; });
+    remote::seams_for_testing(c).command_waiting.set([&] { queued = true; });
     std::thread writer([&] { c.set_gain(5); });
     const bool entered = body.wait_entered();
     std::atomic<bool> read{false};
@@ -1494,7 +2038,7 @@ TEST_CASE(
     alpacacore::test::Latch start_body;
     alpacacore::test::Latch reader_body;
     std::atomic<int> bodies{0};
-    remote::set_command_hook_for_testing(c, [&] {
+    remote::seams_for_testing(c).command.set([&] {
         const int n = ++bodies;
         if (n == 1) start_body.block();
         if (n == 2) reader_body.block();
@@ -1502,7 +2046,7 @@ TEST_CASE(
     std::thread starter([&] { c.start_exposure(1.0, true); });
     const bool start_entered = start_body.wait_entered();
     alpacacore::test::Latch reader_waits;
-    remote::set_command_waiting_hook_for_testing(c, [&] { reader_waits.block(); });
+    remote::seams_for_testing(c).command_waiting.set([&] { reader_waits.block(); });
     // The reader captures the exposure count while the served frame is ready and no image is held, then queues.
     std::thread reader([&] { (void)alpacacore::test::worker_code_of([&] { (void)c.get_image_array(); }); });
     const bool queued = reader_waits.wait_entered();
@@ -1715,6 +2259,84 @@ TEST_CASE("Remote Alpaca Camera Driver - a telemetry member the Connect read as 
     }
 }
 
+// #3922: an upstream whose CanPulseGuide is false may still answer IsPulseGuiding with a value. ICameraV4 wants
+// PropertyNotImplemented there, so this server gives it, asks the upstream nothing and leaves DeviceState without it.
+TEST_CASE("Remote Alpaca Camera Driver - IsPulseGuiding is not implemented where the upstream cannot pulse guide",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("canpulseguide", "false");
+    auto& c = *rig.driver;
+    const auto code = [&c] { return error_code_of([&] { (void)c.get_is_pulse_guiding(); }); };
+    const auto in_device_state = [&c] {
+        const auto state = c.get_device_state();
+        REQUIRE_FALSE(state.empty());
+        return std::any_of(state.begin(), state.end(), [](const auto& s) { return s.name == "IsPulseGuiding"; });
+    };
+    CHECK(code() == AlpacaError::NotConnected);
+    rig.connect();
+    CHECK(code() == AlpacaError::PropertyNotImplemented);
+    CHECK_FALSE(in_device_state());
+    rig.poll();
+    CHECK(code() == AlpacaError::PropertyNotImplemented);
+    CHECK_FALSE(in_device_state());
+    CHECK(rig.upstream.calls("ispulseguiding") == 0);
+    c.set_connected(false);
+    CHECK(code() == AlpacaError::NotConnected);
+}
+
+// #4022: the upstream takes a PulseGuide against its own CanPulseGuide, so this server refuses it. A CanPulseGuide that
+// did not read says nothing about the camera, so the upstream judges the call.
+TEST_CASE("Remote Alpaca Camera Driver - PulseGuide is not implemented where the upstream's CanPulseGuide is false",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    auto& c = *rig.driver;
+    const auto pulse = [&c] { return error_code_of([&] { c.pulse_guide(0, 100); }); };
+    SECTION("false: refused after the connection check, nothing sent") {
+        rig.upstream.set("canpulseguide", "false");
+        CHECK(pulse() == AlpacaError::NotConnected);
+        rig.connect();
+        CHECK(pulse() == AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { c.pulse_guide(4, 100); }, AlpacaError::InvalidValue);  // the argument first
+        rig.fault();
+        CHECK(pulse() == AlpacaError::MethodNotImplemented);
+        CHECK(rig.upstream.calls("pulseguide") == 0);
+        c.set_connected(false);
+        CHECK(pulse() == AlpacaError::NotConnected);
+    }
+    SECTION("not read: forwarded") {
+        rig.upstream.set_error("canpulseguide", 0x500, "busy");
+        rig.connect();
+        CHECK(pulse() == 0);
+        CHECK(rig.upstream.calls("pulseguide") == 1);
+    }
+}
+
+// #3922: an upstream that answers PropertyNotImplemented for IsPulseGuiding has answered. Its error passes through and
+// the poll is a good one, also when that answer comes only after the Connect: no fault latches and the rest is fresh.
+TEST_CASE("Remote Alpaca Camera Driver - an upstream without IsPulseGuiding fails no poll",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    const bool at_connect = GENERATE(true, false);
+    CAPTURE(at_connect);
+    if (at_connect) rig.upstream.set_error("ispulseguiding", 0x400, "IsPulseGuiding is not implemented");
+    rig.connect();
+    auto& c = *rig.driver;
+    if (!at_connect) rig.upstream.set_error("ispulseguiding", 0x400, "IsPulseGuiding is not implemented");
+    for (int i = 0; i < 4; ++i) rig.poll();  // three failed polls in a row would latch the fault
+    CHECK(c.get_link_fault().empty());
+    rig.upstream.set("ccdtemperature", "-5");
+    rig.poll();
+    CHECK(c.get_ccd_temperature() == -5.0);
+    const auto text = [&c] {
+        return alpaca_error_message([&] { (void)c.get_is_pulse_guiding(); }, AlpacaError::PropertyNotImplemented);
+    };
+    CHECK(text() == kPrefix + "IsPulseGuiding is not implemented");
+    if (at_connect) {
+        c.pulse_guide(0, 100);  // written through only where the poll can write it back
+        CHECK(text() == kPrefix + "IsPulseGuiding is not implemented");
+    }
+}
+
 TEST_CASE("Remote Alpaca Camera Driver - the image cap follows the sensor type and the sensor size",
           "[remotealpaca][camera][unit]") {
     // A sensor past the 1 MiB floor, so the plane count shows in the request's body cap.
@@ -1777,3 +2399,83 @@ TEST_CASE("Remote Alpaca Camera Driver - image_fetch_bounds takes the ceilings f
     CHECK(too_big.max_body_bytes == remote::kImageBodyCeiling);
     CHECK(too_big.timeout == remote::kImageFetchTimeoutCeiling);
 }
+
+namespace {
+
+struct Command {
+    const char* name;
+    std::function<void(CameraDriver&)> run;
+};
+
+// One command per write-through in the driver but FastReadout, which the scripted camera lacks.
+const std::vector<Command>& commands() {
+    static const std::vector<Command> all = {
+        {"StartExposure", [](CameraDriver& d) { d.start_exposure(1.0, true); }},
+        {"AbortExposure", [](CameraDriver& d) { d.abort_exposure(); }},
+        {"PulseGuide", [](CameraDriver& d) { d.pulse_guide(0, 100); }},
+        {"BinX", [](CameraDriver& d) { d.set_bin_x(2); }},
+        {"Gain", [](CameraDriver& d) { d.set_gain(20); }},
+        {"CoolerOn", [](CameraDriver& d) { d.set_cooler_on(true); }},
+        {"SetCCDTemperature", [](CameraDriver& d) { d.set_set_ccd_temperature(-5.0); }},
+    };
+    return all;
+}
+
+}  // namespace
+
+// The frame passes the loss bound while the upstream holds a command's PUT, and a getter finds the loss: the command
+// the upstream took still succeeds, and the link stays lost. The poll is paused, so only the getter's latch says so.
+// Falsified by: remotealpaca_camera_driver.cpp:205 get_connected()'s `&& !proxy_.link_lost()` removed (the client still
+// reads Connected true on the lost link).
+TEST_CASE("Remote Alpaca Camera Driver - a link lost during a command's PUT stays lost after it",
+          "[remotealpaca][camera][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        remote::set_poll_paused_for_testing(*rig.driver, true);
+        std::atomic<bool> armed{true};
+        rig.upstream.set_call_hook([&] {
+            if (!armed.exchange(false)) return;
+            rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+            CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_camera_state(); }) ==
+                  AlpacaError::NotConnected);
+        });
+        CHECK(alpacacore::test::error_code_of([&] { command.run(*rig.driver); }) == 0);
+        CHECK_FALSE(armed.load());
+        CHECK_FALSE(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault() == "no answer for 30 s");
+        require_alpaca_error([&] { (void)rig.driver->get_camera_state(); }, AlpacaError::NotConnected);
+    }
+}
+
+// Falsified by: remotealpaca_camera_driver.cpp:658 the Gain written through before the PUT (the client reads a Gain the
+// camera never took).
+TEST_CASE("Remote Alpaca Camera Driver - a command with no reply is a DriverException and writes nothing through",
+          "[remotealpaca][camera][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        const auto state = [&rig] {
+            const auto& d = *rig.driver;
+            return std::make_tuple(d.get_camera_state(), d.get_is_pulse_guiding(), d.get_bin_x(), d.get_gain(),
+                                   d.get_electrons_per_adu(), d.get_cooler_on(), d.get_set_ccd_temperature());
+        };
+        const auto before = state();
+        rig.http.fail_next(1);
+        require_alpaca_error([&] { command.run(*rig.driver); }, AlpacaError::DriverException);
+        CHECK(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault().empty());
+        CHECK(state() == before);
+    }
+}
+
+#ifdef ALPACACORE_ENABLE_ZWO
+TEST_CASE("Remote Alpaca Camera Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][camera][unit][test-seams]") {
+    alpacacore::test::FakeZWOSDK sdk;
+    auto other = alpacacore::vendor::zwo::create_zwo_camera_by_index(0, 0, sdk);
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

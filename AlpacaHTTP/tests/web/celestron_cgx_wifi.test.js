@@ -59,7 +59,7 @@ test('CGX WiFi starts at the adapter hotspot address and port 2000', () => {
 
 test('Find adapter calls the networkadapters route and its list never reaches the submitted form', () => {
     assert.ok(app.includes("'/management/v1/networkadapters?vendor=celestron'"));
-    assert.match(html, /<button id="celestron-cgx-find-button" class="btn btn-secondary btn-small" type="button">Find adapter<\/button>/);
+    assert.match(html, /<button id="celestron-cgx-find-button" class="btn btn-small" type="button">Find adapter<\/button>/);
     const select = html.match(/<select id="celestron-cgx-adapters"[^>]*>/);
     assert.ok(select, 'no adapter select');
     assert.ok(!select[0].includes('name='), 'the adapter select must have no name');

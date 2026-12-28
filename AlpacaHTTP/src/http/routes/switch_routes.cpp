@@ -35,9 +35,10 @@ Response Router::dispatch_switch_method(std::shared_ptr<alpacacore::SwitchDriver
             if (method_name == "maxswitch") {
                 return call.ok(sw->get_max_switch());
             } else if (method_name == "cancelasync") {
-                // The switch driver has no cancel member, so succeeding here
-                // would report a cancel that never happened (#576). The Id is
-                // still validated first: an out-of-range one is InvalidValue.
+                // This server's extension: the spec defines CancelAsync as a
+                // PUT only, so a GET cancels nothing (#576: no state change on
+                // a GET). The Id is still validated first: an out-of-range one
+                // is InvalidValue.
                 (void)sw->get_can_async(call.get_int("Id"));
                 throw alpacacore::AlpacaException("Switch does not support cancelling an asynchronous operation",
                                                   alpacacore::AlpacaError::NotImplemented);
@@ -81,12 +82,12 @@ Response Router::dispatch_switch_method(std::shared_ptr<alpacacore::SwitchDriver
                 sw->set_switch(id, state);
                 return call.ok_void();
             } else if (method_name == "cancelasync") {
-                // The switch driver has no cancel member, so succeeding here
-                // would report a cancel that never happened (#576). The Id is
-                // still validated first: an out-of-range one is InvalidValue.
-                (void)sw->get_can_async(call.get_int("Id"));
-                throw alpacacore::AlpacaException("Switch does not support cancelling an asynchronous operation",
-                                                  alpacacore::AlpacaError::NotImplemented);
+                // ISwitchV3 CancelAsync: the driver's. A driver with no
+                // asynchronous switch answers NotImplemented after the Id and
+                // connection checks (SwitchDriver::cancel_async(), #576).
+                int id = call.get_int("Id");
+                sw->cancel_async(id);
+                return call.ok_void();
             } else if (method_name == "setasync") {
                 int id = call.get_int("Id");
                 bool state = call.get_bool("State");

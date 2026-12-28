@@ -1,0 +1,3 @@
+### Changed (tests)
+
+- **Faster ZWO test binary for the weekly Mull run**, tests, issue #3274. The ZWO-only test binary on arm64 goes from about 558 s to about 438 s. The slowest cases now step the fake clock in larger steps where the link stays up, stop waiting for clock waiters that have already ended, use a 200 ms response timeout where a silent or unterminated reply is not what the case checks, and run fewer identical destruction rounds. The shared `FakeZwoMount::drop_link()` takes an optional wait (default the 2 s it always had); only one case passes 0 ms. No assertion is dropped and no production code changes.

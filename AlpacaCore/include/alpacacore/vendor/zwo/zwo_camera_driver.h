@@ -14,6 +14,7 @@
 
 #include <alpacacore/camera_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/zwo/zwo_camera_identity.h>
 #include <alpacacore/vendor/zwo/zwo_sdk_wrapper.h>
 
@@ -25,7 +26,6 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace alpacacore::vendor::zwo {
@@ -44,19 +44,24 @@ std::unique_ptr<CameraDriver> create_zwo_camera(int device_number, int camera_id
 std::unique_ptr<CameraDriver> create_zwo_camera(int device_number, int camera_id, ZWOSDK& sdk,
                                                 util::TaskClock& clock = util::default_task_clock());
 
-// Construction-only scheduling seam, owned by the driver. A blocking callback is safe only on the
-// unlocked exposure-status loss path, after with_link unwinds; other loss callers may hold mutex_.
-// Tests must use a bounded nonthrowing gate and release/join callers before destroying the driver.
-// on_relink: each Connect passes it the loss stamp it consumes (decision 0009 rule 3), the task-clock
-// time the link was lost or nullopt; it runs under the Connect's transition lock and must not block.
-struct ZwoCameraTestHooks {
-    std::function<void()> after_loss_cancel;
-    std::function<void(std::optional<util::TaskClock::clock::time_point>)> on_relink{};
-    // Supply a thread factory to exercise a refused ST4 timer start after the SDK activated a guide line.
-    std::function<std::thread(std::function<void()>)> pulse_spawn{};
+/// Test seams of the ZWO camera (issue #3888). Empty in production.
+struct ZwoCameraSeams {
+    /// After a link loss was latched and the pulse-guide timer cancelled, on the thread whose device call found it. A
+    /// blocking hook is safe only on the exposure-status loss path, which holds no driver lock; other loss callers may
+    /// hold mutex_. Release and join such a caller before the driver is destroyed.
+    util::TestHook<void()> after_loss_cancel;
+    /// Each Connect passes it the loss stamp it consumes (decision 0009 rule 3), the task-clock time the link was lost
+    /// or nullopt, before it opens the camera, with transition_mutex_ held and mutex_ released. It must not block.
+    util::TestHook<void(std::optional<util::TaskClock::clock::time_point>)> on_relink;
+
+    /// The pulse-guide timer slot, to refuse an ST4 timer start after the SDK activated a guide line. Set it before the
+    /// first PulseGuide.
+    util::TestSpawn pulse_spawn;
 };
-std::unique_ptr<CameraDriver> create_zwo_camera(int device_number, int camera_id, ZWOSDK& sdk, util::TaskClock& clock,
-                                                ZwoCameraTestHooks hooks);
+
+/// The seams of a camera from any factory in this header, valid for its lifetime. Throws std::bad_cast on any other
+/// driver.
+ZwoCameraSeams& seams_for_testing(CameraDriver& driver);
 
 /**
  * @brief Create a ZWO camera driver by camera index (enumeration order).

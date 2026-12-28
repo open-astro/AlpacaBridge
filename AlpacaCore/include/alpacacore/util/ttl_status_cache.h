@@ -134,6 +134,15 @@ public:
         return health_.fault_stale(now, bound);
     }
 
+    /// The latched fault text once it is stale (fault_stale()), else nothing: the check and the text in one step under
+    /// `fault_mutex_`, so a refill that finishes between two separate reads cannot pair a stale verdict with the text
+    /// of another fault, or with none (#3776).
+    std::optional<std::string> stale_fault(std::chrono::nanoseconds bound = kLinkStalenessBound) const {
+        const auto now = clock_->now();
+        std::lock_guard<std::mutex> lock(fault_mutex_);
+        return health_.fault_stale(now, bound) ? std::optional<std::string>(fault_) : std::nullopt;
+    }
+
     /// After a write that changes device state: the next read goes to the device.
     /// Writes do not check the latch here: an SDK-backed driver's own call fails if
     /// the device is gone.
@@ -141,6 +150,17 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         status_.reset();
     }
+
+    /// Invalidates at the end of its scope. Declared before a move or a stop is sent, so the frame is dropped also when
+    /// the call throws: a command whose reply was lost may have started or stopped the device (issue #3922).
+    struct [[nodiscard]] InvalidateOnExit {
+        TtlStatusCache& cache;
+        explicit InvalidateOnExit(TtlStatusCache& c) : cache(c) {}
+        ~InvalidateOnExit() { cache.invalidate(); }
+        InvalidateOnExit(const InvalidateOnExit&) = delete;
+        InvalidateOnExit& operator=(const InvalidateOnExit&) = delete;
+    };
+    InvalidateOnExit invalidate_on_exit() { return InvalidateOnExit(*this); }
 
     /// At connect and disconnect: drop the frame and the link-health record.
     void reset() {

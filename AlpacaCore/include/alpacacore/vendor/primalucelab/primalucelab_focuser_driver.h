@@ -15,6 +15,7 @@
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
 #include <memory>
@@ -47,6 +48,20 @@ PrimaLuceConnectionConfig resolve_primalucelab_by_index(int index, const catalog
 /// Auto-detect by enumeration index; the scan runs at connect, so construction succeeds with the unit absent.
 std::unique_ptr<FocuserDriver> create_primalucelab_focuser_by_index(
     int device_number, int index = 0, util::TaskClock& clock = util::default_task_clock());
+
+/// Test seams of the focuser (issue #3922). Empty in production. None runs with the I/O lock or the state lock held.
+struct PrimaLuceFocuserSeams {
+    /// On a move's thread before it waits for the initiator lock, once a Halt or a Disconnect can cancel it.
+    util::TestHook<void()> move_before_lock;
+    /// On a move's thread before its GOTO asks for the wire, with the initiator lock held: a hook may call Halt but not
+    /// a move.
+    util::TestHook<void()> move_before_send;
+    /// On a halt() thread once it has cancelled the moves not sent yet and before its MOT_STOP asks for the wire.
+    util::TestHook<void()> halt_before_stop;
+};
+
+/// The seams of a focuser from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+PrimaLuceFocuserSeams& seams_for_testing(FocuserDriver& driver);
 
 /// Test seam: reads and clears the focuser's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
 /// `driver` must come from the factories above (anything else throws std::bad_cast).

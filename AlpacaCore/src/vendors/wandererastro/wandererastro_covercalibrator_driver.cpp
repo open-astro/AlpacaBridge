@@ -11,7 +11,6 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
-#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_covercalibrator_driver.h>
@@ -20,26 +19,27 @@
 
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
 
+#include "wandererastro_serial_scan.h"
+
 namespace alpacacore::vendor::wandererastro {
 
 namespace {
-// The cover reports no explicit "motion complete" signal; like the INDI driver
-// we treat the cover as having reached its target once its angle is within this
-// tolerance of the configured open/close angle.
-constexpr double kPositionToleranceDeg = 10.0;
 // Issue #3380: a move that has not reached its angle by then is a failed move. A full travel takes 12.5 s on the
 // bench unit (conformu/WandererAstro/WandererCover V4/Linux-arm64.txt), so a slow but working cover stays well
 // inside it (#2181).
 constexpr auto kMoveTimeout = std::chrono::seconds(120);
 // Maximum flat panel PWM level per the WandererCover serial protocol.
 constexpr int kMaxBrightness = 255;
+
+// The first frame that surely began after a command sent while frame @p landed was the newest one here: the next one
+// can already have been on the wire.
+constexpr std::uint64_t first_frame_after(std::uint64_t landed) { return landed + 2; }
 }  // namespace
 
 class WandererCoverCalibratorDriver : public CoverCalibratorDriver, protected alpacacore::AsyncConnectable {
@@ -49,14 +49,18 @@ public:
 
     enum class CoverTarget : std::uint8_t { None, Opening, Closing };
 
-    WandererCoverCalibratorDriver(int device_number, ConnectionConfig config,
-                                  util::TaskClock& clock = util::default_task_clock())
+    WandererCoverCalibratorDriver(int device_number, ConnectionConfig config, util::TaskClock& clock,
+                                  util::ConnectionResolver<ConnectionConfig> resolver = {})
         : AsyncConnectable("WandererAstro"),
           device_number_(device_number),
           config_(std::move(config)),
+          resolver_(std::move(resolver)),
           connected_(false),
           protocol_(clock),
-          clock_(clock) {}
+          clock_(clock) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~WandererCoverCalibratorDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
@@ -121,6 +125,9 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
+    // The test seams, for seams_for_testing().
+    WandererCoverCalibratorSeams& seams() { return seams_; }
+
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition. Without this, two
         // threads racing to set the same target both pass the load() guard and
@@ -140,10 +147,6 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
             return;
         }
-        // Over a lost link the pending disconnect is consumed here without a
-        // teardown, so the raw connected_ may stay true. That is harmless: the
-        // port is already released, Connected reads false, and the next
-        // Disconnect or Connect runs teardown().
         if (connected && consume_pending_disconnect(live)) {
             return;
         }
@@ -154,64 +157,26 @@ public:
             if (connected_.load()) {
                 teardown();  // a lost link: drop it before reconnecting, never reopen it as it was
             }
-            // Resolve an auto-detect request here (on the background connection
-            // thread), not at registration: enumerate the ports and pick the
-            // requested match. A local copy keeps config_ as the durable intent
-            // so a later reconnect re-scans (robust to the device moving ports).
-            ConnectionConfig effective = config_;
-            if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {
-                auto ports = enumerate_wanderer_ports(static_cast<std::size_t>(effective.auto_detect_index) + 1);
-                if (ports.empty()) {
-                    throw AlpacaException(util::serial_auto_detect_failed_message("WandererCover"),
-                                          AlpacaError::NotConnected);
-                }
-                if (effective.auto_detect_index >= static_cast<int>(ports.size())) {
-                    throw AlpacaException("Cover index " + std::to_string(effective.auto_detect_index) +
-                                              " out of range (detected " + std::to_string(ports.size()) + ")",
-                                          AlpacaError::NotConnected);
-                }
-                const auto& port = ports[static_cast<std::size_t>(effective.auto_detect_index)];
-                ALPACA_LOG_INFO("WandererAstro", "Auto-detected " + port.model + " at " + port.port_path);
-                effective.serial_port = port.port_path;
-                effective.scan_frame = port.scan_frame;  // the scan's frame seeds the Connect while fresh
-                effective.scan_frame_at = port.scan_frame_at;
-            }
             // A saved serial entry with no port (#508 item 1) is registered so it stays listed;
             // refuse here, in words an operator can act on, instead of opening "".
-            if (effective.serial_port.empty()) {
+            if (!resolver_ && config_.serial_port.empty()) {
                 throw AlpacaException(
                     "WandererCover: portPath is required when connectionType is 'serial' (or use 'auto').",
                     AlpacaError::NotConnected);
             }
-            const std::string model = protocol_.connect(effective);
+            const std::string model = detail::connect_serial(protocol_, config_, resolved_, resolver_);
             unlisted_model_.store(model.rfind("WandererCoverV4", 0) != 0);
             if (unlisted_model_.load()) {
                 ALPACA_LOG_WARN("WandererAstro", "Cover reports an unlisted model '" + model + "'; unvalidated");
             }
-            // Seed the calibrator state from the first streamed frame so the
-            // initial CalibratorState/Brightness reflect reality if the panel
-            // was already lit from a previous session.
             {
-                const WandererStatus s = protocol_.get_status();
                 std::lock_guard<std::mutex> lock(state_mutex_);
                 commanded_ = CoverTarget::None;
                 move_failed_ = false;
-                if (s.valid) {
-                    commanded_brightness_ = s.brightness;
-                    // A lit panel (brightness > 0) is unambiguously Ready. At
-                    // brightness 0 the panel is physically indistinguishable from
-                    // Off, so we deliberately leave calibrator_engaged_ untouched
-                    // instead of forcing it false. calibrator_engaged_ is a
-                    // persistent member that disconnect() does NOT reset and the
-                    // driver instance survives a Connected=false/true cycle, so a
-                    // Ready@0 state set via CalibratorOn(0) is retained across a
-                    // reconnect of the same device. A freshly-constructed driver
-                    // starts Off via the member initialiser (calibrator_engaged_
-                    // = false), so the very first connect at brightness 0 is Off.
-                    if (s.brightness > 0) {
-                        calibrator_engaged_ = true;
-                    }
-                }
+                // The panel is served from the stream from the first frame on, so one already lit reads Ready at its
+                // brightness. The last command is kept: after a CalibratorOn(0) a dark panel stays Ready at 0
+                // across a reconnect of the same device.
+                calibrator_frame_ = 0;
             }
             if (!protocol_.link_alive()) {
                 // The port died before the session was published: fail this
@@ -237,37 +202,34 @@ public:
 
     int get_brightness() const override {
         ensure_connected();
-        ensure_link_up();  // a number cannot say "unknown" (issue #237)
-        // Report the last commanded brightness synchronously. The streamed
-        // status lags a command by up to ~1s, but ASCOM clients (and ConformU)
-        // read Brightness immediately after CalibratorOn and expect the value
-        // just set.
+        const WandererStatus s = protocol_.get_status();
+        // A number cannot say "unknown" (issue #237). Checked after the snapshot, which a fault clears.
+        ensure_link_up();
         std::lock_guard<std::mutex> lock(state_mutex_);
-        return commanded_brightness_;
+        return panel_locked(s).brightness;
     }
 
     CalibratorState get_calibrator_state() const override {
         ensure_connected();
-        if (protocol_.link_fault().has_value()) {
+        const bool faulted = protocol_.link_fault().has_value();
+        const WandererStatus s = protocol_.get_status();  // not valid when a fault latched since that check
+        if (faulted || !s.valid) {
             // A loss, not a fault, is NotConnected (see ensure_link_up()).
             ensure_connected();
             // The panel is unreachable: the commanded state is no longer
             // known to match it (issue #237). ASCOM has a word for that.
             return CalibratorState::Unknown;
         }
-        // Synchronous: the panel applies brightness instantly, so the calibrator
-        // is Ready whenever it has been turned on (including at brightness 0) and
-        // Off after CalibratorOff. Derived from the commanded state rather than
-        // the lagging status stream so the value is correct the instant a client
-        // reads it after CalibratorOn/Off.
         std::lock_guard<std::mutex> lock(state_mutex_);
-        return calibrator_engaged_ ? CalibratorState::Ready : CalibratorState::Off;
+        return panel_locked(s).ready ? CalibratorState::Ready : CalibratorState::Off;
     }
 
     bool get_calibrator_changing() const override {
         // Brightness changes take effect immediately; the calibrator is never
-        // in a transient NotReady state.
+        // in a transient NotReady state. A faulted link throws, as
+        // CalibratorState is Unknown then.
         ensure_connected();
+        ensure_link_up();
         return false;
     }
 
@@ -312,6 +274,7 @@ public:
             calibrator_engaged_ = prev_engaged;
             throw;
         }
+        calibrator_frame_ = first_frame_after(protocol_.get_status().frame);
     }
 
     void calibrator_off() override {
@@ -329,6 +292,7 @@ public:
             calibrator_engaged_ = prev_engaged;
             throw;
         }
+        calibrator_frame_ = first_frame_after(protocol_.get_status().frame);
     }
 
     void set_brightness(int brightness) override {
@@ -354,8 +318,16 @@ public:
         // CoverMoving pair. (Two *separate* HTTP reads of a moving cover are
         // still non-atomic by nature; DeviceState is the atomic snapshot.)
         const WandererStatus s = protocol_.get_status();
+        // A faulted link and a failed move throw: false would say the cover is
+        // still (decision 0030). Checked after the snapshot, which a fault clears.
+        ensure_link_up();
         std::lock_guard<std::mutex> lock(state_mutex_);
-        return cover_state_locked(s) == CoverState::Moving;
+        const CoverState state = cover_state_locked(s);
+        if (move_failed_) {
+            throw AlpacaException("WandererCover cover move failed: " + move_failure_text(),
+                                  AlpacaError::DriverException);
+        }
+        return state == CoverState::Moving;
     }
 
     // Deliberately NO per-vendor get_device_state() override: per ascom-contract.instructions.md the
@@ -368,9 +340,8 @@ public:
         ensure_connected();
         ensure_link_up();
         // Hold state_mutex_ across the write so the target and the command can't
-        // be separated by a concurrent halt_cover()/close_cover(): otherwise that
-        // could reset commanded_ in the gap, the write would still start the
-        // cover moving, and CoverState/CoverMoving would never report Moving.
+        // be separated by a concurrent close_cover(): otherwise the last target
+        // recorded could differ from the last command sent.
         // (Lock order is always state_mutex_ -> protocol mutex; the protocol
         // never calls back into the driver, so there's no deadlock. The write is
         // a fire-and-forget 5-byte send.)
@@ -384,6 +355,7 @@ public:
             throw;
         }
         command_at_ = clock_.now();
+        command_frame_ = first_frame_after(protocol_.get_status().frame);
         move_failed_ = false;
     }
 
@@ -400,21 +372,15 @@ public:
             throw;
         }
         command_at_ = clock_.now();
+        command_frame_ = first_frame_after(protocol_.get_status().frame);
         move_failed_ = false;
     }
 
+    // The WandererCover protocol has no halt command: the move goes on and
+    // stays reported (decision 0030).
     void halt_cover() override {
         ensure_connected();
-        ensure_link_up();
-        // ASCOM requires HaltCover to function on a cover-capable device, but the
-        // WandererCover serial protocol has no halt command. Stop tracking the
-        // in-progress move so CoverState/CoverMoving immediately stop reporting
-        // Moving; the cover then completes its current travel mechanically (the
-        // controller stops the motor at the configured end stop). See
-        // .github/instructions/wandererastro.instructions.md.
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        commanded_ = CoverTarget::None;
-        move_failed_ = false;
+        throw AlpacaException("The WandererCover has no command to stop its cover", AlpacaError::MethodNotImplemented);
     }
 
 private:
@@ -453,13 +419,33 @@ private:
         }
     }
 
+    struct Panel {
+        int brightness;
+        bool ready;
+    };
+
+    // The panel as the cover streams it, so a light changed outside the driver is seen. The stream lags a command by
+    // up to a second or two, but a client (and ConformU) reads Brightness and CalibratorState right after
+    // CalibratorOn: until the first frame that surely began after the command, and on a cover that streams no
+    // brightness, the commanded state stands. A dark panel is Ready only after CalibratorOn(0). Caller must hold
+    // state_mutex_.
+    Panel panel_locked(const WandererStatus& s) const {
+        if (!s.valid || !s.has_brightness || s.frame < calibrator_frame_) {
+            return {commanded_brightness_, calibrator_engaged_};
+        }
+        return {s.brightness, s.brightness > 0 || (calibrator_engaged_ && commanded_brightness_ == 0)};
+    }
+
     // Cover-state computation from a status snapshot + the active command
-    // target. Caller must hold state_mutex_. The move target is cleared by an
-    // explicit command (HaltCover) or overwritten by the next Open/Close, never
-    // as a side effect of a read — so repeated reads of an idle cover always
-    // return the same value and get_cover_moving() agrees with get_cover_state().
-    // The one side effect is latching a timed-out move as failed (see
-    // moving_or_failed_locked()), which only a cover command or reconnect clears.
+    // target. Caller must hold state_mutex_. A move is over once a frame that
+    // surely began after its command finds the cover at the wanted end; the
+    // wrapper records that as the frame lands, so it needs no client read, and
+    // from then on the angle alone gives the state: a later move from outside
+    // the driver is not this one. No read changes the target, so repeated reads
+    // of an idle cover always return the same value and get_cover_moving()
+    // agrees with get_cover_state(). The one side effect is latching a
+    // timed-out move as failed (see moving_or_failed_locked()), which only a
+    // cover command or reconnect clears.
     CoverState cover_state_locked(const WandererStatus& s) const {
         if (move_failed_) {
             return CoverState::Error;
@@ -467,23 +453,22 @@ private:
         if (!s.valid) {
             return CoverState::Unknown;
         }
-        const bool at_close = std::fabs(s.current_position - s.close_position) <= kPositionToleranceDeg;
-        const bool at_open = std::fabs(s.current_position - s.open_position) <= kPositionToleranceDeg;
-        switch (commanded_) {
-            case CoverTarget::Opening:
-                return at_open ? CoverState::Open : moving_or_failed_locked();
-            case CoverTarget::Closing:
-                return at_close ? CoverState::Closed : moving_or_failed_locked();
-            case CoverTarget::None:
-            default:
-                // If the configured open/close angles are within tolerance of
-                // each other (misconfigured hardware) a single position can match
-                // both — report Unknown rather than silently favouring Closed.
-                if (at_close && at_open) return CoverState::Unknown;
-                if (at_close) return CoverState::Closed;
-                if (at_open) return CoverState::Open;
-                return CoverState::Unknown;
+        if (commanded_ != CoverTarget::None &&
+            (commanded_ == CoverTarget::Opening ? s.open_frame : s.closed_frame) < command_frame_) {
+            return moving_or_failed_locked();
         }
+        const bool at_close = cover_at_closed_end(s);
+        const bool at_open = cover_at_open_end(s);
+        // If the configured open/close angles are within tolerance of each
+        // other (misconfigured hardware) a single position can match both. The
+        // last command tells them apart; without one, report Unknown rather
+        // than silently favouring Closed.
+        if (at_close && at_open) {
+            if (commanded_ == CoverTarget::None) return CoverState::Unknown;
+            return commanded_ == CoverTarget::Opening ? CoverState::Open : CoverState::Closed;
+        }
+        if (at_close) return CoverState::Closed;
+        return at_open ? CoverState::Open : CoverState::Unknown;
     }
 
     // A commanded move that has not arrived: Moving until kMoveTimeout, then a
@@ -494,13 +479,19 @@ private:
             return CoverState::Moving;
         }
         move_failed_ = true;
-        ALPACA_LOG_WARN("WandererAstro", "Cover move failed: the cover did not reach its target angle within " +
-                                             std::to_string(kMoveTimeout.count()) + " s");
+        ALPACA_LOG_WARN("WandererAstro", "Cover move failed: " + move_failure_text());
         return CoverState::Error;
     }
 
+    static std::string move_failure_text() {
+        return "the cover did not reach its target angle within " + std::to_string(kMoveTimeout.count()) + " s";
+    }
+
     int device_number_;
+    WandererCoverCalibratorSeams seams_;  // test seams, bound in the constructor; empty in production
     ConnectionConfig config_;
+    util::ConnectionResolver<ConnectionConfig> resolver_;
+    bool resolved_ = false;
     std::atomic<bool> unlisted_model_{false};
     std::atomic<bool> connected_;
     WandererProtocolWrapper protocol_;
@@ -509,11 +500,12 @@ private:
     mutable std::mutex state_mutex_;
     CoverTarget commanded_ = CoverTarget::None;
     util::TaskClock::clock::time_point command_at_{};  // when the last Open/Close reached the controller
+    std::uint64_t command_frame_ = 0;                  // the first frame that can show that move's arrival
     mutable bool move_failed_ = false;                 // latched by a read once a move times out
-    // Driver-side calibrator state, updated synchronously on CalibratorOn/Off so
-    // reads don't wait for the lagging status stream.
+    // The last CalibratorOn/Off, served until the lagging status stream shows it (panel_locked()).
     int commanded_brightness_ = 0;
     bool calibrator_engaged_ = false;
+    std::uint64_t calibrator_frame_ = 0;  // the first frame that surely began after it
 
     std::mutex transition_mutex_;  // serializes set_connected() connect/disconnect transitions
 };
@@ -528,20 +520,22 @@ std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator(int 
     return std::make_unique<WandererCoverCalibratorDriver>(device_number, std::move(config), clock);
 }
 
-std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_index(int device_number,
-                                                                                     int cover_index) {
-    // Defer the (blocking) port scan to connect time, which runs on the driver's
-    // background connection thread. Doing it here would block the caller — the
-    // HTTP handler thread at device registration — for up to ~2.5s per candidate
-    // port while every already-registered device is unreachable.
-    ConnectionConfig config;
-    config.type = ConnectionType::Serial;
-    config.auto_detect_index = cover_index;
-    return std::make_unique<WandererCoverCalibratorDriver>(device_number, std::move(config));
+std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_index(
+    int device_number, int cover_index, const catalog::AttachedDeviceRoots& roots) {
+    auto resolve = [cover_index, roots] {
+        return detail::select_port<ConnectionConfig>(enumerate_wanderer_ports(roots), cover_index, "WandererCover",
+                                                     "Cover");
+    };
+    return std::make_unique<WandererCoverCalibratorDriver>(device_number, ConnectionConfig{},
+                                                           util::default_task_clock(), std::move(resolve));
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver) {
     return dynamic_cast<WandererCoverCalibratorDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+WandererCoverCalibratorSeams& seams_for_testing(CoverCalibratorDriver& driver) {
+    return dynamic_cast<WandererCoverCalibratorDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

@@ -16,7 +16,7 @@
 // (open-astro#664): a vendor no router arm knows ("zzz", focuser) carrying
 // every field kind, one enum, one range of each numeric shape, one
 // applies_when, one record list with a nested required field and one secret.
-// Shared by test_catalog_json.cpp (the JSON bridge) and test_routing.cpp (the
+// Shared by test_catalog_json.cpp (the JSON bridge) and the test_routing_*.cpp runners (the
 // devicecatalog endpoint and the router's catalog consult). Everything a
 // Schema borrows from here has static storage, as schema.h requires.
 //

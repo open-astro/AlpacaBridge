@@ -1,0 +1,3 @@
+### Changed (tests)
+
+- **iOptron mutation tests: the review follow-ups from #3597** (AlpacaCore, issue #3618): the iGuider Disconnect case releases its held exposure body once the session has closed, read through a new `iguider_session_state_for_testing` seam, not after a 100 ms sleep. The AbortSlew stop-check case checks, when the next check is spawned, that the earlier one has ended, in place of holding every check thread 1 s, which saves about 2 s a run. The StateLock `--wrap` cases fail with a message naming the wrap when it never runs. The bounded gate holds in the async-slew and clock-sync cases now fail the case, naming the gate, when they time out.

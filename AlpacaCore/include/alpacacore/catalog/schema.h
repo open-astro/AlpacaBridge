@@ -231,6 +231,8 @@ struct BindContext {
     Source source;
     std::span<const PeerEntry> peers;
     // Stores config keys learned later, at a connect (the ZWO camera's serial and model name, #2074). May be unset.
+    // Give the configured identity keys with the learned ones: the server stores nothing when an edit has set one of
+    // them, or a selector, to another unit meanwhile (#4033).
     std::function<void(const DeviceConfig&)> learned_at_connect = nullptr;
     // The server's own listening addresses when called, empty while the port is not known yet (decision 0023 rule
     // 4: a proxied device refuses an upstream that is this server, at configure and again at Connect, so a factory

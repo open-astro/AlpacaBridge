@@ -114,6 +114,21 @@ vendor that ignores either ships a silently broken form:
   new one registers and puts it back when the config is refused (`Router::DeviceBeingReplaced`). Never remove a
   device first and add it after: a refused config, a closed browser or a server that stops then loses it. Tests:
   the `replaces` case in `test_router_management.cpp` and the edit case in `sky_watcher_vendor.test.js`.
+- **A call that changes a configured device holds a `Router::DeviceEdit` for each device it names** (issue #4021):
+  `configuredevice` (the new and the replaced one), `removedevice` and `updatedevice`. Calls for one device run one
+  after the other, so the registry and the stored list change together; calls for other devices do not wait, because
+  a call can wait for a slow Connect while it holds one. Declare the driver that leaves the registry before the
+  `DeviceEdit`: its destructor can take long and must run after the hold ends. No driver destructor, bind hook or
+  Connect may wait for a `DeviceEdit`. Tests: the #4021 cases in `test_router_management.cpp`.
+- **A stored value that a driver or a device request writes does not wait for a `DeviceEdit`** (issue #4033): a site
+  PUT and config learned at a Connect go to `PersistedConfigStore::edit_entry_of()` or `update_fields()` with the
+  driver object, never its number or unique ID: another device can take both. `register_device_from_config()` tells the
+  store the entry of each driver (`set_driver()`); a driver that a test puts in the registry itself has none. While a
+  `configuredevice` call registers or replaces that device, the store also keeps the write and runs it again on the
+  new entry, so the value written last is stored. After the call, a replaced driver writes to the new entry; the
+  driver of a removed device writes to none. The write runs later on another thread: capture by value.
+  Learned config is not stored when the edit selected another unit: `BindContext::learned_at_connect` gets all the
+  identity keys that the driver knows, not only the new ones. Tests: the #4033 cases in `test_router_management.cpp`.
 
 ## Logging, Threading, and Errors
 

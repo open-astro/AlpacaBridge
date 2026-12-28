@@ -10,7 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-// Unit tests for the Software Update card's text rules (updateStatusText,
+// Unit tests for the text rules of Software update on This box (updateStatusText,
 // installerStateText) in format.js -- docs/software-update.md.
 //
 // Run: node --test AlpacaHTTP/tests/web/update.test.js
@@ -224,11 +224,109 @@ test('channel switch progress and result text', () => {
 // The card's HTML ships a disabled selector on Stable and "..." for the
 // installed version; only updateRender() fills them in. Opening or reloading
 // the page must ask for the status, or a beta host reads as Stable and the
-// selector stays locked until Check for Updates is pressed.
-test('the update card loads its status when the page opens', () => {
+// selector stays locked until Check for updates is pressed.
+test('Software update loads its status when the page opens', () => {
     const fs = require('node:fs');
     const app = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'app.js'), 'utf8');
     const onLoad = app.match(/document\.addEventListener\('DOMContentLoaded', function\(\) \{([\s\S]*?)\n\}\);/);
     assert.ok(onLoad, 'no DOMContentLoaded handler in app.js');
-    assert.match(onLoad[1], /^\s*updateRefresh\(\);$/m);
+    // Together with every other part of the This box page.
+    assert.match(onLoad[1], /^\s*keepSectionInView\(refreshServerInfo\(\)\);$/m);
+    assert.match(app, /function refreshServerInfo\(\) \{\n[^}]*\bupdateRefresh\(\)/);
+});
+
+// --- Install Update while the rig works: the card's real code from app.js and format.js, on a stub page.
+
+// `replies` maps "GET status" or "POST install" to the Value the server answers, or to an Error with its message.
+function updateCard(replies) {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const web = (name) => fs.readFileSync(path.join(__dirname, '..', '..', 'web', name), 'utf8');
+    const app = web('app.js');
+    const start = app.indexOf('const UPDATE_BASE');
+    const end = app.indexOf("// Sync the SBC's system clock", start);
+    assert.ok(start > 0 && end > start, 'the software update code was not found in app.js');
+    const els = {};
+    const sent = [];
+    const dialogs = [];
+    const ctx = {
+        API_BASE: '',
+        document: {
+            getElementById: (id) => els[id] || (els[id] = {
+                textContent: '', dataset: {}, style: {}, options: [], setAttribute() {},
+                classList: { add() {}, remove() {}, toggle(name, on) { this[name] = on; } },
+            }),
+            querySelectorAll: () => [],
+        },
+        // The headline and strip of the This box page: box_page.test.js.
+        setBoxState() {},
+        confirmDialog: async (options) => { dialogs.push(options); return true; },
+        fetch: async (url, options) => {
+            const call = options.method + ' ' + url.split('/').pop();
+            sent.push(call);
+            const reply = await replies[call];
+            return { json: async () => (reply instanceof Error
+                ? { ErrorNumber: 0x40B, ErrorMessage: reply.message } : { ErrorNumber: 0, Value: reply }) };
+        },
+        setInterval: () => 1,
+        clearInterval() {},
+        setTimeout: () => 1,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(web('format.js') + '\n' + app.slice(start, end), ctx);
+    return { ctx, sent, dialogs, message: () => els['update-message'] };
+}
+
+const UPDATE_READY = { InstalledVersion: '4.1.0', LatestVersion: '4.2.0', UpdateAvailable: true, RigBusy: null,
+                       Installer: { State: 'idle' } };
+
+test('Install Update on a busy rig shows the reason and asks for nothing', async () => {
+    const reason = 'Test Mount is tracking. Stop tracking or disconnect it, then try again.';
+    const card = updateCard({ 'GET status': { ...UPDATE_READY, RigBusy: reason } });
+    await card.ctx.updateInstallClicked();
+    assert.strictEqual(card.message().textContent, reason);
+    assert.strictEqual(card.message().classList.error, true);
+    assert.strictEqual(card.dialogs.length, 0);
+    assert.deepStrictEqual(card.sent, ['GET status']);
+});
+
+test('a rig that became busy behind the dialog: the refusal is shown on the card', async () => {
+    const reason = 'Test Camera is taking an exposure. Try again when it has finished.';
+    const card = updateCard({ 'GET status': UPDATE_READY, 'POST install': new Error(reason) });
+    await card.ctx.updateInstallClicked();
+    assert.strictEqual(card.dialogs.length, 1);
+    assert.deepStrictEqual(card.sent, ['GET status', 'POST install']);
+    assert.strictEqual(card.message().textContent, reason);
+    assert.strictEqual(card.message().classList.error, true);
+});
+
+test('Check for updates stays off while its check runs, whatever else reads the status, and gets its name back', async () => {
+    const current = { InstalledVersion: '4.2.0', LatestVersion: '4.2.0', CheckEnabled: true };
+    let answer;
+    const card = updateCard({ 'GET status': current, 'POST check': new Promise((resolve) => { answer = resolve; }) });
+    const button = card.ctx.document.getElementById('update-check');
+    button.textContent = 'Check for updates';
+    const check = card.ctx.updateCheckClicked();
+    assert.deepStrictEqual([button.textContent, button.disabled], ['Checking...', true]);
+    await card.ctx.updateRefresh();  // This box was left and opened again
+    assert.strictEqual(button.disabled, true, 'a second check could be started');
+    await card.ctx.updateCheckClicked();
+    assert.deepStrictEqual(card.sent, ['POST check', 'GET status']);
+    answer(current);
+    await check;
+    assert.deepStrictEqual([button.textContent, button.disabled], ['Check for updates', false]);
+});
+
+test('a good read takes back "Could not read the update status" and no other message', async () => {
+    const current = { InstalledVersion: '4.2.0', LatestVersion: '4.2.0', CheckEnabled: true };
+    const replies = { 'GET status': new Error('Failed to fetch'), 'POST check': new Error('Could not resolve host') };
+    const card = updateCard(replies);
+    await card.ctx.updateRefresh();
+    assert.strictEqual(card.message().textContent, 'Could not read the update status: Failed to fetch');
+    replies['GET status'] = current;
+    await card.ctx.updateRefresh();
+    assert.strictEqual(card.message().textContent, '');
+    await card.ctx.updateCheckClicked();
+    await card.ctx.updateRefresh();
+    assert.strictEqual(card.message().textContent, 'Could not resolve host', 'the reason a check failed was wiped');
 });

@@ -23,13 +23,12 @@
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/remotealpaca/remote_device_config.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
-#include <thread>
 
 namespace alpacacore::vendor::remotealpaca {
 
@@ -60,26 +59,30 @@ void set_poll_paused_for_testing(ObservingConditionsDriver& driver, bool paused)
 // come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(ObservingConditionsDriver& driver);
 
-// Test seam: replaces the thread factory of the state poll's slot, so a case can make the poll's start at Connect fail.
-// Set it while no Connect runs. No effect on a driver of another type.
-void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
-                                std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the proxied ObservingConditions (issue #3888). Empty in production.
+struct RemoteAlpacaObservingConditionsSeams {
+    /// On the command slot's thread, inside each AveragePeriod and Refresh body, after its PUT and before the body
+    /// touches driver state, so a test can hold a body there. No state lock is held; the command's caller holds the
+    /// command order lock.
+    util::TestHook<void()> command;
+    /// In the AveragePeriod caller after its NotConnected check, before its body starts, with no lock held, so a test
+    /// can hold a caller that passed the check while a Disconnect and a Connect run.
+    util::TestHook<void()> caller;
+    /// In each AveragePeriod and Refresh caller after its body has ended, before the caller answers, so a test can run
+    /// a Disconnect and a Connect there (#2456). Only the command order lock is held.
+    util::TestHook<void()> command_done;
+    /// In a command's caller that finds an earlier command still running, before it waits for it (commands reach the
+    /// upstream in caller order), with no lock held, so a test knows the caller is waiting.
+    util::TestHook<void()> command_waiting;
+    /// In a Disconnect once no command but a stop can send, before it joins the poll and the command slot, with
+    /// transition_mutex_ held and no other driver lock, so a test knows a command body that runs from then on is
+    /// refused.
+    util::TestHook<void()> disconnect;
+    /// The state poll's slot, so a case can make the poll's start at Connect fail. Set it while no Connect runs.
+    util::TestSpawn poll_spawn;
+};
 
-// Runs `hook` inside each AveragePeriod and Refresh body, after its PUT and before the body touches driver state, so a
-// test can hold a body there. Set it while no command runs.
-void set_command_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook);
-
-// Runs `hook` in the AveragePeriod caller after its NotConnected check, before its body starts, so a test can hold a
-// caller that passed the check while a Disconnect and a Connect run. Set it while no command runs.
-void set_caller_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook);
-
-// Runs `hook` in each AveragePeriod and Refresh caller after its body has ended, before the caller answers, so a test
-// can run a Disconnect and a Connect there (#2456). Set it while no command runs.
-void set_command_done_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook);
-
-// Runs `hook` in an AveragePeriod or Refresh caller that finds an earlier command still running, before it waits for
-// it (commands reach the upstream in caller order), so a test knows the caller is waiting. Set it while no command
-// runs.
-void set_command_waiting_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook);
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+RemoteAlpacaObservingConditionsSeams& seams_for_testing(ObservingConditionsDriver& driver);
 
 }  // namespace alpacacore::vendor::remotealpaca

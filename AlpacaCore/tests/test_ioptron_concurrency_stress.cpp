@@ -123,7 +123,7 @@ TEST_CASE("iOptron telescope - concurrent connect/disconnect/slew/pulse stress",
     REQUIRE(mount.ok());
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, scripted_endpoint(mount.port()));
     alpacacore::test::SlotBodyTracker slews(kSlewBodyHold);
-    alpacacore::vendor::ioptron::set_slew_spawn_for_testing(*driver, slews.spawn());
+    alpacacore::vendor::ioptron::seams_for_testing(*driver).slew_spawn.set(slews.spawn());
 
     // The storm reaches the slew dispatch (#1859): a connected driver sends one GOTO, and a Disconnect cancels and
     // joins the next dispatch, still held in its slot, before it returns.
@@ -133,7 +133,7 @@ TEST_CASE("iOptron telescope - concurrent connect/disconnect/slew/pulse stress",
     driver->set_connected(false);
     CHECK(slews.running() == 0);
     // The storm's dispatches run unheld, so its initiators do not queue behind the hold.
-    alpacacore::vendor::ioptron::set_slew_spawn_for_testing(*driver, alpacacore::test::SlotBodyTracker().spawn());
+    alpacacore::vendor::ioptron::seams_for_testing(*driver).slew_spawn.set(alpacacore::test::SlotBodyTracker().spawn());
 
     // open-astro#326: one guard per call, replacing no isolation at all --
     // run_lifecycle_stress wraps the WHOLE callback in one try/catch, so a
@@ -153,9 +153,9 @@ TEST_CASE("iOptron telescope - concurrent connect/disconnect/slew/pulse stress",
     // reports a failed read for those. A real driver defect would show up as
     // a code outside this set, and guard.report() names every distinct one it saw.
     alpacacore::test::StressCallGuard guard{
-        alpacacore::AlpacaError::NotConnected,     alpacacore::AlpacaError::InvalidValue,
-        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::ValueNotSet,
-        alpacacore::AlpacaError::NotImplemented,   alpacacore::AlpacaError::DriverException};
+        alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidValue,
+        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::NotImplemented,
+        alpacacore::AlpacaError::DriverException};
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { telescope_operate(guard, d); });
 
     // open-astro#326: settle_connected() rather than a bare set_connected():
@@ -208,14 +208,14 @@ TEST_CASE("iOptron telescope - members that need no device access race commands 
 
     // The set REPLACES the default {NotConnected}: a connected driver's commands legitimately answer
     // InvalidValue, InvalidOperation and InvalidWhileParked when they race a park or a disconnect, and
-    // ValueNotSet and InvalidOperation come from the targets, SiteElevation and UTCDate before they are set.
+    // InvalidOperation comes from the targets, SiteElevation and UTCDate before they are set.
     // DriverException is NOT expected: the scripted fake answers every read the callback makes, so one here
     // is the driver's own (decision 0016: a member that reaches the wire without the operation lock is refused
     // with DriverException by Wire::call, which this storm would then count).
     alpacacore::test::StressCallGuard guard{
-        alpacacore::AlpacaError::NotConnected,       alpacacore::AlpacaError::InvalidValue,
-        alpacacore::AlpacaError::InvalidOperation,   alpacacore::AlpacaError::ValueNotSet,
-        alpacacore::AlpacaError::InvalidWhileParked, alpacacore::AlpacaError::NotImplemented};
+        alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidValue,
+        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::InvalidWhileParked,
+        alpacacore::AlpacaError::NotImplemented};
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { state_only_operate(guard, d); });
 
     CHECK(alpacacore::test::settle_connected(*driver, false));
@@ -244,7 +244,7 @@ TEST_CASE("iOptron telescope - destruction mid-operation (slew/pulse threads liv
     for (int i = 0; i < 10; ++i) {
         auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, scripted_endpoint(mount.port()));
         alpacacore::test::SlotBodyTracker slews(kSlewBodyHold);
-        alpacacore::vendor::ioptron::set_slew_spawn_for_testing(*driver, slews.spawn());
+        alpacacore::vendor::ioptron::seams_for_testing(*driver).slew_spawn.set(slews.spawn());
         require_slew_dispatch(*driver, mount, slews);
         // A second dispatch is still held in its slot at destruction (#1859).
         driver->slew_to_coordinates_async(5.5, 20.0);

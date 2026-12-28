@@ -187,6 +187,8 @@ public:
     std::atomic<double> ra_hours{5.5};
     std::atomic<double> dec_degrees{20.0};
     std::atomic<bool> land_on_target{false};
+    /// With land_on_target: the slew ends this far past its target in RA (#4147).
+    std::atomic<double> landing_ra_offset_hours{0.0};
     /// Added to the reported RA by every DirectGuide pulse, as a guide pulse moves the mount.
     std::atomic<double> guide_ra_step_hours{0.0};
     /// Added to the reported RA by every GetRaDec read, as a mount that keeps moving through a stop does (#2651).
@@ -366,7 +368,7 @@ private:
             if (slewing && ++slew_polls > slew_polls_needed.load()) {
                 slewing = false;
                 if (land_on_target) {
-                    ra_hours = target_ra_;
+                    ra_hours = target_ra_ + landing_ra_offset_hours.load();
                     dec_degrees = target_dec_;
                 }
             }

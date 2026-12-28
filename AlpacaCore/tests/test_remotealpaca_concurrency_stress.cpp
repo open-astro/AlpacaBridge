@@ -63,10 +63,25 @@ namespace remote = alpacacore::vendor::remotealpaca;
 // One storm is 750 ms of wall clock. Under ASan + UBSan on arm64 a whole storm can pass without one command reaching a
 // connected driver (the nightly runs of 2026-11-24, 2026-11-27 and 2026-11-28), so a case that checks a command landed
 // storms again until `landed()` holds, at most eight times.
+//
+// A command sends nothing once a Connect or a Disconnect has begun since its caller called (#3918), and the lifecycle
+// threads begin one every few hundred microseconds. Under TSan on a loaded runner, eight storms can then pass with no
+// command landing. So if none landed, the driver is connected and storms again with no lifecycle threads, at most
+// eight times: the commands then race each other, the getters, the poll and, in a refused-connection case, the loss.
 void storm_until(AlpacaDriver& driver, const std::function<void(AlpacaDriver&)>& operate,
                  const std::function<bool()>& landed) {
     for (int storm = 0; storm < 8 && !landed(); ++storm) {
         alpacacore::test::run_lifecycle_stress(driver, operate);
+    }
+    if (landed()) return;
+    WARN("no command landed in eight lifecycle storms; storming a connected driver with no lifecycle threads");
+    alpacacore::test::StressOptions commands_only;
+    commands_only.lifecycle_threads = 0;
+    for (int storm = 0; storm < 8 && !landed(); ++storm) {
+        // A refused call can fail the Connect, and a lost link reads disconnected: connect again before each storm.
+        // 2 s, not the default 10 s: an upstream that never lets a Connect through then fails the case in seconds.
+        if (!alpacacore::test::settle_connected(driver, true, std::chrono::seconds(2))) continue;
+        alpacacore::test::run_lifecycle_stress(driver, operate, commands_only);
     }
 }
 
@@ -177,6 +192,7 @@ void operate_switch(alpacacore::test::StressCallGuard& guard, AlpacaDriver& d) {
     guard([&] { s.set_switch_value(1, 50.0); });
     guard([&] { s.set_async_value(1, 60.0); });
     guard([&] { s.set_async(1, false); });
+    guard([&] { s.cancel_async(1); });
     guard([&] { s.set_switch_name(1, "Heater"); });
 }
 
@@ -358,10 +374,8 @@ TEST_CASE("Remote Alpaca observing conditions - concurrent connect/disconnect/op
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    // NotConnected while a racing disconnect has the driver down. InvalidOperation: a command started while a
-    // Disconnect joins the command slot is refused ("try again", issue #1713).
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // NotConnected while a racing disconnect has the driver down.
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { operate(guard, d); });
 
     driver->set_connected(false);
@@ -412,9 +426,8 @@ TEST_CASE("Remote Alpaca observing conditions - refused-connection losses race c
     });
     auto driver = make_driver(http);
 
-    // A refused command is NotConnected (the loss is its answer); InvalidOperation as above.
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // A refused command is NotConnected (the loss is its answer).
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate(guard, d); },
         [&upstream] { return upstream.calls("refresh") > 0; });
@@ -536,10 +549,8 @@ TEST_CASE("Remote Alpaca rotator - concurrent connect/disconnect/operate stress"
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    // NotConnected while a racing disconnect has the driver down. InvalidOperation: a command started while a
-    // Disconnect joins the command slot is refused ("try again", issue #1713).
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // NotConnected while a racing disconnect has the driver down.
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_rotator(guard, d); },
         [&upstream] { return upstream.calls("moveabsolute") > 0; });
@@ -591,9 +602,8 @@ TEST_CASE("Remote Alpaca rotator - refused-connection losses race connects, disc
     });
     auto driver = make_rotator(http);
 
-    // A refused command is NotConnected (the loss is its answer); InvalidOperation as above.
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // A refused command is NotConnected (the loss is its answer).
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_rotator(guard, d); },
         [&upstream] { return upstream.calls("halt") > 0; });
@@ -645,10 +655,8 @@ TEST_CASE("Remote Alpaca filter wheel - concurrent connect/disconnect/operate st
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    // NotConnected while a racing disconnect has the driver down. InvalidOperation: a command started while a
-    // Disconnect joins the command slot is refused ("try again", issue #1713).
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // NotConnected while a racing disconnect has the driver down.
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_filterwheel(guard, d); },
         [&upstream] { return upstream.last_position_put() == "1"; });
@@ -701,9 +709,8 @@ TEST_CASE("Remote Alpaca filter wheel - refused-connection losses race connects,
     });
     auto driver = make_filterwheel(http);
 
-    // A refused write is NotConnected (the loss is its answer); InvalidOperation as above.
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // A refused write is NotConnected (the loss is its answer).
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_filterwheel(guard, d); },
         [&upstream] { return upstream.last_position_put() == "1"; });
@@ -727,10 +734,10 @@ TEST_CASE("Remote Alpaca switch - concurrent connect/disconnect/operate stress",
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    // NotConnected while a racing disconnect has the driver down. InvalidOperation: a command started while a
-    // Disconnect joins the command slot is refused ("try again", issue #1713).
+    // NotConnected while a racing disconnect has the driver down.
+    // OperationCancelled: StateChangeComplete after the operate callback's CancelAsync, until its next async write.
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+                                            alpacacore::AlpacaError::OperationCancelled};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_switch(guard, d); },
         [&upstream] { return upstream.calls("setswitch") > 0; });
@@ -782,9 +789,10 @@ TEST_CASE("Remote Alpaca switch - refused-connection losses race connects, disco
     });
     auto driver = make_switch(http);
 
-    // A refused write is NotConnected (the loss is its answer); InvalidOperation as above.
+    // A refused write is NotConnected (the loss is its answer).
+    // OperationCancelled: StateChangeComplete after the operate callback's CancelAsync, until its next async write.
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+                                            alpacacore::AlpacaError::OperationCancelled};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_switch(guard, d); },
         [&upstream] { return upstream.calls("setswitchvalue") > 0; });
@@ -809,10 +817,10 @@ TEST_CASE("Remote Alpaca telescope - concurrent connect/disconnect/operate stres
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    // NotConnected while a racing disconnect has the driver down. InvalidOperation: a command started while a
-    // Disconnect joins the command slot is refused ("try again", issue #1713). InvalidWhileParked: the upstream's
-    // answer to a command another thread's Park has made a parked mount refuse; the guard's set is one per case, so
-    // an unexpected code still fails.
+    // NotConnected while a racing disconnect has the driver down. InvalidOperation: a MoveAxis whose cap
+    // starts while a Disconnect joins the caps is refused ("try again", issue #1713). InvalidWhileParked: the
+    // upstream's answer to a command another thread's Park has made a parked mount refuse; the guard's set is one per
+    // case, so an unexpected code still fails.
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
                                             alpacacore::AlpacaError::InvalidOperation,
                                             alpacacore::AlpacaError::InvalidWhileParked};
@@ -896,10 +904,8 @@ TEST_CASE("Remote Alpaca focuser - concurrent connect/disconnect/operate stress"
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    // NotConnected while a racing disconnect has the driver down. InvalidOperation: a command started while a
-    // Disconnect joins the command slot is refused ("try again", issue #1713).
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // NotConnected while a racing disconnect has the driver down.
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_focuser(guard, d); },
         [&upstream] { return upstream.calls("move") > 0; });
@@ -951,9 +957,8 @@ TEST_CASE("Remote Alpaca focuser - refused-connection losses race connects, disc
     });
     auto driver = make_focuser(http);
 
-    // A refused command is NotConnected (the loss is its answer); InvalidOperation as above.
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // A refused command is NotConnected (the loss is its answer).
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_focuser(guard, d); },
         [&upstream] { return upstream.calls("halt") > 0; });
@@ -977,19 +982,27 @@ TEST_CASE("Remote Alpaca camera - concurrent connect/disconnect/operate stress",
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    // NotConnected while a racing disconnect has the driver down. InvalidOperation: a command started while a
-    // Disconnect joins the command slot is refused ("try again", issue #1713), the upstream's answer to a setter or a
-    // StartExposure while it exposes, and ImageArray before an image.
+    // NotConnected while a racing disconnect has the driver down. InvalidOperation: the upstream's answer to a
+    // setter or a StartExposure while it exposes, and ImageArray before an image.
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
                                             alpacacore::AlpacaError::InvalidOperation};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_camera(guard, d); },
-        [&upstream] { return upstream.calls("startexposure") > 0 && upstream.calls("imagearray") > 0; });
+        [&upstream] { return upstream.calls("startexposure") > 0; });
+    CHECK(upstream.calls("startexposure") > 0);  // the commands ran on a connected driver, not only NotConnected
+
+    // Every stop and lifecycle change of the storm ends the downloads before it (issue #3924), so whether one reached
+    // the upstream is luck. With the storm over, a download must run: no racing stop may leave the gate closed.
+    REQUIRE(alpacacore::test::settle_connected(*driver, true));
+    driver->abort_exposure();
+    driver->start_exposure(1.0, true);
+    driver->stop_exposure();
+    const auto downloads = upstream.calls("imagearray");
+    CHECK_NOTHROW(static_cast<void>(driver->get_image_array()));
+    CHECK(upstream.calls("imagearray") == downloads + 1);
 
     driver->set_connected(false);
     CHECK_FALSE(driver->get_connected());
-    CHECK(upstream.calls("startexposure") > 0);  // the commands ran on a connected driver, not only NotConnected
-    CHECK(upstream.calls("imagearray") > 0);
     CHECK(http.in_flight() == 0);
     INFO(guard.report());
     CHECK(guard.unexpected_count() == 0);
@@ -1066,10 +1079,8 @@ TEST_CASE("Remote Alpaca dome - concurrent connect/disconnect/operate stress", "
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    // NotConnected while a racing disconnect has the driver down. InvalidOperation: a command started while a
-    // Disconnect joins the command slot is refused ("try again", issue #1713).
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // NotConnected while a racing disconnect has the driver down.
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_dome(guard, d); },
         [&upstream] { return upstream.calls("slewtoazimuth") > 0; });
@@ -1121,9 +1132,8 @@ TEST_CASE("Remote Alpaca dome - refused-connection losses race connects, disconn
     });
     auto driver = make_dome(http);
 
-    // A refused command is NotConnected (the loss is its answer); InvalidOperation as above.
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // A refused command is NotConnected (the loss is its answer).
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_dome(guard, d); },
         [&upstream] { return upstream.calls("abortslew") > 0; });
@@ -1173,10 +1183,8 @@ TEST_CASE("Remote Alpaca cover calibrator - concurrent connect/disconnect/operat
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    // NotConnected while a racing disconnect has the driver down. InvalidOperation: a command started while a
-    // Disconnect joins the command slot is refused ("try again", issue #1713).
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // NotConnected while a racing disconnect has the driver down.
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_covercalibrator(guard, d); },
         [&upstream] { return upstream.calls("opencover") > 0; });
@@ -1231,9 +1239,8 @@ TEST_CASE("Remote Alpaca cover calibrator - refused-connection losses race conne
     });
     auto driver = make_covercalibrator(http);
 
-    // A refused command is NotConnected (the loss is its answer); InvalidOperation as above.
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+    // A refused command is NotConnected (the loss is its answer).
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_covercalibrator(guard, d); },
         [&upstream] { return upstream.calls("haltcover") > 0; });

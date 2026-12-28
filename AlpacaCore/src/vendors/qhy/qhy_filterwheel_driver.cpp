@@ -43,10 +43,10 @@ namespace alpacacore::vendor::qhy {
 constexpr std::chrono::milliseconds kSettleTime{2000};
 // Minimum identical reads inside that window, so one slow poll cannot settle.
 constexpr int kSettleMinReads = 3;
-// How long a pending move may keep reading -1 before it fails (issue #2052): a
-// pulled cable can answer -1 on every status read. The bound is the larger of the
-// floor and the slot count times the per-slot time, about twice the rig's measured
-// move (roughly 1 s per slot on the 8-slot miniCam8M wheel).
+// How long Position may keep reading -1 before it fails, from the order of a pending move (issue #2052) or, with no
+// move pending, from the first -1 (issue #3922): a pulled cable can answer -1 on every status read. The bound is the
+// larger of the floor and the slot count times the per-slot time, about twice the rig's measured move (roughly 1 s per
+// slot on the 8-slot miniCam8M wheel).
 constexpr std::chrono::seconds kMoveDeadlineFloor{15};
 constexpr std::chrono::seconds kMoveTimePerSlot{2};
 // How often a settled Position read asks whether the camera left USB (issue #3526). The check reads only sysfs, so
@@ -235,12 +235,18 @@ public:
             }
         }();
         // The wrapper answers -1 for a failed status read as well as a moving wheel, so a bare pull reads as a wheel
-        // that never arrives. A move past its deadline asks the SDK's camera list before it is called a failed move.
+        // that never arrives. Past the deadline the SDK's camera list is asked before this is called a failure. A wheel
+        // with no move pending (it still moved at the Connect, or its last order failed) gets its deadline here, at
+        // the first -1 (#3922).
+        bool overdue = false;
         if (pos < 0) {
-            bool overdue = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                overdue = pending_target_.has_value() && clock_.now() >= move_deadline_;
+                const auto now = clock_.now();
+                if (!position_deadline_.has_value()) {
+                    position_deadline_ = now + move_time_limit_locked();
+                }
+                overdue = now >= *position_deadline_;
             }
             if (overdue) {
                 (void)lose_if_unlisted(id, word);
@@ -252,6 +258,21 @@ public:
         // needs the I/O lock this read holds.
         if (!get_connected()) {
             throw_not_connected();
+        }
+        // A digit is a wheel in transit or at rest, which the rules below end. Only
+        // -1 can repeat forever: it is also what a failed status read answers, so
+        // a wheel still reading it at the deadline has failed. The error stays
+        // until the next move, a reconnect or a Disconnect (the failed-async
+        // rule); Connected stays true (decision 0009, no latch).
+        if (overdue) {
+            move_failure_ = pending_target_.has_value()
+                                ? "Filter wheel move to slot " + std::to_string(pending_target_.value()) +
+                                      " did not finish: the wheel stopped reporting a position (check its USB cable)"
+                                : "The filter wheel does not report a position (check its USB cable)";
+            ALPACA_LOG_WARN("QHY", move_failure_);
+            pending_target_.reset();
+            rest_candidate_.reset();
+            throw AlpacaException(move_failure_, AlpacaError::DriverException);
         }
         if (pending_target_.has_value()) {
             if (pos == pending_target_.value()) {
@@ -278,19 +299,6 @@ public:
                 pending_target_.reset();
                 rest_candidate_.reset();
                 return pos;
-            }
-            // A digit is a wheel in transit or coming to rest, which the rule above
-            // ends. Only -1 can repeat forever: it is also what a failed status read
-            // answers, so a move still reading it at its deadline has failed. The
-            // error stays until the next move, a reconnect or a Disconnect (the
-            // failed-async rule); Connected stays true (decision 0009, no latch).
-            if (pos < 0 && now >= move_deadline_) {
-                move_failure_ = "Filter wheel move to slot " + std::to_string(pending_target_.value()) +
-                                " did not finish: the wheel stopped reporting a position (check its USB cable)";
-                ALPACA_LOG_WARN("QHY", move_failure_);
-                pending_target_.reset();
-                rest_candidate_.reset();
-                throw AlpacaException(move_failure_, AlpacaError::DriverException);
             }
             return -1;
         }
@@ -344,6 +352,7 @@ public:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 pending_target_.reset();
+                position_deadline_.reset();
                 next_status_read_ = {};
             }
             // A bare pull answers the generic error, not a removal code: ask the SDK's camera list (issue #3254).
@@ -359,7 +368,7 @@ public:
         // is released.
         std::lock_guard<std::mutex> lock(mutex_);
         const auto accepted = clock_.now();
-        move_deadline_ = accepted + std::max(kMoveDeadlineFloor, kMoveTimePerSlot * slots_.slot_count().value_or(0));
+        position_deadline_ = accepted + move_time_limit_locked();
         next_status_read_ = accepted + kStatusReadInterval;
     }
 
@@ -384,6 +393,11 @@ public:
     }
 
 private:
+    // Caller holds mutex_.
+    std::chrono::seconds move_time_limit_locked() const {
+        return std::max(kMoveDeadlineFloor, kMoveTimePerSlot * slots_.slot_count().value_or(0));
+    }
+
     void ensure_connected() const {
         if (!get_connected()) {
             throw_not_connected();
@@ -719,6 +733,8 @@ private:
             }
             pending_target_.reset();
             rest_candidate_.reset();
+            // Here, not in teardown(): a read a Disconnect overtook can still set it after the teardown.
+            position_deadline_.reset();
             open_id_ = id;
             connected_.store(true);
             link_.publish_open();
@@ -753,9 +769,9 @@ private:
     mutable std::optional<int> rest_candidate_;
     mutable util::TaskClock::clock::time_point rest_since_{};
     mutable int rest_reads_ = 0;
-    // When a pending move still reading -1 fails, and the error Position raises
-    // from then until the next move or teardown (guarded by mutex_, issue #2052).
-    util::TaskClock::clock::time_point move_deadline_{};
+    // When a wheel still reading -1 has failed (unset: no move pending and no -1 read yet), and the error Position
+    // raises from then until the next move or teardown (guarded by mutex_, issues #2052 and #3922).
+    mutable std::optional<util::TaskClock::clock::time_point> position_deadline_;
     mutable std::string move_failure_;
     // When a settled Position read next asks whether the camera left USB (guarded by mutex_, issue #3526).
     mutable util::TaskClock::clock::time_point next_usb_check_{};

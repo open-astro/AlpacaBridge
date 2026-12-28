@@ -78,19 +78,13 @@ struct DirectionRig {
         driver->set_tracking(true);
     }
 
-    // Waits up to `real` for `done`; whenever the driver waits on the clock, the clock and the motors advance `step`.
-    bool drive(const std::function<bool()>& done, std::chrono::milliseconds step = 20ms,
-               std::chrono::seconds real = 30s) {
-        const auto deadline = std::chrono::steady_clock::now() + real;
-        while (!done()) {
-            if (std::chrono::steady_clock::now() >= deadline) return false;
-            if (clock.wait_for_waiters(1, 1ms)) {
-                mount.advance_motion(step);
-                clock.advance(step);
-                if (!clock.wait_for_woken_settled(2s)) return false;
-            }
-        }
-        return true;
+    // step_until() with the motors moved by the same step as the clock.
+    bool drive(const std::function<bool()>& done, std::chrono::milliseconds step = 20ms) {
+        return alpacacore::test::step_until(
+            clock, done, {.step = step, .limit = 10min, .rendezvous = 30s, .advance = [&](std::chrono::nanoseconds) {
+                              mount.advance_motion(step);
+                              clock.advance(step);
+                          }});
     }
     bool call(const std::function<void()>& command) {
         auto task = std::async(std::launch::async, command);

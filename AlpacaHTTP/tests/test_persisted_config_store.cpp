@@ -26,6 +26,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -65,6 +66,22 @@ nlohmann::json identity(const nlohmann::json& entry) { return entry; }
 
 nlohmann::json entry(const std::string& vendor, const std::string& type, int number) {
     return nlohmann::json{{"vendor", vendor}, {"deviceType", type}, {"deviceNumber", number}};
+}
+
+// The unique ID that entry_with_id() gives the device.
+std::string id_of(const std::string& type, int number) { return "test-" + type + "-" + std::to_string(number); }
+
+nlohmann::json entry_with_id(const std::string& vendor, const std::string& type, int number) {
+    nlohmann::json out = entry(vendor, type, number);
+    out["uniqueId"] = id_of(type, number);
+    return out;
+}
+
+// A driver made from the entry with `unique_id`.
+std::shared_ptr<const int> driver_of(PersistedConfigStore& store, const std::string& unique_id) {
+    auto driver = std::make_shared<const int>(0);
+    store.set_driver(driver, unique_id);
+    return driver;
 }
 
 void write_text(const fs::path& path, const std::string& text) {
@@ -295,27 +312,53 @@ int main() {
         EXPECT(store.snapshot().size() == 1);
     }
     {
-        // case: an edit runs on the first match only and saves only a change
+        // case: another call cannot take the ID that an edit in progress replaces (#4033)
         TempDir dir;
         PersistedConfigStore store(dir.path);
         (void)store.load(identity);
-        store.add_or_replace(entry("zwo", "telescope", 0));
-        store.add_or_replace(entry("celestron", "telescope", 1));
+        const std::string old_id = id_of("telescope", 0);
+        store.add_or_replace(entry_with_id("zwo", "telescope", 0));
+        const auto driver = driver_of(store, old_id);
+        {
+            auto moved = entry("zwo", "telescope", 1);
+            const auto edit = store.reserve_unique_id(moved, alpacahttp::persisted_key(entry("zwo", "telescope", 0)));
+            EXPECT(edit && moved["uniqueId"] != old_id);
+            EXPECT(store.remove("telescope", 0));
+            auto added = entry_with_id("zwo", "telescope", 0);
+            const auto add = store.reserve_unique_id(added);
+            EXPECT(add && added["uniqueId"] != old_id);
+            store.add_or_replace(moved);
+        }
+        EXPECT(store.update_fields(driver, "telescope", {{"siteLatitude", 1.0}}).changed);
+        EXPECT(store.snapshot().size() == 1 && store.snapshot()[0]["siteLatitude"] == 1.0);
+        // The ID is free when the edit has ended.
+        auto later = entry_with_id("zwo", "telescope", 0);
+        EXPECT(store.reserve_unique_id(later) && later["uniqueId"] == old_id);
+    }
+    {
+        // case: an edit runs on the entry of its device only and saves only a change
+        TempDir dir;
+        PersistedConfigStore store(dir.path);
+        (void)store.load(identity);
+        store.add_or_replace(entry_with_id("zwo", "telescope", 0));
+        store.add_or_replace(entry_with_id("celestron", "telescope", 1));
         int calls = 0;
-        auto unchanged = store.edit_by_type_and_number("telescope", 0, [&](nlohmann::json&) {
-            ++calls;
-            return false;
-        });
+        auto unchanged =
+            store.edit_entry_of(driver_of(store, id_of("telescope", 0)), "telescope", [&](nlohmann::json&) {
+                ++calls;
+                return false;
+            });
         EXPECT(calls == 1 && !unchanged.changed && !unchanged.saved);
         EXPECT(!fs::exists(store.file()));
-        auto changed = store.edit_by_type_and_number("telescope", 1, [](nlohmann::json& e) {
+        auto changed = store.edit_entry_of(driver_of(store, id_of("telescope", 1)), "telescope", [](nlohmann::json& e) {
             e["focalLength"] = 2.0;
             return true;
         });
         EXPECT(changed.changed && changed.saved);
         const auto on_disk = read_json(store.file());
         EXPECT(on_disk.size() == 2 && !on_disk[0].contains("focalLength") && on_disk[1]["focalLength"] == 2.0);
-        auto missing = store.edit_by_type_and_number("telescope", 9, [](nlohmann::json&) { return true; });
+        auto missing = store.edit_entry_of(driver_of(store, id_of("telescope", 9)), "telescope",
+                                           [](nlohmann::json&) { return true; });
         EXPECT(!missing.changed && !missing.saved);
     }
     {
@@ -323,22 +366,25 @@ int main() {
         TempDir dir;
         PersistedConfigStore store(dir.path);
         (void)store.load(identity);
-        auto saved = entry("zwo", "telescope", 0);
+        auto saved = entry_with_id("zwo", "telescope", 0);
         saved["focalLength"] = 1;  // an integer: 1.0 is the same value
         store.add_or_replace(saved);
         const auto accept_all = [](const nlohmann::json&) { return true; };
-        auto same = store.update_fields("telescope", 0, {{"focalLength", 1.0}}, accept_all);
+        auto same = store.update_fields(driver_of(store, id_of("telescope", 0)), "telescope", {{"focalLength", 1.0}},
+                                        accept_all);
         EXPECT(!same.changed && !same.saved);
         EXPECT(!fs::exists(store.file()));
-        auto refused =
-            store.update_fields("telescope", 0, {{"focalLength", 2.0}}, [](const nlohmann::json&) { return false; });
+        auto refused = store.update_fields(driver_of(store, id_of("telescope", 0)), "telescope", {{"focalLength", 2.0}},
+                                           [](const nlohmann::json&) { return false; });
         EXPECT(!refused.changed && !refused.saved);
         EXPECT(store.snapshot()[0]["focalLength"] == 1);
-        auto changed = store.update_fields("telescope", 0, {{"focalLength", 1.0}, {"apertureDiameter", 0.2}});
+        auto changed = store.update_fields(driver_of(store, id_of("telescope", 0)), "telescope",
+                                           {{"focalLength", 1.0}, {"apertureDiameter", 0.2}});
         EXPECT(changed.changed && changed.saved);
         const auto on_disk = read_json(store.file());
         EXPECT(on_disk.size() == 1 && on_disk[0]["focalLength"] == 1 && on_disk[0]["apertureDiameter"] == 0.2);
-        auto missing = store.update_fields("telescope", 9, {{"focalLength", 3.0}});
+        auto missing =
+            store.update_fields(driver_of(store, id_of("telescope", 9)), "telescope", {{"focalLength", 3.0}});
         EXPECT(!missing.changed && !missing.saved);
         EXPECT(store.not_saved_text() ==
                "could NOT be written to " + store.file().generic_string() + " (see the error above)");
@@ -355,12 +401,13 @@ int main() {
         for (int t = 0; t < kThreads; ++t) {
             threads.emplace_back([&store, t] {
                 for (int round = 0; round < kRounds; ++round) {
-                    store.add_or_replace(entry("zwo", "camera", t));
+                    store.add_or_replace(entry_with_id("zwo", "camera", t));
                     (void)store.save();
-                    (void)store.edit_by_type_and_number("camera", t, [round](nlohmann::json& e) {
-                        e["round"] = round;
-                        return true;
-                    });
+                    (void)store.edit_entry_of(driver_of(store, id_of("camera", t)), "camera",
+                                              [round](nlohmann::json& e) {
+                                                  e["round"] = round;
+                                                  return true;
+                                              });
                     (void)store.snapshot();
                     if (round % 2 == 0) {
                         EXPECT(store.remove("camera", t));
@@ -388,12 +435,12 @@ int main() {
         PersistedConfigStore store(dir.path);
         (void)store.load(identity);
         // A configure of a second vendor at a type and number leaves one entry, and every lookup finds it.
-        store.add_or_replace(entry("zwo", "telescope", 0));
-        store.add_or_replace(entry("celestron", "telescope", 0));
+        store.add_or_replace(entry_with_id("zwo", "telescope", 0));
+        store.add_or_replace(entry_with_id("celestron", "telescope", 0));
         EXPECT(store.snapshot().size() == 1);
         EXPECT(store.snapshot()[0]["vendor"] == "celestron");
         std::vector<std::string> seen;
-        (void)store.edit_by_type_and_number("telescope", 0, [&](nlohmann::json& e) {
+        (void)store.edit_entry_of(driver_of(store, id_of("telescope", 0)), "telescope", [&](nlohmann::json& e) {
             seen.push_back(e["vendor"].get<std::string>());
             return false;
         });

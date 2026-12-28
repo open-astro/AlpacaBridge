@@ -1,0 +1,2 @@
+### Fixed (CI)
+- **The compiler caches of `main` and a stable branch fit in GitHub's 10 GB limit together** (CI, issue #3827): each job now drops the cache entries its build did not use before it saves the cache, so one branch's set is about 1.5 GB instead of 5.6 GB. The cache cleanup also runs after builds on `stable/**`. Before, a busy `stable/7.0` pushed `main`'s caches out, and the next `main` builds compiled every file and ran into their time limit.

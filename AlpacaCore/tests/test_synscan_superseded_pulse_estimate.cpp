@@ -19,18 +19,17 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 
-#include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstdint>
-#include <cstdio>
 #include <memory>
 #include <string>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
+#include "nexstar_hc_wire.h"
 
 namespace {
 
@@ -40,69 +39,21 @@ using std::chrono::milliseconds;
 constexpr milliseconds kBound{5000};
 constexpr double kToleranceArcsec = 1.0;  // a 100 ms pulse moves the mount 0.75 arcsec; the cases differ by more
 
-// A mount that stands where a case puts it, answering the precise `e` read in the V4 24-bit format.
-struct MovingHandset {
-    std::atomic<uint32_t> ra_raw{0};
-    std::atomic<uint32_t> dec_raw{0};
-
-    void set(double ra_hours, double dec_degrees) {
-        ra_raw = static_cast<uint32_t>(std::llround(ra_hours / 24.0 * 16777216.0)) << 8;
-        dec_raw = static_cast<uint32_t>(std::llround(dec_degrees / 360.0 * 16777216.0)) << 8;
-    }
-
-    alpacacore::test::FakeMountServer::Responder responder() {
-        return [this](const std::string& chunk) -> std::string {
-            if (chunk.empty()) return "0#";
-            char buffer[32];
-            switch (chunk[0]) {
-                case 'K':
-                    return std::string(1, chunk.size() > 1 ? chunk[1] : 'K') + "#";
-                case 'e':
-                case 'z':
-                    std::snprintf(buffer, sizeof buffer, "%08X,%08X#", ra_raw.load(), dec_raw.load());
-                    return buffer;
-                case 'E':
-                case 'Z':
-                    return "1234,4000#";
-                case 'L':
-                    return "0#";
-                case 'J':
-                    return "0#";
-                case 'h':
-                    return std::string{3, 4, 5, 1, 2, 20, 0, 0} + "#";
-                case 'w':
-                    return std::string(8, '\0') + "#";
-                case 'm':
-                    return std::string(1, static_cast<char>(50)) + "#";
-                case 't':
-                    return std::string(1, '\x02') + "#";
-                case 'W':
-                case 'H':
-                case 'R':
-                case 'P':
-                case 'M':
-                case 'T':
-                    return "#";
-                default:
-                    return "0#";
-            }
-        };
-    }
-};
-
 double arcsec_ra(double hours) { return hours * 15.0 * 3600.0; }
 
 struct Rig {
     alpacacore::test::FakeTaskClock clock;
-    MovingHandset handset;
+    alpacacore::test::FakeSynScanHandset handset;  // it stands where a case puts it
     alpacacore::test::FakeMountServer server{handset.responder()};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
     double start_ra_hours;
-    double start_dec_degrees = 30.0;
+    static constexpr double start_dec_degrees = 30.0;
 
-    explicit Rig(double ra_hours = 6.0) : start_ra_hours(ra_hours) {
+    explicit Rig(double ra_hours = 6.0)
+        : handset(clock, alpacacore::test::SynScanGotoLanding::Stays, position(ra_hours, start_dec_degrees)),
+          start_ra_hours(ra_hours) {
         REQUIRE(server.ok());
-        handset.set(start_ra_hours, start_dec_degrees);
+        handset.tracking_mode = 2;
         sc::ConnectionInfo conn;
         conn.type = sc::ConnectionType::Network;
         conn.host = "127.0.0.1";
@@ -124,6 +75,10 @@ struct Rig {
     Rig(const Rig&) = delete;
     Rig& operator=(const Rig&) = delete;
 
+    static std::string position(double ra_hours, double dec_degrees) {
+        return alpacacore::test::hc_wire::axis_pair(ra_hours * 15.0, dec_degrees, true);
+    }
+
     // What `ms` of pulse moves the mount, at the rate the driver reports.
     double guide_ra_hours(int ms) const { return driver->get_guide_rate().ra * ms / 1000.0 / 15.0; }
     double guide_dec_degrees(int ms) const { return driver->get_guide_rate().dec * ms / 1000.0; }
@@ -136,7 +91,7 @@ struct Rig {
 
     // The mount stands where the commands drove it; the handset is polled so the driver's fallback reads it.
     void mount_at(double ra_hours, double dec_degrees) {
-        handset.set(ra_hours, dec_degrees);
+        handset.set_position(position(ra_hours, dec_degrees));
         sc::poll_status_now_for_testing(*driver);
     }
 
@@ -281,6 +236,7 @@ TEST_CASE("SynScan superseded pulse estimate - a pulse already trimmed is not tr
     rig.wait_waiters(2);
     rig.advance(milliseconds(200));
     rig.driver->set_tracking(false);  // trims the pulse
+    rig.driver->set_tracking(true);
     rig.driver->pulse_guide(2, 100);  // publishes its own 100 ms on top of the 200 ms driven
     rig.check_ra(rig.start_ra_hours + rig.guide_ra_hours(300));
 }

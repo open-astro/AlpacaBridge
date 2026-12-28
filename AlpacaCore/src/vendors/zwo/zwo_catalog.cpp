@@ -23,6 +23,7 @@
 #include <alpacacore/vendor/zwo/zwo_camera_driver.h>
 #include <alpacacore/vendor/zwo/zwo_filterwheel_driver.h>
 #include <alpacacore/vendor/zwo/zwo_focuser_driver.h>
+#include <alpacacore/vendor/zwo/zwo_mount_protocol_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_rotator_driver.h>
 #include <alpacacore/vendor/zwo/zwo_sdk_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_switch_driver.h>
@@ -206,11 +207,14 @@ BindResult bind_camera(vendor::zwo::ZWOSDK& sdk, const DeviceConfig& config, int
     claims->retain(other_numbers);
     binding.connect_claims = claims;
     if (context.learned_at_connect) {
-        binding.on_identity_learned = [store = context.learned_at_connect](const std::string& serial,
-                                                                           const std::string& model_name) {
+        // With the configured serial or name too: together they say which camera learned the other one (#4033).
+        binding.on_identity_learned = [store = context.learned_at_connect, configured = binding.identity](
+                                          const std::string& serial, const std::string& model_name) {
             DeviceConfig learned;
-            if (!serial.empty()) learned.set(kZwoCamSerial.key, serial);
-            if (!model_name.empty()) learned.set(kZwoCamName.key, model_name);
+            const std::string& known_serial = serial.empty() ? configured.serial : serial;
+            const std::string& known_name = model_name.empty() ? configured.camera_name : model_name;
+            if (!known_serial.empty()) learned.set(kZwoCamSerial.key, known_serial);
+            if (!known_name.empty()) learned.set(kZwoCamName.key, known_name);
             store(learned);
         };
     }
@@ -247,6 +251,8 @@ void register_zwo_factory(DeviceCatalog& catalog) {
     telescope.key = DeviceKey{"zwo", DeviceType::Telescope};
     telescope.create = create_telescope;
     catalog.add(std::move(telescope));
+    // The attacheddevices listing (#2312): the mount's USB identity is the token list its raw-node scan filter matches.
+    catalog.add_usb_serial_identity({DeviceKey{"zwo", DeviceType::Telescope}, vendor::zwo::zwo_mount_usb_tokens(), {}});
 
     Factory wheel;
     wheel.key = DeviceKey{"zwo", DeviceType::FilterWheel};

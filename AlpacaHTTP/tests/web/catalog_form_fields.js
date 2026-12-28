@@ -32,7 +32,7 @@ function readWeb(file) {
 
 // The committed catalog fixture: the exact Value array the server's
 // GET /management/v1/devicecatalog answers in the all-vendors build
-// (test_routing.cpp compares the two byte for byte).
+// (test_routing_catalog_and_attached_devices.cpp compares the two byte for byte).
 function readCatalogFixture() {
     return JSON.parse(fs.readFileSync(CATALOG_FIXTURE, 'utf8'));
 }
@@ -149,6 +149,9 @@ function submitCatalogScope() {
         catalogData: readCatalogFixture(),
         readFormFields: () => formFields(readWeb('index.html')).filter(field => field.configKey),
         saveAssignments: require(path.join(WEB, 'catalog_schema.js')).saveAssignments,
+        // The save's other parts, on the open form: submit_flow.test.js.
+        openForm: 1, savingForm: 0, firstEmptyField: () => null,
+        drawSubmitButton() {}, addPageIsOpen: () => true, showToast() {},
     };
 }
 

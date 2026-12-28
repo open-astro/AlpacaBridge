@@ -16,15 +16,14 @@
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <array>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 namespace alpacacore::vendor::primalucelab {
@@ -113,14 +112,18 @@ std::unique_ptr<ObservingConditionsDriver> create_primalucelab_ecco_by_index(
 std::optional<util::TaskClock::clock::time_point> consume_ecco_link_lost_at_for_testing(
     ObservingConditionsDriver& driver);
 
-/// Test seam: replaces the thread factory of the driver's poll slot, so a case can make the poll's start at the end
-/// of a Connect fail. Call only while no Connect is in flight. `driver` must come from the factories above (anything
-/// else throws std::bad_cast).
-void set_ecco_poll_spawn_for_testing(ObservingConditionsDriver& driver,
-                                     std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the ECCO (issue #3888): each field is one hook point or one slot's thread factory. Empty in
+/// production.
+struct EccoSeams {
+    /// In refresh(), on the calling thread between the read and its commit, with no driver lock held, so a case can
+    /// reconnect there.
+    util::TestHook<void()> after_refresh_read;
+    /// The poll slot, so a case can make the poll's start at the end of a Connect fail. Set it while no Connect is in
+    /// flight.
+    util::TestSpawn poll_spawn;
+};
 
-/// Test seam: @p hook runs in Refresh between the read and its commit, so a case can reconnect there. Call only while
-/// no Refresh is in flight. `driver` must come from the factories above (anything else throws std::bad_cast).
-void set_ecco_after_refresh_read_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook);
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+EccoSeams& seams_for_testing(ObservingConditionsDriver& driver);
 
 }  // namespace alpacacore::vendor::primalucelab
