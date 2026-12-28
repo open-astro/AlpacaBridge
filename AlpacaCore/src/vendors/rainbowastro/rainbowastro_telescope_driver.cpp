@@ -1799,11 +1799,13 @@ private:
             throw AlpacaException(motion_error_->text, AlpacaError::DriverException);
         }
         // Each axis keeps its own text until its stop. Join two failures in the order they occurred (#4194).
-        if (cap_error_[0] && cap_error_[1] && last_failed_cap_) {
-            const auto last = *last_failed_cap_;
-            const auto text = util::MoveAxisCap::report(util::MoveAxisCap::Outcome::StopFailed, *cap_error_[1 - last],
-                                                        *cap_error_[last]);
-            throw AlpacaException(text, AlpacaError::DriverException);
+        if (last_failed_cap_) {
+            const auto& first = cap_error_[1 - *last_failed_cap_];
+            const auto& last = cap_error_[*last_failed_cap_];
+            if (first && last) {
+                throw AlpacaException(util::MoveAxisCap::report(util::MoveAxisCap::Outcome::StopFailed, *first, *last),
+                                      AlpacaError::DriverException);
+            }
         }
         for (const auto& text : cap_error_) {
             if (text) {
