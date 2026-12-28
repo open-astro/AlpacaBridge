@@ -1,0 +1,43 @@
+# Resumes CI when the `ci-hold` label comes off a pull request. While the label
+# is on, .github/scripts/ci-hold.sh stops the build jobs of ci.yml, and
+# codeql.yml, conformu-fake.yml, suite-install.yml and claude-review.yml.
+#
+# This is its own workflow, not an `unlabeled` trigger in ci.yml: there, the
+# removal of any other label would cancel the CI run in flight, and its skipped
+# jobs would replace a red required check with a passing one. It is
+# pull_request_target because a fork PR's own token cannot re-run a workflow.
+name: CI resume
+
+on:
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] -- no PR code is checked out or run; API calls only
+    types: [unlabeled]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  resume:
+    name: Resume CI (ci-hold removed)
+    if: github.event.label.name == 'ci-hold'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120  # waits for the resumed CI run before it re-runs the review
+    permissions:
+      actions: write  # re-run the held runs
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The default branch, explicitly: never the PR head.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/ci-resume.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Re-run the held jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/ci-resume.sh "$GITHUB_REPOSITORY" "$PR_NUMBER" "$HEAD_SHA"
