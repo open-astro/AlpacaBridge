@@ -431,7 +431,11 @@ datagrams before each send so replies cannot get off-by-one.
   and a PulseGuide the older pulse on its axis (the sequence bump plus a claim on the axis, which ends a
   dispatch stop-wait the old pulse is parked in); a slew start the slot refuses after superseding a pulse
   stops both axes, as for a slew body in flight. `MoveAxis(axis, 0)`, sync, AbortSlew and disconnect still
-  cancel and join the pulse. Tests:
+  cancel and join the pulse. A moving MoveAxis ends the goto it takes an axis from (#3903): it sets
+  `goto_ended_by_jog_`, which the next slot claim clears, and cancels the slot, so the goto's body sends nothing
+  more. Not the lost claim: a Tracking or rate write takes one too, and that goto must still re-goto and land. The
+  end of a Dec jog restarts the RA drive the goto had stopped (`ra_drive_missing_locked()`). A FindHome is not ended
+  this way: its search goes on after a jog. Tests:
   `[motion-owner]`, and `SkyWatcher async - a pulse on the other axis does not supersede a MoveAxis
   stop-wait (#2067)`.
 - **AbortSlew must cancel the async slew body** (`slew_.cancel()`; the slot joins
