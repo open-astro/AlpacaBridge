@@ -2781,8 +2781,13 @@ public:
         {
             std::unique_lock<std::mutex> lock(mutex_);
             if (slew_error_epoch_ != sync_epoch) return;
-            end_caps(lock, util::MotionOwner::kBothAxes);
+            // A cap stop already past its gate is waited for first, with the caps left alone: a command that comes
+            // during the wait owns the axes, and a jog it leaves keeps its cap. The caps end with the flags, in one
+            // section, so a cap body that reaches its gate later finds no jog and sends nothing.
+            pulse_send_cv_.wait(lock, [this] { return cap_stops_in_flight_ == 0; });
             if (slew_error_epoch_ != sync_epoch) return;  // a command came during the wait
+            move_axis_cap_.cancel(0);
+            move_axis_cap_.cancel(1);
             manual_axis_slewing_[0] = false;
             manual_axis_slewing_[1] = false;
             client_tracking_writes = client_tracking_writes_;

@@ -2729,6 +2729,57 @@ TEST_CASE("ZWO telescope clock - a Sync whose own stop ends a MoveAxis leaves Sl
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// The time limit of the MoveAxis comes due while the Sync waits for its stop, and a PulseGuide on the other axis comes
+// while the Sync waits for the time limit's stop to leave the wire. The Sync then ends no jog, so the time limit must
+// still end this one.
+TEST_CASE("ZWO telescope clock - a Sync that a newer command overtakes leaves the MoveAxis its limit (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    alpacacore::test::Latch latch;
+    std::atomic<int> cap_stops{0};
+    Rig rig;
+    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+        if (name == ":Qe" && cap_stops.fetch_add(1) == 0) latch.block();
+    });
+    rig.mount.set_position(12.0, 45.0);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    REQUIRE(rig.mount.jogging());
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
+    for (int n = 0; n < 59; ++n) rig.advance(1s);
+    rig.advance(800ms);                          // 200 ms before the 60 s limit
+    rig.mount.override_reply(":SMMC", "e4", 1);  // the mount refuses a Sync while it moves
+    auto& sync = rig.call([&] {
+        try {
+            rig.driver->sync_to_coordinates(12.0, 46.0);
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): superseded by the PulseGuide below
+        }
+    });
+    REQUIRE(rig.mount.wait_for_count(":Q", 1, kReal));
+    rig.wait_for_blocked_caller(2);  // the Sync, besides the poll loop and the jog's cap body
+    rig.mount.hold_reply(":GU");     // the Sync's read of the stop waits, so the time limit's stop is counted first
+    rig.clock.advance(200ms);
+    REQUIRE(latch.wait_entered());  // the time limit's stop is past its gate
+    REQUIRE(rig.mount.wait_until_held(kReal));
+    rig.mount.release();
+    // Real time for the Sync to read the mount at rest and reach its wait for the stop in flight (a rendezvous, not a
+    // driver timer). No driver state shows that wait.
+    std::this_thread::sleep_for(300ms);
+    rig.driver->pulse_guide(0, 100);  // North, on the other axis: a command newer than the Sync
+    latch.release();
+    for (int n = 0; n < 40 && !ready(sync, 50ms); ++n) rig.clock.advance(200ms);
+    REQUIRE(ready(sync, kReal));
+    sync.get();
+    REQUIRE(rig.clock.wait_for_woken_settled(kReal));
+    CHECK_FALSE(rig.mount.jogging());
+    // The time limit stopped the axis and says so. Without it the jog flag would stay with nothing to end it.
+    std::string text;
+    for (int n = 0; n < 40 && text.empty(); ++n) {
+        rig.advance(250ms);
+        alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &text);
+    }
+    CHECK(text.find("the driver stopped it") != std::string::npos);
+}
+
 // The ":Q" of the Sync is blind. With every status read failing, nothing says that the axis stopped.
 TEST_CASE("ZWO telescope clock - a Sync that cannot read the stop of a MoveAxis keeps Slewing (#3905)",
           "[zwo][telescope][unit][clock][moveaxis]") {
