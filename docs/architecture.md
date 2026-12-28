@@ -300,6 +300,7 @@ Use these names in issues, PRs and records. Domain terms are defined in
 
 | Module | What it owns | State |
 |--------|--------------|-------|
+| Fake ConformU row reach | Selects the fake device tests for each pull request from the workflow paths and run list | [conformu_fake_reach.py](../scripts/conformu_fake_reach.py) checks the paths and vendor mappings in CI and local pre-flight (#4176) |
 | Device Catalog | One descriptor per (vendor, device) declaring its config fields, roles and construction; AlpacaHTTP bridges JSON once and serves the schema | In place: every vendor has a descriptor and the router includes no vendor header (layering gate at zero); [decision 0004](decisions/0004-device-catalog.md) |
 | HTTP route bundles | The router's per-device-type routes, one bundle per Alpaca device type; the common `dispatch_device_method` stays in the router | Done: each of the ten types' dispatch is in `src/http/routes/<type>_routes.cpp`; the helpers they share with the router are declared once in `src/http/router_helpers.h` ([#2081](https://github.com/open-astro/AlpacaBridge/issues/2081)) |
 | Task clock | Every driver wait and deadline, through one injectable clock with a fake for tests | Utility landed (#697); the drivers on it are the Adoption table of [decision 0005](decisions/0005-task-clock.md) |

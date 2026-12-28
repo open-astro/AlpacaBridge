@@ -660,6 +660,13 @@ else
   record FAIL "ConformU report validation"
 fi
 
+section "Fake ConformU row reach"
+if python3 -I scripts/conformu_fake_reach.py --self-test && python3 -I scripts/conformu_fake_reach.py --check; then
+  record PASS "Fake ConformU row reach"
+else
+  record FAIL "Fake ConformU row reach"
+fi
+
 # --- gate 2d: docs drift check -----------------------------------------
 
 section "Docs drift check"
