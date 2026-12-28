@@ -29,6 +29,7 @@
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
+#include <netinet/in.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 
@@ -11238,3 +11239,91 @@ TEST_CASE("SkyWatcher async - the tracking restore after an RA MoveAxis leaves a
     rig.driver->set_connected(false);
 }
 
+// #3903: the route goes, every send fails, and the rebuild leaves no socket. The route comes back: the next stop is
+// sent on a new socket, with no Connect in between.
+TEST_CASE("SkyWatcher async - AbortSlew reaches the mount when the network route is back (#3903)",
+          "[skywatcher][async][udp][abort][goto-safety]") {
+    std::atomic<bool> route{true};
+    auto send = [&](int fd, const char* data, std::size_t n) -> std::ptrdiff_t {
+        if (!route.load()) {
+            errno = ENETUNREACH;
+            return -1;
+        }
+        return ::send(fd, data, n, MSG_NOSIGNAL);
+    };
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(
+        0, endpoint(mount), 51.477833, -0.0015, 42.0,
+        std::make_unique<sw::SkyWatcherProtocolWrapper>(sw::SkyWatcherProtocolWrapper::SerialRead{},
+                                                        sw::SkyWatcherProtocolWrapper::SerialWrite{}, send),
+        {}, clock);
+    driver->set_connected(true);
+    sw::set_status_poll_paused_for_testing(*driver, true);  // one exchange at a time, on this thread
+    mount.set_stop_ramp_ms(0);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    bool limited = false;
+    int refused = 0;
+    {
+        const NoFreeDescriptors none;
+        limited = none.ok();
+        route = false;
+        refused = alpacacore::test::error_code_of([&] { driver->abort_slew(); });
+    }
+    REQUIRE(limited);
+    CHECK(refused == alpacacore::AlpacaError::DriverException);
+    REQUIRE(mount.axis_running(2));
+    route = true;
+    finish_on_clock(clock, [&] { driver->abort_slew(); });
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+namespace {
+
+// The local port of a socket: the rebuilt one may get the old descriptor number.
+int local_port(int fd) {
+    sockaddr_in addr{};
+    socklen_t len = sizeof(addr);
+    return ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0 ? ntohs(addr.sin_port) : -1;
+}
+
+}  // namespace
+
+// #3903: the interface got a new address while the link was dirty, so the resync probe is the first frame to meet the
+// socket that no longer sends. Without the rebuild every attempt ends at its probe and the command never goes out.
+TEST_CASE("SkyWatcher async - a UDP resync probe on a stale socket rebuilds the socket (#3903)",
+          "[skywatcher][async][udp]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    int stale_port = 0;
+    int last_port = 0;
+    auto send = [&](int fd, const char* data, std::size_t n) -> std::ptrdiff_t {
+        last_port = local_port(fd);
+        if (last_port == stale_port) {
+            errno = ENETUNREACH;
+            return -1;
+        }
+        return ::send(fd, data, n, MSG_NOSIGNAL);
+    };
+    sw::SkyWatcherProtocolWrapper proto{{}, {}, send};
+    sw::ConnectionInfo info = endpoint(mount);
+    info.response_timeout_ms = 100;
+    REQUIRE(proto.connect(info));
+    mount.set_silent(true);
+    REQUIRE(alpacacore::test::error_code_of([&] { static_cast<void>(proto.inquire_position(1)); }) ==
+            alpacacore::AlpacaError::DriverException);
+    mount.set_silent(false);
+    mount.set_counts(1, 0x812345);
+    const int probes = mount.frames_seen('e');
+    stale_port = last_port;
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { CHECK(proto.inquire_position(1) == 0x812345); }, &message) == 0);
+    CAPTURE(message);
+    CHECK(last_port != stale_port);
+    CHECK(mount.frames_seen('e') == probes + 1);  // the same attempt's probe, on the new socket
+    proto.disconnect();
+}

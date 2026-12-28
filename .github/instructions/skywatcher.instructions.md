@@ -565,7 +565,9 @@ datagrams before each send so replies cannot get off-by-one.
   mount Wi-Fi is in use (and beware hotspot subnets clashing with the mount's
   192.168.4.x); (2) an AP rejoin can change the local address, invalidating a
   `connect()`ed datagram socket (`ENETUNREACH`) — the wrapper rebuilds the socket and
-  resends once; (3) retransmit duplicates cause reply mis-pairing — defenses are
+  resends once; a rebuild that finds no route leaves no socket, so each attempt of `exchange_udp()` starts
+  with a rebuild while there is none, and the resync probe of a dirty link rebuilds a stale socket too, or no
+  command, AbortSlew included, goes out until a reconnect (#3903); (3) retransmit duplicates cause reply mis-pairing — defenses are
   drain-before-send, a settle drain after any timeout, and per-command expected reply
   length validation; (4) run ConformU on the SBC itself (localhost), not across the LAN —
   VM-to-SBC jitter alone produces FAST-target (0.1 s) violations.
