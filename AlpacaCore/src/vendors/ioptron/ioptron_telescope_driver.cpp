@@ -1822,8 +1822,8 @@ public:
             }
         }
         alt_az_correction_.reset();
-        const double own_miss = util::landing_miss_arcsec({frame.ra_hours, frame.dec_degrees},
-                                                          {slew_target_ra_hours_, slew_target_dec_degrees_});
+        const util::MountPosition own_target{slew_target_ra_hours_, slew_target_dec_degrees_};
+        const double own_miss = util::landing_miss_arcsec({frame.ra_hours, frame.dec_degrees}, own_target);
         if (on_target || overdue || own_miss > util::kLandingFarMissArcsec) {
             return false;
         }
@@ -1976,8 +1976,8 @@ public:
             }
         }
         landing_gate_claim_.reset();
-        const double miss_arcsec = util::landing_miss_arcsec({frame.ra_hours, frame.dec_degrees},
-                                                             {slew_target_ra_hours_, slew_target_dec_degrees_});
+        const util::MountPosition own_target{slew_target_ra_hours_, slew_target_dec_degrees_};
+        const double miss_arcsec = util::landing_miss_arcsec({frame.ra_hours, frame.dec_degrees}, own_target);
         if (miss_arcsec > util::kLandingFarMissArcsec) {
             slew_in_progress_ = false;
             take_tracking_at_rest_locked(frame.status);
