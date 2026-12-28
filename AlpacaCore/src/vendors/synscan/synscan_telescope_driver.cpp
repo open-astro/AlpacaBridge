@@ -2061,7 +2061,6 @@ public:
                 };
                 // Always sent: connected_ turns false only under initiator_mutex_, which Unpark holds.
                 (void)send_stop();
-                owe_stop_locked(stop_error);  // #3739: owed from its send until verified, as the sibling stops (#4029)
                 if (stop_error.empty()) {
                     // Verified, resent while unverified, as AbortSlew's (#2412).
                     const auto verified = stop_verification_locked(lock, owns, [&] { (void)send_stop(); }, nullptr);
