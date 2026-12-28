@@ -1822,10 +1822,9 @@ public:
             }
         }
         alt_az_correction_.reset();
-        const auto [own_ra_miss, own_dec_miss] =
-            sky_miss_arcsec(frame, slew_target_ra_hours_, slew_target_dec_degrees_);
-        if (on_target || overdue || own_ra_miss > util::kLandingFarMissArcsec ||
-            own_dec_miss > util::kLandingFarMissArcsec) {
+        const util::MountPosition own_target{slew_target_ra_hours_, slew_target_dec_degrees_};
+        const double own_miss = util::landing_miss_arcsec({frame.ra_hours, frame.dec_degrees}, own_target);
+        if (on_target || overdue || own_miss > util::kLandingFarMissArcsec) {
             return false;
         }
         stop_tracking_after_slew_locked(frame);
@@ -1977,13 +1976,13 @@ public:
             }
         }
         landing_gate_claim_.reset();
-        if (ra_sky_arcsec > util::kLandingFarMissArcsec || dec_arcsec > util::kLandingFarMissArcsec) {
+        const util::MountPosition own_target{slew_target_ra_hours_, slew_target_dec_degrees_};
+        const double miss_arcsec = util::landing_miss_arcsec({frame.ra_hours, frame.dec_degrees}, own_target);
+        if (miss_arcsec > util::kLandingFarMissArcsec) {
             slew_in_progress_ = false;
             take_tracking_at_rest_locked(frame.status);
-            last_slew_error_ = "Async GoTo failed: the mount stopped " +
-                               std::to_string(static_cast<long>(std::lround(ra_sky_arcsec))) + " arcsec (RA) and " +
-                               std::to_string(static_cast<long>(std::lround(dec_arcsec))) +
-                               " arcsec (Dec) from the target";
+            last_slew_error_ = "Async GoTo failed: the mount stopped " + std::to_string(std::lround(miss_arcsec)) +
+                               " arcsec from the target";
             ALPACA_LOG_INFO("iOptron", last_slew_error_);  // a client-visible failure (decision 0007 rule 9)
             throw AlpacaException(last_slew_error_);
         }
@@ -3726,18 +3725,13 @@ private:
                 prev_dec_degrees = cur_dec;
 
                 if (stable_count >= kRequiredStableReads) {
-                    // Issue #2396 landing gate: a mount that stopped far from the target did not land. The RA
-                    // error is taken on the sky (times cos Dec), so a GOTO near the pole, where RA is loosely
-                    // defined, is not failed for it.
-                    const double ra_sky_arcsec = std::abs(util::shortest_ra_delta_hours(cur_ra, target_ra)) * 15.0 *
-                                                 3600.0 * std::cos(target_dec * std::numbers::pi / 180.0);
-                    const double dec_arcsec = std::abs(cur_dec - target_dec) * 3600.0;
-                    if (ra_sky_arcsec > util::kLandingFarMissArcsec || dec_arcsec > util::kLandingFarMissArcsec) {
+                    // Issue #2396 landing gate: a mount that stopped far from the target did not land. The
+                    // miss is the distance on the sky, so a GOTO near the pole, where RA is loosely defined, is
+                    // not failed for it.
+                    const double miss_arcsec = util::landing_miss_arcsec({cur_ra, cur_dec}, {target_ra, target_dec});
+                    if (miss_arcsec > util::kLandingFarMissArcsec) {
                         fail_synchronous_slew(std::string(label) + " failed: the mount stopped " +
-                                                  std::to_string(static_cast<long>(std::lround(ra_sky_arcsec))) +
-                                                  " arcsec (RA) and " +
-                                                  std::to_string(static_cast<long>(std::lround(dec_arcsec))) +
-                                                  " arcsec (Dec) from the target",
+                                                  std::to_string(std::lround(miss_arcsec)) + " arcsec from the target",
                                               claim, /*at_rest=*/true);
                     }
                     ALPACA_LOG_INFO("iOptron", std::string(label) +

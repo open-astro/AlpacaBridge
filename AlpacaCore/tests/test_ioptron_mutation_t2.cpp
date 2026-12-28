@@ -1041,35 +1041,42 @@ TEST_CASE("iOptron telescope - a landing read is steady only when both axes move
     }
 }
 
-TEST_CASE("iOptron telescope - a synchronous GOTO's far miss is measured on the sky, on each axis, and named",
+TEST_CASE("iOptron telescope - a synchronous GOTO's far miss is measured on the sky and named",
           "[ioptron][telescope][unit][fake][goto][landing][mutation]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(300));  // a hang fails, not stalls
     SECTION("1000 arcsec of RA at Dec 60 is 500 on the sky: a landing") {
         LandingRig rig(1000.0);
         CHECK(message_of(run_landing(rig, 5.5, 60.0).error).empty());
     }
-    SECTION("exactly 600 arcsec of RA at Dec 0 is a landing") {
-        LandingRig rig(600.0);
+    SECTION("599 arcsec of RA at Dec 0 is a landing") {
+        LandingRig rig(599.0);
         CHECK(message_of(run_landing(rig, 0.0, 0.0).error).empty());
     }
-    SECTION("exactly 600 arcsec of Dec is a landing") {
+    SECTION("599 arcsec of Dec is a landing") {
         LandingRig rig(0.0);
         const auto run = run_landing(rig, 5.5, 0.0, [&](int read) {
-            if (read == 0) rig.mount.set_position(5.5, 600.0 / 3600.0);
+            if (read == 0) rig.mount.set_position(5.5, 599.0 / 3600.0);
         });
         CHECK(message_of(run.error).empty());
+    }
+    SECTION("500 arcsec of RA and 500 of Dec is 707 in total: a far miss (#4147)") {
+        LandingRig rig(500.0);
+        const auto run = run_landing(rig, 5.5, 0.0, [&](int read) {
+            if (read == 0) rig.mount.set_position(5.5 + 500.0 / 54000.0, 500.0 / 3600.0);
+        });
+        CHECK(contains(message_of(run.error), "the mount stopped 707 arcsec from the target"));
     }
     SECTION("3600 arcsec of RA at Dec 0 fails and names it") {
         LandingRig rig(3600.0);
         const auto run = run_landing(rig, 5.5, 0.0);
-        CHECK(contains(message_of(run.error), "the mount stopped 3600 arcsec (RA) and 0 arcsec (Dec) from the target"));
+        CHECK(contains(message_of(run.error), "the mount stopped 3600 arcsec from the target"));
     }
     SECTION("1800 arcsec of Dec fails and names it") {
         LandingRig rig(0.0);
         const auto run = run_landing(rig, 5.5, 20.0, [&](int read) {
             if (read == 0) rig.mount.set_position(5.5, 20.5);
         });
-        CHECK(contains(message_of(run.error), "the mount stopped 0 arcsec (RA) and 1800 arcsec (Dec) from the target"));
+        CHECK(contains(message_of(run.error), "the mount stopped 1800 arcsec from the target"));
     }
 }
 

@@ -37,6 +37,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -7133,10 +7134,38 @@ TEST_CASE("SynScan V3 - a blocking GOTO that comes to rest far from its target r
     REQUIRE(rig.code.load() == alpacacore::AlpacaError::DriverException);
     double reported = -1.0;
     REQUIRE(std::sscanf(rig.message.c_str(), "GOTO ended %lf arcsec from the target", &reported) == 1);
-    const double expected = alpacacore::util::axis_miss_arcsec(
+    const double expected = alpacacore::util::landing_miss_arcsec(
         {rig.driver->get_right_ascension(), rig.driver->get_declination()}, {5.5, 20.0});
     REQUIRE(expected > alpacacore::util::kLandingFarMissArcsec);
     CHECK(reported == Catch::Approx(expected).epsilon(0.01));
+}
+
+// #4147: the V3 landing is judged by its distance on the sky. 60 arcsec of it at Dec 89 is 3438 arcsec of RA angle. The
+// same holds for a GOTO that never reads as running, which is good only when the mount already is at the target.
+// Falsified by: util::landing_miss_arcsec() returning axis_movement_arcsec(), or synscan_telescope_driver.cpp
+// at_target_locked() taking it instead (the case that never reads as running).
+TEST_CASE("SynScan V3 - a GOTO that ends 60 arcsec off on the sky lands near the pole too (#4147)",
+          "[synscan][telescope][goto-safety]") {
+    const double dec = GENERATE(45.0, 89.0);
+    const double miss_arcsec = GENERATE(60.0, 700.0);
+    const bool never_running = GENERATE(false, true);
+    CAPTURE(dec, miss_arcsec, never_running);
+    BlockingSlewRig rig(true);
+    rig.st->land_on_goto.store(false);
+    rig.st->no_motion.store(never_running);
+    const double ra = 5.5 + miss_arcsec / 3600.0 / 15.0 / std::cos(dec * std::numbers::pi / 180.0);
+    char at[32];
+    std::snprintf(at, sizeof(at), "0000%04X,%04X0000#", static_cast<unsigned>(std::lround(ra / 24.0 * 65536.0)),
+                  static_cast<unsigned>(std::lround(dec / 360.0 * 65536.0)));
+    rig.st->set_position(at);
+    rig.start(5.5, dec);
+    rig.run_until_done();
+    CAPTURE(rig.message);
+    if (miss_arcsec > alpacacore::util::kLandingFarMissArcsec) {
+        CHECK(rig.code.load() == alpacacore::AlpacaError::DriverException);
+    } else {
+        CHECK(rig.code.load() == 0);
+    }
 }
 
 // The landing gate's position reads end at once for a slew a newer slew took over, whatever they found.

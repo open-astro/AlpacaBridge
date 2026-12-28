@@ -1783,7 +1783,7 @@ public:
                 first = equatorial.ra_hours;
                 second = equatorial.dec_degrees;
             }
-            // The axis's coordinate: axis 0 reports it as hours (the field axis_miss_arcsec scales back by 15).
+            // The axis's coordinate: axis 0 reports it as hours (the field axis_movement_arcsec scales back by 15).
             const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
             return util::PositionReading{position, clock_.now()};
         };
@@ -3937,25 +3937,14 @@ private:
         }
     }
 
-    // Great-circle distance in arcsec between two RA (hours) / Dec (degrees) points.
-    static double separation_arcsec(double ra1_hours, double dec1_deg, double ra2_hours, double dec2_deg) {
-        constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
-        const double d1 = dec1_deg * kDegToRad;
-        const double d2 = dec2_deg * kDegToRad;
-        const double dra = (ra1_hours - ra2_hours) * kHoursToDegrees * kDegToRad;
-        const double c =
-            std::clamp(std::sin(d1) * std::sin(d2) + std::cos(d1) * std::cos(d2) * std::cos(dra), -1.0, 1.0);
-        return std::acos(c) / kDegToRad * 3600.0;
-    }
-
     // #2408 (#2396 AB-7): the GOTO this driver started came to rest. Farther than util::kLandingFarMissArcsec from its
     // target it failed, and Slewing raises it until the next motion command or a reconnect. The mount is at rest, so
     // nothing is sent. A GOTO that was stopped has no target to miss. Under mutex_.
     void note_goto_landed_locked(const EquatorialCoordinates& at) const {
         const auto landed = std::exchange(goto_watch_, std::nullopt);
         if (!landed || !landed->target) return;
-        const double miss =
-            separation_arcsec(at.ra_hours, at.dec_degrees, landed->target->ra_hours, landed->target->dec_degrees);
+        const util::MountPosition target{landed->target->ra_hours, landed->target->dec_degrees};
+        const double miss = util::landing_miss_arcsec({at.ra_hours, at.dec_degrees}, target);
         if (miss <= util::kLandingFarMissArcsec) {
             goto_landed_claim_ = landed->claim;
             settle_.landed(clock_.now());

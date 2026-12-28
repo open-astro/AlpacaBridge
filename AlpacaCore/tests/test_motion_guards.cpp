@@ -771,8 +771,9 @@ TEST_CASE("LandingGate - landed only after two reads 500 ms apart agree within 3
     CHECK(gate.feed(read_at(1100ms, 6.0, 20.0 + 110 * kArcsecToDegrees)) == Landing::Landed);
 }
 
-TEST_CASE("LandingGate - a still mount more than 600 arcsec off in RA or Dec is a far miss", "[motion-guards]") {
+TEST_CASE("LandingGate - a still mount more than 600 arcsec off on the sky is a far miss", "[motion-guards]") {
     const double ra_arcsec_hours = 1.0 / 15.0 / 3600.0;
+    const double cos_dec_80 = 0.17364817766693;
     SECTION("Dec 600.1 arcsec off") {
         LandingGate gate(MountPosition{6.0, 20.0}, at(0ms));
         CHECK(gate.feed(read_at(0ms, 6.0, 20.0 + 600.1 * kArcsecToDegrees)) == Landing::Settling);
@@ -783,28 +784,55 @@ TEST_CASE("LandingGate - a still mount more than 600 arcsec off in RA or Dec is 
         CHECK(gate.feed(read_at(0ms, 6.0, 20.0 - 599.9 * kArcsecToDegrees)) == Landing::Settling);
         CHECK(gate.feed(read_at(500ms, 6.0, 20.0 - 599.9 * kArcsecToDegrees)) == Landing::Landed);
     }
-    SECTION("RA 600.1 arcsec off across 0 h, unprojected even at Dec 80") {
+    SECTION("RA 600.1 arcsec off on the sky across 0 h at Dec 80") {
         LandingGate gate(MountPosition{0.0, 80.0}, at(0ms));
-        const double ra = 24.0 - 600.1 * ra_arcsec_hours;
+        const double ra = 24.0 - 600.1 / cos_dec_80 * ra_arcsec_hours;
         CHECK(gate.feed(read_at(0ms, ra, 80.0)) == Landing::Settling);
         CHECK(gate.feed(read_at(500ms, ra, 80.0)) == Landing::FarMiss);
     }
-    SECTION("RA 599.9 arcsec off lands") {
+    SECTION("RA 599.9 arcsec off on the sky at Dec 80 lands: 3455 arcsec of RA angle (#4147)") {
         LandingGate gate(MountPosition{0.0, 80.0}, at(0ms));
-        CHECK(gate.feed(read_at(0ms, 599.9 * ra_arcsec_hours, 80.0)) == Landing::Settling);
-        CHECK(gate.feed(read_at(500ms, 599.9 * ra_arcsec_hours, 80.0)) == Landing::Landed);
+        const double ra = 599.9 / cos_dec_80 * ra_arcsec_hours;
+        CHECK(gate.feed(read_at(0ms, ra, 80.0)) == Landing::Settling);
+        CHECK(gate.feed(read_at(500ms, ra, 80.0)) == Landing::Landed);
+    }
+    SECTION("500 arcsec off in RA and in Dec is 707 in total") {
+        LandingGate gate(MountPosition{6.0, 0.0}, at(0ms));
+        const double ra = 6.0 + 500.0 * ra_arcsec_hours;
+        CHECK(gate.feed(read_at(0ms, ra, 500.0 * kArcsecToDegrees)) == Landing::Settling);
+        CHECK(gate.feed(read_at(500ms, ra, 500.0 * kArcsecToDegrees)) == Landing::FarMiss);
     }
 }
 
-// Falsified by: axis_miss_arcsec() returning the NaN that std::max keeps, so `NaN > tolerance` is false and a NaN or
-// infinite position reads as still and on target (#2464).
+// #4147: the still check reads the angle of the axis, not the distance on the sky. At Dec 89.9 an RA axis at 4 deg/s
+// moves the pointing about 13 arcsec in 500 ms, which is inside the still tolerance.
+// Falsified by: StillnessCheck::feed() comparing the reads with landing_miss_arcsec().
+TEST_CASE("StillnessCheck - an RA axis that turns near the pole is never still (#4147)", "[motion-guards]") {
+    const double step_hours = 2.0 / 15.0;  // 2 degrees each 500 ms
+    REQUIRE(landing_miss_arcsec({step_hours, 89.9}, {0.0, 89.9}) < kStillToleranceArcsec);
+    StillnessCheck still(at(0ms));
+    LandingGate gate(MountPosition{0.0, 89.9}, at(0ms));
+    for (int i = 0; i < 20; ++i) {
+        CAPTURE(i);
+        const auto reading = read_at(std::chrono::milliseconds(500 * i), step_hours * i, 89.9);
+        CHECK_FALSE(still.feed(reading));
+        CHECK(gate.feed(reading) == Landing::Settling);
+    }
+}
+
+// Falsified by: axis_movement_arcsec() returning the NaN that std::max keeps, so `NaN > tolerance` is false and a NaN
+// or infinite position reads as still and on target (#2464).
 TEST_CASE("LandingGate - a non-finite position is never still and never lands", "[motion-guards]") {
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double inf = std::numeric_limits<double>::infinity();
-    SECTION("axis_miss_arcsec is +inf") {
-        CHECK(std::isinf(axis_miss_arcsec(MountPosition{nan, 20.0}, MountPosition{6.0, 20.0})));
-        CHECK(std::isinf(axis_miss_arcsec(MountPosition{6.0, nan}, MountPosition{6.0, 20.0})));
-        CHECK(std::isinf(axis_miss_arcsec(MountPosition{6.0, 20.0}, MountPosition{inf, 20.0})));
+    SECTION("axis_movement_arcsec is +inf") {
+        CHECK(std::isinf(axis_movement_arcsec(MountPosition{nan, 20.0}, MountPosition{6.0, 20.0})));
+        CHECK(std::isinf(axis_movement_arcsec(MountPosition{6.0, nan}, MountPosition{6.0, 20.0})));
+        CHECK(std::isinf(axis_movement_arcsec(MountPosition{6.0, 20.0}, MountPosition{inf, 20.0})));
+    }
+    SECTION("landing_miss_arcsec is far past every limit") {
+        CHECK(landing_miss_arcsec(MountPosition{nan, 20.0}, MountPosition{6.0, 20.0}) > kLandingFarMissArcsec);
+        CHECK(landing_miss_arcsec(MountPosition{6.0, 20.0}, MountPosition{6.0, inf}) > kLandingFarMissArcsec);
     }
     SECTION("NaN Dec") {
         LandingGate gate(MountPosition{6.0, 20.0}, at(0ms));

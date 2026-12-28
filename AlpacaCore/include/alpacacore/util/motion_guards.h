@@ -62,16 +62,26 @@ struct MotionStatusReading {
     MotionTime measured_at;
 };
 
-/// The larger per-axis difference in arcsec: RA as the shortest wrapped hour difference x 15, unprojected (no
-/// cos(Dec)), and Dec (#2396 AB-7). +inf when a position is not finite, so a guard that compares it with `>` fails
+/// Axis movement: how far an axis turned between two reads, in arcsec. The larger per-axis difference: RA as the
+/// shortest wrapped hour difference x 15, unprojected (no cos(Dec)), and Dec (#2396 AB-7). It tells whether a mount is
+/// at rest: near the pole a turning RA axis hardly changes the pointing. Not the distance from a target, which is
+/// landing_miss_arcsec() (#4147). +inf when a position is not finite, so a guard that compares it with `>` fails
 /// closed: std::max would keep a NaN, and `NaN > tolerance` is false (#2464).
-inline double axis_miss_arcsec(const MountPosition& a, const MountPosition& b) {
+inline double axis_movement_arcsec(const MountPosition& a, const MountPosition& b) {
     const double ra = std::abs(shortest_ra_delta_hours(a.ra_hours, b.ra_hours)) * kPointingHoursToDegrees * 3600.0;
     const double dec = std::abs(a.dec_degrees - b.dec_degrees) * 3600.0;
     if (!std::isfinite(ra) || !std::isfinite(dec)) {
         return std::numeric_limits<double>::infinity();
     }
     return std::max(ra, dec);
+}
+
+/// Landing miss: how far a mount came to rest from its target, in arcsec, as the distance on the sky (great circle).
+/// Near the pole a large difference in RA is a short distance (#4147). The fields can also hold azimuth / 15 and
+/// altitude. 180 degrees when a position is not finite, so a guard that compares it with `>` fails closed.
+inline double landing_miss_arcsec(const MountPosition& at, const MountPosition& target) {
+    return angular_separation_arcsec(at.ra_hours * kPointingHoursToDegrees, at.dec_degrees,
+                                     target.ra_hours * kPointingHoursToDegrees, target.dec_degrees);
 }
 
 /**
@@ -90,7 +100,7 @@ public:
         if (!reading || reading->measured_at < not_before_) {
             return false;
         }
-        if (!have_anchor_ || axis_miss_arcsec(anchor_.position, reading->position) > kStillToleranceArcsec) {
+        if (!have_anchor_ || axis_movement_arcsec(anchor_.position, reading->position) > kStillToleranceArcsec) {
             anchor_ = *reading;
             have_anchor_ = true;
             return false;
@@ -354,7 +364,7 @@ enum class Landing : std::uint8_t { Settling, Landed, FarMiss };
 /**
  * Decides when a slew has landed, fed the position reads that follow the device's own slew-end (which may come early:
  * #2396). Settling until the mount is still (StillnessCheck); then Landed, or FarMiss when the still position is
- * more than kLandingFarMissArcsec from `target` on either axis (axis_miss_arcsec). A moving mount is never a far
+ * more than kLandingFarMissArcsec from `target` on the sky (landing_miss_arcsec). A moving mount is never a far
  * miss, however far it still is. Holds the earlier read and its time, never waits, takes no lock; the driver keeps
  * Slewing true while it is Settling.
  */
@@ -366,8 +376,8 @@ public:
         if (!reading || !still_.feed(reading)) {
             return Landing::Settling;
         }
-        return axis_miss_arcsec(reading->position, target_) > kLandingFarMissArcsec ? Landing::FarMiss
-                                                                                    : Landing::Landed;
+        return landing_miss_arcsec(reading->position, target_) > kLandingFarMissArcsec ? Landing::FarMiss
+                                                                                       : Landing::Landed;
     }
 
 private:

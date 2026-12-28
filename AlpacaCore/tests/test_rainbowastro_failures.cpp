@@ -31,9 +31,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <functional>
 #include <future>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -460,6 +462,30 @@ TEST_CASE("Rainbow Astro Telescope Driver - SyncToCoordinates and SyncToTarget",
 
     rig.mount.hang_up_on(":CG3#");
     CHECK(error_code_of([&] { d.sync_to_coordinates(target_ra, dec); }) == AlpacaError::NotConnected);
+}
+
+// #4147: the read-back after a Sync is compared on the sky. 10 arcsec of it at Dec -89 is 573 arcsec of RA angle.
+// Falsified by: rainbowastro_telescope_driver.cpp sync_to() comparing with util::axis_movement_arcsec().
+TEST_CASE("Rainbow Astro Telescope Driver - a Sync near the pole is confirmed on the sky (#4147)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    const double off_arcsec = GENERATE(10.0, 60.0);
+    CAPTURE(off_arcsec);
+    Rig rig;
+    rig.mount.set_tracking(true);
+    constexpr double kDec = -89.0;
+    rig.mount.set_position(6.0, kDec);
+    REQUIRE(connect_paused_error(rig).empty());
+    const double read_ra = 6.0 + off_arcsec / 3600.0 / 15.0 / std::cos(kDec * std::numbers::pi / 180.0);
+    const long tenths = std::lround(read_ra * 36000.0);
+    char reply[32];
+    std::snprintf(reply, sizeof(reply), ":GR%02ld:%02ld:%02ld.%ld#", tenths / 36000, tenths / 600 % 60,
+                  tenths / 10 % 60, tenths % 10);
+    rig.mount.override_reply(":GR#", reply, 1);
+    const std::string failure = error_text([&] { rig.d().sync_to_coordinates(6.0, kDec); });
+    CAPTURE(failure);
+    CHECK(contains(failure, "was not confirmed") == (off_arcsec > 36.0));
+    CHECK(failure.empty() == (off_arcsec <= 36.0));
 }
 
 // Falsified by: rainbowastro_telescope_driver.cpp sync_to() going on after a lost link at the :CY# read.

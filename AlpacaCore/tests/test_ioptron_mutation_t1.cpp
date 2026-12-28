@@ -1173,8 +1173,8 @@ TEST_CASE("iOptron telescope - landing stability sees a Dec move", "[ioptron][te
     driver->set_connected(false);
 }
 
-// The far-miss failure names both misses: RA on the sky (0.1 h at Dec 20, 5074 arcsec) and Dec (0.5 degree).
-TEST_CASE("iOptron telescope - a far-miss failure names the RA and Dec misses",
+// The far-miss failure names the distance on the sky: 0.1 h of RA at Dec 20 and 0.5 degree of Dec.
+TEST_CASE("iOptron telescope - a far-miss failure names the distance on the sky",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     mount.set_system_status(1);
@@ -1187,7 +1187,7 @@ TEST_CASE("iOptron telescope - a far-miss failure names the RA and Dec misses",
     poll_ticks(clock, 2);
     const std::string failure = slewing_failure(*driver);
     CAPTURE(failure);
-    CHECK(contains(failure, "the mount stopped 5074 arcsec (RA) and 1800 arcsec (Dec) from the target"));
+    CHECK(contains(failure, "the mount stopped 5376 arcsec from the target"));
     // The failed GOTO is over: AbortSlew clears the failure and turns no Tracking back on (#2000 is for a GOTO it
     // stops).
     const int tracking_writes = mount.count(":ST1#");

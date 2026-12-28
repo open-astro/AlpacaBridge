@@ -42,6 +42,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -4894,6 +4895,48 @@ TEST_CASE("Bisque async slew - a short async slew reports landed before the 8 s 
     CHECK(slewing_failure(*rig.driver).empty());
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK(alpacacore::vendor::bisque::slew_hold_cleared_for_testing(*rig.driver));  // rule 2: cleared on landing
+}
+
+// #4147: a landing is judged by its distance on the sky. 60 arcsec of it at Dec 89 is 3438 arcsec of RA angle, which
+// failed the slew, and kept a landed async slew in flight for the 8 s start grace.
+// Falsified by: util::landing_miss_arcsec() returning axis_movement_arcsec(), or bisque_telescope_driver.cpp
+// complete_predates_motion_locked() taking the distance from the target with it (the async sections).
+TEST_CASE("Bisque slew - a landing 60 arcsec off on the sky is a landing near the pole too (#4147)",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    const double dec = GENERATE(45.0, 89.0);
+    const double miss_arcsec = GENERATE(60.0, 700.0);
+    const bool async = GENERATE(false, true);
+    CAPTURE(dec, miss_arcsec, async);
+    rig.mount.land_on_target = true;
+    rig.mount.slew_polls_needed = 1;
+    rig.mount.landing_ra_offset_hours = miss_arcsec / 3600.0 / 15.0 / std::cos(dec * std::numbers::pi / 180.0);
+    std::string failure;
+    if (async) {
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, dec));
+        // A far miss waits for the 8 s start grace; a landing does not.
+        const int seconds = miss_arcsec > alpacacore::util::kLandingFarMissArcsec ? 10 : 3;
+        for (int i = 0; i < seconds; ++i) {
+            rig.clock.advance(std::chrono::seconds(1));
+            poll_now(*rig.driver);
+        }
+        failure = slewing_failure(*rig.driver);
+    } else {
+        auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(6.0, dec); });
+        CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
+        try {
+            slewed.get();
+        } catch (const alpacacore::AlpacaException& ex) {
+            failure = ex.what();
+        }
+    }
+    CAPTURE(failure);
+    if (miss_arcsec > alpacacore::util::kLandingFarMissArcsec) {
+        CHECK(contains(failure, "came to rest"));
+    } else {
+        CHECK(failure.empty());
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
 }
 
 // #2719: nobody has recorded what IsSlewComplete reads right after an asynchronous SlewToRaDec. A "complete" while

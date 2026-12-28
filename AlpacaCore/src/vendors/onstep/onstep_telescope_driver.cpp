@@ -486,16 +486,6 @@ const char* limit_stop_reason(int code) {
     }
 }
 
-// The great-circle angle between two RA/Dec positions, in degrees (#2296).
-double separation_degrees(double ra1_hours, double dec1_degrees, double ra2_hours, double dec2_degrees) {
-    constexpr double kRad = std::numbers::pi / 180.0;
-    const double d1 = dec1_degrees * kRad;
-    const double d2 = dec2_degrees * kRad;
-    const double c =
-        (std::sin(d1) * std::sin(d2)) + (std::cos(d1) * std::cos(d2) * std::cos((ra1_hours - ra2_hours) * 15.0 * kRad));
-    return std::acos(std::clamp(c, -1.0, 1.0)) / kRad;
-}
-
 // #2296: a GOTO whose end frame carries a stop code landed when the mount is this close to its target. The driver has
 // no landing tolerance of its own (landing is a :GU# with no GOTO), so this is generous: 1 degree is 4 minutes of a
 // stopped mount's RA drift, far beyond the arcseconds an OnStep GOTO lands within (other drivers here use 3 to 600
@@ -3109,7 +3099,7 @@ private:
                 const bool alt_az = mount_type_seen_ &&
                                     (*mount_type_seen_ == MountType::AltAz || *mount_type_seen_ == MountType::AltAlt);
                 const Wire protocol = wire();
-                // The axis's coordinate: axis 0 reports it as hours (the field axis_miss_arcsec scales back by 15).
+                // The axis's coordinate: axis 0 reports it as hours (the field axis_movement_arcsec scales back by 15).
                 double first = 0.0;
                 double second = 0.0;
                 if (alt_az) {
@@ -3934,7 +3924,8 @@ private:
         if (fixed_hour_angle && !status.is_tracking) {
             ra += fixed_hour_angle_ra_drift_hours(commanded_at, clock_.now());
         }
-        return separation_degrees(position->ra_hours, position->dec_degrees, ra, dec) <= kStopLandedToleranceDegrees;
+        return util::landing_miss_arcsec({position->ra_hours, position->dec_degrees}, {ra, dec}) <=
+               kStopLandedToleranceDegrees * 3600.0;
     }
 
     // AlignmentMode from the mount type last seen (mount_type_seen_), a mount setting kept in driver state by the
@@ -5612,7 +5603,7 @@ private:
     }
 
     // #2406 (#2396 AB-7): `frame` shows no GOTO, and its position was read after that :GU#. A GOTO that ended more
-    // than util::kLandingFarMissArcsec from its target on either axis did not land: it is stopped, and Slewing
+    // than util::kLandingFarMissArcsec from its target did not land: it is stopped, and Slewing
     // raises it. One frame is taken as still, without util::LandingGate's stillness pair.
     // Only a GOTO a :GU# has shown running is judged: a frame from before the mount started it holds the position
     // before the slew. A GOTO never seen running is left to the GOTO bound.
@@ -5636,7 +5627,7 @@ private:
         goto_target_.reset();
         const int first_stop_code = std::exchange(goto_first_stop_code_, 0);
         goto_seen_slewing_ = false;
-        const double miss = util::axis_miss_arcsec({frame.ra_hours, frame.dec_degrees}, target);
+        const double miss = util::landing_miss_arcsec({frame.ra_hours, frame.dec_degrees}, target);
         if (miss <= util::kLandingFarMissArcsec) {
             return;
         }

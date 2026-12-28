@@ -1851,12 +1851,12 @@ private:
         if (clock_.now() - slew_started_at_ >= kSlewStartGrace) {
             return false;
         }
-        const double off_target = util::axis_miss_arcsec(at, target);
+        const double off_target = util::landing_miss_arcsec(at, target);
         if (off_target <= util::kStillToleranceArcsec) {
             return false;
         }
         return off_target > util::kLandingFarMissArcsec || !slew_start_ ||
-               util::axis_miss_arcsec(at, *slew_start_) <= util::kStillToleranceArcsec;
+               util::axis_movement_arcsec(at, *slew_start_) <= util::kStillToleranceArcsec;
     }
 
     // The Park or FindHome that runs as a motion command claims its axes (#4049, put_back_body_locked()); at most one
@@ -2222,7 +2222,7 @@ private:
     static std::string far_miss_text(const char* who, const util::MountPosition& at,
                                      const util::MountPosition& target) {
         return std::string(who) + ": the mount came to rest " +
-               std::to_string(static_cast<int>(util::axis_miss_arcsec(at, target))) +
+               std::to_string(static_cast<int>(util::landing_miss_arcsec(at, target))) +
                " arcsec from its target, more than the " +
                std::to_string(static_cast<int>(util::kLandingFarMissArcsec)) + " arcsec a landing allows";
     }

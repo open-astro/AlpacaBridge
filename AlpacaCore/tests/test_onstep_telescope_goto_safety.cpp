@@ -19,8 +19,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <mutex>
+#include <numbers>
 #include <string>
 #include <thread>
 #include <utility>
@@ -238,6 +240,25 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
         run_and_end("npEW180#", "nNpEW180#", kSlewSeconds * kSiderealHoursPerSecond + 0.1, kSlewSeconds);
         CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
         CHECK(rig.mount->count(":Q#") >= 1);
+    }
+    SECTION("a landing is judged by its distance on the sky, also near the pole (#4147)") {
+        const double dec = GENERATE(45.0, 89.0);
+        const double miss_arcsec = GENERATE(60.0, 700.0);
+        CAPTURE(dec, miss_arcsec);
+        connect_rates(rig);
+        show(rig, "NpEW180#");  // tracking
+        rig.mount->clear_log();
+        rig.driver->slew_to_coordinates_async(2.0, dec);
+        const double offset_hours = miss_arcsec / 3600.0 / 15.0 / std::cos(dec * std::numbers::pi / 180.0);
+        run_and_end("pEW180#", "NpEW180#", offset_hours, 30);
+        if (miss_arcsec > 600.0) {
+            CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
+            CHECK(rig.mount->count(":Q#") >= 1);
+        } else {
+            CHECK_NOTHROW(rig.driver->get_slewing());
+            CHECK_FALSE(rig.driver->get_slewing());
+            CHECK(rig.mount->count(":Q#") == 0);
+        }
     }
     SECTION("a tracked GOTO is judged against its RA") {
         connect_rates(rig);
