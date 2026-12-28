@@ -77,8 +77,8 @@ author must do. Read the docstring before changing a gate.
   checks, but the merge queue builds the PR before it merges. Every other `ci.yml` job still runs: `format`, `clang-tidy`
   and cppcheck run on the PR only, so a hold on them would let a PR merge unchecked. Never hold a job that the queue does
   not run and the ruleset requires. The label does not stop a CI run in flight; cancel that by hand (`gh run cancel`).
-  When the label comes off, `ci-resume.yml` (`.github/scripts/ci-resume.sh`) re-runs what the hold stopped, then the
-  review. A new held workflow calls `ci-hold.sh` and goes on the list in `ci-resume.sh`.
+  When the label comes off, `ci-resume.yml` (`.github/scripts/ci-resume.sh`) re-runs what the hold stopped and any cancelled
+  run, then the review. A new held workflow calls `ci-hold.sh` and goes on the list in `ci-resume.sh`.
 - **PR body gates** (`.github/workflows/pr-body.yml`, required checks on `main`; every job skips on `merge_group`, because the body was judged on the PR): `falsified-by`
   (`scripts/check_falsified_by.py`, pre-flight gate 2b2) needs a `## Falsified by` line for
   every test case the PR adds or renames (see the [testing rules](testing.instructions.md#new-test-cases-name-their-falsifying-mutation));
