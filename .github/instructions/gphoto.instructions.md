@@ -116,8 +116,11 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   `session_.ensure_settings_unlocked()` there too. `start_exposure()` refuses the same way before its
   mirror lock-up read, so that SDK call never runs beside a body still inside libgphoto2. libgphoto2 has
   no capture-cancel primitive: a body the watchdog failed or an abort cancelled inside a native
-  `gp_camera_capture()` stays there until the call returns. So AbortExposure and StopExposure call
-  `session_.cancel()` and return (rule 5, the ZWO pattern); StartExposure (after its reservation, so an
+  `gp_camera_capture()` stays there until the call returns. So AbortExposure calls
+  `session_.cancel()` and returns (rule 5, the ZWO pattern). StopExposure does not cancel (#4175): it
+  sets `stop_requested_`, which ends a bulb hold at its next slice, and the frame is downloaded and
+  published with the time held; a native capture cannot be ended early, so it runs to its end and its
+  frame is published; StartExposure (after its reservation, so an
   abort during the wait is recorded and a disconnect raises NotConnected, rules 8 and 9) and each of those
   setters first wait for that body with `session_.wait_until_idle()`, without `mutex_`, up to `kBodyStopWait` (40 s:
   the 30 s longest native shutter plus the download, which also covers the 15 s aborted bulb frame wait;
@@ -259,4 +262,4 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
 ### Testing the libgphoto2 wrapper
 
 The isolated C API fake selects a camera by port. Use `fail_next(Call, result)` to inject one failure and `resources()` to check the live counts of handles, initialized sessions, widgets and files. Inspect `device(port)` for camera-specific widget, image and event state. The counts establish resource balance across the fake. They do not identify which camera received an individual call. These controls are the libgphoto2 alternative to the scripted return sequences and per-call ledger described in the shared testing instructions.
-- **A camera gone from the USB bus is a lost link (decision 0009, issue #3254).** `mark_device_gone_locked()` is the one path: a `GPhotoDeviceGoneException` from an exposure body or the mirror lock-up read in `StartExposure` latches the loss on `link_` (`util::LostLinkLatch`): `Connected` false, members `NotConnected` with the reason (`get_link_fault()`), `DeviceState` empty, the handle closed, the loss stamped once on the task clock. The next Connect enumerates again and clears the reason and the stamp; a Disconnect of the lost camera completes. Only those two calls see a pulled camera, so an idle pull is found at the next `StartExposure`. Rig check (a real cable pull, idle and during an exposure) is owed on the 7.0 GPhoto test plan (#3462).
+- **A camera gone from the USB bus is a lost link (decision 0009, issue #3254).** `mark_device_gone_locked()` is the one path: a `GPhotoDeviceGoneException` from an exposure body or the mirror lock-up read in `StartExposure` latches the loss on `link_` (`util::LostLinkLatch`): `Connected` false, members `NotConnected` with the reason (`get_link_fault()`), `DeviceState` empty, the handle closed, the loss stamped once on the task clock. The next Connect enumerates again and clears the reason and the stamp; a Disconnect of the lost camera completes. A pull during a bulb hold is found by its event poll (`drain_events()` throws for `GP_ERROR_IO_USB_FIND` and ignores every other poll error, #4174). Nothing polls an idle camera, so an idle pull is found at the next `StartExposure`. Rig-checked on the EOS 70D (2026-12-28, #3462): a pull during a bulb hold reads `Connected` false at once, an idle pull at the next `StartExposure`, and one Connect after the replug recovers the camera.

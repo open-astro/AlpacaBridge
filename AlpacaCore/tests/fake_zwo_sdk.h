@@ -47,8 +47,6 @@ namespace alpacacore::test {
 // set_units() and replug(); every unit answers with the one `camera` state. KNOWN PARITY GAPS: a TargetTemperature
 // write outside the control's range is refused, where the SDK clamps it and returns success (ASICamera2.h:443).
 // get_camera_info_by_id() answers only an open camera, where ZWOSDKWrapper's works on a closed one (#738).
-// With a CameraModel: an ASI533 exposure under 1 s stopped in its first fifth answered on the rig in 200 ms with a
-// status other than Success, not recorded which; the model answers Failed, the harsher one (decision 0015 rule 4).
 // A model's blocking stop holds a Locked decorator's mutex for the whole block (decision 0015 decision 5), so keep
 // models out of [stress] cases.
 class FakeZWOSDK final : public vendor::zwo::ZWOSDK {
@@ -186,8 +184,8 @@ public:
         bool stop_waits_exposure{false};
         std::chrono::milliseconds stop_extra{0};
         std::chrono::milliseconds stop_cap{0};
-        // A stop within this fraction of an exposure shorter than stop_long_from: blocks stop_early, then Failed.
-        double stop_early_fraction{0.0};
+        // A stop this soon after the start, whatever the exposure: blocks stop_early, then Failed (no frame, #4188).
+        std::chrono::milliseconds stop_early_within{0};
         std::chrono::milliseconds stop_early{0};
         // Cooler, in degrees C per second and cooler power percent per degree below the ambient temperature (the
         // Temperature control's value when the model is applied).
@@ -219,7 +217,9 @@ public:
         m.stop_long = std::chrono::milliseconds(395);
         m.stop_extra = std::chrono::milliseconds(380);
         m.stop_cap = std::chrono::milliseconds(700);
-        m.stop_early_fraction = 0.2;  // the rig's 10 % stop of a 500 ms exposure; 50 % gave Success
+        // Rig, 2026-12-28 (#4188), 0.5, 1 and 10 s exposures: a stop at 5, 50 or 150 ms gave ASI_EXP_FAILED after
+        // 99-335 ms, one at 300 or 600 ms the frame.
+        m.stop_early_within = std::chrono::milliseconds(200);
         m.stop_early = std::chrono::milliseconds(200);
         m.cool_rate = 0.05;
         m.warm_rate = 0.027;
@@ -245,6 +245,9 @@ public:
         m.stop_waits_exposure = true;
         m.stop_extra = std::chrono::milliseconds(470);
         m.stop_cap = std::chrono::milliseconds(2580);
+        // Rig, 2026-12-28 (#4188): as on the ASI533MC Pro, after 81-229 ms.
+        m.stop_early_within = std::chrono::milliseconds(200);
+        m.stop_early = std::chrono::milliseconds(200);
         return m;
     }
 
@@ -642,7 +645,7 @@ public:
             {
                 std::lock_guard lock(mutex_);
                 require_open_locked(camera_id);
-                // The frame is there (rig, #2721 probe), except after an early stop (see KNOWN PARITY GAPS).
+                // The frame is there (rig, #2721 probe), except after an early stop.
                 status_ = early ? ExposureStatus::Failed : ExposureStatus::Success;
                 ready_at_.reset();
             }
@@ -914,13 +917,11 @@ private:
             controls_.count(ControlType::Exposure) != 0 ? controls_.at(ControlType::Exposure) : 0);
         const auto elapsed = model_clock_->now() - *started_at_;
         const auto left = std::max(std::chrono::nanoseconds(0), exposure - elapsed);
-        if (!model_->stop_waits_exposure && exposure >= model_->stop_long_from) return model_->stop_long;
-        if (model_->stop_early_fraction > 0.0 &&
-            std::chrono::duration<double>(elapsed) <
-                std::chrono::duration<double>(exposure) * model_->stop_early_fraction) {
+        if (elapsed < model_->stop_early_within) {
             early = true;
             return model_->stop_early;
         }
+        if (!model_->stop_waits_exposure && exposure >= model_->stop_long_from) return model_->stop_long;
         return std::min<std::chrono::nanoseconds>(left + model_->stop_extra, model_->stop_cap);
     }
 

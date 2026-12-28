@@ -580,6 +580,7 @@ private:
     // removedevice must not re-insert registry/op-mutex entries for it —
     // nothing would ever reap them (PR #164 review of issue #162).
     static bool device_is_current(const std::shared_ptr<alpacacore::AlpacaDriver>& device);
+    void retire_device(alpacacore::AlpacaDriver& device);
 
     // Per-client Connected bookkeeping (issues #160, #2521); src/http/client_connection_ledger.h.
     std::unique_ptr<ClientConnectionLedger> client_ledger_;
