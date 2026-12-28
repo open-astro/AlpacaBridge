@@ -172,14 +172,14 @@ std::chrono::system_clock::time_point utc(int y, unsigned m, unsigned d, int hh,
 
 // ---- Dates ------------------------------------------------------------------------------------------------------
 
-TEST_CASE("ZWO telescope - a UTCDate write sends the civil date of a leap day, a February and a date before 2000",
+TEST_CASE("ZWO telescope - a UTCDate write sends the civil date of a leap day and dates in February and March",
           "[zwo][telescope][unit][mutation]") {
     Rig rig;
     rig.connect();
-    rig.driver->set_utc_date(utc(1990, 6, 15, 12, 34, 56));
-    CHECK(rig.last(":SMTI") == ":SMTI06/15/90&12:34:56&+00:00");
-    rig.driver->set_utc_date(utc(1990, 3, 2, 0, 0, 0));
-    CHECK(rig.last(":SMTI") == ":SMTI03/02/90&00:00:00&+00:00");
+    rig.driver->set_utc_date(utc(2079, 6, 15, 12, 34, 56));
+    CHECK(rig.last(":SMTI") == ":SMTI06/15/79&12:34:56&+00:00");
+    rig.driver->set_utc_date(utc(2079, 3, 2, 0, 0, 0));
+    CHECK(rig.last(":SMTI") == ":SMTI03/02/79&00:00:00&+00:00");
     rig.driver->set_utc_date(utc(2000, 2, 29, 0, 0, 0));
     CHECK(rig.last(":SMTI") == ":SMTI02/29/00&00:00:00&+00:00");
     rig.driver->set_utc_date(utc(2026, 2, 15, 1, 2, 3));

@@ -3044,13 +3044,13 @@ TEST_CASE("ZWO telescope - a refused Tracking write raises the mount's error", "
     CHECK_FALSE(rig.mount.tracking());
 }
 
-// A UTCDate before 1970 counts its day from the floor of the division, so the mount gets 23:00 on the last day of
-// 1969, not an hour of -1.
-TEST_CASE("ZWO telescope - a UTCDate before 1970 is written as the previous day", "[zwo][telescope][unit]") {
+TEST_CASE("ZWO AM - UTCDate checks the UTC year before sending the time", "[zwo][telescope][unit][utcdate][4171]") {
+    using namespace std::chrono;
+    alpacacore::test::TimeZoneGuard zone("EST5");
+    const auto first = sys_days{year{2000} / January / 1};
+    const auto end = sys_days{year{2080} / January / 1};
     Rig rig;
-    rig.connect();
-    rig.driver->set_utc_date(std::chrono::system_clock::time_point{} - std::chrono::hours(1));
-    CHECK(rig.mount.count(":SMTI12/31/69&23:00:00") == 1);
+    alpacacore::test::check_mount_clock_window(rig, first, end, [&] { return rig.mount.count(":SMTI"); });
 }
 
 TEST_CASE("ZWO telescope - a PulseGuide of 0 ms sends no pulse", "[zwo][telescope][unit]") {

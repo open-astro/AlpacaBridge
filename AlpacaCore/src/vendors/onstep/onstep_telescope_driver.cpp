@@ -142,6 +142,7 @@ constexpr double kRateOffsetLimitArcsecPerSiderealSecond = 1800.0;
 // under 1e-6 is a stop, and a stop is sent on a faulted link (the driver checks the fault once it is sent, #1414).
 constexpr util::TelescopeCommandLimits kCommandLimits = [] {
     util::TelescopeCommandLimits limits;
+    limits.clock_range = util::MountClockRange::Utc2000To2099;
     limits.pulse_guide_max_ms = kMaxPulseGuideMs;
     static_assert(kMaxPulseGuideMs == 9999, "the PulseGuide duration text names the maximum");
     limits.texts.pulse_duration = "PulseGuide duration must be 0 to 9999 ms";
@@ -2101,6 +2102,7 @@ public:
     }
 
     void set_utc_date(std::chrono::system_clock::time_point utc) override {
+        util::check_utc_date_arguments(kCommandLimits, utc);
         StateLock lock(lock_gate_);
         check_connected();
         // Here, not in set_utc_date_locked(): the connect's own time sync runs

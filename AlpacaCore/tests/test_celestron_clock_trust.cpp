@@ -1048,3 +1048,13 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates that times out ho
     CHECK(log.count(kWaitsForMotion) == 0);
     rig.driver->set_connected(false);
 }
+
+TEST_CASE("NexStar - UTCDate checks the local year before sending the time",
+          "[celestron][telescope][unit][utcdate][4171]") {
+    using namespace std::chrono;
+    alpacacore::test::TimeZoneGuard zone("EST5");
+    const auto first = sys_days{year{2000} / January / 1} + hours{5};
+    const auto end = sys_days{year{2100} / January / 1} + hours{5};
+    ClockRig rig(false);
+    alpacacore::test::check_mount_clock_window(rig, first, end, [&] { return rig.st->time_writes.load(); });
+}
