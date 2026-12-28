@@ -402,7 +402,7 @@ command channel. Nothing scans the network; the host is typed in.
   GOTO, park and home, so no driver body ends one: the slew, Park or FindHome claim (`slew_claim_`) is held from the
   command until the first status after the mount took it that shows the motion ended, read as the #2296 watch reads
   it (a GOTO with no GOTO; a park with no GOTO and no `I`; a home with no GOTO, no `h` and no `g`, so an OnStep 4.x
-  switch home, which shows only `g`, holds it), or until an `AbortSlew` whose stops went out, a disconnect or a
+  switch home, which shows only `g`, holds it; a pulse guide, `g` with `G`, is no home and holds nothing), or until an `AbortSlew` whose stops went out, a disconnect or a
   relink. A command the mount never took (refused, a no-op, given up before it was sent) gives its claim up at once.
   The pulse claim checks the jog first (#3305) and then the slew, Park or FindHome claim (#2504).
   `JogStart` confirms the move after the rate goes out. A failed stop leaves the jog recorded until a stop goes
@@ -739,7 +739,7 @@ command channel. Nothing scans the network; the host is typed in.
   from the Alt/Az (a DIY OnStepX controller, 2026-12-18, 52 s slew). After a `:ST0#` the mount took, an Alt/Az slew
   therefore gets ONE correcting GOTO (`send_alt_az_correction_locked()`, from `finish_slew_tracking_locked()`, so on the
   poll tick and in the synchronous wait alike): a fresh `:GA#`/`:GZ#` read (not the polled frame, which can be a poll
-  old at the end of a GOTO); a landing within `kAltAzCorrectionSkipArcsec` (60 arcsec) on both axes, the azimuth on the sky (times cos of the requested altitude), is left alone (DEBUG
+  old at the end of a GOTO) in the synchronous wait; on the poll tick the Alt/Az the end tick's own frame read right after its `:GU#` (`altaz_read_now`, `sample_locked()`: the tick that first shows a motion ended reads them), with no second read, and a fresh read only when that frame's read failed; a landing within `kAltAzCorrectionSkipArcsec` (60 arcsec) on both axes, the azimuth on the sky (times cos of the requested altitude), is left alone (DEBUG
   log); a failed read (link up) sends the correction without that check (WARN log); otherwise the request is converted again at the current time and sent as a GOTO that keeps the slew's claim, with
   the hold window, the GOTO bound and the landing check started again (judged in hour angle, tracking being off). The
   request (`alt_az_correction_`) is kept by `SlewToAltAz(Async)` only, and a new slew or sync, AbortSlew, a `Tracking`
@@ -747,7 +747,7 @@ command channel. Nothing scans the network; the host is typed in.
   clear it; a second Alt/Az slew (no `firstGoto`) ends untracked, owes no `:ST0#` and gets no correction. The tick's
   frame carries the correction itself (Slewing, tracking off), not a write-through, which the publish would drop
   (decision 0010). A refused `:ST0#` sends none; a correction the mount refuses (the `:MS#` digit) or fails other than by a lost
-  link (an `:MS#` with no reply gets `:Q#`) is kept in `bound_error_` ("Alt/Az GOTO correction refused: ..." for a digit,
+  link (an `:MS#` with no reply gets `:Q#`; a timeout is not a refusal) is kept in `bound_error_` ("Alt/Az GOTO correction refused: ..." for a digit,
   "... failed: ..." for the rest; "...; the mount is N arcsec from the requested Alt/Az"), so Slewing, and the synchronous call, raise it; a lost link is rethrown and the `:MS#` not sent again.
   A `:ST0#` the mount refuses, or a
   tracking stop or restore (#1230) that fails, is not retried: `keep_tracking_failure_locked()` keeps it in
@@ -804,7 +804,7 @@ command channel. Nothing scans the network; the host is typed in.
     re-zeroed at home where they stopped and `:GU#` shows `H` (`Mount::isHome()` is position only, Status.command.cpp
     :48). Upstream 76a6e0a8 (first released in 10.30f) drops the coordinate trust at the start of the search and shows
     `H` only with it. The driver sets `home_position_untrusted_` (version rule `home_rezeroed_on_stop_version()`; an
-    OnStepX version that does not parse counts as before) when `AbortSlew` stops a switch home (its `:Q#` went out, whatever a later stop did; a watched home that
+    OnStepX version that does not parse counts as before) when `AbortSlew` stops a switch home (whether its `:Q#` went out or failed, and whatever a later stop did: a failed write may still have reached the mount, so distrust is the safe side; a watched home that
     showed the search, or an `h` frame with no GOTO on a mount that homes on switches) or `note_motion_end_locked()`
     fails a switch home on code 3 or code 1 (a motor fault). While set, `AtHome` reads false and `FindHome` does not return early on `H` (it still
     does on `h`), so it sends `:hC#` again. A watched home seen running that then completes clears it, and a disconnect
@@ -861,7 +861,7 @@ command channel. Nothing scans the network; the host is typed in.
   - **A home** ends with no GOTO, no `h` and no `g`. At home (`H`) succeeded. A home that ran as a GOTO (no switches:
     OnStepX `Home::request()` sets `HS_HOMING` and starts the GOTO before `:hC#` returns; OnStep 4.x `goHome()`) and
     ends elsewhere fails: "FindHome failed: the mount ended the home without reaching home", as does one whose end
-    frame carries a stop code before any status showed it running. A home with switches (`h` or `g` with no GOTO) is
+    frame carries a stop code before any status showed it running. A home with switches (`h` or `g` with no GOTO; on 4.x not a pulse guide, `g` with `G`) is
     not judged from an end frame with no limit code: after the switches OnStepX moves on to the sense offset (up to
     180 degrees, `Home.command.cpp` `:hC1`/`:hC2`) as an axis move. Before upstream 76a6e0a8 (first released in 10.30f) that move shows nothing in `:GU#`
     (10.30e `Home.cpp` `guideDone()` sets `HS_NONE` first), so `Slewing` reads false for it. From that commit

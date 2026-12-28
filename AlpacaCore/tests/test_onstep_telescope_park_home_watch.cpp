@@ -664,6 +664,34 @@ TEST_CASE("OnStep home watch - a home someone else started right after a GOTO is
     SECTION("poll, a home with no switches: 'h' with a GOTO") { poll_over("phEW180#"); }
 }
 
+// OnStep 4.x: a pulse guide shows 'g' with 'G', which is no home (get_slewing_locked()). A FindHome that has shown
+// nothing yet and then a pulse guide frame must not count as a home that ran: the pulse guide is no sign of the
+// search (note_motion_end_locked()), and the frame after it with nothing shown does not fail the home early. Its claim
+// does not outlive the frame either (end_slew_claim_if_ended_locked()): a PulseGuide is accepted.
+// Falsified by: note_motion_end_locked() counting 'g' with 'G' for the home ("!status.is_pulse_guide_active" dropped:
+// the watch section throws "ended the home without reaching home"); end_slew_claim_if_ended_locked() the same (the
+// claim section refuses the PulseGuide).
+TEST_CASE("OnStep home watch - on OnStep 4.x a pulse guide is not the home running",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    connect_rates(rig, "4.24s");
+    show(rig, "NpEW180#");
+    rig.driver->find_home();
+    rig.clock.advance(seconds(3));  // the request window is over
+    SECTION("the watch") {
+        show(rig, "nNpgGEW180#");  // a pulse guide of a hand controller, no home yet
+        show(rig, "nNpEW183#");    // a limit code, no 'g' or 'H': a home not seen running fails on a code at once
+        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_at_home(); });
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "the mount ended the home without reaching home"));
+    }
+    SECTION("the claim") {
+        show(rig, "NpgGEW180#");  // tracking: PulseGuide needs it
+        CHECK_NOTHROW(rig.driver->pulse_guide(0, 1000));
+        CHECK(rig.mount->count(":Mgn1000#") == 1);
+    }
+}
+
 // OnStep 4.x has no 'h' in :GU# (Command.ino ~721): its switch home shows 'g'. checkHome() (Home.ino) leaves no frame
 // between the passes or before 'H' on ESP32 (a sub-millisecond window on other boards), so Slewing follows the 'g' of
 // the FindHome this driver started and watches; a frame with no 'g' and no 'H' reads false, and a plain guide 'g' with
@@ -1015,8 +1043,8 @@ TEST_CASE("OnStep home watch - findhomeissensorsearch follows 'h' from a hand co
 // that follows leaves AtHome false: the last check of the first section and of the limit-stop case below); dropping the
 // watched or the frame term of "stops_switch_home" (the sense-offset section, the frame-only section); testing
 // home_rezeroed_on_stop_ in no place (the 10.30h section reads AtHome false); the distrust requiring every stop to
-// succeed again ("&& stop_error.empty()" instead of "!abort_failed": the failed-:Qn# section reads AtHome true), or
-// ignoring a failed :Q# (dropping "!abort_failed" to nothing: the failed-:Q# section reads AtHome false).
+// succeed again ("&& stop_error.empty()": the failed-:Qn# section reads AtHome true), or a :Q# that failed leaving the
+// position alone (distrusting only when the :Q# write went out: the failed-:Q# section reads AtHome true).
 TEST_CASE(
     "OnStep home watch - an aborted switch home on OnStepX before 10.30f leaves AtHome false until a home completes",
     "[onstep][telescope][snapshot][limit-stop]") {
@@ -1106,7 +1134,7 @@ TEST_CASE(
         show(rig, "nNpHEo180#");
         CHECK_FALSE(rig.driver->get_at_home());
     }
-    SECTION("10.30e: a :Q# that failed leaves the position alone") {
+    SECTION("10.30e: a :Q# that failed distrusts the position too") {
         connect_rates(rig, "10.30e");
         show(rig, "NpEW180#");
         rig.driver->find_home();
@@ -1116,7 +1144,7 @@ TEST_CASE(
             CHECK(contains(thrown_by([&] { rig.driver->abort_slew(); }).second, "AbortSlew stop failed: lost"));
         }
         show(rig, "nNpHEo180#");
-        CHECK(rig.driver->get_at_home());
+        CHECK_FALSE(rig.driver->get_at_home());  // the failed write may still have reached the mount
     }
     SECTION("10.30e: a reconnect forgets it") {
         connect_rates(rig, "10.30e");
