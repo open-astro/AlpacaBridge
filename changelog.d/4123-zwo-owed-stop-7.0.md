@@ -1,2 +1,0 @@
-### Fixed
-- **ZWO AM telescope: a stop that the driver could not send is no longer forgotten** (AlpacaCore, issue #4123). When the mount gave no clear answer to a slew, or a slew, Park or FindHome ran past its time limit, the driver stops the mount itself. If that stop could not be sent and the client then disconnected, the mount could move on after the next Connect. Now the next Connect sends the stop first and checks it. Covered with simulated mounts only; not run on a rig.

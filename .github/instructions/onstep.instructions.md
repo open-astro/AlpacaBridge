@@ -681,8 +681,8 @@ command channel. Nothing scans the network; the host is typed in.
   the frame is still served, the third latches a fault (ERROR): the
   getters throw `DriverException` "OnStep mount communications compromised" while `Connected` stays
   true and `get_link_fault()` reads "Mount not answering (...)". The poll keeps asking every second,
-  and one good tick clears the fault (INFO). A failed `:GA#`/`:GZ#` read on a slow tick is logged and
-  keeps the last Alt/Az; it does not count. Altitude and Azimuth can therefore be older than
+  and one good tick clears the fault (INFO). A failed `:GA#`/`:GZ#` read on a slow tick or the motion-end tick is logged and
+  keeps the last Alt/Az (after a motion, the mid-motion one until the next slow tick); it does not count. Altitude and Azimuth can therefore be older than
   `DeviceState`'s `TimeStamp` when `:GA#`/`:GZ#` reads fail while `:GU#` and RA/Dec answer, because they keep
   their last values. The reads that answer from the driver's own state,
   `SiteLatitude`, `SiteLongitude`, `UTCDate`, `SiderealTime`, `DestinationSideOfPier`, `GuideRate` (the mount's `:GX90#` value),
@@ -941,7 +941,9 @@ command channel. Nothing scans the network; the host is typed in.
   no driver lock held. A Connect samples the link once, when it holds the state lock (#3921): on a lost link
   it lets go, ends the bodies and takes the lock again before the relink. Every `kStatusPollPeriod` (1 s, start to start on
   the task clock, missed ticks skipped) it reads `:GU#` then `:GRa#`/`:GDe#`, and every
-  `kSlowPollEvery`-th (2nd) tick `:GA#`/`:GZ#` and, while the site is not known, `:Gt#`/`:Gg#` (every
+  `kSlowPollEvery`-th (2nd) tick, and the tick that first shows a motion ended (the previous frame showed a GOTO, a park, a
+  home search or a MoveAxis/guide and this one does not, or a control path's `:GU#` showed the end first), `:GA#`/`:GZ#` (so Alt/Az are never older than the end of a
+  slew), and, while the site is not known, `:Gt#`/`:Gg#` (every
   `kSiteInfoRetryDelay` at most). The tick is the module's probe: it takes its token with
   `PolledState::begin_poll()` before it samples, publishes the frame itself with `PolledState::publish()` and
   returns `std::nullopt`, so the status note and the rate-offset model take only a frame whose publish took. A

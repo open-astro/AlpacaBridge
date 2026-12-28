@@ -76,12 +76,12 @@ namespace {
 // OnStepProtocolWrapper::move_axis_start().
 constexpr double kMaxMoveAxisRateDegPerSec = 4.0;
 // Decision 0010, OnStep adoption (#1783, #2495). util::PolledState runs one poll body that samples the mount every
-// kStatusPollPeriod, start to start on
-// the task clock (ticks missed behind a slow link are skipped, never made up): :GU# and :GRa#/:GDe# on every tick,
-// :GA#/:GZ# on every kSlowPollEvery-th, so Altitude and Azimuth are never older than the 2 s cache they replace. A
-// full tick is five exchanges, about 0.13 s at 9600 baud on the HM-17 (#1242), so the line stays free for commands.
-// kSnapshotMaxAge is the FRESHNESS bound: a frame older than it reads `stale` and is still served. Refusal is the
-// link-loss policy of decision 0009 (the fault latch and util::kLinkStalenessBound), never staleness.
+// kStatusPollPeriod, start to start on the task clock (ticks missed behind a slow link are skipped, never made up):
+// :GU# and :GRa#/:GDe# on every tick, :GA#/:GZ# on every kSlowPollEvery-th and on the tick that first shows a motion
+// ended, so Altitude and Azimuth are never older than the 2 s cache they replace. A full tick is five exchanges, about
+// 0.13 s at 9600 baud on the HM-17 (#1242), so the line stays free for commands. kSnapshotMaxAge is the FRESHNESS
+// bound: a frame older than it reads `stale` and is still served. Refusal is the link-loss policy of decision 0009 (the
+// fault latch and util::kLinkStalenessBound), never staleness.
 constexpr auto kStatusPollPeriod = std::chrono::milliseconds(1000);
 constexpr int kSlowPollEvery = 2;
 constexpr auto kSnapshotMaxAge = std::chrono::milliseconds(3000);
@@ -142,6 +142,7 @@ constexpr double kRateOffsetLimitArcsecPerSiderealSecond = 1800.0;
 // under 1e-6 is a stop, and a stop is sent on a faulted link (the driver checks the fault once it is sent, #1414).
 constexpr util::TelescopeCommandLimits kCommandLimits = [] {
     util::TelescopeCommandLimits limits;
+    limits.clock_range = util::MountClockRange::Utc2000To2099;
     limits.pulse_guide_max_ms = kMaxPulseGuideMs;
     static_assert(kMaxPulseGuideMs == 9999, "the PulseGuide duration text names the maximum");
     limits.texts.pulse_duration = "PulseGuide duration must be 0 to 9999 ms";
@@ -391,6 +392,8 @@ struct PolledFrame {
     double alt_degrees = 0.0;
     double az_degrees = 0.0;
     bool altaz_known = false;
+    // A control-path status write ended a motion this frame's Alt/Az were read during; the next poll tick reads them.
+    bool altaz_owed = false;
     util::TaskClock::clock::time_point sampled_at{};
     std::uint64_t sample_seq = 0;
 };
@@ -2099,6 +2102,7 @@ public:
     }
 
     void set_utc_date(std::chrono::system_clock::time_point utc) override {
+        util::check_utc_date_arguments(kCommandLimits, utc);
         StateLock lock(lock_gate_);
         check_connected();
         // Here, not in set_utc_date_locked(): the connect's own time sync runs
@@ -4184,8 +4188,8 @@ private:
                     AlpacaError::InvalidOperation);
             }
             const MountStatus status = driver.frame_status_locked();
-            if (shows_motion(status) || status.is_parking || driver.goto_unlanded_locked() ||
-                driver.tracking_before_slew_ || driver.manual_axis_slewing_[0] || driver.manual_axis_slewing_[1]) {
+            if (moving_or_parking(status) || driver.goto_unlanded_locked() || driver.tracking_before_slew_ ||
+                driver.manual_axis_slewing_[0] || driver.manual_axis_slewing_[1]) {
                 return;
             }
             require_tracking();
@@ -4711,6 +4715,9 @@ private:
         return status.is_slewing || status.is_homing || (status.is_guide_active && !status.is_pulse_guide_active);
     }
 
+    // shows_motion(), or a park under way ('I').
+    static bool moving_or_parking(const MountStatus& status) { return shows_motion(status) || status.is_parking; }
+
     // An Alt/Az slew's request, kept until the :ST0# that follows its landing may owe the correcting GOTO.
     struct AltAzCorrection {
         double altitude;
@@ -5071,6 +5078,11 @@ private:
             return;
         }
         polled_.write([&status](PolledFrame& frame) {
+            // The write may end a motion this frame's Alt/Az were read during: the poll's own end-of-motion read
+            // would no longer see it, so the next tick owes the read.
+            if (frame.status_known && moving_or_parking(frame.status) && !moving_or_parking(status)) {
+                frame.altaz_owed = true;
+            }
             frame.status = status;
             frame.status_known = true;
         });
@@ -5290,7 +5302,11 @@ private:
     std::optional<std::chrono::nanoseconds> device_state_age() const override { return polled_.age(); }
 
     // One mount sample: :GU# first, so a frame that says "not slewing" carries a position read after the stop,
-    // then :GRa#/:GDe#, and with `full` :GA#/:GZ#. Throws at the first failed exchange of the mandatory part
+    // then :GRa#/:GDe#, and with `full`, or when this frame is the first to show a motion ended (or a control path's
+    // :GU# showed it first: PolledFrame::altaz_owed), :GA#/:GZ#: a
+    // non-full tick that copied Alt/Az from a mid-motion frame would serve "not slewing" beside it until the next full
+    // tick (a motion ends while the previous frame showed it and this one does not: a GOTO, park, home, MoveAxis).
+    // Throws at the first failed exchange of the mandatory part
     // (a tick on a dead link waits out one timeout); a failed Alt/Az read keeps the previous value. Caller holds
     // the operation lock.
     PolledFrame sample_locked(const PolledFrame& previous, bool full) const {
@@ -5306,12 +5322,15 @@ private:
         frame.ra_hours = position.ra_hours;
         frame.dec_degrees = position.dec_degrees;
         frame.equatorial_known = true;
-        if (full) {
+        const bool altaz_due =
+            full || previous.altaz_owed || (moving_or_parking(previous.status) && !moving_or_parking(frame.status));
+        if (altaz_due) {
             try {
                 const AltAz altaz = protocol.get_alt_az();
                 frame.alt_degrees = altaz.altitude_degrees;
                 frame.az_degrees = altaz.azimuth_degrees;
                 frame.altaz_known = true;
+                frame.altaz_owed = false;
             } catch (const std::exception& ex) {
                 if (is_link_lost(ex)) {
                     throw;

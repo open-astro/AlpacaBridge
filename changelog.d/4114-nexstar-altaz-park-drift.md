@@ -1,3 +1,0 @@
-### Fixed
-
-- **Celestron NexStar: `Park` on an Alt-Az mount stays at Azimuth 0, Altitude 0** (AlpacaCore, #4114). This applies when no park position is stored. The mount tracked during the slew and during `SlewSettleTime`, so it moved away from this position by up to 15 arcsec each second. With a settle time of 60 s that is 15 arcmin. The driver now stops tracking when the mount arrives, before the settle time. If the slew took more than about 40 s, the driver sends one more short GOTO to correct the position. An `AbortSlew` during the settle time starts tracking again if it was on. Not tested on hardware.

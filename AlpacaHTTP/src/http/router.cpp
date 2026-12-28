@@ -3579,6 +3579,16 @@ private:
     std::shared_ptr<alpacacore::AlpacaDriver> driver_;
 };
 
+// The change is live even if the device list could not be saved. The web UI reads one warning (#1969, #4183).
+std::string Router::device_change_message(std::string success, bool save_failed, std::string warning) const {
+    if (save_failed) {
+        if (!warning.empty()) warning += ". ";
+        warning += "This change applies to this session but " + persisted_store_->not_saved_text();
+    }
+    if (!warning.empty()) success += ". Warning: " + warning;
+    return success;
+}
+
 Response Router::handle_configure_device(const Request& request, std::uint32_t server_tx_id) {
     const ManagementCall call(request, server_tx_id);
 
@@ -3685,11 +3695,8 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
             warning = warning.empty() ? not_saved : warning + "; " + not_saved;
         }
         persisted_store_->add_or_replace(sanitize_device_config(stored_config));
-        persisted_store_->save();
-
-        // #1969: the web UI shows the text after "Warning: " (configureWarning() in format.js).
-        return call.ok(warning.empty() ? std::string("Device registered successfully")
-                                       : "Device registered successfully. Warning: " + warning);
+        const bool save_failed = !persisted_store_->save();
+        return call.ok(device_change_message("Device registered successfully", save_failed, std::move(warning)));
     } catch (const std::exception& e) {
         // A config field the client typed wrong is InvalidValue: DEBUG, not ERROR (ADR 0007 rule 9).
         if (const auto* alpaca = dynamic_cast<const alpacacore::AlpacaException*>(&e)) {
@@ -3754,9 +3761,7 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
             }
         }
         const bool was_persisted = persisted_store_->remove(device_type_str, device_number);
-        if (was_persisted) {
-            persisted_store_->save();
-        }
+        const bool save_failed = was_persisted && !persisted_store_->save();
         if (!keep_secrets && !removed_unique_id.empty()) {
             secret_store_->remove(removed_unique_id, device_type_str);
         }
@@ -3781,7 +3786,7 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
 
         if (was_registered || was_persisted) {
             util::log_info("Removed device: " + device_type_str + " #" + std::to_string(device_number));
-            return call.ok(std::string("Device removed successfully"));
+            return call.ok(device_change_message("Device removed successfully", save_failed));
         } else {
             return call.error(util::ErrorCode::INVALID_VALUE,
                               "Device not found: " + device_type_str + " #" + std::to_string(device_number));
@@ -3862,11 +3867,12 @@ Response Router::handle_update_device(const Request& request, std::uint32_t serv
             fields[key] = value;
         }
         const auto edit = persisted_store_->update_fields(device, "telescope", fields);
-        if (edit.changed && !edit.saved) {
+        const bool save_failed = edit.changed && !edit.saved;
+        if (save_failed) {
             util::log_warning("Telescope " + std::to_string(device_number) +
                               " optics are in use for this session but " + persisted_store_->not_saved_text());
         }
-        return call.ok(std::string("Device updated successfully"));
+        return call.ok(device_change_message("Device updated successfully", save_failed));
     } catch (const std::exception& e) {
         if (const auto* alpaca = dynamic_cast<const alpacacore::AlpacaException*>(&e)) {
             log_alpaca_exception("Error updating device", *alpaca);

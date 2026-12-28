@@ -645,6 +645,8 @@ neither camera. The rules:
   heaters, and a guess that follows a camera swap is the bug this replaced). Its select
   has no `name`, so it never reaches `FormData`; the submit reads `picker.read()`. A new
   camera-attached switch for another vendor reuses all three pieces.
+- When `CanWrite(id)` is false, `SetSwitch` and `SetSwitchValue` raise `NotImplemented`
+  (0x400) after the id, finite value and connection checks (#4181).
 
 ### FilterWheel semantics (all vendors)
 

@@ -122,6 +122,7 @@ constexpr double kSiderealDegPerSec = 15.0411 / 3600.0;
 // handset refuses them through the wire. The guide-rate write, which sends nothing, checks the fault.
 constexpr util::TelescopeCommandLimits kCommandLimits = [] {
     util::TelescopeCommandLimits limits;
+    limits.clock_range = util::MountClockRange::Local2000To2099;
     limits.pulse_guide_order = util::ParkedFaultOrder::NoFaultCheck;
     limits.pulse_guide_max_ms = kDefaultMaxPulseGuideMs;  // #2292: the handset sets no bound of its own
     limits.move_axis_axes = 2;
@@ -1114,6 +1115,7 @@ public:
     }
 
     void set_utc_date(std::chrono::system_clock::time_point utc) override {
+        util::check_utc_date_arguments(kCommandLimits, utc);
         std::lock_guard<std::mutex> config(config_write_mutex_);
         std::unique_lock<std::mutex> lock(mutex_);
         check_connected();
