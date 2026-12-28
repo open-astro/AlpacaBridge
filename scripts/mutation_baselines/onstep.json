@@ -1232,14 +1232,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp",
-    "at": 621,
-    "mutator": "cxx_ge_to_gt",
-    "line": "} else if (link_socket_fd_ >= 0) {",
-    "classification": "skipped-gap",
-    "reason": "Only a live network fd equal to zero changes. The test process owns stdin, and the socket seam cannot choose the allocated descriptor."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp",
     "at": 632,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "return connected_;",
@@ -2207,14 +2199,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp",
-    "at": 1824,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "it = it->second.expired() ? registry.erase(it) : std::next(it);",
-    "classification": "skipped-gap",
-    "reason": "An expired weak registry entry no longer gets pruned. Acquire can still replace it at the same key. No test observes memory retained after opening many distinct endpoints."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp",
     "at": 2042,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "link_loss_hook_set().store(static_cast<bool>(hook), std::memory_order_release);",
@@ -2312,30 +2296,6 @@
     "line": "return code < 0 ? std::string(\"no reason given\") : \"error code \" + std::to_string(code);",
     "classification": "equivalent",
     "reason": "The refusal handler accepts codes 0 and 25 before it formats the reason. The formatter never receives zero."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp",
-    "at": 109,
-    "mutator": "cxx_add_to_sub",
-    "line": "for (const double k : {nearest - 1.0, nearest, nearest + 1.0}) {",
-    "classification": "skipped-gap",
-    "reason": "The centre candidate is already the nearest full turn except for ties, rounding at a limit or numerical error. Omitting one neighbour can change the selected turn in a tie."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp",
-    "at": 109,
-    "mutator": "cxx_sub_to_add",
-    "line": "for (const double k : {nearest - 1.0, nearest, nearest + 1.0}) {",
-    "classification": "skipped-gap",
-    "reason": "The centre candidate is already the nearest full turn except for ties, rounding at a limit or numerical error. Omitting one neighbour can change the selected turn in a tie."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp",
-    "at": 114,
-    "mutator": "cxx_lt_to_le",
-    "line": "if (!best || std::fabs(candidate - current) < std::fabs(*best - current)) {",
-    "classification": "skipped-gap",
-    "reason": "Equal distances choose a different turn. No tie-breaking direction is specified for two valid destinations at the same distance."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp",
@@ -2582,30 +2542,6 @@
     "line": "double firmware_target = 0.0;",
     "classification": "equivalent",
     "reason": "The move or Sync assigns this local from locked session state or the resolved destination before reading it. Validation failures throw first."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp",
-    "at": 407,
-    "mutator": "cxx_init_const",
-    "line": "bool accepted = false;",
-    "classification": "equivalent",
-    "reason": "The rotator_goto acknowledgement replaces the initializer before the refusal test. A throwing exchange cannot reach it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp",
-    "at": 408,
-    "mutator": "cxx_init_const",
-    "line": "int code = -1;",
-    "classification": "equivalent",
-    "reason": "On refusal the immediately following :GE# assigns the code. On success the short-circuit skips it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp",
-    "at": 440,
-    "mutator": "cxx_gt_to_ge",
-    "line": "state_.write([to](Frame& f) { f.moving = std::fabs(f.angle - to) > kSameAngleDegrees; });",
-    "classification": "skipped-gap",
-    "reason": "The comparison differs only at exactly one millionth of a degree. The fake uses whole arcminutes and does not request that exact offset."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp",
@@ -3978,30 +3914,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 877,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!connected || !connected_ || !protocol.link_alive()) {",
-    "classification": "skipped-gap",
-    "reason": "Observe worker cancellation on an idempotent Connected=true call and a fresh connect. Both routes can return the same Connected state despite different drains of existing tasks."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 877,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (!connected || !connected_ || !protocol.link_alive()) {",
-    "classification": "skipped-gap",
-    "reason": "Observe worker cancellation on an idempotent Connected=true call and a fresh connect. Both routes can return the same Connected state despite different drains of existing tasks."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 890,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (connected && connected_ && !protocol.link_alive()) {",
-    "classification": "skipped-gap",
-    "reason": "A first connect has no wrapper yet. Forcing the connected flag takes the lost-link reset branch before opening the first session. Check for a spurious reconnect warning or reset."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
     "at": 892,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (polled_.link_lost()) {",
@@ -4634,14 +4546,6 @@
       103,
       "((void)(static_cast<unsigned char>(reply[1])), 42)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 2120,
-    "mutator": "cxx_lt_to_le",
-    "line": "code && *code != kCeNotParked && !(*code < 0 && !frame_status_locked().is_parked)) {",
-    "classification": "equivalent",
-    "reason": "refusal_code_locked maps code zero to nullopt, so Unpark only compares a nonzero refusal or -1. The two comparisons agree."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
@@ -5895,14 +5799,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 3712,
-    "mutator": "cxx_le_to_lt",
-    "line": "return separation_degrees(position->ra_hours, position->dec_degrees, ra, dec) <= kStopLandedToleranceDegrees;",
-    "classification": "skipped-gap",
-    "reason": "Only exact equality at one degree changes the stop verdict. The comparison uses the result of the spherical separation calculation, so a nominal one-degree input need not produce exact equality."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
     "at": 3750,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!published_connected_.load() || !onstepx_ || !pier_settings_ || !pier_settings_->flips_enabled) {",
@@ -6230,6 +6126,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 3922,
+    "mutator": "cxx_le_to_lt",
+    "line": "return util::landing_miss_arcsec({position->ra_hours, position->dec_degrees}, {ra, dec}) <=",
+    "classification": "skipped-gap",
+    "reason": "Only a landing miss that rounds to exactly one degree (3600.0 arcsec) changes the stop verdict. The miss is a great-circle distance (sin, cos, asin), so a nominal one-degree input need not give that value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
     "at": 3994,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "return digit_refused(who, RefusedCommand::Goto, reply.empty() ? '?' : reply[0], reply, command, parking);",
@@ -6386,27 +6290,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 4318,
-    "mutator": "cxx_assign_const",
-    "line": "slew_claim_->taken = true;                       // #2522: held until a status shows the GOTO ended",
-    "classification": "skipped-gap",
-    "reason": "An accepted GOTO marked untaken is released by the local guard on return. The frame and start hold already block PulseGuide during the GOTO, so the ordinary refusal check does not isolate this claim."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
     "at": 4325,
     "mutator": "cxx_remove_void_call",
     "line": "util::validate_ra_dec(ra, dec, context);",
     "classification": "equivalent",
     "reason": "Coordinate entry points validate before dispatch. SlewToTarget uses validated stored coordinates and the Alt/Az transform normalizes RA and bounds Dec. This is a second check on the same domain."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 4335,
-    "mutator": "cxx_assign_const",
-    "line": "goto_running_ = true;",
-    "classification": "skipped-gap",
-    "reason": "Before the first positive motion status, goto_running_ is the only guard left in refuse_while_moving_locked once the two-second hold expires. A site write in that gap could go through. After a positive status goto_seen_slewing_ also protects the write."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
@@ -6430,14 +6318,6 @@
     "line": "if (!reading || !reading->value.status_known || !manual_move_ended_locked(reading->value.status)) {",
     "classification": "equivalent",
     "reason": "A manual jog cannot start before connection publishes its frame. Under the state lock, session reset cannot race the read of the frame while the jog flags are set."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 4364,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "return status.is_slewing || (relink_stop_check_ && shows_motion(status));",
-    "classification": "skipped-gap",
-    "reason": "Forcing shows_motion true while relink_stop_check_ is set reports Slewing on an idle mount until verification completes. Need an idle status immediately after relink while the verifier is still waiting."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
@@ -6514,14 +6394,6 @@
     "line": "if (measured && measured->value.sampled_at >= ended_at) {",
     "classification": "equivalent",
     "reason": "A connected wait always has a seeded frame. Failure of the last measurement retains the previous frame rather than removing it, and sampled_at still decides whether to judge it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 4464,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {",
-    "classification": "skipped-gap",
-    "reason": "With default zero settle time the edit unlocks and sleeps for zero, then relocks and checks connection. Only a concurrent change in that extra unlock window or an observer of zero-duration sleeps differs."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
@@ -7027,7 +6899,7 @@
     "mutator": "cxx_le_to_lt",
     "line": "if (miss <= util::kLandingFarMissArcsec) {",
     "classification": "skipped-gap",
-    "reason": "Only axis_miss_arcsec exactly equal to 600 changes this decision. A much larger miss and an exact landing do not exercise the inclusive boundary. Construct a position pair whose floating-point axis difference is exactly 600 arcseconds."
+    "reason": "Only a landing miss exactly equal to 600 changes this decision. A much larger miss and an exact landing do not exercise the inclusive boundary. Construct a position pair whose floating-point distance is exactly 600 arcseconds."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
@@ -7143,14 +7015,6 @@
       56,
       "((void)(stop_error), false)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 5044,
-    "mutator": "cxx_assign_const",
-    "line": "if (owns_locked()) relink_stop_check_ = false;",
-    "classification": "skipped-gap",
-    "reason": "A verified stop should end the special relink motion check. Setting it true means a subsequent handset guide move without a GOTO can keep Slewing true. Observe that frame after verification and before any new driver motion."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
@@ -7582,6 +7446,29 @@
     "line": "driver->release_untaken_slew_claim_locked(claim);",
     "classification": "misreport",
     "reason": "The motion-owner refusal case requires a pulse immediately after a refused GOTO or Park with no intervening poll. The guard releases the unaccepted claim on scope exit. Its instrumented omission still passed all 12 assertions."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5688,
+    "mutator": "cxx_init_const",
+    "line": "bool stops_went_out = true;",
+    "classification": "equivalent",
+    "reason": "The initial value is never read: the locked block below assigns abort_verify_stops_went_out_ or returns before the check starts."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5692,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!abort_verify_pending_.exchange(false) || !connected_) return;",
+    "classification": "equivalent",
+    "reason": "With connected_ forced true, a pending check that a disconnect overtook starts its body. Each hook of that body and its end test connected_ again (owns_locked()), so it sends, reads and stores nothing.",
+    "identity": [
+      1,
+      60,
+      0,
+      70,
+      "((void)(connected_), true)"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",

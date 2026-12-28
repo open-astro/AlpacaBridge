@@ -59,6 +59,10 @@ struct AltaircamApi {
 #define ALTAIR_CONSTANT(name) static constexpr auto name = ALTAIRCAM_##name;
     ALPACACORE_TOUPCAM_FAMILY_CONSTANTS(ALTAIR_CONSTANT)
 #undef ALTAIR_CONSTANT
+
+    // Units EnumV2 lists that are not cameras. ToupTek's CAA bit is
+    // ALTAIRCAM_FLAG_40GIGE in this SDK, a camera's interface, so it is not here.
+    static constexpr auto kAccessoryFlags = ALTAIRCAM_FLAG_FILTERWHEEL | ALTAIRCAM_FLAG_AUTOFOCUSER;
 };
 
 static_assert(ALTAIRCAM_EVENT_IMAGE == touptek::kToupEventImage);

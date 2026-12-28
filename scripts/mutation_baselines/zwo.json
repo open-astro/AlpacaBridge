@@ -269,29 +269,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
-    "at": 587,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!pulse_guiding_.load()) {",
-    "classification": "equivalent",
-    "reason": "With the flag down the end time is the epoch (end_pulses and reset_exposure_state_locked clear both), so the locked check answers false too."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
-    "at": 596,
-    "mutator": "cxx_remove_void_call",
-    "line": "pulse_guiding_.store(false);",
-    "classification": "equivalent",
-    "reason": "The end time has passed and stays passed, so every later read answers false again until a new pulse sets both.",
-    "identity": [
-      1,
-      13,
-      0,
-      40,
-      "((void)(pulse_guiding_), (void)(false))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
     "at": 603,
     "mutator": "cxx_remove_void_call",
     "line": "ensure_connected();",
@@ -541,21 +518,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
-    "at": 1359,
-    "mutator": "cxx_remove_void_call",
-    "line": "pulse_guiding_.store(false);",
-    "classification": "equivalent",
-    "reason": "The end time is reset to the epoch on the next line, so IsPulseGuiding answers false (and clears the flag) on its next read.",
-    "identity": [
-      2,
-      13,
-      0,
-      40,
-      "((void)(pulse_guiding_), (void)(false))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
     "at": 1506,
     "mutator": "cxx_le_to_lt",
     "line": "if (actual.width <= 0 || actual.height <= 0 || actual.bin <= 0 || actual.image_type == ZWOImageType::Unknown ||",
@@ -606,21 +568,6 @@
     "line": "actual_start.start_y != frame.start_y || !supports_format(formats, actual.image_type)) {",
     "classification": "equivalent",
     "reason": "The readback must equal the frame's format, which was chosen from the same supported list, so supports_format() is always true when reached."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
-    "at": 1518,
-    "mutator": "cxx_remove_void_call",
-    "line": "pulse_guiding_.store(false);",
-    "classification": "equivalent",
-    "reason": "The end time is reset to the epoch on the next line, so IsPulseGuiding answers false (and clears the flag) on its next read.",
-    "identity": [
-      3,
-      9,
-      0,
-      36,
-      "((void)(pulse_guiding_), (void)(false))"
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
@@ -1547,22 +1494,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
-    "at": 250,
-    "mutator": "cxx_remove_void_call",
-    "line": "reg.released.notify_all();",
-    "classification": "skipped-gap",
-    "reason": "The claim wait also wakes every 50 ms. Detecting a missing notification requires a hook at the condition variable to distinguish it from that fallback."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
-    "at": 372,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!resolve_network_endpoint(host, port, addr, deadline).empty()) return \"\";",
-    "classification": "equivalent",
-    "reason": "A failed lookup no longer returns early. Addr stays zeroed, the claim and the TCP connect to 0.0.0.0:0 fail, and the probe returns \"\" as before."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
     "at": 380,
     "mutator": "cxx_assign_const",
     "line": "address.length = sizeof(addr);",
@@ -1574,84 +1505,6 @@
       0,
       21,
       "= 17;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
-    "at": 396,
-    "mutator": "cxx_assign_const",
-    "line": "rcv_timeout.tv_usec = static_cast<suseconds_t>(timeout_ms % 1000) * 1000;",
-    "classification": "skipped-gap",
-    "reason": "Shortening SO_RCVTIMEO can add receive attempts before the same probe deadline. The socket tests have no way to observe each kernel timeout."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
-    "at": 407,
-    "mutator": "cxx_lt_to_le",
-    "line": "while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() <",
-    "classification": "skipped-gap",
-    "reason": "This differs only when the next receive starts in the exact millisecond of the deadline. The probe uses the system clock."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
-    "at": 409,
-    "mutator": "cxx_init_const",
-    "line": "char ch = '\\0';",
-    "classification": "equivalent",
-    "reason": "ch is written by recv() before it is read (only n == 1 reads it)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
-    "at": 418,
-    "mutator": "cxx_eq_to_ne",
-    "line": "} else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {",
-    "classification": "skipped-gap",
-    "reason": "Polling an orderly close can last until the deadline. The loopback test cannot count recv calls and the reported probe result stays empty."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
-    "at": 418,
-    "mutator": "cxx_lt_to_ge",
-    "line": "} else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {",
-    "classification": "skipped-gap",
-    "reason": "A receive error other than EAGAIN now retries until the deadline. The socket fake cannot inject a transient recv failure followed by a valid reply."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
-    "at": 418,
-    "mutator": "cxx_lt_to_le",
-    "line": "} else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {",
-    "classification": "equivalent",
-    "reason": "n == 0 already breaks through the first operand, so n <= 0 and n < 0 agree there."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
-    "at": 418,
-    "mutator": "cxx_ne_to_eq",
-    "line": "} else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {",
-    "classification": "equivalent",
-    "reason": "recv() returns EAGAIN only once SO_RCVTIMEO (the probe timeout) passed, which is also the loop's deadline. Another error now loops to that deadline instead of breaking. Either way the probe returns nullopt.",
-    "identity": [
-      1,
-      50,
-      0,
-      52,
-      "=="
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
-    "at": 418,
-    "mutator": "cxx_ne_to_eq",
-    "line": "} else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {",
-    "classification": "equivalent",
-    "reason": "EWOULDBLOCK is EAGAIN on Linux. The probe returns nullopt in both cases.",
-    "identity": [
-      1,
-      69,
-      0,
-      71,
-      "=="
     ]
   },
   {
@@ -2511,22 +2364,6 @@
     "reason": "target_position_ is reset to 0.0 on the line before, so a true flag still answers 0.0."
   },
   {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp",
-    "at": 736,
-    "mutator": "cxx_gt_to_ge",
-    "line": "const double wrap = max_degree > 0.0 ? max_degree : 360.0;  // never 0 or below: NaN takes 360 too",
-    "classification": "equivalent",
-    "reason": "max_degree_ starts at 360 and a connect stores only a positive limit (the info's, the reported one, the one before, or 360), so it is never 0 here."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp",
-    "at": 738,
-    "mutator": "cxx_lt_to_le",
-    "line": "if (normalized < 0.0) {",
-    "classification": "equivalent",
-    "reason": "A remainder of 0 plus the wrap equals the wrap, which the next test subtracts again. 0 either way."
-  },
-  {
     "file": "AlpacaCore/src/vendors/zwo/zwo_sdk_wrapper.cpp",
     "at": 314,
     "mutator": "cxx_remove_void_call",
@@ -2817,21 +2654,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_switch_driver.cpp",
-    "at": 545,
-    "mutator": "cxx_remove_void_call",
-    "line": "camera_id_.reset();",
-    "classification": "equivalent",
-    "reason": "Every connect resolves camera_id_ again for an index or serial binding before it is read.",
-    "identity": [
-      1,
-      13,
-      0,
-      31,
-      "(void)(camera_id_)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_switch_driver.cpp",
     "at": 569,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "bool camera_bound_by_id_only() const { return !camera_index_.has_value() && bound_serial_.empty(); }",
@@ -2866,21 +2688,6 @@
       0,
       39,
       "true"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_switch_driver.cpp",
-    "at": 628,
-    "mutator": "cxx_remove_void_call",
-    "line": "camera_id_.reset();",
-    "classification": "equivalent",
-    "reason": "A failed connect's resolved id is resolved again by the next connect before it is read.",
-    "identity": [
-      2,
-      13,
-      0,
-      31,
-      "(void)(camera_id_)"
     ]
   },
   {
@@ -4282,22 +4089,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 2247,
-    "mutator": "cxx_init_const",
-    "line": "int settle = 0;",
-    "classification": "equivalent",
-    "reason": "Assigned under mutex_ before it is read."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 2253,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (settle > 0) {",
-    "classification": "equivalent",
-    "reason": "A settle time of 0 now sleeps 0 s on the task clock, which returns at once. The same."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
     "at": 2265,
     "mutator": "cxx_remove_void_call",
     "line": "check_connected();",
@@ -4359,14 +4150,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 2306,
-    "mutator": "cxx_init_const",
-    "line": "bool goto_was_active = false;",
-    "classification": "equivalent",
-    "reason": "Assigned under mutex_ before it is read."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
     "at": 2312,
     "mutator": "cxx_remove_void_call",
     "line": "poll_pause_.store(false);",
@@ -4412,21 +4195,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 2351,
-    "mutator": "cxx_assign_const",
-    "line": "goto_setup_pending_ = false;",
-    "classification": "skipped-gap",
-    "reason": "The tests need a way to stage a superseded Sync while a refused GOTO start left goto_setup_pending_ set. Only that Sync's ownership check and the poll's landing check read it before the next command fences the GOTO.",
-    "identity": [
-      1,
-      37,
-      0,
-      38,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
     "at": 2377,
     "mutator": "cxx_remove_void_call",
     "line": "slew_hold_.clear();",
@@ -4442,36 +4210,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 2378,
-    "mutator": "cxx_assign_const",
-    "line": "goto_active_ = false;",
-    "classification": "equivalent",
-    "reason": "Only a body cancelled by a disconnect reaches it, and the next connect and its fence reset goto_active_.",
-    "identity": [
-      1,
-      26,
-      0,
-      27,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 2379,
-    "mutator": "cxx_assign_const",
-    "line": "goto_setup_pending_ = false;",
-    "classification": "equivalent",
-    "reason": "Only a disconnect can cancel the task while it still owns setup. The next connect resets setup.",
-    "identity": [
-      2,
-      33,
-      0,
-      34,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
     "at": 2380,
     "mutator": "cxx_remove_void_call",
     "line": "poll_pause_.store(false);",
@@ -4483,29 +4221,6 @@
       0,
       37,
       "((void)(poll_pause_), (void)(false))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 2386,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (goto_claim_ == claim && ctx.stop_reason() == util::StopReason::None && connected_.load()) {",
-    "classification": "equivalent",
-    "reason": "A failure kept by a body of a disconnected driver is cleared by the next connect (clear_last_slew_error_locked()) before Slewing can read it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 2391,
-    "mutator": "cxx_assign_const",
-    "line": "goto_setup_pending_ = false;",
-    "classification": "equivalent",
-    "reason": "A failed GOTO makes Slewing raise its error until the next command, AbortSlew or a reconnect, each of which fences the GOTO (clears goto_setup_pending_) first.",
-    "identity": [
-      3,
-      41,
-      0,
-      42,
-      "= 1;"
     ]
   },
   {
@@ -5089,14 +4804,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 3234,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (frame.status && (goto_active_ || park_command_active_ || manual_axis_slewing_[0] ||",
-    "classification": "equivalent",
-    "reason": "A frame from the connect's first status read on carries a status, so the check is true whenever the motion flags are."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
     "at": 3243,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (poll_pause_.load() || poll_stop_.load()) return true;",
@@ -5550,46 +5257,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 3770,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!goto_accepted_at_ || goto_bound_claim_ != goto_claim_) return;",
-    "classification": "equivalent",
-    "reason": "note_goto_landed_locked() runs only for an active GOTO past its setup, which :MS acceptance gave goto_accepted_at_, so it is never empty here."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 3771,
-    "mutator": "cxx_remove_void_call",
-    "line": "goto_accepted_at_.reset();",
-    "classification": "equivalent",
-    "reason": "goto_active_ is cleared in the same section, and the bound and the landing both require it, so the stale stamp is never read."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 3773,
-    "mutator": "cxx_le_to_lt",
-    "line": "if (miss <= util::kLandingFarMissArcsec || !last_slew_error_.empty()) return;",
-    "classification": "equivalent",
-    "reason": "The adjacent double inputs to acos around the limit give 599.9999999974 and 600.0000000052 arcseconds on arm64. Neither gives exactly 600."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 3773,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (miss <= util::kLandingFarMissArcsec || !last_slew_error_.empty()) return;",
-    "classification": "equivalent",
-    "reason": "An error kept before the landing comes from the GOTO bound, which also resets goto_accepted_at_, so the landing check has already returned at its first test."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 3787,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "goto_accepted_at_ && now - *goto_accepted_at_ >= kDefaultSlewTimeout) {",
-    "classification": "equivalent",
-    "reason": "The GOTO bound's stamp is set at :MS acceptance with goto_bound_claim_, and fence_goto() clears goto_active_ when the bound fires, so an active bound GOTO always has the stamp."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
     "at": 3811,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected_.load()) return;",
@@ -5602,14 +5269,6 @@
       35,
       "((void)(connected_), true)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 3822,
-    "mutator": "cxx_remove_void_call",
-    "line": "goto_accepted_at_.reset();  // this GOTO's bound is spent",
-    "classification": "equivalent",
-    "reason": "fence_goto() just cleared goto_active_, which the bound decision requires, so the stale stamp is never read."
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
@@ -5725,6 +5384,14 @@
       55,
       "(void)(driver.pulse_send_cv_)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 3948,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (miss <= util::kLandingFarMissArcsec) {",
+    "classification": "skipped-gap",
+    "reason": "Only a landing miss that rounds to exactly 600.0 arcsec changes the decision. The miss is a great-circle distance (sin, cos, asin), so no nominal input gives that value reliably."
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
@@ -5873,6 +5540,14 @@
     "line": "if (!connected_.load() || ctx.stop_reason() != util::StopReason::None) return;  // a disconnect, quiet",
     "classification": "equivalent",
     "reason": "A write that failed on a connected driver is logged and the body returns either way. A disconnected one also returns, only with a WARN."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4137,
+    "mutator": "cxx_remove_void_call",
+    "line": "write_frame_locked();",
+    "classification": "skipped-gap",
+    "reason": "In add_stop_check_error_locked(). The frame holds no error text, and this function changes no field that the frame shows. The writers of those fields publish them, and the next poll publishes the frame again."
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",

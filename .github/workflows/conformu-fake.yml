@@ -228,6 +228,9 @@ jobs:
     name: List the fake ConformU run rows
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read  # the ci-hold label
     outputs:
       rows: ${{ steps.list.outputs.rows }}
     steps:
@@ -236,6 +239,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2  # the PR merge commit and its base parent, for the changed files
+
+      - name: Stop while the pull request carries ci-hold
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/ci-hold.sh
 
       - name: Changed files (pull requests only)
         # A pull_request run checks out the merge commit, whose first parent is the base.
