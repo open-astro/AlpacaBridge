@@ -3751,8 +3751,9 @@ private:
     //   elsewhere failed. A home with switches ('h' or 'g' without a GOTO) is left to the bound: after the switches
     //   OnStepX moves the axes on to the sense offset (up to 180 degrees, Home.cpp guideDone(), Home.command.cpp :hC1),
     //   with nothing in :GU# before upstream 76a6e0a8 (first released in 10.30f; 'h' from then on,
-    //   get_slewing_locked()), and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE;
-    //   on boards other than ESP32 the timer interrupt can show a frame in that gap, see get_slewing_locked()).
+    //   get_slewing_locked()), and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE),
+    //   which no frame shows on ESP32 and only a board with the timer interrupt (AVR, Teensy, STM32) can show, for
+    //   one frame (see get_slewing_locked()).
     //   So is a home not yet seen running. The exception is an OnStepX switch home that ends with a limit switch
     //   code (general error 3, kGeneralErrorLimitSense) or a motor fault (1, kGeneralErrorMotorFault): OnStepX writes
     //   the limit codes as they stand (Limits.cpp poll(): `error.limitSense.axisN.min/max =
