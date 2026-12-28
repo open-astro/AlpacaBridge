@@ -5605,8 +5605,9 @@ TEST_CASE("iOptron motion bound - a stop that fails leaves the MoveAxis its cap 
 }
 
 // #3905: the parked check comes after the stop. A mount that parked during a MoveAxis gets the stop, the jog ends, and
-// the client still gets InvalidWhileParked; no tracking command follows.
-TEST_CASE("iOptron MoveAxis - rate 0 on a mount that parked stops the axis and starts no tracking (#3905)",
+// the client still gets InvalidWhileParked; no tracking command follows. A status read that fails does not fail the
+// stop.
+TEST_CASE("iOptron MoveAxis - rate 0 sends its stop before the parked check (#3905)",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
@@ -5615,13 +5616,25 @@ TEST_CASE("iOptron MoveAxis - rate 0 on a mount that parked stops the axis and s
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);
     driver->move_axis(0, driver->get_axis_rate_range(0).second);
-    mount.set_system_status(6);  // parked
-    age_past_connect_grace(clock);
-    REQUIRE(driver->get_at_park());
-    const int tracking_writes = mount.count(":ST1#") + mount.count(":ST0#");
-    require_alpaca_error([&] { driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::InvalidWhileParked);
+    SECTION("a mount that parked gets the stop, and no tracking is started") {
+        mount.set_system_status(6);  // parked
+        age_past_connect_grace(clock);
+        REQUIRE(driver->get_at_park());
+        const int tracking_writes = mount.count(":ST1#") + mount.count(":ST0#");
+        require_alpaca_error([&] { driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::InvalidWhileParked);
+        CHECK(mount.count(":ST1#") + mount.count(":ST0#") == tracking_writes);
+    }
+    SECTION("a status read that fails, with no link fault, does not fail the stop") {
+        // The poll is paused and its frame is older than the freshness bound, so a command that needs the status
+        // reads it from the mount, and that read fails.
+        io::set_state_poll_paused_for_testing(*driver, true);
+        clock.advance(std::chrono::seconds(2));
+        REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+        REQUIRE(driver->get_link_fault().empty());
+        mount.fail_next_reads(1);
+        REQUIRE_NOTHROW(driver->move_axis(0, 0.0));
+    }
     CHECK(mount.count(":qR#") == 1);
-    CHECK(mount.count(":ST1#") + mount.count(":ST0#") == tracking_writes);
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);
 }
