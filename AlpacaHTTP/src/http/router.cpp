@@ -3521,6 +3521,17 @@ private:
     const std::set<EditedDevice> devices_;
 };
 
+// Only after removal or successful replacement, outside the op lock. A refused edit restores the driver
+// with its client registrations and downloads intact.
+void Router::retire_device(alpacacore::AlpacaDriver& device) {
+    // Purging under the op lock would let another caller create a second mutex for the same device (#162).
+    client_ledger_->purge(&device);
+    // An ImageArray request can still hold the old camera and block every other image build (#3924, #4170).
+    if (auto* camera = dynamic_cast<alpacacore::CameraDriver*>(&device)) {
+        camera->set_image_downloads_allowed(false);
+    }
+}
+
 // The device a configuredevice call replaces, out of the registry while the new
 // one registers. Unless replaced() ran, it goes back as it was, connection
 // included, so a refused edit changes nothing: the caller's DeviceEdit keeps its
@@ -3551,13 +3562,13 @@ public:
     const nlohmann::json* entry() const { return entry_ ? &*entry_ : nullptr; }
 
     // The new device, with the config `now`, is registered: forgets the old one and returns its driver. The caller
-    // stores the new entry and saves, and destroys the driver after its DeviceEdit has ended.
+    // stores the new entry and saves, then releases its reference after its DeviceEdit has ended.
     std::shared_ptr<alpacacore::AlpacaDriver> replaced(const nlohmann::json& now) {
         if (!PersistedConfigStore::matches(now, key_.device_type, key_.device_number)) {
             router_.persisted_store_->remove(key_.device_type, key_.device_number);
             router_.set_registration_warning(router_.string_to_device_type(key_.device_type), key_.device_number, {});
         }
-        if (driver_) router_.client_ledger_->purge(driver_.get());
+        if (driver_) router_.retire_device(*driver_);
         return std::exchange(driver_, nullptr);
     }
 
@@ -3765,20 +3776,7 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
                 client_ledger_->clear(device.get());
                 was_registered = registry.unregister_device(device_type, device_number);
             }
-            // Reap the device's registry + op-mutex entries now that it is
-            // out of the DeviceRegistry (issue #162: the op-mutex map grew
-            // unboundedly across add/remove cycles). Must happen AFTER the
-            // op lock is released — erasing under it is the mint-a-fresh-
-            // mutex trap. Stragglers that fetched the device shared_ptr
-            // pre-removal cannot re-insert entries after this: the
-            // device_is_current guards in ClientConnectionLedger::op_mutex and
-            // the registering handlers refuse a device the registry no
-            // longer resolves (PR #164 review).
-            client_ledger_->purge(device.get());
-            // A request inside ImageArray keeps the removed camera alive: end its download (issue #3924).
-            if (auto* camera = dynamic_cast<alpacacore::CameraDriver*>(device.get())) {
-                camera->set_image_downloads_allowed(false);
-            }
+            retire_device(*device);
         }
 
         if (was_registered || was_persisted) {

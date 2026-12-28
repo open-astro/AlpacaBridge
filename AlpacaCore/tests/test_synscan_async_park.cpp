@@ -880,7 +880,8 @@ std::unique_ptr<alpacacore::TelescopeDriver> connect_default_park_driver(alpacac
     return driver;
 }
 
-// The pole GOTO counterweights down: Dec +90 or -90 at hour angle +6 h (RA = LST - 6 h at longitude 0).
+// The pole GOTO counterweights down: Dec +89.5 or -89.5 (0.5 degrees short of the pole, #4173) at hour angle +6 h
+// (RA = LST - 6 h at longitude 0).
 void check_pole_park_goto(const std::string& cmd, double pole_dec) {
     INFO("Park GOTO: " << cmd);
     CHECK(goto_second_degrees(cmd) == Catch::Approx(pole_dec).margin(0.001));
@@ -902,7 +903,7 @@ TEST_CASE("SynScan Park without SetPark - a northern equatorial mount parks at t
     REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
     const auto gotos = st->goto_snapshot();
     REQUIRE(gotos.size() == 1);
-    check_pole_park_goto(gotos.front(), 90.0);
+    check_pole_park_goto(gotos.front(), 89.5);
     driver->set_connected(false);
 }
 
@@ -919,7 +920,38 @@ TEST_CASE("SynScan Park without SetPark - a southern equatorial mount parks at t
     REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
     const auto gotos = st->goto_snapshot();
     REQUIRE(gotos.size() == 1);
-    check_pole_park_goto(gotos.front(), -90.0);
+    check_pole_park_goto(gotos.front(), -89.5);
+    driver->set_connected(false);
+}
+
+// #4173: SetPark with the mount at its home position saves the pole. The GOTO still stops 0.5 degrees short of it, on
+// the hour-angle target (a known site) and on the saved RA and Dec (no site), and the Park lands on what was sent.
+TEST_CASE("SynScan Park after SetPark at the pole - the GOTO stops 0.5 degrees short of the pole",
+          "[synscan][telescope][park]") {
+    struct Case {
+        const char* position;
+        double dec;
+        bool site;
+    };
+    const auto c = GENERATE(Case{"40000000,40000000#", 89.5, true}, Case{"40000000,C0000000#", -89.5, true},
+                            Case{"40000000,C0000000#", -89.5, false}, Case{"40000000,20000000#", 45.0, true});
+    CAPTURE(c.position, c.site);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->no_location.store(!c.site);
+    st->set_position(c.position);  // RA 6 h
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = connect_default_park_driver(server, clock);
+
+    driver->set_park();
+    driver->park();
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
+    const auto gotos = st->goto_snapshot();
+    REQUIRE(gotos.size() == 1);
+    INFO("Park GOTO: " << gotos.front());
+    CHECK(goto_second_degrees(gotos.front()) == Catch::Approx(c.dec).margin(0.001));
+    CHECK(goto_ra_hours(gotos.front()) == Catch::Approx(6.0).margin(0.001));
     driver->set_connected(false);
 }
 
@@ -957,7 +989,7 @@ TEST_CASE("SynScan Park without SetPark - a second Park after a slew elsewhere g
     REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
     const auto gotos = st->goto_snapshot();
     REQUIRE(gotos.size() == 2);
-    check_pole_park_goto(gotos.back(), 90.0);
+    check_pole_park_goto(gotos.back(), 89.5);
     driver->set_connected(false);
 }
 
@@ -1003,7 +1035,7 @@ TEST_CASE("SynScan Park without SetPark - an unknown alignment with no site park
     REQUIRE(driver->get_at_park());
     const auto retried = st->goto_snapshot();
     REQUIRE(retried.size() == 2);
-    check_pole_park_goto(retried.back(), 90.0);
+    check_pole_park_goto(retried.back(), 89.5);
     driver->set_connected(false);
 }
 

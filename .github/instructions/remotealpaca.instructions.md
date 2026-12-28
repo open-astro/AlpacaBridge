@@ -424,8 +424,9 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
   slot while a stop still waits for it. The reader gets `NotConnected` when the link went, else `InvalidOperation` (not
   "asked too early": there was an image). An ended download is never a link fault, and the next exposure downloads as
   usual. Nothing else ends one: a slow download that still moves keeps its whole timeout, with no low-speed limit.
-  AlpacaHTTP calls `set_image_downloads_allowed(false)` when a camera is removed (the request inside `ImageArray` holds
-  the last reference to the driver) and before `Server::stop()` joins its workers; a server start allows downloads again.
+  AlpacaHTTP calls `set_image_downloads_allowed(false)` when it removes or replaces a camera (#4170). An `ImageArray`
+  request can still hold the old driver. A refused edit restores the camera with downloads still enabled.
+  `Server::stop()` also disables downloads before joining its workers. A server start allows them again.
 - A refused connection on any command or on the image download is a lost link at once; another call with no reply is
   `DriverException`. Actions and `Command*` are not forwarded.
 
