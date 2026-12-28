@@ -165,10 +165,12 @@ TEST_CASE("ToupTek camera - LastExposure publishes only accepted frames and surv
         }
         check_metadata();
         if (outcome == "abort" || outcome == "stop") {
-            if (outcome == "abort")
-                driver->abort_exposure();
-            else
-                driver->stop_exposure();
+            if (outcome == "stop") {
+                // #4188: the camera cannot end a frame early and keep it, so the refusal leaves the exposure running.
+                CHECK(error_code_of([&] { driver->stop_exposure(); }) == alpacacore::AlpacaError::MethodNotImplemented);
+                CHECK(driver->get_camera_state() == alpacacore::CameraState::Exposing);
+            }
+            driver->abort_exposure();
             CHECK_FALSE(driver->get_image_ready());
         } else {
             if (outcome == "deadline" || outcome == "late frame") {

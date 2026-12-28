@@ -2261,8 +2261,7 @@ TEST_CASE("FakeZWOSDK - the camera models answer as the rig's ASI533MC Pro and A
         stop.get();
         CHECK(sdk.raw_get_exposure_status(id) == FakeZWOSDK::ExposureStatus::Success);
 
-        // A 500 ms exposure stopped 50 ms in: the rig answered in 200 ms with no frame (not Success); the fake
-        // answers Failed, the harsher of the possible non-Success values.
+        // A 500 ms exposure stopped 50 ms in: the rig answered ASI_EXP_FAILED, no frame.
         sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, 500'000, false);
         sdk.raw_start_exposure(id, false);
         clock.advance(milliseconds(50));

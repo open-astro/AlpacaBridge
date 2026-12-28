@@ -665,7 +665,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return camera_info_valid_ && camera_info_.supports_tec_onoff;
     }
-    bool get_can_stop_exposure() const override { return true; }
+    bool get_can_stop_exposure() const override {
+        // StopExposure would have to hand back the frame acquired so far, but Toupcam_Stop ends the stream without a
+        // frame event, so a triggered frame cannot be ended early and kept (#4188). AbortExposure discards it.
+        return false;
+    }
 
     // Toupcam_get_Temperature and the TEC get_Option reads are synchronous USB
     // control transfers (~50-70 ms each on an SBC). DeviceState reads
@@ -1113,9 +1117,6 @@ public:
         ensure_connected();
         throw AlpacaException("Sub-exposure duration not supported", AlpacaError::NotImplemented);
     }
-
-    // StopExposure is the same: this camera cannot end a triggered frame early and keep it.
-    void abort_exposure() override { stop_exposure(); }
 
     void pulse_guide(int direction, int duration) override {
         if (direction < 0 || direction > 3) {
@@ -1600,7 +1601,7 @@ public:
             std::rethrow_exception(failure);  // kept by the session until the next StartExposure
         };
         // No body ran when the start is refused (NotConnected, or the previous body still finishing) or when an
-        // AbortExposure or StopExposure recorded during the reservation ended it as it published (issue #1996,
+        // AbortExposure recorded during the reservation ended it as it published (issue #1996,
         // decision 0020 rule 9): the stream and the settings still need what they needed.
         const auto restore_unstarted = [&] {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -1622,6 +1623,12 @@ public:
     }
 
     void stop_exposure() override {
+        ensure_connected();
+        throw AlpacaException("StopExposure is not supported (CanStopExposure is false); use AbortExposure",
+                              AlpacaError::MethodNotImplemented);
+    }
+
+    void abort_exposure() override {
         ensure_connected();
         bool exposing = false;
         {
