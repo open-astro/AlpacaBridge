@@ -1169,6 +1169,11 @@ public:
                 dec_duty_rate_deg_s_ = 0.0;
             } else {
                 set_tracking_locked(lock, tracking);
+                // open-astro#3903: a Tracking=false during this goto took the landing's restart with it, and the next
+                // leg of the goto stops the drive that this write started. The landing owes the restart again.
+                if (tracking && goto_awaits_landing_locked()) {
+                    restore_tracking_after_slew_ = true;
+                }
             }
             need_duty = tracking_ && (ra_duty_rate_deg_s_ != 0.0 || dec_duty_rate_deg_s_ != 0.0);
             started = tracking_;
@@ -4221,6 +4226,12 @@ private:
                pulse_axis_active_[channel - 1] || (leftover_axes_locked() & (1U << (channel - 1))) != 0;
     }
 
+    // True from the start of a goto until its landing, where restore_tracking_after_slew_locked() runs: not for a Park
+    // or a FindHome, which end with Tracking off, and not once a MoveAxis ended the goto (#3903).
+    bool goto_awaits_landing_locked() const {
+        return (goto_in_progress_ || slewing_cached_) && !parking_ && !homing_ && !goto_ended_by_jog_;
+    }
+
     // True when Tracking is on but nothing drives RA: a goto that a Dec jog ended had stopped the drive and never got
     // to restart it (#3903). A drive that the RightAscensionRate offset cancels is a rate of zero, not a loss.
     bool ra_drive_missing_locked() const {
@@ -5594,6 +5605,7 @@ private:
             // Tracking is off from here, before the wait for Dec: a DeclinationRate write in that wait starts no
             // offset, and a Tracking=true in it is a new start, which nothing below overwrites (open-astro#4048).
             tracking_ = false;
+            restore_tracking_after_slew_ = false;  // a goto still to land must not start it again (#3903)
             // Let the duty worker exit while tracking is off; re-enabling
             // tracking recomputes the duty rates and restarts it. The RA stop
             // above already halted the axis for a duty-regime RA offset.

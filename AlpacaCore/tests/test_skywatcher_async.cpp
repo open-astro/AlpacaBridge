@@ -11220,6 +11220,22 @@ TEST_CASE("SkyWatcher async - a Tracking write during a GoTo does not end it (#3
     rig.driver->set_connected(false);
 }
 
+// #3903: the landing put back the tracking that the goto found at its start, over the client's Tracking=false, and
+// the motion-limit guard had ended with that write.
+TEST_CASE("SkyWatcher async - Tracking=false during a GoTo holds after the landing (#3903)",
+          "[skywatcher][async][goto-safety]") {
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }));
+    CHECK(rig.on_target());  // the goto still reaches its target
+    rig.run_for(3s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
 // #3903: the end of a jog restarts the drive and the DeclinationRate offset, the offset not over a Dec pulse.
 TEST_CASE("SkyWatcher async - the tracking restore after an RA MoveAxis leaves a Dec pulse alone (#3903)",
           "[skywatcher][async][moveaxis][pulseguide]") {

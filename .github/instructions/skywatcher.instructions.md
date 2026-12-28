@@ -198,6 +198,12 @@ datagrams before each send so replies cannot get off-by-one.
   `DeclinationRate` write in that wait is not undone and starts nothing by mistake. A `Tracking=true` whose Dec offset the
   board refuses stops RA again: RA never runs on with Tracking off. During a Park or FindHome that has both axes, `Tracking=false` sends nothing: both end with Tracking off.
   On a faulted link the stop still goes out (#2068).
+- **A `Tracking=false` during a goto holds after the landing (#3903).** The false branch of `set_tracking_locked()` clears
+  `restore_tracking_after_slew_`, so the landing starts no drive (the motion-limit guard ended with the write). A
+  `Tracking=true` later in the same goto sets it again (`goto_awaits_landing_locked()`): the goto's next leg stops the
+  drive that the write started, and the landing owes the restart. The write still stops or starts RA at once, and the
+  goto re-gotos to its target. Tests: `Tracking=false during a GoTo holds after the landing (#3903)` and
+  `a Tracking write during a GoTo does not end it (#3903)`.
 - **A Tracking write or restore leaves Dec to a MoveAxis, from the MoveAxis's claim on (#4048).** It asks
   `jog_has_axis_locked()` after its wait for RA, and so do a duty burst that would start and the exit stop of a duty
   worker. The end of the MoveAxis re-applies the offset. A `DeclinationRate` or `TrackingRate` write and the end of a
