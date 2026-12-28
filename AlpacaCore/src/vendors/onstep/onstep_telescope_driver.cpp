@@ -264,15 +264,11 @@ bool firmware_answers_product_description(const std::string& version) {
     return patch >= 'b' && patch <= 'z';
 }
 
-// Whether the firmware takes a client-set RA/Dec rate offset (:SXTR/:SXTD) and applies it at once (#3815). OnStepX
-// before the fix eased a small change in over about 20 s (hjd1964/OnStepX#159), so a write could not be verified and
-// the driver left the offsets read-only (#3734). OnStepX 79d8e42de makes :SXTR/:SXTD call update(), and a changed
-// offset skips the easing. That commit sat for 10 minutes in builds still numbered 10.30c (the patch-level bump to
-// 10.30d came 10 minutes later), so those builds stay read-only, which is safe. The rule: 10.30 with a patch letter
-// from 'd' on, 10.31 and later, and a major above 10. Not 10.30 with no letter, 10.30c and older, OnStep 4.x, or a
-// version that does not parse. No OnStepX command reports the fix, so the version is the only signal.
-bool rate_offsets_settable_version(const std::string& version) {
-    // Require the whole M.mm reply, optionally followed by one lowercase patch letter.
+// Whether an OnStepX version reply is 10.30 with a patch letter of at least `patch_letter`, or 10.31 and later, or a
+// major above 10. Requires the whole M.mm reply, optionally followed by one lowercase patch letter. Not 10.30 with no
+// letter, an older minor, or a version that does not parse (false, so a caller that wants the other answer for an
+// unparseable version negates a check on the same letter).
+bool onstepx_version_at_least(const std::string& version, char patch_letter) {
     const char* begin = version.data();
     const char* end = begin + version.size();
     unsigned major = 0;
@@ -282,8 +278,17 @@ bool rate_offsets_settable_version(const std::string& version) {
     const auto [suffix, minor_error] = std::from_chars(dot + 1, end, minor);
     if (minor_error != std::errc{} || suffix - (dot + 1) > 4) return false;
     if (suffix != end && (suffix + 1 != end || *suffix < 'a' || *suffix > 'z')) return false;
-    return major > 10 || (major == 10 && (minor > 30 || (minor == 30 && suffix != end && *suffix >= 'd')));
+    return major > 10 || (major == 10 && (minor > 30 || (minor == 30 && suffix != end && *suffix >= patch_letter)));
 }
+
+// Whether the firmware takes a client-set RA/Dec rate offset (:SXTR/:SXTD) and applies it at once (#3815). OnStepX
+// before the fix eased a small change in over about 20 s (hjd1964/OnStepX#159), so a write could not be verified and
+// the driver left the offsets read-only (#3734). OnStepX 79d8e42de makes :SXTR/:SXTD call update(), and a changed
+// offset skips the easing. That commit sat for 10 minutes in builds still numbered 10.30c (the patch-level bump to
+// 10.30d came 10 minutes later), so those builds stay read-only, which is safe. The rule: 10.30 with a patch letter
+// from 'd' on, 10.31 and later, and a major above 10. Not 10.30 with no letter, 10.30c and older, OnStep 4.x, or a
+// version that does not parse. No OnStepX command reports the fix, so the version is the only signal.
+bool rate_offsets_settable_version(const std::string& version) { return onstepx_version_at_least(version, 'd'); }
 
 // Whether an OnStepX firmware re-zeroes the axes at home when a switch home ends without completing (an abort, a limit
 // switch): released 10.30e and earlier. Home::guideDone() calls reset() there (10.27m, 10.30e), setting the instrument
@@ -293,18 +298,7 @@ bool rate_offsets_settable_version(const std::string& version) {
 // The rule: 10.30 with no patch letter or a letter below 'f', 10.29 and older. Not 10.30f and later, 10.31 and later,
 // or a major above 10. A version that does not parse counts as before (the safe answer: AtHome stays false after an
 // abort). Only asked of OnStepX firmware (onstepx_).
-bool home_rezeroed_on_stop_version(const std::string& version) {
-    const char* begin = version.data();
-    const char* end = begin + version.size();
-    unsigned major = 0;
-    unsigned minor = 0;
-    const auto [dot, major_error] = std::from_chars(begin, end, major);
-    if (major_error != std::errc{} || dot - begin > 4 || dot == end || *dot != '.') return true;
-    const auto [suffix, minor_error] = std::from_chars(dot + 1, end, minor);
-    if (minor_error != std::errc{} || suffix - (dot + 1) > 4) return true;
-    if (suffix != end && (suffix + 1 != end || *suffix < 'a' || *suffix > 'z')) return true;
-    return !(major > 10 || (major == 10 && (minor > 30 || (minor == 30 && suffix != end && *suffix >= 'f'))));
-}
+bool home_rezeroed_on_stop_version(const std::string& version) { return !onstepx_version_at_least(version, 'f'); }
 
 // The sidereal rate in arcseconds per SI second, the unit of :GX90#'s multiple.
 constexpr double kSiderealArcsecPerSecond = 15.0410686;
@@ -3747,8 +3741,9 @@ private:
     //   elsewhere failed. A home with switches ('h' or 'g' without a GOTO) is left to the bound: after the switches
     //   OnStepX moves the axes on to the sense offset (up to 180 degrees, Home.cpp guideDone(), Home.command.cpp :hC1),
     //   with nothing in :GU# before upstream 76a6e0a8 (first released in 10.30f; 'h' from then on,
-    //   get_slewing_locked()), and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE;
-    //   on boards other than ESP32 the timer interrupt can show a frame in that gap, see get_slewing_locked()).
+    //   get_slewing_locked()), and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE),
+    //   which no frame shows on ESP32 and only a board with the timer interrupt (AVR, Teensy, STM32) can show, for
+    //   one frame (see get_slewing_locked()).
     //   So is a home not yet seen running. The exception is an OnStepX switch home that ends with a limit switch
     //   code (general error 3, kGeneralErrorLimitSense) or a motor fault (1, kGeneralErrorMotorFault): OnStepX writes
     //   the limit codes as they stand (Limits.cpp poll(): `error.limitSense.axisN.min/max =
@@ -4306,13 +4301,17 @@ private:
     // cannot read the firmware's LIMIT_SENSE_STRICT. OnStep 4.x latches its codes until :Te#, an unpark, a home reset
     // or a reboot, so a code 3 there can be stale and a refusal on it would block the :Te# that clears it: these limit
     // refusals are OnStepX's only. Reads the served frame.
-    bool limit_switch_open_locked() const { return onstepx_ && frame_status_locked().general_error == 3; }
+    bool limit_switch_open_locked() const {
+        return onstepx_ && frame_status_locked().general_error == kGeneralErrorLimitSense;
+    }
 
     // The Tracking refusal of a slew or a flip: while a limit switch is open it names that too. OnStepX does not always
     // turn tracking off for a switch, so the text only adds the switch to a refusal Tracking already caused.
     std::string tracking_required_text_locked(const char* who) const {
         return std::string(who) + " requires Tracking to be true" +
-               (limit_switch_open_locked() ? stop_code_suffix(3, limit_stop_reason(3)) : std::string());
+               (limit_switch_open_locked()
+                    ? stop_code_suffix(kGeneralErrorLimitSense, limit_stop_reason(kGeneralErrorLimitSense))
+                    : std::string());
     }
 
     // ── Rates (OnStepX tracking rate, rate offsets, pulse-guide rate) ──────────

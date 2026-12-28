@@ -25,8 +25,9 @@
 //   - `follow_goto` shows tracking off for a GOTO, also on a mount that was tracking, where the firmware keeps the
 //     tracking flag; `first_goto_tracks` holds for one :MS# only. A rig that tracks sets the status from its
 //     on_command hook instead.
-//   - The site, clock and target writes (:St#, :Sg#, :SL#, :SC#, :SG#, :Sr#, :Sd#) are accepted and change nothing the
-//     matching reads answer; a target counts only at the next :CM#.
+//   - The site, clock and target writes (:St#, :Sg#, :SG#, :SL#, :SC# in the order the driver sends them at connect,
+//     then :Sr#, :Sd# with a GOTO or sync) are accepted and change nothing the matching reads answer; a target counts
+//     only at the next :CM#.
 //   - :GA#/:GZ# do not follow the position: they answer fixed values, or what set_alt_az() or a :CM# sync pair says.
 //   - :GVC# answers the unknown-command "0#": a firmware without the command sends no reply at all.
 //   - The OnStepX-only reads (:GXEE#, :GX94#, :GXE9#...) are answered whatever `version` says; OnStep 4.x answers "0".
