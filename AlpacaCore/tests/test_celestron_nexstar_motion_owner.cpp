@@ -54,6 +54,7 @@ struct NexstarRig {
     std::atomic<alpacacore::test::Latch*> hold_next_cancel{nullptr};  // keeps the next GOTO cancel on the wire
     std::atomic<int> lose_cancels{0};                                 // this many cancels never reach the mount
     std::atomic<alpacacore::test::Latch*> hold_next_home{nullptr};    // keeps the next MC_LEVEL_START on the wire
+    std::atomic<int> lose_rate_stops{0};                              // this many rate 0 frames never reach the mount
     std::unique_ptr<alpacacore::test::FakeMountServer> server;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
@@ -72,6 +73,11 @@ struct NexstarRig {
                 }
                 if (command.size() > 3 && command[0] == 'P' && command[3] == '\x0B') {
                     if (auto* latch = hold_next_home.exchange(nullptr)) latch->block();
+                }
+                if (command.size() > 5 && command[0] == 'P' && (command[3] == 6 || command[3] == 7) &&
+                    command[4] == 0 && command[5] == 0 && lose_rate_stops > 0) {
+                    --lose_rate_stops;
+                    return {};
                 }
                 return answer(command);
             });
@@ -886,4 +892,37 @@ TEST_CASE(
     CHECK(zero_rate_stops(*rig.st, 1) == stops);
     rig.driver->set_connected(true);
     CHECK(zero_rate_stops(*rig.st, 1) > stops);
+}
+
+// #3905: a rate 0 that the mount did not answer says nothing about the axis. The jog keeps Slewing and its limit, and
+// Slewing raises the failure.
+TEST_CASE("Celestron motion owner - a MoveAxis at rate 0 that fails keeps Slewing and the limit (#3905)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    NexstarRig rig(300, kKnownModel);
+    const auto cap = jog_capped(rig, 1);
+    rig.lose_rate_stops = 1;
+    require_alpaca_error([&] { rig.driver->move_axis(1, 0.0); }, alpacacore::AlpacaError::DriverException);
+    CHECK(slewing_error(*rig.driver).find("MoveAxis stop failed") != std::string::npos);
+    CHECK_FALSE(pulse_accepted(rig, 0));  // refused on an axis that a MoveAxis moves
+    const int stops = zero_rate_stops(*rig.st, 1);
+    CHECK(step_body_until(rig, cap, [&] {
+        return slewing_error(*rig.driver).find("the longest allowed; the driver stopped it") != std::string::npos;
+    }));
+    CHECK(zero_rate_stops(*rig.st, 1) > stops);
+}
+
+// #3905: a MoveAxis takes a FindHome over, so nothing completes the home search. Once the other axis of the search is
+// done and the jog is stopped, nothing moves.
+TEST_CASE("Celestron motion owner - Slewing reads false after a MoveAxis over FindHome was stopped (#3905)",
+          "[celestron][telescope][motion-owner][goto-safety]") {
+    NexstarRig rig;
+    rig.st->hold_home.store(true);
+    rig.driver->find_home();
+    rig.driver->move_axis(0, 0.5);
+    rig.st->hold_home.store(false);
+    REQUIRE(cel::poll_status_now_for_testing(*rig.driver));  // one poll tick reads the Dec motor's search done
+    REQUIRE(pulse_accepted(rig, 0));                         // nothing drives Dec any more
+    rig.driver->move_axis(0, 0.0);
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_at_home());
 }
