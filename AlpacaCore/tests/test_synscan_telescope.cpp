@@ -1222,9 +1222,8 @@ TEST_CASE("SynScan Telescope Driver - failed tracking restore after an RA stop d
         driver->move_axis(0, 1.0);
         REQUIRE(driver->get_slewing());
         fail_t->store(true);
-        // AbortSlew verifies its stop on the task clock (#2412).
-        require_alpaca_error([&] { alpacacore::test::abort_slew_stepping(clock, *driver); },
-                             alpacacore::AlpacaError::DriverException);
+        // AbortSlew verifies its stop on the task clock (#2412). The stop check sends the restore (#4196).
+        REQUIRE_NOTHROW(alpacacore::test::abort_slew_stepping(clock, *driver));
     }
     SECTION("MoveAxis stop") {
         driver->move_axis(0, 1.0);
