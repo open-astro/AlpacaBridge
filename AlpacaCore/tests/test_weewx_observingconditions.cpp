@@ -1541,3 +1541,217 @@ TEST_CASE(
     connect_parked(*driver, clock);
     CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
 }
+
+namespace {
+
+// A feed whose current block is `current`, with no observation time.
+std::string feed_of(const std::string& current) { return R"({"lcd_datasheet":{"current":{)" + current + "}}}"; }
+
+}  // namespace
+
+// #3916: the same weather in WeeWX's three unit systems (US, METRIC and METRICWX, with WeeWX's own labels) reads the
+// same: 10 C, dew point 5 C, 12 m/s, 800 hPa at the station, 5 C sky sensor.
+// Falsified by: weewx_observingconditions_driver.cpp read_sensor() always converting with units.front() (the metric
+// temperature reads -12.2 and the metric wind 19.3).
+TEST_CASE("WeeWX current parsing - US, metric and metric-wx feeds give the same readings", "[weewx]") {
+    const std::string us =
+        feed_of(R"("outTemp":{"value":50.0,"units":"\u00b0F"},"outHumidity":{"value":40.0,"units":"%"},)"
+                R"("dewpoint":{"value":41.0,"units":"\u00b0F"},"wind_speed":{"value":26.8432355,"units":" mph"},)"
+                R"("pressure":{"value":23.6239987,"units":" inHg"},"sqmTemp":{"value":41.0,"units":"\u00b0F"})");
+    const std::string metric =
+        feed_of(R"("outTemp":{"value":10.0,"units":"\u00b0C"},"outHumidity":{"value":40.0,"units":"%"},)"
+                R"("dewpoint":{"value":5.0,"units":"\u00b0C"},"wind_speed":{"value":43.2,"units":" km/h"},)"
+                R"("pressure":{"value":800.0,"units":" mbar"},"sqmTemp":{"value":5.0,"units":"\u00b0C"})");
+    const std::string metric_wx =
+        feed_of(R"("outTemp":{"value":10.0,"units":"\u00b0C"},"outHumidity":{"value":40.0,"units":"%"},)"
+                R"("dewpoint":{"value":5.0,"units":"\u00b0C"},"wind_speed":{"value":12.0,"units":" m/s"},)"
+                R"("pressure":{"value":800.0,"units":" mbar"},"sqmTemp":{"value":5.0,"units":"\u00b0C"})");
+    for (const std::string& payload : {us, metric, metric_wx}) {
+        INFO(payload);
+        const auto v = alpacacore::vendor::weewx::parse_weewx_current(payload);
+        REQUIRE(v.has_value());
+        CHECK(std::abs(v->temperature_c - 10.0) < 1e-6);
+        CHECK(std::abs(v->humidity - 40.0) < 1e-6);
+        CHECK(std::abs(v->dewpoint_c - 5.0) < 1e-6);
+        CHECK(std::abs(v->wind_speed_ms - 12.0) < 1e-5);
+        CHECK(std::abs(v->pressure_hpa - 800.0) < 1e-3);
+        CHECK(std::abs(v->sky_temperature_c - 5.0) < 1e-6);
+    }
+}
+
+// #3916: every label the driver knows, in each way a feed can write it: the degree sign as UTF-8, a JSON escape or an
+// HTML entity or left out (WeeWX's strict_ascii encoding), an escaped '/', spaces and either case.
+// Falsified by: weewx_observingconditions_driver.cpp normalize_unit() not removing "&deg;" (the "&deg;C" row reads
+// 37.8, the US conversion).
+TEST_CASE("WeeWX current parsing - each known unit label converts to the ASCOM unit", "[weewx]") {
+    using alpacacore::vendor::weewx::WeeWxCurrentValues;
+    struct Row {
+        const char* key;
+        double WeeWxCurrentValues::*member;
+        const char* label;
+        double expected;  // of a value of 100
+    };
+    constexpr double knot = 51.4444444;
+    const Row rows[] = {
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "\xC2\xB0\x46", 37.7777778},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "\\u00b0F", 37.7777778},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "degree_F", 37.7777778},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "\xC2\xB0\x43", 100.0},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "\\u00b0C", 100.0},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "\\u00B0C", 100.0},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "&#176;C", 100.0},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "&deg;C", 100.0},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "C", 100.0},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "degree_C", 100.0},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "K", -173.15},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "degree_K", -173.15},
+        {"dewpoint", &WeeWxCurrentValues::dewpoint_c, "\\u00b0C", 100.0},
+        {"sqmTemp", &WeeWxCurrentValues::sky_temperature_c, "\\u00b0C", 100.0},
+        {"outHumidity", &WeeWxCurrentValues::humidity, "%", 100.0},
+        {"outHumidity", &WeeWxCurrentValues::humidity, "percent", 100.0},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "MPH", 44.704},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "mile_per_hour", 44.704},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "km\\/h", 27.7777778},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "kmh", 27.7777778},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "kph", 27.7777778},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "km_per_hour", 27.7777778},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "m/s", 100.0},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "mps", 100.0},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "meter_per_second", 100.0},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, " knots", knot},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "knot", knot},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "kn", knot},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "kt", knot},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "kts", knot},
+        {"pressure", &WeeWxCurrentValues::pressure_hpa, "inHg", 3386.38866667},
+        {"pressure", &WeeWxCurrentValues::pressure_hpa, "mbar", 100.0},
+        {"pressure", &WeeWxCurrentValues::pressure_hpa, "hPa", 100.0},
+        {"pressure", &WeeWxCurrentValues::pressure_hpa, "kPa", 1000.0},
+        {"pressure", &WeeWxCurrentValues::pressure_hpa, "mmHg", 133.322387},
+        {"barometer", &WeeWxCurrentValues::pressure_hpa, "mbar", 100.0},
+    };
+    for (const Row& row : rows) {
+        INFO(row.key << " in " << row.label);
+        const auto v = alpacacore::vendor::weewx::parse_weewx_current(
+            feed_of("\"" + std::string(row.key) + R"(":{"value":100.0,"units":")" + row.label + "\"}"));
+        REQUIRE(v.has_value());
+        CHECK(std::abs((*v).*(row.member) - row.expected) < 1e-5);
+    }
+    // The label counts wherever it stands in the sensor's object.
+    const auto late = alpacacore::vendor::weewx::parse_weewx_current(
+        feed_of(R"("wind_speed":{"value":100.0,"note":")" + std::string(60, 'x') + R"(","units":"km/h"})"));
+    REQUIRE(late.has_value());
+    CHECK(std::abs(late->wind_speed_ms - 27.7777778) < 1e-5);
+}
+
+// #3916, the 7.0.x rule: a value whose unit is missing, not a string or not one the driver knows is read as its US
+// unit (degF, mph, inHg), as every value was before the driver read the label. No sensor is refused for its unit.
+// Falsified by: weewx_observingconditions_driver.cpp read_sensor() returning NaN when no unit matches (a feed with no
+// "units" loses every sensor but humidity and sky quality).
+TEST_CASE("WeeWX current parsing - a missing or unknown unit is read as the US unit", "[weewx]") {
+    for (const char* units : {"", R"(,"units":null)", R"(,"units":7)", R"(,"units":"")", R"(,"units":" Bft")"}) {
+        INFO(units);
+        const std::string u = units;
+        const auto v = alpacacore::vendor::weewx::parse_weewx_current(feed_of(
+            R"("outTemp":{"value":50.0)" + u + R"(},"dewpoint":{"value":41.0)" + u + R"(},"wind_speed":{"value":10.0)" +
+            u + R"(},"pressure":{"value":30.0)" + u + R"(},"sqmTemp":{"value":41.0)" + u + "}"));
+        REQUIRE(v.has_value());
+        CHECK(std::abs(v->temperature_c - 10.0) < 1e-6);
+        CHECK(std::abs(v->dewpoint_c - 5.0) < 1e-6);
+        CHECK(std::abs(v->wind_speed_ms - 4.4704) < 1e-6);
+        CHECK(std::abs(v->pressure_hpa - 1015.9166) < 1e-3);
+        CHECK(std::abs(v->sky_temperature_c - 5.0) < 1e-6);
+    }
+}
+
+// #3916: ASCOM's Pressure is the pressure at the site, WeeWX's `pressure`; `barometer` is reduced to sea level. The
+// station pressure is served when the feed has it. The 7.0.x rule: the barometer is still served when `pressure` gives
+// no number, so no feed loses its Pressure.
+// Falsified by: weewx_observingconditions_driver.cpp parse_snapshot() reading "barometer" before "pressure" (a feed
+// with both reads 1015.9, the sea-level value).
+TEST_CASE("WeeWX current parsing - Pressure is the station pressure, else the barometer", "[weewx]") {
+    const auto pressure_of = [](const std::string& current) {
+        const auto v = alpacacore::vendor::weewx::parse_weewx_current(feed_of(current));
+        REQUIRE(v.has_value());
+        return v->pressure_hpa;
+    };
+    const std::string barometer = R"("barometer":{"value":30.0,"units":" inHg"})";
+    CHECK(std::abs(pressure_of(R"("pressure":{"value":23.6239987,"units":" inHg"},)" + barometer) - 800.0) < 1e-3);
+    CHECK(std::abs(pressure_of(barometer + R"(,"pressure":{"value":800.0,"units":" mbar"})") - 800.0) < 1e-3);
+    CHECK(std::abs(pressure_of(barometer) - 1015.9166) < 1e-3);
+    CHECK(std::abs(pressure_of(R"("barometer":{"value":30.0})") - 1015.9166) < 1e-3);
+    CHECK(std::abs(pressure_of(R"("barometer":{"value":1013.0,"units":" mbar"})") - 1013.0) < 1e-3);
+    for (const char* no_number :
+         {"null", R"({"value":null})", R"("N/A")", R"({"units":" mbar"})", "800.0", R"({"value":"   N/A"})"}) {
+        INFO(no_number);
+        CHECK(std::abs(pressure_of(R"("pressure":)" + std::string(no_number) + "," + barometer) - 1015.9166) < 1e-3);
+    }
+    CHECK(std::isnan(pressure_of(R"("outTemp":{"value":50.0})")));
+}
+
+// #3916: the Pressure description names both sources, and a feed with only the barometer keeps a Pressure a client
+// can read.
+// Falsified by: weewx_observingconditions_driver.cpp parse_snapshot() without its barometer fallback (Pressure is
+// PropertyNotImplemented over full_payload(), which has only the barometer).
+TEST_CASE("WeeWX ObservingConditions Driver - a feed with only the barometer still serves Pressure", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{[] { return full_payload(); }};
+    auto driver = make_fake_driver(fake, clock, std::chrono::seconds(900));
+    connect_parked(*driver, clock);
+    CHECK(std::abs(driver->get_pressure() - 1015.9166) < 1e-3);
+    CHECK(driver->get_sensor_description("Pressure") == "Pressure (WeeWX pressure, else the sea-level barometer)");
+    driver->set_connected(false);
+}
+
+// #3916: the log names each feed key that was read as its US unit, once per Connect: at the Connect, then only for a
+// key not named yet, and again after the next Connect. A feed that names every unit logs nothing.
+// Falsified by: weewx_observingconditions_driver.cpp set_connected() without assumed_units_warned_.clear() (the
+// second Connect logs nothing).
+TEST_CASE("WeeWX ObservingConditions Driver - a value read as its US unit is logged once per Connect", "[weewx]") {
+    using alpacacore::logging::LogLevel;
+    alpacacore::test::FakeTaskClock clock;  // first: it, the fake client and the sink outlive the driver
+    std::mutex mutex;
+    std::string current = R"("outTemp":{"value":50.0},"outHumidity":{"value":40.0},"wind_speed":{"value":10.0})";
+    alpacacore::test::FakeHttpClient fake{[&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return feed_of(current);
+    }};
+    std::vector<std::pair<LogLevel, std::string>> lines;
+    alpacacore::test::CaseLogSink sink(LogLevel::Info, [&](LogLevel level, std::string_view message) {
+        if (message.rfind("Read as US units", 0) == 0) {
+            std::lock_guard<std::mutex> lock(mutex);
+            lines.emplace_back(level, std::string(message));
+        }
+    });
+    const auto logged = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return std::exchange(lines, {});
+    };
+    const auto set_current = [&](const char* text) {
+        std::lock_guard<std::mutex> lock(mutex);
+        current = text;
+    };
+    const std::string prefix = "Read as US units (degF, mph, inHg), the feed names no known unit for: ";
+    auto driver = make_fake_driver(fake, clock, std::chrono::seconds(900));
+    connect_parked(*driver, clock);
+    CHECK(logged() == std::vector{std::pair{LogLevel::Warn, prefix + "outTemp, wind_speed"}});
+    driver->refresh();
+    poll_once(clock, std::chrono::seconds(900));
+    CHECK(logged().empty());
+
+    set_current(R"("outTemp":{"value":50.0},"dewpoint":{"value":41.0,"units":"?"},"barometer":{"value":30.0})");
+    driver->refresh();
+    CHECK(logged() == std::vector{std::pair{LogLevel::Warn, prefix + "dewpoint, barometer"}});
+    poll_once(clock, std::chrono::seconds(900));
+    CHECK(logged().empty());
+
+    driver->set_connected(false);
+    connect_parked(*driver, clock);
+    CHECK(logged() == std::vector{std::pair{LogLevel::Warn, prefix + "outTemp, dewpoint, barometer"}});
+
+    set_current(R"("outTemp":{"value":10.0,"units":"\u00b0C"},"wind_speed":{"value":12.0,"units":" m/s"})");
+    driver->set_connected(false);
+    connect_parked(*driver, clock);
+    CHECK(logged().empty());
+    driver->set_connected(false);
+}

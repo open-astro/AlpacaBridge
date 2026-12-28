@@ -39,6 +39,26 @@ The fake ConformU row (`scripts/conformu_fake_runs.tsv`, #2697) runs the driver 
 feed of all seven sensors (`conformu_observingconditions_factories.h`), with the poll on the real task clock; it is
 fake evidence only.
 
+#### Units and Pressure (issue #3916)
+
+The feed is `lcd_datasheet.current`: one object per sensor, `{"value": n, "units": "label"}`. This is the shape of the
+weewx-json extension's template, which writes `units` beside every value: the label WeeWX prints for the unit the
+report is set to. A station can report in US, METRIC or METRICWX units, or mix them, so the label decides per sensor.
+
+- `outTemp`, `dewpoint`, `sqmTemp`: °F, °C, K. `wind_speed`: mph, km/h, m/s, knots. `pressure` and `barometer`: inHg,
+  mbar, hPa, kPa, mmHg. WeeWX's unit names (`degree_C`, `km_per_hour`) and the common short forms count too. The degree
+  sign may be UTF-8, a JSON escape, an HTML entity or missing (WeeWX's `strict_ascii`). A new label goes in the unit
+  tables of `weewx_observingconditions_driver.cpp`.
+- **On 7.0.x a missing or unknown label is read as the US unit** (°F, mph, inHg: the first entry of each table), which
+  is what the driver did for every value before it read the label. The driver logs one WARN for each such feed key,
+  once per Connect; the label itself is not logged, it is text from the feed. `main` refuses such a value with
+  `DriverException`; that is a breaking change and is not on 7.0.x. A merge down keeps `main`'s version.
+- `outHumidity` is a percentage in every WeeWX unit system and `sqm` is in mag/arcsec²: their labels are not read.
+- **Pressure** is `pressure`, the pressure at the station, when it gives a number. `barometer` is reduced to sea level
+  and ASCOM wants the pressure at the site. On 7.0.x the barometer is still served when `pressure` gives no number (no
+  such member, `null`, a string, an object with no `"value"`), so no feed loses its Pressure. `main` serves `pressure`
+  only (`PropertyNotImplemented` for a feed with only `barometer`); a merge down keeps `main`'s version.
+
 #### Observation time (issue #3025)
 
 `TimeSinceLastUpdate` counts from the observation time the feed reports: `current.dateTime`, then the datasheet's
