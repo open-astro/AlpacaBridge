@@ -2693,12 +2693,12 @@ public:
             // which moves no longer than the jog: every stop of the jog stops both.
             homing_ = false;
         } else if (stop_goto) {
-            const std::uint8_t leftover = leftover_axes_locked();
+            const std::optional<LeftoverAxis> kept = leftover_axes_locked() != 0 ? leftover_ : std::nullopt;
             motion_owner_.cancel(util::MotionOwner::kBothAxes);
             // The initiator lock keeps every other command out until the stops are sent, so the gate needs no claim.
             const std::string stop_error = stop_park_slew(lock, [] { return true; });
             if (!stop_error.empty()) {
-                keep_leftover_locked(leftover);
+                keep_leftover_locked(kept);
                 last_home_error_.clear();
                 last_slew_error_ = "MoveAxis stop failed: " + stop_error;
                 // The mount may still be moving: leave Slewing and the slew state as they were.
@@ -2800,7 +2800,7 @@ public:
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         bool was_moving = false;
         bool owes_stop = false;
-        std::uint8_t leftover = 0;
+        std::optional<LeftoverAxis> kept;
         int aborted_park_mode = 0;  // the tracking mode that the park to end has stopped (#4114)
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2808,7 +2808,7 @@ public:
             check_not_fully_parked_locked("AbortSlew");  // AbortSlew may end a park in flight
             was_moving = motion_to_verify_locked();
             owes_stop = stop_to_owe_locked();
-            leftover = leftover_axes_locked();
+            if (leftover_axes_locked() != 0) kept = leftover_;
             // The claim supersedes the slew or park body, which finds itself Superseded and writes nothing. It is
             // bumped before any stop goes out: a blocking slew that sees the mount stopped must also see that it
             // was superseded, so it cannot run its completion tail. The park state
@@ -2833,7 +2833,7 @@ public:
         // behind any motion command in flight.
         const std::string stop_error = stop_park_slew(lock, [] { return true; });
         if (!stop_error.empty()) {
-            keep_leftover_locked(leftover);
+            keep_leftover_locked(kept);
             last_home_error_.clear();
             last_slew_error_ = "AbortSlew stop failed: " + stop_error;
             // The mount may still be moving: leave Slewing and the slew state as they were.
@@ -3437,10 +3437,12 @@ private:
         return leftover_ && !lost_locked(leftover_->watch) ? leftover_->watch.axes : std::uint8_t{0};
     }
 
-    // A stop that failed left the motion on `axes` (leftover_axes_locked() before the stop) running: watch it on
-    // (#3905). Under mutex_.
-    void keep_leftover_locked(std::uint8_t axes) {
-        if (axes != 0 && leftover_) leftover_->watch = motion_owner_.observe(axes);
+    // A stop that failed left the motion of `kept` (leftover_ before the stop's cancel, when it still watched an axis)
+    // running: watch it on (#3905). The copy is the source, not leftover_: a poll tick during the stop resets
+    // leftover_, because the cancel made its watch lost (probe_leftover_axis()). Under mutex_. `kept` is a
+    // std::optional<LeftoverAxis>, a type that is declared with the members below.
+    void keep_leftover_locked(const auto& kept) {
+        if (kept) leftover_ = LeftoverAxis{motion_owner_.observe(kept->watch.axes), kept->home};
     }
 
     static bool same_claim(const util::MotionClaim& a, const util::MotionClaim& b) {

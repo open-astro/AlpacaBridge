@@ -921,6 +921,47 @@ TEST_CASE("Celestron motion owner - a failed MoveAxis at rate 0 on an axis with 
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// #3905: a MoveAxis took axis 0 from a GOTO, which drives axis 1 on. A stop of both axes that fails leaves that GOTO
+// running, so the driver keeps watching axis 1, also when a poll tick ran while the stop was on the wire.
+TEST_CASE("Celestron motion owner - a failed stop of both axes keeps the watch on the older GOTO (#3905)",
+          "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    alpacacore::test::Latch cancel;
+    std::atomic<bool> planned{false};
+    NexstarRig rig(300);
+    const ReleaseOnExit release_cancel{cancel};
+    rig.st->goto_never_ends.store(true);
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    rig.driver->move_axis(0, 0.5);
+    REQUIRE_FALSE(pulse_accepted(rig, 0));  // the GOTO drives Dec on
+    // The stop's GOTO cancel is held on the wire and then lost, and one poll tick runs meanwhile.
+    rig.hold_next_cancel = &cancel;
+    rig.lose_cancels = 1;
+    std::future<int> stop;
+    SECTION("MoveAxis at rate 0") {
+        stop = std::async(std::launch::async,
+                          [&] { return alpacacore::test::worker_code_of([&] { rig.driver->move_axis(0, 0.0); }); });
+    }
+    SECTION("AbortSlew") {
+        stop = std::async(std::launch::async,
+                          [&] { return alpacacore::test::worker_code_of([&] { rig.driver->abort_slew(); }); });
+    }
+    REQUIRE(cancel.wait_entered());
+    cel::set_status_poll_after_plan_hook_for_testing(*rig.driver, [&] { planned = true; });
+    auto poll = std::async(std::launch::async, [&] { return cel::poll_status_now_for_testing(*rig.driver); });
+    CHECK(wait_until([&] { return planned.load(); }, 5s));  // the tick is past its look at the older GOTO
+    cancel.release();
+    CHECK(stop.get() == alpacacore::AlpacaError::DriverException);
+    (void)poll.get();
+    cel::set_status_poll_after_plan_hook_for_testing(*rig.driver, nullptr);
+    CHECK_FALSE(pulse_accepted(rig, 0));  // still refused on the axis that the GOTO drives
+    const int dec_stops = zero_rate_stops(*rig.st, 1);
+    const int cancels = rig.st->cancel_goto_count.load();
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));  // the stops are answered now
+    CHECK(rig.st->cancel_goto_count.load() > cancels);
+    CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);  // both axes, not the MoveAxis axis alone
+}
+
 // #3905: a MoveAxis takes a FindHome over, so nothing completes the home search. Once the other axis of the search is
 // done and the jog is stopped, nothing moves.
 TEST_CASE("Celestron motion owner - Slewing reads false after a MoveAxis over FindHome was stopped (#3905)",
