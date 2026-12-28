@@ -726,8 +726,8 @@ command channel. Nothing scans the network; the host is typed in.
   (`Limits.cpp` ~325-338), and with the default shared min/max pin and `LIMIT_SENSE_STRICT OFF`
   (`Config.defaults.h:794`) only on the edge, so `Tracking=true` is not refused for a switch (the driver cannot read the
   firmware's config). With a limit switch open, `Tracking=true` is accepted and reads true while the axis that senses the switch does
-  not move (`Axis.cpp:661`, same line in 10.30h: `baseFreq = 0.0F` for a sensed shared min/max switch or a motion
-  error); it tracks again once the switch closes. That is the firmware's own flag, not something the driver refuses,
+  not move (`Axis.cpp:661`, same line in 10.30h: `baseFreq = 0.0F` for a sensed shared min/max switch, a motion
+  error or a motor fault); it tracks again once the switch closes. That is the firmware's own flag, not something the driver refuses,
   by design (#4112). The text reads the served frame (no I/O, decision 0016), so a frame up to one poll period old can
   still name a switch just after it closes (decision 0010 rule 6: a stale frame is served as it is). OnStep 4.x
   is unchanged. A slew that started untracked and ended tracked (that first GOTO) gets
