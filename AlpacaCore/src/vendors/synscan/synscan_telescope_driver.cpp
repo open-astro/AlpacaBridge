@@ -1529,6 +1529,8 @@ public:
                 without_lock(lock, [&] { protocol.move_axis_variable_rate(axis, slew_rate_deg_per_sec); });
             } catch (...) {
                 pulse_hold_[axis_index] = previous_window;
+                // The rate may have reached the mount before the link went, and no stop body waits for it yet (#3739).
+                note_motion_on_lost_link_locked(true);
                 throw;
             }
             // The rate has landed and this turn is still held: an older pulse on this axis, parked in its wait or
@@ -3230,6 +3232,9 @@ private:
                 }
             }
         });
+        // The superseded body may have returned by now, and the slew's own state is not written yet, so nothing else
+        // shows the axis this stop was for. Over a lost link the next Connect owes it (#3739).
+        note_motion_on_lost_link_locked(true);
         for (std::size_t axis = 0; axis < errors.size(); ++axis) {
             if (!errors[axis].empty()) {
                 ALPACA_LOG_ERROR("SynScan", "stop of a pulse superseded by a slew failed on axis " +

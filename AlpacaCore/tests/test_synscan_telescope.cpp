@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -2583,4 +2584,81 @@ TEST_CASE("SynScan Link - a pulse guide running when the link is lost is stopped
     CHECK(rig.handset.command_count('M') > stops);
     CHECK(rig.handset.command_count('T') > modes);  // the RA stop ends tracking, so its mode goes back
     check_stops_lead(rig, from);
+}
+
+// #3739: a slew or Park supersedes a running pulse, whose body then returns and sends nothing, and sends the stop
+// that pulse owed itself. When that stop meets the lost link nothing else shows the axis still runs at the guide
+// rate, so the record is made there. RA only: the slew gate reads no tracking mode while an RA pulse runs, so no
+// earlier exchange of the command meets the loss.
+TEST_CASE(
+    "SynScan Link - a pulse guide that a slew or Park superseded over the lost link is stopped by the next "
+    "Connect",
+    "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);  // a mode the driver knows, so the relink restores it
+    d.set_park();          // a Park that needs no read before its stop
+    auto ended = std::make_shared<std::promise<void>>();
+    const std::shared_future<void> body_ended = ended->get_future().share();
+    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(d, [ended](std::function<void()> body) {
+        return std::thread([body = std::move(body), ended] {
+            body();
+            ended->set_value();
+        });
+    });
+    d.pulse_guide(3, 5000);  // West: RA; its stop body waits out the pulse on the task clock
+    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(d, {});
+    REQUIRE(d.get_is_pulse_guiding());
+    const int stops = rig.handset.command_count('M');
+    rig.server->reset_connections();
+    {
+        // The superseded body has returned before the stop goes out, so the pulse slot no longer shows the motion.
+        const SendFault after_body([body_ended](const std::string&) {
+            (void)body_ended.wait_for(std::chrono::seconds(5));
+            return false;
+        });
+        SECTION("Park") {
+            require_alpaca_error([&] { d.park(); }, alpacacore::AlpacaError::NotConnected);
+        }
+        SECTION("SlewToCoordinatesAsync") {
+            require_alpaca_error([&] { d.slew_to_coordinates_async(2.0, 46.0); },
+                                 alpacacore::AlpacaError::NotConnected);
+        }
+    }
+    REQUIRE(body_ended.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+    check_relink_stops(rig, stops);
+}
+
+// #3739: the link goes while the handset takes the pulse's rate command: the axis runs, and PulseGuide throws before a
+// stop body exists. A MoveAxis in the same place is recorded through its jog flag.
+TEST_CASE("SynScan Link - a pulse guide whose rate command met the lost link is stopped by the next Connect",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);                  // a mode the driver knows, so the relink restores it
+    const int direction = GENERATE(3, 0);  // West: RA; North: Dec
+    INFO("direction " << direction);
+    rig.server->hang_up_on(std::string{'P', 3, static_cast<char>(direction == 3 ? 16 : 17)});
+    CHECK(alpacacore::test::error_code_of([&] { d.pulse_guide(direction, 5000); }) != 0);
+    check_relink_stops(rig, rig.handset.command_count('M'));
+}
+
+// #3739: the other side of the pulse record. A pulse that ran to its end sent its own stop, so a link lost after it
+// leaves the next Connect nothing to stop.
+TEST_CASE("SynScan Link - a pulse guide that ended before the link was lost owes no relink stop",
+          "[synscan][telescope][unit][link-lost]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    const int direction = GENERATE(3, 0);  // West: RA; North: Dec
+    INFO("direction " << direction);
+    d.pulse_guide(direction, 500);
+    REQUIRE(advance_until(rig.clock, [&] { return !d.get_is_pulse_guiding(); }));
+    const int stops = rig.handset.command_count('M');
+    rig.server->reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    CHECK(d.get_connected());
+    CHECK(rig.handset.command_count('M') == stops);
 }
