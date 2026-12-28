@@ -2375,6 +2375,52 @@ TEST_CASE("SynScan GOTO landing - a GOTO sent right after a landing is repeated 
     driver->set_connected(false);
 }
 
+// The position read at the last landing is no start once the mount was moved off it with no poll since: a jog, a guide
+// pulse or a GOTO that was aborted.
+TEST_CASE("SynScan GOTO landing - a motion after a landing leaves the start of the next GOTO unknown (#4192)",
+          "[synscan][telescope][goto-landing]") {
+    const std::string between = GENERATE(std::string("jog"), std::string("pulse"), std::string("aborted GOTO"));
+    CAPTURE(between);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    const int missed = between == "aborted GOTO" ? 2 : 1;
+    st->ra_offset_counts.store(0);
+    st->ra_offset_script[missed].store(kFarMissCounts);
+    st->ra_scripted.store(true);
+    st->goto_ms.store(4000);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    const auto idle = parked_threads(clock);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+    REQUIRE(wait_async_slew(clock, *driver, idle).empty());
+
+    if (between == "jog") {
+        driver->move_axis(1, 0.1);
+        driver->move_axis(1, 0.0);
+    } else if (between == "pulse") {
+        driver->pulse_guide(0, 100);
+        for (int i = 0; i < 30 && driver->get_is_pulse_guiding(); ++i) {
+            clock.advance(std::chrono::milliseconds(50));
+            clock.wait_for_woken_settled(std::chrono::seconds(5));
+        }
+        REQUIRE_FALSE(driver->get_is_pulse_guiding());
+    } else {
+        driver->slew_to_coordinates_async(kTargetRa, kTargetDec - 10.0);
+        REQUIRE(alpacacore::test::wait_until([&] { return st->goto_count.load() == 2; }, std::chrono::seconds(5)));
+        driver->abort_slew();
+    }
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec - 20.0));
+    const std::string error = wait_async_slew(clock, *driver, idle);
+    CHECK(error.find("the GOTO was not repeated") != std::string::npos);
+    CHECK(st->goto_count.load() == missed + 1);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan GOTO landing - an async GOTO that misses by 49 arcmin twice is reported through Slewing (#1105)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
