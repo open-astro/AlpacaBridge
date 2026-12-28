@@ -108,6 +108,8 @@ constexpr auto kTrackingReadSettle = std::chrono::seconds(3);
 // that time held the line, and the next MoveAxis stop waited behind it (1.7 s, a ConformU timing miss). Blind stops
 // do not wait for an answer, so a stop sent in the window goes out at once. The served frame can pass kSnapshotMaxAge
 // and read stale near the end of the window; a stale frame is still served (decision 0010).
+// #4213: the window opens before the stop goes out as well. Opened only after it, a poll that came due during the
+// 0.6 s the stop commands take was past its check, and sent its `L` right behind them.
 constexpr auto kStopQuietWindow = std::chrono::seconds(2);
 constexpr double kMaxMoveAxisRateDegPerSec = 4.0;
 constexpr double kDefaultGuideRateDegPerSec = 7.5 / 3600.0;
@@ -2169,6 +2171,9 @@ public:
         // resumes the tracking rate when MoveAxis stops (see ra_motor_rate_locked). The mode is read at the turn, as
         // AbortSlew's: a Tracking write queued ahead has sent its `T` by then.
         int restore_mode = 0;
+        if (stops_moving_axis) {
+            quiet_polls_after_stop_locked();  // from before the stop goes out (#4213), and again once it has
+        }
         bool rate_sent = false;  // the rate command returned: its outcome is known, whatever the restore does
         try {
             // Always sent: a claim is lost and connected_ turns false only by an initiator or a disconnect, and each
@@ -2261,6 +2266,9 @@ public:
             check_not_fully_parked_locked("AbortSlew");  // AbortSlew may cancel a park in flight
             // Only a stop of motion is verified (#2412): an AbortSlew with nothing moving stays a plain no-op send.
             was_moving = slew_.running() || slewing_by_driver_state_locked() || slewing_cached_;
+            if (was_moving) {
+                quiet_polls_after_stop_locked();  // from before the stops go out (#4213), and again once they have
+            }
             // #4029: nothing is owed for a mount at rest. The polled frame knows a GOTO of an earlier session.
             const auto frame = polled_.read();
             owed = was_moving || relink_stop_.stop_owed() || (frame && frame->value.slewing);
@@ -4163,12 +4171,16 @@ private:
 
     // Throws what the protocol throws for the slewing flag or the equatorial pair.
     // closing_ is checked before every exchange, so a disconnect never joins more than the exchange in flight.
-    RawSample sample_raw(bool precise, bool full) const {
+    // `yields_to_stop`: the poll's sample ends with SampleInterrupted when a stop opened the quiet window since it
+    // began.
+    struct SampleInterrupted : std::exception {};
+    RawSample sample_raw(bool precise, bool full, bool yields_to_stop = false) const {
         auto& protocol = SynScanProtocolWrapper::instance();
-        const auto not_closing = [this] {
+        const auto not_closing = [this, yields_to_stop] {
             if (closing_.load()) {
                 throw AlpacaException("SynScan state sample abandoned: the link is closing", AlpacaError::NotConnected);
             }
+            if (yields_to_stop && polls_quiet()) throw SampleInterrupted{};
         };
         RawSample raw;
         not_closing();
@@ -4449,13 +4461,14 @@ private:
     }
 
     // The polled frame (decision 0010), on the poll thread (or the connect thread for the first call) with no driver
-    // lock held. The module publishes it, counts a throw as a failed probe and latches the fault and the loss.
+    // lock held. The module publishes it (a sample that waited out a stop has published it already, see
+    // sample_frame_once()), counts a throw as a failed probe and latches the fault and the loss.
     PolledFrame probe() {
         try {
             PolledFrame frame = sample_frame();
             // The slow fields and the site read swallow their own failures, so a hangup there returns normally. The
-            // wrapper has released the port: throw so the frame is not published and the catch below ends the poll in
-            // this tick, not on the next one.
+            // wrapper has released the port: throw so the module does not publish the frame and the catch below ends
+            // the poll in this tick, not on the next one.
             if (!SynScanProtocolWrapper::instance().link_alive()) {
                 throw AlpacaException("SynScan mount link lost during the poll", AlpacaError::NotConnected);
             }
@@ -4468,8 +4481,25 @@ private:
         }
     }
 
+    bool polls_quiet() const {
+        std::lock_guard<std::mutex> hold_lock(hold_mutex_);
+        return clock_.now() < poll_quiet_until_;
+    }
+
     PolledFrame sample_frame() {
         const bool seeding = seeding_.exchange(false);
+        // A sample a stop interrupted starts over after the quiet window, once: a client that stops an axis again and
+        // again must not keep the poll off the line for good.
+        try {
+            return sample_frame_once(seeding, false);
+        } catch (const SampleInterrupted&) {
+            return sample_frame_once(seeding, true);
+        }
+    }
+
+    // `restarted`: a stop interrupted the first try. This one does not yield to a stop again.
+    PolledFrame sample_frame_once(bool seeding, bool restarted) {
+        bool waited_quiet = false;
         {
             // Waits out the readback-tick hunt, which owns the line while it runs. The hunt takes its hold under
             // mutex_ and this check and the set below are one critical section on hold_mutex_ (which the hunt's
@@ -4477,10 +4507,16 @@ private:
             // hold and waits; never both go ahead. Past the bound, or on a disconnect, the probe fails: the frame is
             // not renewed and no old frame is returned.
             std::unique_lock<std::mutex> hold_lock(hold_mutex_);
-            // A stop of a moving axis keeps the poll off the line for kStopQuietWindow (one wait, so a run of stops
-            // delays a probe by at most that).
-            const auto quiet_until = poll_quiet_until_;
-            if (const auto now = clock_.now(); now < quiet_until) {
+            // A stop of a moving axis keeps the poll off the line for kStopQuietWindow. A stop opens the window before
+            // its commands go out and again after them (#4213), so the end is read a second time after the first
+            // wait. Two waits for each try and two tries: a run of stops delays a probe by four windows at most.
+            for (int waits = 0; waits < 2 && !closing_.load(); ++waits) {
+                const auto quiet_until = poll_quiet_until_;
+                const auto now = clock_.now();
+                if (now >= quiet_until) {
+                    break;
+                }
+                waited_quiet = true;
                 clock_.wait_for(hold_lock, hold_cv_, quiet_until - now, [this] { return closing_.load(); });
             }
             clock_.wait_for(hold_lock, hold_cv_, kProbeHoldWaitBound,
@@ -4497,11 +4533,18 @@ private:
         const bool full = tick % kSlowPollEvery == 0;
         const bool precise = use_precise_commands_;
         bool read_site = false;
+        // The module took its publish token before the wait, and the stop wrote the frame since (Slewing false), so
+        // the module drops this frame. The sample starts only now, after that write: it publishes for itself, under
+        // a token from here. A write from here on still drops it (decision 0010 rule 3).
+        std::optional<decltype(polled_.begin_poll())> own_token;
         {
             // The unread site (a connect that could not reach `w`) is retried here, not in a getter, and like the
             // sample below its exchange runs without mutex_, so a getter never waits on a handset that ignores `w`.
             std::lock_guard<std::mutex> lock(mutex_);
             read_site = !site_info_valid_ && full && site_read_due_locked();
+            if (waited_quiet || restarted) {
+                own_token = polled_.begin_poll();
+            }
         }
         if (read_site) {
             std::optional<LocationInfo> site;
@@ -4519,7 +4562,10 @@ private:
         const auto began = clock_.now();
         RawSample raw;
         try {
-            raw = sample_raw(precise, full);
+            raw = sample_raw(precise, full, !restarted);
+        } catch (const SampleInterrupted&) {
+            --probe_tick_;  // the sample that starts over takes this turn, a full one included
+            throw;
         } catch (const std::exception&) {
             if (seeding) {
                 return PolledFrame{};  // nothing known yet; the getters say so until a poll answers
@@ -4532,6 +4578,12 @@ private:
         const PolledFrame frame = decode_sample_locked(raw, precise, previous ? previous->value : PolledFrame{});
         if (frame.equatorial_known) {
             relink_stop_.note_poll(frame.slewing, {frame.ra_hours, frame.dec_degrees}, began);
+        }
+        // Not on a link the sample lost: probe() throws for that, and nothing is published. The frame is still
+        // returned, not std::nullopt: the returned frame is what tells the module that the handset answered. The
+        // module's own publish of it, under its older token, is then dropped or repeats this one.
+        if (own_token && SynScanProtocolWrapper::instance().link_alive()) {
+            polled_.publish(*own_token, frame);
         }
         return frame;
     }
