@@ -3056,6 +3056,13 @@ public:
                     goto_ended_by_jog_ = true;
                     slew_.cancel();
                 }
+                // Before the stop-wait below releases the locks. A jog on RA owns the drive, and its own end restores
+                // it. A Dec jog that ends a goto leaves the drive the goto had stopped to its own end (#3903).
+                if (channel == kAxisRa) {
+                    ended_goto_left_ra_stopped_ = false;
+                } else if (ends_goto) {
+                    ended_goto_left_ra_stopped_ = true;
+                }
                 // Command the motion BEFORE publishing the Slewing flag: if the
                 // transport throws (seen as UDP timeouts over a flaky Wi-Fi
                 // link), a pre-set flag is never cleared and Slewing wedges
@@ -3336,6 +3343,7 @@ public:
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
         restore_tracking_after_slew_ = false;
+        ended_goto_left_ra_stopped_ = false;
         tracking_ = false;
         // Keep this read-back eager (open-astro#2068): its refresh runs the board-restart check, which latches a
         // restarted board before the restore gate below; set_tracking_locked reads no position before its start.
@@ -3714,6 +3722,7 @@ private:
         tracking_ = false;
         tracking_stop_unconfirmed_ = false;
         restore_tracking_after_slew_ = false;
+        ended_goto_left_ra_stopped_ = false;
         pulse_axis_active_[0] = false;
         pulse_axis_active_[1] = false;
         pulse_hold_[0].clear();
@@ -4232,10 +4241,12 @@ private:
         return (goto_in_progress_ || slewing_cached_) && !parking_ && !homing_ && !goto_ended_by_jog_;
     }
 
-    // True when Tracking is on but nothing drives RA: a goto that a Dec jog ended had stopped the drive and never got
-    // to restart it (#3903). A drive that the RightAscensionRate offset cancels is a rate of zero, not a loss.
+    // True when Tracking is on but nothing drives RA, because a goto that a Dec jog ended had stopped the drive and
+    // never got to restart it (#3903). The flag records that goto: the other terms are also true, with no goto, while
+    // a MoveAxis start, a rate write or a duty burst waits for RA to stop, and that RA is not missing. A drive that the
+    // RightAscensionRate offset cancels is a rate of zero, not a loss.
     bool ra_drive_missing_locked() const {
-        return tracking_effectively_on_locked() && cmd_axis_rate_deg_s_[0] == 0.0 &&
+        return ended_goto_left_ra_stopped_ && tracking_effectively_on_locked() && cmd_axis_rate_deg_s_[0] == 0.0 &&
                effective_ra_rate_locked() != 0.0 && !axis_busy_locked(kAxisRa) && !restoring_tracking_ &&
                !tracking_write_waits_locked();
     }
@@ -5460,8 +5471,13 @@ private:
     void apply_ra_tracking_rate_locked(StateLock& lock, double previous_effective) {
         double eff = effective_ra_rate_locked();
         double floor_rate = slow_mode_floor_rate_locked(kAxisRa) * kSlowModeFloorPad;
-        // An RA that an ended goto left stopped (#3903) has no rate to change in place: it is started below.
-        if (!ra_drive_missing_locked() && std::abs(eff) >= floor_rate && std::abs(previous_effective) >= floor_rate &&
+        // An RA that an ended goto left stopped (#3903) has no rate to change in place: it is started below, and
+        // this write owns the start from here, over its stop-wait.
+        const bool start_missing_drive = ra_drive_missing_locked();
+        if (start_missing_drive) {
+            ended_goto_left_ra_stopped_ = false;
+        }
+        if (!start_missing_drive && std::abs(eff) >= floor_rate && std::abs(previous_effective) >= floor_rate &&
             (eff > 0.0) == (previous_effective > 0.0)) {
             // Same direction, both continuous: change the step period in
             // place — the axis never stops. ":J" kick for the same reason
@@ -5579,6 +5595,7 @@ private:
         // not resend its ":I"+":J" into the stopped axis and restart it.
         cancel_rate_verify_locked();
         tracking_stop_unconfirmed_ = false;
+        ended_goto_left_ra_stopped_ = false;  // a Tracking write or restore owns the RA drive from here (#3903)
         if (tracking) {
             start_tracking_locked(lock);
         } else {
@@ -6908,6 +6925,7 @@ private:
     void note_ra_left_stopped_locked(int axis) {
         if (axis == 0 || ra_drive_missing_locked()) {
             tracking_ = false;
+            ended_goto_left_ra_stopped_ = false;
         }
     }
 
@@ -7224,6 +7242,7 @@ private:
         const bool displaced = slew_.running() || pulse_ops_[0].running() || pulse_ops_[1].running();
         slew_generation_.bump();
         goto_ended_by_jog_ = false;
+        ended_goto_left_ra_stopped_ = false;
         claim = {motion_owner_.claim(util::MotionCommand::Slew), session_generation_};
         supersede_pulse_locked(0);
         supersede_pulse_locked(1);
@@ -7284,6 +7303,7 @@ private:
         goto_in_progress_ = false;
         restoring_tracking_ = false;
         restore_tracking_after_slew_ = false;
+        ended_goto_left_ra_stopped_ = false;
         tracking_ = false;
     }
 
@@ -8127,6 +8147,10 @@ private:
     // #3903: a MoveAxis ended the newest goto; the claim of the next goto, Park or FindHome clears it. A Tracking or
     // rate write also takes an axis claim from a goto, but does not end it: the landing re-gotos.
     bool goto_ended_by_jog_ = false;
+    // #3903: a Dec MoveAxis ended a goto that had stopped the RA drive, and nothing has taken RA since. Cleared by
+    // every command that takes the drive: a MoveAxis on RA, a Tracking write or restore, a rate write that starts the
+    // drive, AbortSlew, the next slot claim and a reconnect. ra_drive_missing_locked() requires it.
+    bool ended_goto_left_ra_stopped_ = false;
     util::AsyncOperation slew_{"SkyWatcher slew", slew_generation_, clock_};
     // Pulse guide, one slot per axis (open-astro#620) with a generation of its
     // own each: a pulse start must not supersede the slew body or the other

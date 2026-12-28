@@ -440,8 +440,12 @@ datagrams before each send so replies cannot get off-by-one.
   cancel and join the pulse. A moving MoveAxis ends the goto it takes an axis from (#3903): it sets
   `goto_ended_by_jog_`, which the next slot claim clears, and cancels the slot, so the goto's body sends nothing
   more. Not the lost claim: a Tracking or rate write takes one too, and that goto must still re-goto and land. The
-  end of a Dec jog restarts the RA drive the goto had stopped (`ra_drive_missing_locked()`). A FindHome is not ended
-  this way: its search goes on after a jog. Tests:
+  end of a Dec jog restarts the RA drive the goto had stopped (`ra_drive_missing_locked()`), and its time limit turns
+  Tracking off. That predicate requires `ended_goto_left_ra_stopped_`, which only a Dec jog that ends a goto sets and
+  every command that takes the RA drive clears: with no goto, tracking on and an RA rate of zero mean only that a
+  MoveAxis start, a rate write or a duty burst waits for RA to stop. A FindHome is not ended
+  this way: its search goes on after a jog. Tests: `the end of a Dec MoveAxis leaves an RA MoveAxis start alone (#3903)`,
+  `the time limit of a Dec MoveAxis leaves Tracking on under an RA MoveAxis start (#3903)`,
   `[motion-owner]`, and `SkyWatcher async - a pulse on the other axis does not supersede a MoveAxis
   stop-wait (#2067)`.
 - **AbortSlew must cancel the async slew body** (`slew_.cancel()`; the slot joins

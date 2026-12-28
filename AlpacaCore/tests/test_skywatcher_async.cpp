@@ -11236,6 +11236,54 @@ TEST_CASE("SkyWatcher async - Tracking=false during a GoTo holds after the landi
     rig.driver->set_connected(false);
 }
 
+// #3903: with no goto, tracking on and the RA rate at zero mean only that a command waits for RA to stop. The end of a
+// Dec jog must not read that as the lost drive of an ended goto: its tracking restart took RA from the jog that waited.
+TEST_CASE("SkyWatcher async - the end of a Dec MoveAxis leaves an RA MoveAxis start alone (#3903)",
+          "[skywatcher][async][moveaxis]") {
+    GotoRig rig;
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    rig.run_for(1s);
+    rig.mount.set_stop_ramp_ms(800);
+    const int starts = rig.mount.start_count(1);
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    rig.run_for(300ms);  // the Dec stop body ends while the RA jog below waits for the tracking drive to stop
+    CHECK(rig.jog(0, 1.0) == 0);
+    rig.run_for(2s);
+    CHECK(rig.mount.start_count(1) == starts + 1);  // the jog's own start, and no tracking restart under it
+    CHECK(rig.mount.axis_running(1));
+    CHECK(rig.driver->get_tracking());
+    rig.mount.set_stop_ramp_ms(0);
+    REQUIRE(rig.jog(0, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing() && rig.ra_tracks(); }, 5s));
+    rig.driver->set_connected(false);
+}
+
+// #3903: the same for the time limit of a Dec jog. It reaches the driver while an RA jog waits for the tracking drive
+// to stop, and Tracking stays on: the end of the RA jog restores the drive.
+TEST_CASE("SkyWatcher async - the time limit of a Dec MoveAxis leaves Tracking on under an RA MoveAxis start (#3903)",
+          "[skywatcher][async][moveaxis]") {
+    GotoRig rig;
+    rig.driver->set_move_axis_time_limit(5s);
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    rig.run_for(4500ms);
+    rig.mount.set_stop_ramp_ms(2000);
+    const int ra_stops = rig.mount.stop_count(1);
+    auto ra_jog = std::async(std::launch::async,
+                             [&] { return alpacacore::test::worker_code_of([&] { rig.driver->move_axis(0, 1.0); }); });
+    REQUIRE(rig.until([&] { return rig.mount.stop_count(1) > ra_stops; }, 400ms));  // RA ramps down for 2 s from here
+    rig.mount.set_stop_ramp_ms(0);  // the Dec stop of the time limit lands at once
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(2); }, 1s));
+    REQUIRE(ra_jog.wait_for(0s) != std::future_status::ready);  // the limit ended Dec inside the wait for RA
+    REQUIRE(rig.until([&] { return ra_jog.wait_for(0s) == std::future_status::ready; }, 5s));
+    CHECK(ra_jog.get() == 0);
+    CHECK(rig.driver->get_tracking());
+    REQUIRE(rig.jog(0, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 5s));
+    rig.driver->set_connected(false);
+}
+
 // #3903: the route goes, every send fails, and the rebuild leaves no socket. The route comes back: the next stop is
 // sent on a new socket, with no Connect in between.
 TEST_CASE("SkyWatcher async - AbortSlew reaches the mount when the network route is back (#3903)",
