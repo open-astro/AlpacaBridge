@@ -4611,8 +4611,9 @@ private:
             slew_hold_.clear();
             if (reply.empty()) {
                 stop_unconfirmed_goto_locked(context);  // no digit: the mount may have started it
-                // A timeout is not a refusal: the correction and the first GOTO alike fail, not refuse.
-                throw AlpacaException(std::string(context) + ": no :MS# reply before the timeout",
+                // A timeout is not a refusal: the correction, the first GOTO and the SideOfPier flip alike fail, not
+                // refuse; the text names the command that got no reply (:MS#, or :MNe#/:MNw# for the flip).
+                throw AlpacaException(std::string(context) + ": no " + command + " reply before the timeout",
                                       AlpacaError::DriverException);
             }
             throw slew_refused(context, reply, command, frame_status_locked().is_parking);
@@ -4950,8 +4951,12 @@ private:
         }
     }
 
-    // An 'h' in the status of a mount this driver has no FindHome running on (no park_home_request_ for one): a home
-    // someone else started after this driver's GOTO ended, by a hand controller or by a FindHome from another program.
+    // An 'h' in the status of a mount, read as a home someone else started after this driver's GOTO ended, by a hand
+    // controller or by a FindHome from another program. 'h' means a home is running; the guard on park_home_request_
+    // covers only a home this driver is still starting (the request is set until the body ends). A home this driver
+    // took directly (:hC# in start_park_or_home_locked(), which sets no request) reads true here too, and that is
+    // safe: begin_motion_command_locked() (FindHome's first step) and finish_park_or_home_locked() already dropped
+    // every piece of GOTO state that end_goto_for_other_home_locked() clears, so it finds nothing to end.
     // OnStepX refuses a home while a GOTO runs (10.30h Home.cpp request(): goTo.state != GS_NONE ->
     // CE_SLEW_IN_MOTION), and this driver's own GOTO shows no 'h' (it never sets home.state; Status.command.cpp:49
     // writes 'h' for HS_HOMING alone). The home shows with no GOTO on a mount that homes on switches ('N') and as a

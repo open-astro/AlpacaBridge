@@ -468,8 +468,10 @@ TEST_CASE("OnStep pier side - a refused flip raises and Slewing stays false", "[
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
-// Falsified by: an empty flip reply being taken as accepted, or the slew hold staying armed.
-TEST_CASE("OnStep pier side - a flip that gets no reply raises", "[onstep][telescope][pierside]") {
+// Falsified by: an empty flip reply being taken as accepted, the slew hold staying armed, or send_goto_locked()
+// throwing a refusal (InvalidOperation) or naming ":MS#" instead of the flip's command for an empty reply.
+TEST_CASE("OnStep pier side - a flip that gets no reply fails with a driver error that names :MNe#",
+          "[onstep][telescope][pierside]") {
     Rig rig(false);
     set_pier(rig, "B");
     connect_paused(rig);
@@ -479,7 +481,15 @@ TEST_CASE("OnStep pier side - a flip that gets no reply raises", "[onstep][teles
         rig.mount->mn_reply = "";
     }
     rig.mount->clear_log();
-    CHECK(error_code_of([&] { rig.driver->set_side_of_pier(0); }) != 0);
+    try {
+        rig.driver->set_side_of_pier(0);
+        FAIL("a flip with no reply was accepted");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
+        const std::string message = ex.what();
+        CHECK(message.find("no :MNe# reply before the timeout") != std::string::npos);
+        CHECK(message.find(":MS#") == std::string::npos);
+    }
     CHECK(rig.mount->count(":MNe#") == 1);
     CHECK_FALSE(rig.driver->get_slewing());
 }
