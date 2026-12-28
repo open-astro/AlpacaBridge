@@ -1796,6 +1796,26 @@ TEST_CASE("ZWO telescope clock - a Park sent while Unpark waits for its reply en
     CHECK(rig.driver->get_at_park());
 }
 
+// #3907: a Park of a mount that is parked already is done at once, so Slewing does not raise the failure of an older
+// GOTO after it.
+TEST_CASE("ZWO telescope clock - a Park of a parked mount clears an older GOTO failure from Slewing (#3907)",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.reject_goto("2");
+    rig.driver->slew_to_coordinates_async(6.0, 30.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();  // the body kept the failure and released the poll
+    rig.advance(250ms);
+    require_alpaca_error([&] { static_cast<void>(rig.driver->get_slewing()); }, AlpacaError::DriverException);
+    rig.mount.set_park_state(2);  // parked from the hand controller
+    rig.advance_until([&] { return rig.driver->get_at_park(); }, 250ms, 10s);
+    REQUIRE(rig.driver->get_at_park());
+    rig.driver->park();
+    CHECK(rig.mount.count(":hP") == 0);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 // A ":Mg" that fails to send starts no pulse; with nothing queued behind it, IsPulseGuiding is false at once rather
 // than for the pulse plus 500 ms.
 // Falsified by: zwo_telescope_driver.cpp release_failed_pulse_window(): removing the pulse.hold.arm(...) statement,

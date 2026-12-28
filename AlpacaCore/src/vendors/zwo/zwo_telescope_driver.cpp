@@ -2055,6 +2055,8 @@ public:
         if (get_at_park()) {
             std::lock_guard<std::mutex> lock(mutex_);
             end_owed_stop_locked();
+            // #3907: this Park is done, so Slewing does not raise the failure of an older motion after it.
+            clear_last_slew_error_locked();
             return;
         }
         auto& protocol = protocol_;
