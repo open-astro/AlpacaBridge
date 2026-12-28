@@ -465,7 +465,9 @@ TEST_CASE("SynScan AbortSlew - a failed tracking restore still clears Slewing (#
     REQUIRE(driver->get_slewing());
 
     st->reject_tracking.store(true);
-    require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    // The stop check sends the restore after AbortSlew returns (#4196), so its failure shows in Tracking.
+    REQUIRE_NOTHROW(driver->abort_slew());
+    CHECK(wait_until([&] { return !driver->get_tracking(); }, 10s));
     st->reject_tracking.store(false);
     // The stop is verified on the slew slot after AbortSlew returns (#3202): Slewing clears once it is.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -3951,6 +3953,111 @@ TEST_CASE("SynScan AbortSlew - Slewing stays true while the stop is verified tho
         return read != SlewingRead::True;
     });
     CHECK(read == SlewingRead::Threw);  // never False over a moving mount
+    driver->set_connected(false);
+}
+
+// The handset takes up to 1.5 s to answer the `T` just after a stop (EQM-35 Pro, 2026-12-28): AbortSlew returns without
+// that answer, and Tracking keeps the mode the client asked for meanwhile.
+TEST_CASE("SynScan AbortSlew - returns while the handset still owes the answer to the tracking restore (#4196)",
+          "[synscan][telescope][abort][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(*st, server, clock);
+    REQUIRE_NOTHROW(driver->set_tracking(true));
+    st->hold_tracking_write.store(true);
+
+    auto abort = std::async(std::launch::async, [&] { driver->abort_slew(); });
+    const bool returned = abort.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    const bool held = st->wait_tracking_write_held();
+    CHECK(returned);
+    CHECK(held);
+    CHECK(driver->get_tracking());
+    CHECK(read_slewing(*driver) == SlewingRead::True);
+    st->release_tracking_write();
+    REQUIRE_NOTHROW(abort.get());
+    CHECK(last_tracking_write(*st) == 2);
+    CHECK(wait_until([&] { return st->tracking_mode.load() == 2; }, 5s));
+    driver->set_connected(false);
+}
+
+// The stop check carries AbortSlew's wire turn, so a command the client sends before that thread runs waits for the
+// restore: a `T` after a MoveAxis start would end the jog.
+TEST_CASE("SynScan AbortSlew - a MoveAxis sent before the tracking restore goes out after it (#4196)",
+          "[synscan][telescope][abort][tracking][moveaxis]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(*st, server, clock);
+    REQUIRE_NOTHROW(driver->set_tracking(true));
+    const auto before = st->command_snapshot().size();
+    alpacacore::test::Latch check_start;
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&check_start, body = std::move(body)] {
+            check_start.block();
+            body();
+        });
+    });
+    REQUIRE_NOTHROW(driver->abort_slew());
+    std::atomic<bool> queued{false};
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] { queued = true; });
+    auto jog = std::async(std::launch::async, [&] { driver->move_axis(0, 1.0); });
+    const bool jog_queued = wait_until([&] { return queued.load(); }, 5s);
+    const bool jog_waits = jog.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout;
+    check_start.release();
+    REQUIRE_NOTHROW(jog.get());
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    CHECK(jog_queued);
+    CHECK(jog_waits);
+    const auto sent = st->command_snapshot();
+    std::size_t restore = 0;
+    std::size_t start = 0;
+    for (std::size_t i = before; i < sent.size(); ++i) {
+        if (sent[i][0] == 'T') restore = i;
+        if (start == 0 && sent[i][0] == 'P' && !is_zero_rate_command(sent[i])) start = i;
+    }
+    REQUIRE(restore != 0);
+    REQUIRE(start != 0);
+    CHECK(restore < start);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan AbortSlew - a refused stop check still restores tracking (#4196)",
+          "[synscan][telescope][abort][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(*st, server, clock);
+    REQUIRE_NOTHROW(driver->set_tracking(true));
+    const int writes = st->command_count('T');
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK_THROWS(driver->abort_slew());
+    CHECK(st->command_count('T') == writes + 1);
+    CHECK(driver->get_tracking());
+    REQUIRE_NOTHROW(driver->set_tracking(false));  // the wire turn was passed on
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan AbortSlew - with nothing moving a failed tracking restore raises (#4196)",
+          "[synscan][telescope][abort][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->set_tracking(true));
+    st->reject_tracking.store(true);
+    require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_tracking());
+    st->reject_tracking.store(false);
+    REQUIRE_NOTHROW(driver->abort_slew());
+    CHECK(driver->get_tracking());
     driver->set_connected(false);
 }
 

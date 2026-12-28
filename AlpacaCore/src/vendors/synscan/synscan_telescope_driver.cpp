@@ -2300,34 +2300,29 @@ public:
             };
             // The stops and the tracking restore go out in one wire turn: after anything an older body is committed
             // to send, and before nothing, since a body sends nothing once the claim above is visible to it. The
-            // restore (below) runs only when every stop was answered. Its mode is read at the turn: a Tracking
-            // write queued ahead of this turn has sent its `T` by then, and the mode it asked for is the one kept.
-            int restore_mode = 0;
+            // restore runs only when every stop was answered. Its mode is read at the turn: a Tracking write queued
+            // ahead of this turn has sent its `T` by then, and the mode it asked for is the one kept.
+            // #4196: just after the stop of a motion the handset can take 1.5 s to answer the `T`, longer than
+            // AbortSlew may take. The turn then passes to the stop check, which sends the restore first: every later
+            // command still queues behind it, as when AbortSlew sent it.
+            auto turn = std::make_shared<WireTurn>(*this, lock);
+            const int restore_mode = tracking_mode_cached_;
             std::exception_ptr restore_error;
-            // initiator_mutex_ keeps every other initiator out, so the stop owns the mount while it is connected.
-            const auto owns = [&] { return static_cast<bool>(connected_); };
-            const auto send_stops = [&] {
-                return send_in_turn(
-                    lock,
-                    [&] {
-                        restore_mode = tracking_mode_cached_;
-                        return owns();
-                    },
-                    [&] {
-                        try_stop([&protocol]() { protocol.cancel_goto(); });
-                        try_stop([&protocol]() { protocol.move_axis_fixed_rate(0, 0); });
-                        try_stop([&protocol]() { protocol.move_axis_fixed_rate(1, 0); });
-                        if (stop_error.empty() && restore_mode > 0) {
-                            try {
-                                protocol.set_tracking_mode(restore_mode);
-                            } catch (...) {
-                                restore_error = std::current_exception();
-                            }
-                        }
-                    });
-            };
             // Always sent: connected_ turns false only under initiator_mutex_, which AbortSlew holds.
-            (void)send_stops();
+            without_lock(lock, [&] {
+                try_stop([&protocol]() { protocol.cancel_goto(); });
+                try_stop([&protocol]() { protocol.move_axis_fixed_rate(0, 0); });
+                try_stop([&protocol]() { protocol.move_axis_fixed_rate(1, 0); });
+                if (stop_error.empty() && restore_mode > 0 && !was_moving) {
+                    try {
+                        protocol.set_tracking_mode(restore_mode);
+                    } catch (...) {
+                        restore_error = std::current_exception();
+                    }
+                }
+            });
+            const bool restore_owed = stop_error.empty() && restore_mode > 0 && was_moving;
+            if (!restore_owed) turn->release();
             if (owed) owe_stop_locked(stop_error);
             // An aborted park never reaches AtPark, even when a stop failed: the claim above superseded the park
             // body, whose abandon hook (park()) then leaves parking_ alone, so nothing else would end it.
@@ -2341,12 +2336,13 @@ public:
             if (was_moving) {
                 quiet_polls_after_stop_locked();
             }
-            const bool restore_failed = restore_mode > 0 && restore_error != nullptr;
-            // The tracking restore went out with the stops, so the cache follows it now, whether or not the stop
-            // is still being verified. Only an answered restore is written through, so a poll sampled during the RA
-            // stop (tracking off) cannot publish over it; after a failed one the RA motor may be stopped under the
-            // cached mode (#1722).
-            ra_stop_unconfirmed_ = restore_failed;
+            const bool restore_failed = restore_error != nullptr;
+            // The cache follows a restore that was answered now, whether or not the stop is still being verified, so
+            // a poll sampled during the RA stop (tracking off) cannot publish over it; after a failed one the RA
+            // motor may be stopped under the cached mode (#1722). One the stop check still owes is written through
+            // too: Tracking reads the mode the client asked for, and finish_abort_restore() publishes the outcome. An
+            // older restore that did not land stays unconfirmed until then.
+            if (!restore_owed) ra_stop_unconfirmed_ = restore_failed;
             if (restore_mode > 0 && !restore_failed) {
                 set_tracking_mode_cached_locked(restore_mode);
                 invalidate_readback_top_locked();
@@ -2361,12 +2357,20 @@ public:
                 const util::MotionClaim verify_claim = motion_owner_.observe(util::MotionOwner::kBothAxes);
                 abort_verify_claim_ = verify_claim;  // Slewing holds true until the verify ends
                 lock.unlock();
-                start_slew_body(
-                    [this, verify_claim](util::OperationContext& ctx) { verify_abort_stop(ctx, verify_claim); }, false,
-                    [this] {
+                const auto restore_and_verify = [this, verify_claim, turn, restore_owed,
+                                                 restore_mode](util::OperationContext& ctx) {
+                    if (restore_owed) finish_abort_restore(*turn, restore_mode);
+                    verify_abort_stop(ctx, verify_claim);
+                };
+                try {
+                    start_slew_body(restore_and_verify, false, [this] {
                         abort_verify_claim_.reset();
                         last_slew_error_ = "AbortSlew stop failed: the stop check did not start";
                     });
+                } catch (...) {
+                    if (restore_owed) finish_abort_restore(*turn, restore_mode);
+                    throw;
+                }
             } else {
                 publish_abort_stopped_locked();
             }
@@ -3233,7 +3237,11 @@ private:
             turn_lock.unlock();
             lock.lock();
         }
-        ~WireTurn() {
+        ~WireTurn() { release(); }
+        // Passes the turn on before the destructor does; a second call does nothing. One thread at a time: a turn
+        // handed to a body is released by that body, or by the initiator when the body did not start (#4196).
+        void release() {
+            if (std::exchange(released_, true)) return;
             {
                 std::lock_guard<std::mutex> turn_lock(driver_.turn_mutex_);
                 ++driver_.turn_serving_;
@@ -3245,6 +3253,7 @@ private:
 
     private:
         SynScanTelescopeDriver& driver_;
+        bool released_ = false;
     };
 
     void notify_wire_turn_wait_for_testing(std::unique_lock<std::mutex>& turn_lock) {
@@ -3327,6 +3336,24 @@ private:
             ra_stop_unconfirmed_ = false;
             invalidate_readback_top_locked();
         }
+    }
+
+    // Sends the tracking restore AbortSlew left to its stop check (#4196), in AbortSlew's own wire turn, and passes the
+    // turn on. It asks no claim: a newer command waits for this turn, and needs the restore as it did when AbortSlew
+    // sent it. A restore that does not land leaves Tracking false until one does, as after a resend. Caller holds no
+    // lock.
+    void finish_abort_restore(WireTurn& turn, int restore_mode) {
+        std::string restore_error;
+        try {
+            SynScanProtocolWrapper::instance().set_tracking_mode(restore_mode);
+        } catch (const std::exception& e) {
+            restore_error = e.what();
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (connected_) note_tracking_restore_locked("", restore_error, restore_mode, "AbortSlew");
+        }
+        turn.release();
     }
 
     // The verified stop (#2412, util::StopVerifier): after a stop went out, the handset's GOTO flag and its position
