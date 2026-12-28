@@ -144,8 +144,8 @@ public:
     EditResult update_fields(const Driver& driver, const std::string& device_type, const nlohmann::json& fields,
                              const Accept& accept = {});
 
-    // The one wording of a failed save for a caller's log line: "could NOT be
-    // written to <file> (see the error above)", after save() logged the error.
+    // The one wording of a failed save for log lines and management replies: "could NOT be
+    // written to <file> (see the server log)", after save() logged the error.
     std::string not_saved_text() const;
 
     // Holds a uniqueId reserve_unique_id() chose, and the entry-cap slot of a

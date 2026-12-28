@@ -387,7 +387,7 @@ int main() {
             store.update_fields(driver_of(store, id_of("telescope", 9)), "telescope", {{"focalLength", 3.0}});
         EXPECT(!missing.changed && !missing.saved);
         EXPECT(store.not_saved_text() ==
-               "could NOT be written to " + store.file().generic_string() + " (see the error above)");
+               "could NOT be written to " + store.file().generic_string() + " (see the server log)");
     }
     {
         // case: concurrent add, remove, edit and save leave a coherent list and a parsable file

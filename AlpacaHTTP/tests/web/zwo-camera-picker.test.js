@@ -135,6 +135,15 @@ test('the hint explains an empty or failed listing', () => {
     assert.deepStrictEqual(zwoCameraOptions(null, null, '', []).options.map(o => o.value), ['', 'manual']);
 });
 
+test('configureWarning shows an unsaved device list after a removal or an update', () => {
+    const warning = 'This change applies to this session but could NOT be written to config/registered_devices.json (see the server log)';
+    for (const action of ['removed', 'updated']) {
+        const success = `Device ${action} successfully`;
+        assert.strictEqual(configureWarning(success + '. Warning: ' + warning), warning);
+        assert.strictEqual(configureWarning(success), '');
+    }
+});
+
 test('configureWarning reads the warning out of a configuredevice reply', () => {
     assert.strictEqual(configureWarning('Device registered successfully. Warning: no serial'), 'no serial');
     assert.strictEqual(configureWarning('Device registered successfully'), '');

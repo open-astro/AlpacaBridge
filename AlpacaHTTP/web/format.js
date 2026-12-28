@@ -1094,12 +1094,11 @@ function zwoCameraHint(cameras, value, listError, saved) {
     return '';
 }
 
-// The warning text a successful configuredevice reply carries (#1969), or ''.
-const CONFIGURE_WARNING_PREFIX = 'Device registered successfully. Warning: ';
-
+// A device change can succeed for this session even when the server cannot save it.
 function configureWarning(value) {
-    return typeof value === 'string' && value.startsWith(CONFIGURE_WARNING_PREFIX)
-        ? value.slice(CONFIGURE_WARNING_PREFIX.length) : '';
+    if (typeof value !== 'string') return '';
+    const prefix = value.match(/^Device (?:registered|removed|updated) successfully\. Warning: /);
+    return prefix ? value.slice(prefix[0].length) : '';
 }
 
 // Saved-config keys the settings list of a device leaves out: its details show

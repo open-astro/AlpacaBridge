@@ -44,9 +44,9 @@ function page(extra = {}) {
     const marker = "document.getElementById('device-form').addEventListener('submit', ";
     const start = app.indexOf(marker);
     const handler = app.slice(start + marker.length, app.indexOf('\n});\n', start) + 2);
-    const helpers = ['normalizeDeviceType', 'readOptionalNumber', 'applyOpticsMm'].map(wholeFunction).join('');
+    const helpers = ['normalizeDeviceType', 'readOptionalNumber', 'applyOpticsMm', 'showDeviceChange'].map(wholeFunction).join('');
     const submit = new Function('scope', `with (scope) { ${helpers} return (${handler}); }`)(scope);
-    return { scope, seen, requests, save: () => submit.call({ dataset: {} }, { preventDefault() {} }),
+    return { scope, seen, requests, save: (dataset = {}) => submit.call({ dataset }, { preventDefault() {} }),
         answer: body => requests.shift().resolve({ json: async () => ({ ErrorNumber: 0, ErrorMessage: '', Value: '', ...body }) }) };
 }
 
@@ -66,6 +66,14 @@ test('a save goes to Devices at once and says there what happened', async () => 
     p.answer();
     await saved;
     assert.deepStrictEqual(p.seen.log, ['reset', 'open devices', 'ok: Device added.', 'load']);
+});
+
+test('a device edit shows a warning when the server cannot save it', async () => {
+    const p = page();
+    const saved = p.save({ editing: 'true', originalDeviceNumber: '0' });
+    p.answer({ Value: 'Device registered successfully. Warning: file is read-only' });
+    await saved;
+    assert.deepStrictEqual(p.seen.log, ['reset', 'open devices', 'warning: Changes applied. file is read-only', 'load']);
 });
 
 test('a save that ends after the user went elsewhere moves nothing', async () => {

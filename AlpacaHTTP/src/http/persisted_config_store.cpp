@@ -340,7 +340,7 @@ PersistedConfigStore::EditResult PersistedConfigStore::update_fields(const Drive
 }
 
 std::string PersistedConfigStore::not_saved_text() const {
-    return "could NOT be written to " + file_.generic_string() + " (see the error above)";
+    return "could NOT be written to " + file_.generic_string() + " (see the server log)";
 }
 
 PersistedConfigStore::Reservation::Reservation(PersistedConfigStore* store, std::string unique_id, bool adds_entry)

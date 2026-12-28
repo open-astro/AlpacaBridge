@@ -151,7 +151,7 @@ function submitCatalogScope() {
         saveAssignments: require(path.join(WEB, 'catalog_schema.js')).saveAssignments,
         // The save's other parts, on the open form: submit_flow.test.js.
         openForm: 1, savingForm: 0, firstEmptyField: () => null,
-        drawSubmitButton() {}, addPageIsOpen: () => true, showToast() {},
+        drawSubmitButton() {}, addPageIsOpen: () => true, showToast() {}, showDeviceChange() {},
     };
 }
 

@@ -440,6 +440,7 @@ private:
     Response handle_api_versions(const Request& request, std::uint32_t server_tx_id);
     Response handle_build_info(const Request& request, std::uint32_t server_tx_id);
     Response handle_configured_devices(const Request& request, std::uint32_t server_tx_id);
+    std::string device_change_message(std::string success, bool save_failed, std::string warning = {}) const;
     Response handle_configure_device(const Request& request, std::uint32_t server_tx_id);
     // GET /management/v1/faileddevices (web UI extension).
     Response handle_failed_devices(const Request& request, std::uint32_t server_tx_id);
