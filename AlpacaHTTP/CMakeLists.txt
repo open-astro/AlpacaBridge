@@ -851,6 +851,16 @@ if(ALPACAHTTP_BUILD_TESTS)
     add_test(NAME test_router_management COMMAND test_router_management
              WORKING_DIRECTORY ${TEST_ROUTER_MANAGEMENT_DIR})
 
+    # Stub catalog entries exercise configuredevice in every vendor build (#4184).
+    # Give this router its own config/ directory, as for test_router_management.
+    add_executable(test_configure_outcomes tests/test_configure_outcomes.cpp)
+    target_link_libraries(test_configure_outcomes alpacahttp)
+    target_include_directories(test_configure_outcomes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/tests)
+    set(TEST_CONFIGURE_OUTCOMES_DIR ${CMAKE_CURRENT_BINARY_DIR}/test_configure_outcomes_cwd)
+    file(MAKE_DIRECTORY ${TEST_CONFIGURE_OUTCOMES_DIR})
+    add_test(NAME test_configure_outcomes COMMAND test_configure_outcomes
+             WORKING_DIRECTORY ${TEST_CONFIGURE_OUTCOMES_DIR})
+
     add_executable(test_wifi_ssid tests/test_wifi_ssid.cpp)
     target_link_libraries(test_wifi_ssid alpacahttp)
     add_test(NAME test_wifi_ssid COMMAND test_wifi_ssid)
