@@ -4610,7 +4610,7 @@ private:
         if (reply.empty() || reply[0] != '0') {
             slew_hold_.clear();
             if (reply.empty()) {
-                stop_unconfirmed_goto_locked(context);  // no digit: the mount may have started it
+                stop_unconfirmed_goto_locked(context, command);  // no digit: the mount may have started it
                 // A timeout is not a refusal: the correction, the first GOTO and the SideOfPier flip alike fail, not
                 // refuse; the text names the command that got no reply (:MS#, or :MNe#/:MNw# for the flip).
                 throw AlpacaException(std::string(context) + ": no " + command + " reply before the timeout",
@@ -5879,15 +5879,18 @@ private:
         request_abort_verify_locked(stop_error.empty());
     }
 
-    // #2406: a :MS# with no digit before its reply timeout may still have started the GOTO, so :Q# goes out (best
-    // effort, logged) before the refusal is reported. (A thrown exchange gets none: it throws when :MS# could not be
-    // written or the link is lost.)
-    void stop_unconfirmed_goto_locked(const char* context) const {
-        ALPACA_LOG_WARN("OnStep", std::string(context) + ": no :MS# reply; sending :Q# in case the GOTO started");
-        (void)send_stops_locked(true, {}, [context](const char* what, const std::string& error) {
-            ALPACA_LOG_ERROR("OnStep",
-                             std::string(context) + ": stop after an unanswered :MS# failed (" + what + "): " + error);
-        });
+    // #2406: a :MS# (or the SideOfPier flip's :MNe#/:MNw#, `command`) with no digit before its reply timeout may still
+    // have started the GOTO, so :Q# goes out (best effort, logged) before the failure is reported. (A thrown exchange
+    // gets none: it throws when the command could not be written or the link is lost.)
+    void stop_unconfirmed_goto_locked(const char* context, const char* command) const {
+        ALPACA_LOG_WARN("OnStep",
+                        std::string(context) + ": no " + command + " reply; sending :Q# in case the GOTO started");
+        // Named, not inline: GCC's gcov reports an argument lambda's opening line as never run.
+        const auto log_stop_failure = [context, command](const char* what, const std::string& error) {
+            ALPACA_LOG_ERROR("OnStep", std::string(context) + ": stop after an unanswered " + command + " failed (" +
+                                           what + "): " + error);
+        };
+        (void)send_stops_locked(true, {}, log_stop_failure);
     }
 
     // Call with no driver lock held (decision 0006 rule 4): the poll and pulse-end bodies take them.
