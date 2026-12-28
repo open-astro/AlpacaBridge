@@ -5387,6 +5387,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 3948,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (miss <= util::kLandingFarMissArcsec) {",
+    "classification": "skipped-gap",
+    "reason": "Only a landing miss that rounds to exactly 600.0 arcsec changes the decision. The miss is a great-circle distance (sin, cos, asin), so no nominal input gives that value reliably."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
     "at": 4007,
     "mutator": "cxx_assign_const",
     "line": "goto_claim_ = 0;",
@@ -5532,6 +5540,14 @@
     "line": "if (!connected_.load() || ctx.stop_reason() != util::StopReason::None) return;  // a disconnect, quiet",
     "classification": "equivalent",
     "reason": "A write that failed on a connected driver is logged and the body returns either way. A disconnected one also returns, only with a WARN."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4137,
+    "mutator": "cxx_remove_void_call",
+    "line": "write_frame_locked();",
+    "classification": "skipped-gap",
+    "reason": "In add_stop_check_error_locked(). The frame holds no error text, and this function changes no field that the frame shows. The writers of those fields publish them, and the next poll publishes the frame again."
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
