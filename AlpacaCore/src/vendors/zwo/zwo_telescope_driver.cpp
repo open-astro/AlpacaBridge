@@ -96,6 +96,12 @@ constexpr double kMaxSiteElevationMeters = 10000.0;
 constexpr auto kDefaultSlewTimeout = std::chrono::minutes(15);
 constexpr auto kParkMotionSettle = std::chrono::seconds(2);
 constexpr auto kPulseGuideHold = std::chrono::milliseconds(500);
+// #3907: how long a FindHome whose mount has stopped waits for the Home flag (":GU#" 'H') before it counts as failed.
+// An AM5 sets the flag in the first status that shows the stop (#3448), so a good home there never waits. AM3 and AM5N
+// set it too (AtHome is true in their ConformU reports), but the time from the stop to the flag was not measured. On
+// AM3N, AM7 and in alt-az mode the flag is unverified: only the vendor's protocol document names it. The wait is long
+// for that reason. It costs a home that shows the flag nothing and only delays the report of one that stopped short.
+constexpr auto kHomeFlagGrace = std::chrono::seconds(10);
 
 std::int64_t floor_div(std::int64_t value, std::int64_t divisor) {
     std::int64_t quotient = value / divisor;
@@ -1559,7 +1565,10 @@ public:
                 // decision 0022 rule 2: the ":Q" above is an abort, as AbortSlew's is, so it ends the window (this
                 // jog's, or that of the GOTO or Park it stopped) and Slewing reads the mount from here on. With the
                 // other axis still jogging no ":Q" went out and that jog keeps the window.
-                if (!other_axis_jogging) slew_hold_.clear();
+                if (!other_axis_jogging) {
+                    slew_hold_.clear();
+                    home_stopped_ = true;
+                }
                 write_frame_locked();
             }
             initiator_lock.unlock();
@@ -2062,6 +2071,7 @@ public:
             // FindHome's record, and a Park that sends nothing did neither in 7.0.0 (bump_motion_epoch() below).
             last_slew_error_.clear();
             park_failed_ = false;
+            home_stopped_ = true;  // nor the failure of a FindHome that still waits for its Home flag
             return;
         }
         auto& protocol = protocol_;
@@ -2683,6 +2693,8 @@ public:
                 std::lock_guard<std::mutex> target_lock(target_write_mutex_);
                 require_ownership();
                 protocol.abort_motion();
+                std::lock_guard<std::mutex> lock(mutex_);
+                home_stopped_ = true;
             }
             for (int retry = 0; retry < 5; ++retry) {
                 clock_.sleep_for(std::chrono::milliseconds(200));
@@ -3418,8 +3430,12 @@ private:
                     slew_hold_.clear();
                 }
             }
+            // Setup/retries are not arrival; after MS acceptance, completion still needs the final pair.
+            const bool at_rest =
+                !goto_setup_pending_ && status->stop_or_tracking && !slew_hold_.active(*frame.mandatory_at);
+            const bool home_waits = home_waits_for_flag_locked(at_rest, *status, *frame.mandatory_at);
             // Frame, GOTO completion and Park evaluation must all use this mandatory sample's guard deadline.
-            if (slew_hold_.active(*frame.mandatory_at)) frame.status->stop_or_tracking = false;
+            if (slew_hold_.active(*frame.mandatory_at) || home_waits) frame.status->stop_or_tracking = false;
             if (park_command_active_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
                 !frame.status->stop_or_tracking) {
                 frame.status->at_home = false;
@@ -3432,10 +3448,14 @@ private:
             tracking_state_valid_ = true;
             last_mandatory_at_ = *frame.mandatory_at;
             restored = health_.on_reply();
-            // Setup/retries are not arrival; after MS acceptance, completion still needs the final pair.
-            if (!goto_setup_pending_ && status->stop_or_tracking && !slew_hold_.active(*frame.mandatory_at)) {
+            if (at_rest && !home_waits) {
                 if (goto_active_) note_goto_landed_locked(*eq);
                 goto_active_ = false;
+                if (home_deadline_) {  // the wait for the Home flag ran out (#3907)
+                    last_slew_error_ = "FindHome failed: the mount stopped and does not report that it is at home";
+                    ALPACA_LOG_INFO("ZWO", last_slew_error_);
+                    home_deadline_.reset();
+                }
                 home_command_active_ = false;  // the same stopped sample past the force window ends a FindHome
                 slew_motion_seen_ = false;
             }
@@ -3785,6 +3805,19 @@ private:
         ++slew_error_epoch_;
     }
 
+    // #3907: whether the FindHome of the record still waits for the mount's Home flag on this status sample. The wait
+    // starts when the mount is at rest with no flag and starts again when it moves on. It is over with home_deadline_
+    // still set when the flag did not come in time: the mount stopped short. A FindHome that the client stopped is not
+    // judged (#4051). Under mutex_.
+    bool home_waits_for_flag_locked(bool at_rest, const StatusInfo& status, util::HoldWindow::mono sampled_at) const {
+        if (!home_command_active_ || home_stopped_ || !at_rest || status.at_home) {
+            home_deadline_.reset();
+            return false;
+        }
+        if (!home_deadline_) home_deadline_ = sampled_at + kHomeFlagGrace;
+        return sampled_at < *home_deadline_;
+    }
+
     // open-astro#575: every clear of the stored slew failure (new initiator,
     // AbortSlew, reconnect) starts a new epoch; see slew_error_epoch_.
     void clear_last_slew_error_locked() {
@@ -3792,6 +3825,8 @@ private:
         park_failed_ = false;
         end_stop_verify_locked();      // a newer command or a connect owns the motion: no stop is verified any more
         home_command_active_ = false;  // FindHome sets it again after its own clear
+        home_stopped_ = false;
+        home_deadline_.reset();
         ++slew_error_epoch_;
         write_frame_locked();
     }
@@ -4493,6 +4528,11 @@ private:
     mutable util::RelinkMotionStop relink_stop_;
     // A FindHome this driver started that the poll has not yet seen end (refuse_while_moving()).
     mutable bool home_command_active_ = false;
+    // #4051: a client's command stopped that FindHome (the ":Q" of MoveAxis(axis, 0) or a Sync) or found the mount
+    // parked. The record and the time limit stay while the mount goes on, but where it stops is no failure. mutex_.
+    bool home_stopped_ = false;
+    // #3907: when the wait for the mount's Home flag ends, set while it runs (home_waits_for_flag_locked()). mutex_.
+    mutable std::optional<util::HoldWindow::mono> home_deadline_;
     // The mount's status showed motion since this GOTO's ":MS" acceptance or this FindHome's ":hC" (#3329).
     // Under mutex_.
     mutable bool slew_motion_seen_ = false;
