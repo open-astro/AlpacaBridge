@@ -5095,10 +5095,19 @@ private:
 
     // Write-through of a status the driver now knows (a command's effect). The write drops a poll tick in flight
     // (decision 0010 point 4) and leaves measured_at alone. With no frame held it is not kept: the next tick
-    // measures the mount.
+    // measures the mount. A write that ends a motion the frame showed owes the next tick an Alt/Az read, as
+    // note_status_read_locked() does.
     template <typename Apply>
     void write_status_locked(Apply&& apply) const {
-        polled_.write([&apply](PolledFrame& frame) { apply(frame.status); });
+        // Named, not inline: GCC's gcov reports an argument lambda's opening line as never run.
+        const auto write = [&apply](PolledFrame& frame) {
+            const bool moving = moving_or_parking(frame.status);
+            apply(frame.status);
+            if (moving && !moving_or_parking(frame.status)) {
+                frame.altaz_owed = true;
+            }
+        };
+        polled_.write(write);
     }
 
     // A write that changed what the mount's position means (a pulse, a MoveAxis start, the stops): the tick in
