@@ -2336,14 +2336,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp",
-    "at": 187,
-    "mutator": "cxx_assign_const",
-    "line": "Impl() : connected_(false), connection_type_(ConnectionType::Serial) { socket_fd_ = -1; }",
-    "classification": "equivalent",
-    "reason": "Both -1 and -2 mark an invalid socket. disconnect_network() closes only a nonnegative descriptor and the next network connection overwrites it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp",
     "at": 220,
     "mutator": "cxx_remove_void_call",
     "line": "link_.clear_loss();",
@@ -2400,7 +2392,7 @@
       13,
       3,
       54,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_aligned (J): response_byte=0x%02X ascii='%c' \u2192 %s\"), (void)(ch), (void)((ch >= 32 && ch < 127) ? ch : '?'), (void)(aligned ? \"true\" : \"false\"), 42)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_aligned (J): response_byte=0x%02X ascii='%c' → %s\"), (void)(ch), (void)((ch >= 32 && ch < 127) ? ch : '?'), (void)(aligned ? \"true\" : \"false\"), 42)"
     ]
   },
   {
@@ -2415,7 +2407,7 @@
       13,
       3,
       54,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_aligned (J): response_byte=0x%02X ascii='%c' \u2192 %s\"), (void)(ch), (void)((ch >= 32 && ch < 127) ? ch : '?'), (void)(aligned ? \"true\" : \"false\"), 0)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_aligned (J): response_byte=0x%02X ascii='%c' → %s\"), (void)(ch), (void)((ch >= 32 && ch < 127) ? ch : '?'), (void)(aligned ? \"true\" : \"false\"), 0)"
     ]
   },
   {
@@ -2462,7 +2454,7 @@
       13,
       4,
       58,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_goto_in_progress (L): response_byte=0x%02X ascii='%c' \u2192 %s\"), (void)(static_cast<unsigned char>(response[0])), (void)((response[0] >= 32 && response[0] < 127) ? response[0] : '?'), (void)(in_progress ? \"true\" : \"false\"), 42)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_goto_in_progress (L): response_byte=0x%02X ascii='%c' → %s\"), (void)(static_cast<unsigned char>(response[0])), (void)((response[0] >= 32 && response[0] < 127) ? response[0] : '?'), (void)(in_progress ? \"true\" : \"false\"), 42)"
     ]
   },
   {
@@ -2477,7 +2469,7 @@
       13,
       4,
       58,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_goto_in_progress (L): response_byte=0x%02X ascii='%c' \u2192 %s\"), (void)(static_cast<unsigned char>(response[0])), (void)((response[0] >= 32 && response[0] < 127) ? response[0] : '?'), (void)(in_progress ? \"true\" : \"false\"), 0)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_goto_in_progress (L): response_byte=0x%02X ascii='%c' → %s\"), (void)(static_cast<unsigned char>(response[0])), (void)((response[0] >= 32 && response[0] < 127) ? response[0] : '?'), (void)(in_progress ? \"true\" : \"false\"), 0)"
     ]
   },
   {
@@ -2678,7 +2670,7 @@
       13,
       3,
       32,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"get_tracking_mode (t): response_byte=0x%02X \u2192 mode=%d\"), (void)(response.empty() ? 0 : static_cast<unsigned char>(response[0])), (void)(mode), 42)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"get_tracking_mode (t): response_byte=0x%02X → mode=%d\"), (void)(response.empty() ? 0 : static_cast<unsigned char>(response[0])), (void)(mode), 42)"
     ]
   },
   {
@@ -2693,7 +2685,7 @@
       13,
       3,
       32,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"get_tracking_mode (t): response_byte=0x%02X \u2192 mode=%d\"), (void)(response.empty() ? 0 : static_cast<unsigned char>(response[0])), (void)(mode), 0)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"get_tracking_mode (t): response_byte=0x%02X → mode=%d\"), (void)(response.empty() ? 0 : static_cast<unsigned char>(response[0])), (void)(mode), 0)"
     ]
   },
   {
@@ -5717,7 +5709,7 @@
       13,
       2,
       43,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"RA offset learning: outlier rejected residual=%.1f\\\" (limit \u00b130\\\")\"), (void)(error * 54000.0), 42)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"RA offset learning: outlier rejected residual=%.1f\\\" (limit ±30\\\")\"), (void)(error * 54000.0), 42)"
     ]
   },
   {
@@ -5732,7 +5724,7 @@
       13,
       2,
       43,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"RA offset learning: outlier rejected residual=%.1f\\\" (limit \u00b130\\\")\"), (void)(error * 54000.0), 0)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"RA offset learning: outlier rejected residual=%.1f\\\" (limit ±30\\\")\"), (void)(error * 54000.0), 0)"
     ]
   },
   {

@@ -3497,6 +3497,212 @@ TEST_CASE("ZWO telescope clock - a stop check whose link is lost reads nothing m
     CHECK(rig.mount.count(":Q") == 1);
 }
 
+// #4169 (decided by the owner on 2026-12-28): the client's last Tracking write is the state the mount has after the jog
+// ends, on every path that puts back the Tracking the jog found.
+TEST_CASE("ZWO telescope - a Tracking write during a MoveAxis is the state its stop leaves (#4169)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    const int axis = GENERATE(0, 1);
+    const bool written = GENERATE(false, true);
+    CAPTURE(axis, written);
+    Rig rig;
+    rig.mount.set_tracking(!written);
+    rig.connect();
+    REQUIRE(rig.driver->get_tracking() == !written);
+    rig.driver->move_axis(axis, 1.0);
+    SECTION("the write is sent") {
+        rig.driver->set_tracking(written);
+        REQUIRE(rig.mount.tracking() == written);
+    }
+    SECTION("the mount already reads the written state, so nothing is sent") {
+        rig.mount.set_tracking(written);
+        rig.advance(2500ms);  // a mandatory sample shows it
+        REQUIRE(rig.driver->get_tracking() == written);
+        const int writes = rig.mount.count(":Te") + rig.mount.count(":Td");
+        rig.driver->set_tracking(written);
+        REQUIRE(rig.mount.count(":Te") + rig.mount.count(":Td") == writes);
+    }
+    rig.driver->move_axis(axis, 0.0);
+    CHECK_FALSE(rig.mount.jogging());
+    CHECK(rig.mount.tracking() == written);
+    CHECK(rig.driver->get_tracking() == written);
+}
+
+TEST_CASE("ZWO telescope - a Tracking=true written during a MoveAxis is put back when the jog drops it (#4169)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    const bool state_known = GENERATE(false, true);  // false: no Tracking sample when the jog began, so it saved none
+    CAPTURE(state_known);
+    Rig rig;
+    rig.mount.set_tracking(false);
+    if (!state_known) rig.mount.override_reply(":GU", "e2#");
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.mount.override_reply(":GU", "", 0);
+    rig.driver->set_tracking(true);
+    rig.mount.set_tracking(false);  // as a jog can drop it on the mount
+    rig.advance(2500ms);
+    REQUIRE_FALSE(rig.driver->get_tracking());
+    rig.driver->move_axis(0, 0.0);
+    CHECK(rig.mount.tracking());
+}
+
+TEST_CASE("ZWO telescope - a Tracking write while both axes jog is the state the last stop leaves (#4169)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    const int first = GENERATE(0, 1);
+    const int stopped_first = GENERATE(0, 1);
+    const bool written = GENERATE(false, true);
+    CAPTURE(first, stopped_first, written);
+    Rig rig;
+    rig.mount.set_tracking(!written);
+    rig.connect();
+    rig.driver->move_axis(first, 1.0);
+    rig.driver->move_axis(1 - first, 1.0);
+    rig.driver->set_tracking(written);
+    rig.driver->move_axis(stopped_first, 0.0);
+    REQUIRE(rig.mount.jogging_axes() == 1);
+    CHECK(rig.mount.tracking() == written);
+    rig.driver->move_axis(1 - stopped_first, 0.0);
+    CHECK_FALSE(rig.mount.jogging());
+    CHECK(rig.mount.tracking() == written);
+}
+
+TEST_CASE("ZWO telescope - a Disconnect during a MoveAxis leaves the Tracking the client last wrote (#4169)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    const bool written = GENERATE(false, true);
+    CAPTURE(written);
+    Rig rig;
+    rig.mount.set_tracking(!written);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.driver->set_tracking(written);
+    const int enables = rig.mount.count(":Te");
+    rig.driver->set_connected(false);
+    REQUIRE(rig.mount.wait_for_count(":Q", 3, kReal));  // ":Qe", ":Qw" and ":Q"; a ":Te" follows them
+    CHECK(alpacacore::test::wait_until([&] { return !rig.mount.jogging(); }));
+    if (written) CHECK(rig.mount.wait_for_count(":Te", enables + 1, kReal));
+    rig.connect();  // the mount has read all of the old link by now
+    CHECK(rig.mount.count(":Te") == enables + (written ? 1 : 0));
+    CHECK(rig.mount.tracking() == written);
+}
+
+TEST_CASE("ZWO telescope - a Tracking write between a MoveAxis's command and its return is kept by the stop (#4169)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view step) {
+        if (step == "MoveAxis sent") rig.driver->set_tracking(false);
+    });
+    rig.mount.set_tracking(true);
+    rig.connect();
+    REQUIRE(rig.driver->get_tracking());
+    rig.driver->move_axis(0, 1.0);
+    REQUIRE_FALSE(rig.mount.tracking());
+    rig.driver->move_axis(0, 0.0);
+    CHECK_FALSE(rig.mount.tracking());
+}
+
+TEST_CASE("ZWO telescope - a Tracking write between a MoveAxis stop and its restore wins (#4169)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    alpacacore::test::Latch latch;
+    bool written = false;
+    SECTION("before the restore starts") {
+        written = GENERATE(false, true);
+        rig.mount.set_tracking(!written);
+        alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view step) {
+            if (step == "MoveAxis restoring") latch.block();
+        });
+        rig.connect();
+        rig.driver->move_axis(0, 1.0);
+        auto& stop = rig.call([&] { rig.driver->move_axis(0, 0.0); });
+        REQUIRE(latch.wait_entered());
+        rig.driver->set_tracking(written);
+        latch.release();
+        REQUIRE(ready(stop, kReal));
+    }
+    SECTION("while the restore waits for the other axis's guide pulse") {
+        rig.mount.set_tracking(true);
+        rig.connect();
+        rig.driver->move_axis(0, 1.0);
+        rig.driver->pulse_guide(0, 5000);  // north, on the axis that does not jog
+        REQUIRE(rig.mount.wait_for_count(":Mg", 1, kReal));
+        rig.advance(2500ms);  // the guide pauses the poll: the last sample is too old for the restore to be a no-op
+        const int enables = rig.mount.count(":Te");
+        auto& stop = rig.call_on_clock([&] { rig.driver->move_axis(0, 0.0); });  // returns in the restore's wait
+        REQUIRE(rig.mount.count(":Qw") == 1);
+        REQUIRE_FALSE(ready(stop));
+        rig.driver->set_tracking(false);
+        REQUIRE_FALSE(rig.mount.tracking());
+        for (int i = 0; i < 20 && !ready(stop, 10ms); ++i) rig.advance(200ms);
+        REQUIRE(ready(stop, kReal));
+        CHECK(rig.mount.count(":Te") == enables);
+    }
+    CHECK_FALSE(rig.mount.jogging());
+    CAPTURE(written);
+    CHECK(rig.mount.tracking() == written);
+}
+
+// The ":Q" of a Sync that the mount refused as moving ends the jog too, and puts its Tracking back.
+TEST_CASE("ZWO telescope - a Sync that ends a MoveAxis leaves the Tracking the client last wrote (#4169)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.mount.set_position(12.0, 45.0);
+    bool written = true;
+    SECTION("the mount keeps the write") {
+        written = GENERATE(false, true);
+        rig.mount.set_tracking(!written);
+        rig.connect();
+        rig.driver->move_axis(0, 1.0);
+        rig.driver->set_tracking(written);
+    }
+    SECTION("the jog drops the Tracking the client turned on") {
+        rig.mount.set_tracking(false);
+        rig.connect();
+        rig.driver->move_axis(0, 1.0);
+        rig.driver->set_tracking(true);
+        rig.mount.set_tracking(false);
+        rig.advance(2500ms);
+        REQUIRE_FALSE(rig.driver->get_tracking());
+    }
+    CAPTURE(written);
+    REQUIRE(rig.mount.jogging());
+    rig.mount.override_reply(":SMMC", "e4", 1);  // the mount refuses a Sync while it moves
+    auto& sync = rig.call_on_clock([&] { rig.driver->sync_to_coordinates(12.0, 46.0); });
+    REQUIRE(rig.mount.wait_for_count(":Q", 1, kReal));
+    rig.advance_until([&] { return ready(sync, 0ms); }, 200ms, 5s);
+    REQUIRE(ready(sync, kReal));
+    sync.get();
+    CHECK_FALSE(rig.mount.jogging());
+    CHECK(rig.mount.tracking() == written);
+}
+
+TEST_CASE("ZWO telescope - a refused Tracking write during a MoveAxis leaves the state the jog found (#4169)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.mount.set_tracking(true);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.mount.override_reply(":Td", "e2#", 1);
+    REQUIRE_THROWS_AS(rig.driver->set_tracking(false), AlpacaException);
+    rig.mount.set_tracking(false);  // as a jog can drop it on the mount
+    rig.advance(2500ms);
+    REQUIRE_FALSE(rig.driver->get_tracking());
+    rig.driver->move_axis(0, 0.0);
+    CHECK(rig.mount.tracking());
+}
+
+TEST_CASE("ZWO telescope - a refused Tracking write that the mount already reads is kept by the stop (#4169)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.mount.set_tracking(true);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.mount.set_tracking(false);  // as a jog can drop it; no poll has seen it, so the write goes out
+    rig.mount.override_reply(":Td", "e2#", 1);
+    REQUIRE_NOTHROW(rig.driver->set_tracking(false));
+    REQUIRE(rig.mount.count(":Td") == 1);
+    rig.driver->move_axis(0, 0.0);
+    CHECK_FALSE(rig.mount.tracking());
+}
+
 // Falsified by: zwo_telescope_driver.cpp set_utc_date() without its utc_session_ check (the next session starts from
 // the lost session's clock).
 TEST_CASE("ZWO telescope clock - a UTCDate write answered as the link is lost sets no clock for the next session",
