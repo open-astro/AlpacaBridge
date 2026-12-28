@@ -3,4 +3,4 @@
 - **ZWO AM: a Park of a parked mount clears an earlier motion error** (AlpacaCore, issue #3907): `Slewing` kept the error of an older motion after a Park that had nothing to do.
 
 ### Added (tests)
-- **NexStar and ZWO AM cases for failed pulses and Park at park** (issue #3907): six test cases.
+- **NexStar and ZWO AM cases for failed pulses and Park at park** (issue #3907): seven test cases.

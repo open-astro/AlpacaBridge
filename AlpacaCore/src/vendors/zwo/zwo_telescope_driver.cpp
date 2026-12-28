@@ -405,6 +405,7 @@ public:
                     }
                     ra_offset_hours_ = 0.0;
                     dec_offset_deg_ = 0.0;
+                    ++offset_zero_gen_;
                     park_command_active_ = false;
                     park_motion_seen_ = false;
                     parked_cached_ = false;
@@ -468,6 +469,7 @@ public:
             if (!keep_telemetry_caches) {
                 ra_offset_hours_ = 0.0;
                 dec_offset_deg_ = 0.0;
+                ++offset_zero_gen_;
                 utc_offset_.clear();
                 ++utc_session_;
                 snapshot_.reset();
@@ -2217,6 +2219,7 @@ public:
         util::MotionClaim claim;
         util::HoldWindow pulse_before;  // the window this call replaces, for a refused drain start
         util::HoldWindow::mono pulse_armed_until{};
+        std::uint64_t offset_gen = 0;  // offset_zero_gen_ when this call added its offset
         {
             // open-astro#2093: the epoch moves in the same section that queues the task, under target_write_mutex_,
             // so an older Sync's ownership check and its stop fall wholly before the queue (and its reset drops this
@@ -2241,6 +2244,7 @@ public:
             ra_offset_hours_ += expected_hours;
             dec_offset_deg_ += expected_dec;
             dec_offset_deg_ = std::clamp(dec_offset_deg_, -180.0, 180.0);
+            offset_gen = offset_zero_gen_;
             pulse_before = pulse.hold;
             pulse.hold.arm(now, (pulse.queue_end - now) + kPulseGuideHold);
             pulse_armed_until = pulse.hold.until();
@@ -2273,12 +2277,13 @@ public:
                 // decision 0022 rule 2: no ":Mg" goes out, so the pulse window is given back as this call found it.
                 // This call found no drain, so no pulse still owns the window; the value it replaced is restored, not
                 // cleared, because its end is the link-staleness base after a guide pause (update_link_state()).
-                // Not when a connect or a disconnect has replaced the window since (pulse_start_mutex_ keeps out
-                // every other writer).
-                if (pulse.hold.until() == pulse_armed_until) {
-                    pulse.hold = pulse_before;
-                    // #3907: the pulse never went out, so RA and Dec give back the offset that its queue section
-                    // added (a connect or a disconnect since has zeroed it already).
+                // Not when a redundant Connected=true or a disconnect has replaced the window since
+                // (pulse_start_mutex_ keeps out every other writer).
+                if (pulse.hold.until() == pulse_armed_until) pulse.hold = pulse_before;
+                // #3907: the pulse never went out, so RA and Dec give back the offset that its queue section added.
+                // The zeroing decides this, not the window: a disconnect since has zeroed the offset (nothing to
+                // give back), but a redundant Connected=true re-arms the window and keeps the offset.
+                if (offset_zero_gen_ == offset_gen) {
                     ra_offset_hours_ -= expected_hours;
                     dec_offset_deg_ = std::clamp(dec_offset_deg_ - expected_dec, -180.0, 180.0);
                 }
@@ -4424,6 +4429,9 @@ private:
     bool target_dec_set_;
     mutable double ra_offset_hours_;
     mutable double dec_offset_deg_;
+    // Counts the wipes that zero both offsets (the disconnect teardown and a real connect's reset); guarded by
+    // mutex_. A refused PulseGuide gives its offset back only when none has run since it added it (#3907).
+    std::uint64_t offset_zero_gen_ = 0;
 
     double aperture_diameter_m_;
     double aperture_area_m2_;

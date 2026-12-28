@@ -1941,6 +1941,28 @@ TEST_CASE("ZWO telescope clock - a refused pulse drain start leaves RA and Dec (
     CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra).margin(1e-7));
 }
 
+// #3907: a redundant Connected=true between the queue step and the refused start re-arms the pulse window but keeps
+// the Sync offset, so the refused pulse still gives its part of the offset back.
+TEST_CASE("ZWO telescope clock - a refused pulse drain start after a redundant connect leaves RA and Dec (#3907)",
+          "[zwo][telescope][unit][clock]") {
+    const int direction = GENERATE(0, 1, 2, 3);
+    CAPTURE(direction);
+    Rig rig;
+    alpacacore::vendor::zwo::set_pulse_spawn_for_testing(*rig.driver, refuse_pulse_thread);
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+        if (name == "PulseGuide") rig.driver->set_connected(true);  // the task is queued, the drain not started
+    });
+    rig.connect();
+    rig.advance(250ms);
+    const double ra = rig.driver->get_right_ascension();
+    const double dec = rig.driver->get_declination();
+    CHECK_THROWS(rig.driver->pulse_guide(direction, 5000));
+    CHECK(rig.mount.count(":Mg") == 0);
+    REQUIRE(rig.driver->get_connected());
+    CHECK(rig.driver->get_declination() == Catch::Approx(dec).margin(1e-6));
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra).margin(1e-7));
+}
+
 namespace {
 constexpr double kSiderealDegPerSec = 360.0 / 86164.0905;
 }  // namespace
