@@ -28,7 +28,7 @@ import json, os, subprocess, sys
 d = os.environ["FAKE_GH"]
 a = sys.argv[1:]
 if a[:2] == ["run", "rerun"]:
-    open(os.path.join(d, "reruns"), "a").write(" ".join(a[2:4]) + "\n")
+    open(os.path.join(d, "reruns"), "a").write(" ".join(x for x in a[2:] if x not in ("--repo", "o/r")) + "\n")
     sys.exit(0)
 path = os.path.join(d, "api.json")
 api = json.load(open(path))
@@ -53,7 +53,7 @@ class CiHoldTest(unittest.TestCase):
             (Path(d) / "api.json").write_text(json.dumps(api), encoding="utf-8")
             event = Path(d) / "event.json"
             event.write_text('{"pull_request": {"number": 7}}', encoding="utf-8")
-            p = subprocess.run(["bash", str(SCRIPTS / name), *args], capture_output=True, text=True, timeout=60,
+            p = subprocess.run(["bash", str(SCRIPTS / name), *args], capture_output=True, text=True, timeout=10,
                                env={**os.environ, "FAKE_GH": d, "GITHUB_REPOSITORY": "o/r", "GITHUB_EVENT_PATH": str(event),
                                     "CI_RESUME_POLL_SECONDS": "0",
                                     "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}", **env})
@@ -90,6 +90,10 @@ class CiHoldTest(unittest.TestCase):
         code, reruns, out = self.resume({"claude-review": "failure", "ci": "failure", "codeql": "success", "conformu-fake": "failure"})
         self.assertEqual((code, reruns), (0, ["1 --failed", "3 --failed", "5 --failed"]), out)
 
+    def test_resume_reruns_a_cancelled_run_whole(self):
+        code, reruns, out = self.resume({"ci": "cancelled", "claude-review": "cancelled"})
+        self.assertEqual((code, reruns), (0, ["1", "5"]), out)
+
     def test_resume_waits_for_a_run_that_is_still_going(self):
         code, reruns, out = self.resume({"ci": None})
         self.assertEqual((code, reruns), (0, ["1 --failed"]), out)
@@ -100,6 +104,9 @@ class CiHoldTest(unittest.TestCase):
 
     def test_a_failed_run_lookup_fails_the_resume(self):
         self.assertNotEqual(self.script("ci-resume.sh", {}, "o/r", "7", SHA)[0], 0)
+        runs = {"workflow_runs": [{"id": 1, "event": "pull_request"}]}  # the run itself cannot be read
+        api = {"repos/o/r/actions/workflows/ci.yml/runs": runs}
+        self.assertNotEqual(self.script("ci-resume.sh", api, "o/r", "7", SHA, CI_RESUME_POLL_SECONDS="100")[0], 0)
 
     def test_each_held_workflow_runs_the_hold(self):
         for w in ("ci", "codeql", "conformu-fake", "suite-install", "claude-review"):
