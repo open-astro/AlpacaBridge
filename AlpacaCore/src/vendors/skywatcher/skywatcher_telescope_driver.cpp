@@ -6199,9 +6199,9 @@ private:
                 // reaches the slew's failure path, which stops both axes before Slewing raises it.
                 // On the sky, in the axis frame: the Dec axis reads the angle from the pole.
                 const double ra_target = ra_dec_to_axis_degrees_locked(ra, dec, 0.0, pointing_branch_).first;
-                const double miss_arcsec =
-                    util::landing_miss_arcsec({cached_ra_axis_deg_ / kHoursToDegrees, 90.0 - cached_dec_axis_deg_},
-                                              {ra_target / kHoursToDegrees, 90.0 - dec_target});
+                const util::MountPosition target{ra_target / kHoursToDegrees, 90.0 - dec_target};
+                const util::MountPosition at{cached_ra_axis_deg_ / kHoursToDegrees, 90.0 - cached_dec_axis_deg_};
+                const double miss_arcsec = util::landing_miss_arcsec(at, target);
                 if (miss_arcsec > util::kLandingFarMissArcsec) {
                     throw AlpacaException("Slew did not converge: " + std::to_string(std::lround(miss_arcsec)) +
                                           " arcsec from the target after three re-gotos");

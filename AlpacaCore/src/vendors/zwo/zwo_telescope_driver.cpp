@@ -3943,8 +3943,8 @@ private:
     void note_goto_landed_locked(const EquatorialCoordinates& at) const {
         const auto landed = std::exchange(goto_watch_, std::nullopt);
         if (!landed || !landed->target) return;
-        const double miss = util::landing_miss_arcsec({at.ra_hours, at.dec_degrees},
-                                                      {landed->target->ra_hours, landed->target->dec_degrees});
+        const util::MountPosition target{landed->target->ra_hours, landed->target->dec_degrees};
+        const double miss = util::landing_miss_arcsec({at.ra_hours, at.dec_degrees}, target);
         if (miss <= util::kLandingFarMissArcsec) {
             goto_landed_claim_ = landed->claim;
             settle_.landed(clock_.now());
