@@ -764,7 +764,9 @@ private:
     // verified one or fails. Guarded by mutex_. Its read_at is recorded but never shifts the position: Sync turns
     // Tracking off before the label writes, so the served age is zero while this pair is held.
     std::optional<CgxFrame> sync_served_pair_;
-    bool motion_state_unverified_ = false;
+    // True from construction (#3908): a killed service leaves the mount tracking or slewing, and this driver has not
+    // seen a stop yet. Every reader checks the connection first.
+    bool motion_state_unverified_ = true;
     bool slew_in_progress_ = false;
     bool restore_tracking_after_slew_ = false;
     // Controller labels to restore after hardware homing. Sync shifts both
@@ -1184,8 +1186,10 @@ void CelestronCgxTelescopeDriver::set_connected(bool connected) {
             motion_state_unverified = motion_state_unverified_;
         }
         // Over TCP the adapter may have served another client (the SkyPortal app) since this driver last saw the
-        // mount, so every Connect takes it over with a verified stop; USB stops only after unverified motion.
-        if (motion_state_unverified || tcp_) stop_axes_checked();
+        // mount, so every Connect takes it over with a verified stop; USB stops only after unverified motion, which a
+        // new driver's first Connect always has (#3908). The mount may be in a full-speed GOTO, which needs more than
+        // the 500 ms cleanup budget to stop (failure 0014).
+        if (motion_state_unverified || tcp_) stop_axes_checked(std::chrono::seconds(3));
         const std::string firmware =
             "RA " + motor_version(ra_version.payload) + ", Dec " + motor_version(dec_version.payload);
         {
@@ -1686,8 +1690,7 @@ bool CelestronCgxTelescopeDriver::finish_slew_operation(util::OperationContext& 
                     return;
                 }
                 // Off before a further GOTO_SLOW or the failure stop. TODO: whether MC_GOTO_SLOW while the axis tracks
-                // ends or adds to the tracking is not established on the controller; the stop's 0x24 ending tracking
-                // is the driver's assumption on every stop path.
+                // ends or adds to the tracking is not established on the controller.
                 set_tracking_locked(false, lock);
                 if (ra_error_degrees > kMaxSlewCorrectionDegrees || dec_error_degrees > kMaxSlewCorrectionDegrees ||
                     corrections >= kMaxSlewCorrections) {
@@ -2358,8 +2361,11 @@ void CelestronCgxTelescopeDriver::stop_axes_checked(std::chrono::milliseconds ve
         std::exception_ptr acknowledgement_failure;
         for (const auto axis : axes) {
             try {
-                const AuxFrame request{0x00, static_cast<std::uint8_t>(axis), 0x24, {0}};
-                require_cgx_ack(protocol_.exchange(request), "axis stop");
+                const auto address = static_cast<std::uint8_t>(axis);
+                require_cgx_ack(protocol_.exchange({0x00, address, 0x24, {0}}), "axis stop");
+                // The stop ends a slew, a home or a jog and leaves the axis tracking, with its status reading done
+                // (#3908, rig 2026-12-28): only a zero rate ends the tracking.
+                require_cgx_ack(protocol_.exchange({0x00, address, 0x06, {0, 0, 0}}), "tracking stop");
             } catch (...) {
                 if (!acknowledgement_failure) acknowledgement_failure = std::current_exception();
                 try {
