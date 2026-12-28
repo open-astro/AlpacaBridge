@@ -201,6 +201,9 @@ public:
     std::string get_serial_number(HToupcam h) override {
         return locked([&] { return inner_.get_serial_number(h); });
     }
+    std::string get_open_camera_serial(const std::string& id) override {
+        return locked([&] { return inner_.get_open_camera_serial(id); });
+    }
     std::string get_firmware_version(HToupcam h) override {
         return locked([&] { return inner_.get_firmware_version(h); });
     }

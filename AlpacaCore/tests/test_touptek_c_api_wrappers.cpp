@@ -20,6 +20,8 @@
 #include <toupcam.h>
 
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "../src/catalog/builtin_descriptors.h"
 #include "../src/vendors/touptek/toupcam_family_sdk.h"
@@ -193,6 +195,41 @@ TEST_CASE("Toupcam C API - the camera lister lists every camera by displayname a
     CHECK(held.open);
     CHECK(held.streaming);
     sdk.stop(cam.h);
+}
+
+// #4138: the serial of a camera a driver has open comes from the value the wrapper kept, so the listing still opens
+// nothing and makes one SDK call. A closed camera, and a serial that names no camera, are listed without one.
+TEST_CASE("Toupcam C API - the camera lister gives the serial of an open camera without an SDK read",
+          "[touptek][touptek-c-api]") {
+    fake::reset();
+    cases::add_unit("ATR2600M", "id-a", TOUPCAM_FLAG_MONO).serial = "TP2026";
+    cases::add_unit("ATR2600M", "id-b", TOUPCAM_FLAG_MONO).serial = "TP2027";
+    cases::add_unit("G3M662C", "id-c", TOUPCAM_FLAG_MONO).serial = "0000";
+    ToupTekSDK& sdk = ToupTekSDKWrapper::instance();
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_touptek_camera_lister(catalog, sdk);
+    const auto serials = [&catalog] {
+        std::vector<std::string> found;
+        const auto cameras = catalog.list_cameras("touptek");
+        REQUIRE(cameras.has_value());
+        for (const auto& camera : *cameras) {
+            CHECK(camera.serial_needs_open);
+            found.push_back(camera.serial);
+        }
+        return found;
+    };
+    {
+        cases::Held open_a(sdk, "id-a");
+        cases::Held open_c(sdk, "id-c");
+        CHECK(serials() == std::vector<std::string>{"", "", ""});  // open, but no driver has read it yet
+        CHECK(sdk.get_serial_number(open_a.h) == "TP2026");
+        CHECK(sdk.get_serial_number(open_c.h) == "0000");
+        const std::size_t calls = fake::lib().calls.size();
+        CHECK(serials() == std::vector<std::string>{"TP2026", "", ""});
+        CHECK(fake::lib().calls.size() == calls + 1);
+        CHECK(fake::lib().calls.back().fn == "EnumV2");
+    }
+    CHECK(serials() == std::vector<std::string>{"", "", ""});  // closed again
 }
 
 // --- Mutation survivors (#2959) ---
