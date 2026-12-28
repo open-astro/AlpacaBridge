@@ -4221,7 +4221,9 @@ private:
 
     // open-astro#2763: remembers where the mount points before a GOTO is sent ({RA hours, Dec degrees}, or {azimuth,
     // altitude} for an alt/az GOTO), from the polled frame: no exchange. Unknown, stale or unreadable leaves it empty,
-    // and an empty origin never allows the far-miss repeat.
+    // and an empty origin never allows the far-miss repeat. The read at the end of the last motion counts as well as
+    // a poll: it is in the frame, but a write keeps the frame's `measured_at` (decision 0010 rule 2), and the polls
+    // that waited behind the landing were dropped, so a GOTO sent right after a landing would find the frame stale.
     // Only the three initiator GOTOs record it (the sync slew and the async equatorial and alt/az slews): the residual
     // re-GOTO and the far-miss repeat in refine_goto_landing_locked() keep the initiator's origin, as on stable/6.0.
     void record_goto_origin_locked(bool altaz) {
@@ -4229,7 +4231,9 @@ private:
         // read(), not served(): serving a frame past the staleness bound latches the link lost, and a GOTO's start
         // must not do that as a side effect.
         const auto frame = polled_.read();
-        if (!frame || frame->stale) {
+        const bool motion_end_fresh =
+            motion_end_measured_at_ && clock_.now() - *motion_end_measured_at_ <= kSnapshotMaxAge;
+        if (!frame || (frame->stale && !motion_end_fresh)) {
             return;
         }
         if (altaz && frame->value.altaz_known) {
@@ -4345,6 +4349,7 @@ private:
             const PolledFrame frame =
                 decode_sample_locked(*raw, use_precise_commands_, previous ? previous->value : PolledFrame{});
             polled_.write([&frame](PolledFrame& held) { held = frame; });
+            motion_end_measured_at_ = raw->read_at;
             drop_poll_in_flight_locked();  // a poll that sampled before this read must not replace it
         } else {
             polled_.write([](PolledFrame& frame) {
@@ -5650,6 +5655,9 @@ private:
     mutable util::HoldWindow slew_hold_;
     // Where the mount pointed when the last GOTO was sent (record_goto_origin_locked); under mutex_.
     std::optional<std::pair<double, double>> goto_origin_;
+    // When publish_measurement_released() last read the position it wrote into the frame, on the task clock; under
+    // mutex_. The frame's own `measured_at` stays the last poll's.
+    mutable std::optional<util::TaskClock::clock::time_point> motion_end_measured_at_;
     mutable util::TaskClock::clock::time_point position_override_until_;
     mutable bool manual_axis_slewing_[2] = {false, false};
     // Bumped by every MoveAxis on the axis: the cap's stop touches the axis flags after its send only while this is

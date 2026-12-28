@@ -2335,6 +2335,46 @@ TEST_CASE("SynScan GOTO landing - an async GOTO ending 49 arcmin off is repeated
     driver->set_connected(false);
 }
 
+// The status poll is paused, as when its ticks wait behind a landing and are dropped: the frame then holds the position
+// the driver read at the end of the first GOTO, with the age of the last poll. That read is the second GOTO's start.
+TEST_CASE("SynScan GOTO landing - a GOTO sent right after a landing is repeated on a far miss",
+          "[synscan][telescope][goto-landing]") {
+    const bool start_is_fresh = GENERATE(true, false);
+    CAPTURE(start_is_fresh);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts.store(0);
+    st->ra_offset_script[1].store(kFarMissCounts);
+    st->ra_scripted.store(true);
+    st->goto_ms.store(4000);  // the first GOTO alone outlasts the 3 s a polled frame stays fresh
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    const auto idle = parked_threads(clock);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+    REQUIRE(wait_async_slew(clock, *driver, idle).empty());
+    REQUIRE(st->goto_count.load() == 1);
+
+    if (!start_is_fresh) {
+        clock.advance(std::chrono::seconds(4));  // no poll and no landing within 3 s: the start is not known (#2763)
+    }
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec - 20.0));
+    const std::string error = wait_async_slew(clock, *driver, idle);
+    if (start_is_fresh) {
+        CHECK(error.empty());
+        CHECK(st->goto_count.load() == 3);
+        CHECK(st->commanded_ra[2].load() == st->commanded_ra[1].load());
+    } else {
+        CHECK(error.find("the GOTO was not repeated") != std::string::npos);
+        CHECK(st->goto_count.load() == 2);
+    }
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan GOTO landing - an async GOTO that misses by 49 arcmin twice is reported through Slewing (#1105)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
