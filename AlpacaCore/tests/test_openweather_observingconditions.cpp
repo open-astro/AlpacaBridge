@@ -138,8 +138,8 @@ TEST_CASE("OpenWeather current parsing", "[openweather]") {
 }
 
 // OpenWeather leaves out a block it has no data for: no wind, no clouds and no rain block (a dry hour) leave wind and
-// clouds unset and the rain rate 0; a rain block with only a 3 h total leaves it unset; an unreadable value is unset.
-// Falsified by: parse_openweather_current() leaving rain_rate_mmh NaN when the reply has no rain block (RainRate never
+// clouds unset and the rain rate 0; an unreadable value is unset.
+// Falsified by: precipitation_rate() answering NaN when the reply has no such block (RainRate never
 // becomes supported on a dry night).
 TEST_CASE("OpenWeather current parsing - blocks the reply leaves out", "[openweather]") {
     const auto dry = ow::parse_openweather_current(reply(""));
@@ -149,10 +149,6 @@ TEST_CASE("OpenWeather current parsing - blocks the reply leaves out", "[openwea
     CHECK(std::isnan(dry->wind_gust_ms));
     CHECK(std::isnan(dry->cloud_cover_pct));
     CHECK(dry->rain_rate_mmh == 0.0);
-
-    const auto three_hour = ow::parse_openweather_current(reply(R"("rain":{"3h":2.0},)"));
-    REQUIRE(three_hour.has_value());
-    CHECK(std::isnan(three_hour->rain_rate_mmh));
 
     const auto calm = ow::parse_openweather_current(reply(R"("wind":{"speed":0.4,"deg":null},)"));
     REQUIRE(calm.has_value());
@@ -167,6 +163,44 @@ TEST_CASE("OpenWeather current parsing - blocks the reply leaves out", "[openwea
     CHECK(std::isnan(no_dt->pressure_hpa));
     CHECK(std::isnan(no_dt->dewpoint_c));
     CHECK(std::isnan(no_dt->observed_epoch_s));
+}
+
+// #3916: RainRate is all precipitation in mm/h. Snow alone counts, sleet is rain plus snow, a 1 h figure is the rate
+// and a 3 h total is divided by 3. A block with no number does not hide what falls in the other block.
+// Falsified by: parse_openweather_current() not adding the snow block (a snow-only reply reads 0).
+TEST_CASE("OpenWeather current parsing - RainRate is rain plus snow", "[openweather]") {
+    const auto rate = [](const std::string& blocks) {
+        const auto values = ow::parse_openweather_current(reply(blocks));
+        REQUIRE(values.has_value());
+        return values->rain_rate_mmh;
+    };
+    CHECK(near(rate(R"("snow":{"1h":0.6},)"), 0.6));
+    CHECK(near(rate(R"("rain":{"1h":0.8},"snow":{"1h":0.6},)"), 1.4));
+    CHECK(near(rate(R"("snow":{"3h":1.5},)"), 0.5));
+    CHECK(near(rate(R"("rain":{"3h":1.5},)"), 0.5));
+    CHECK(near(rate(R"("rain":{"1h":0.8,"3h":9.0},)"), 0.8));
+    CHECK(rate(R"("snow":{"1h":0},)") == 0.0);
+    CHECK(near(rate(R"("rain":{"1h":null},"snow":{"1h":0.6},)"), 0.6));
+    CHECK(near(rate(R"("rain":{"1h":0.8},"snow":{},)"), 0.8));
+}
+
+// #3916, the 7.0.x rule: a snow block with no number does not unset RainRate. With nothing falling, the rain block
+// decides the answer as it did before the snow block was read: 0 for no rain block or a rain figure of 0, unset for a
+// rain block with no number.
+// Falsified by: parse_openweather_current() answering rain + snow when nothing falls (a dry reply with an empty snow
+// block reads ValueNotSet where it read 0).
+TEST_CASE("OpenWeather current parsing - a snow block with no number does not unset RainRate", "[openweather]") {
+    const auto rate = [](const std::string& blocks) {
+        const auto values = ow::parse_openweather_current(reply(blocks));
+        REQUIRE(values.has_value());
+        return values->rain_rate_mmh;
+    };
+    CHECK(rate(R"("snow":{},)") == 0.0);
+    CHECK(rate(R"("snow":{"1h":null},)") == 0.0);
+    CHECK(rate(R"("rain":{"1h":0},"snow":{"1h":null},)") == 0.0);
+    CHECK(std::isnan(rate(R"("rain":{},)")));
+    CHECK(std::isnan(rate(R"("rain":{"1h":null},"snow":{"1h":0},)")));
+    CHECK(std::isnan(rate(R"("rain":{},"snow":{},)")));
 }
 
 // The weather array's "main" is a string and comes before the main object, so the parser skips a key whose value is
@@ -340,7 +374,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - every member connected over 
     CHECK(driver->get_sensor_description("Temperature") == "Air temperature (OpenWeather main.temp)");
     CHECK(driver->get_sensor_description("Pressure") == "Pressure at ground level (OpenWeather main.grnd_level)");
     CHECK(driver->get_sensor_description("wind gust") == "Wind gust (OpenWeather wind.gust)");
-    CHECK(driver->get_sensor_description("RainRate") == "Rain in the last hour (OpenWeather rain.1h)");
+    CHECK(driver->get_sensor_description("RainRate") == "Rain and snow rate (OpenWeather rain and snow)");
     for (const char* unserved : {"SkyBrightness", "SkyQuality", "SkyTemperature", "StarFWHM"}) {
         INFO(unserved);
         CHECK(error_code_of([&] { (void)driver->get_sensor_description(unserved); }) == not_impl);
@@ -421,13 +455,13 @@ TEST_CASE("OpenWeather ObservingConditions Driver - an unusable observation time
     }
 }
 
-// A reply with no sensor value at all (an empty main object, a rain block with only a 3 h total) has no update time:
+// A reply with no sensor value at all (an empty main object, an empty rain block) has no update time:
 // TimeSinceLastUpdate("") is -1.
 // Falsified by: get_time_since_last_update("") returning 0 when no sensor has a time (a client takes the empty feed
 // for fresh).
 TEST_CASE("OpenWeather ObservingConditions Driver - no sensor value means no update time", "[openweather]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
-    alpacacore::test::FakeHttpClient fake{[] { return std::string(R"({"main":{},"rain":{"3h":1.0},"dt":1})"); }};
+    alpacacore::test::FakeHttpClient fake{[] { return std::string(R"({"main":{},"rain":{},"dt":1})"); }};
     auto driver = make_driver(fake, clock);
     connect_parked(*driver, clock);
     CHECK(driver->get_time_since_last_update("") == -1.0);
