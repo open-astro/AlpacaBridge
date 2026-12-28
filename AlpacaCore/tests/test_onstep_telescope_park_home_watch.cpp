@@ -46,6 +46,25 @@ using alpacacore::test::onstep_telescope::ThrowAtLog;
 using std::chrono::milliseconds;
 using std::chrono::seconds;
 
+// A link fault takes priority over a stored motion failure without clearing it (#4195).
+void check_motion_failure(Rig& rig, const auto& read, const char* expected) {
+    const auto kept = thrown_by(read);
+    REQUIRE(kept.first == alpacacore::AlpacaError::DriverException);
+    REQUIRE(contains(kept.second, expected));
+
+    rig.mount->garble_position = true;
+    for (int i = 0; i < 3; ++i) REQUIRE(rig.tick());
+    REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+    const auto [code, message] = thrown_by(read);
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "OnStep mount communications compromised"));
+
+    rig.mount->garble_position = false;
+    REQUIRE(rig.tick());
+    REQUIRE(rig.driver->get_link_fault().empty());
+    CHECK(thrown_by(read) == kept);
+}
+
 }  // namespace
 
 // #3371: a status read right after the Park command, before the mount shows 'I' or a GOTO, is no sign that the park
@@ -77,9 +96,8 @@ TEST_CASE("OnStep park watch - a park ended without parking or never ended fails
     show(rig, "nIEW180#");  // parking
     SECTION("ended without parking") {
         show(rig, "nNpEW180#");
-        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_at_park(); });
-        CHECK(code == alpacacore::AlpacaError::DriverException);
-        CHECK(contains(message, "Park failed: the mount ended the park without parking"));
+        check_motion_failure(
+            rig, [&] { (void)rig.driver->get_at_park(); }, "Park failed: the mount ended the park without parking");
     }
     SECTION("never ends: fails at the bound, not one step before") {
         elapse(rig, std::chrono::minutes(20) - milliseconds(1));
@@ -118,9 +136,9 @@ TEST_CASE("OnStep home watch - a home ended away from home or never ended fails 
     SECTION("a GOTO home ended away from home") {
         show(rig, "nphEW180#");
         show(rig, "nNpEW180#");
-        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_at_home(); });
-        CHECK(code == alpacacore::AlpacaError::DriverException);
-        CHECK(contains(message, "FindHome failed: the mount ended the home without reaching home"));
+        check_motion_failure(
+            rig, [&] { (void)rig.driver->get_at_home(); },
+            "FindHome failed: the mount ended the home without reaching home");
     }
     SECTION("never ends: fails at the bound, not one step before") {
         show(rig, "nNphgEW180#");  // a home with switches

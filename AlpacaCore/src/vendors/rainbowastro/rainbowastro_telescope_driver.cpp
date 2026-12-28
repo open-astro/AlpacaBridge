@@ -1922,6 +1922,7 @@ public:
     bool get_at_home() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
+        refuse_while_faulted_locked("AtHome");
         if (motion_error_ && motion_error_->family == MotionFamily::Home) {
             throw AlpacaException(motion_error_->text, AlpacaError::DriverException);
         }
@@ -1933,6 +1934,7 @@ public:
     bool get_at_park() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
+        refuse_while_faulted_locked("AtPark");
         if (motion_error_ && motion_error_->family == MotionFamily::Park) {
             throw AlpacaException(motion_error_->text, AlpacaError::DriverException);
         }
@@ -2142,6 +2144,7 @@ public:
     bool get_is_pulse_guiding() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
+        refuse_while_faulted_locked("IsPulseGuiding");
         for (const auto& text : pulse_error_) {
             if (text) {
                 throw AlpacaException(*text, AlpacaError::DriverException);  // the axis may still move (fails closed)

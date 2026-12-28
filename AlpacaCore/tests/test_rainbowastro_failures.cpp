@@ -176,6 +176,19 @@ std::string connect_paused_error(Rig& rig) {
     return error_text([&] { rig.d().set_connected(true); });
 }
 
+// A poll fault takes priority over the completion error without clearing it (#4195).
+void check_fault_priority(Rig& rig, const auto& getter) {
+    const auto error = [&] { return alpaca_error_message(getter, AlpacaError::DriverException); };
+    const std::string kept = error();
+    rig.mount.go_silent(":GR#", 3);
+    for (int tick = 1; tick <= 3; ++tick) (void)rainbow::poll_status_tick_for_testing(rig.d(), tick);
+    REQUIRE_FALSE(rig.d().get_link_fault().empty());
+    CHECK(contains(error(), "communications compromised"));
+    rig.poll(4);
+    REQUIRE(rig.d().get_link_fault().empty());
+    CHECK(error() == kept);
+}
+
 }  // namespace
 
 // ── Connect steps ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -706,7 +719,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - FindHome refuses on a link lost at i
 // Falsified by: rainbowastro_telescope_driver.cpp land_motion() keeping Tracking off after a GOTO whose :CtA# went
 // out, failing the GOTO when the :CtA# did not, or Park landing when :CtL# did not go out.
 TEST_CASE("Rainbow Astro Telescope Driver - the landing puts Tracking back, and Park needs it off",
-          "[rainbowastro][telescope][unit]") {
+          "[rainbowastro][telescope][unit][4195]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     Rig rig;
     TelescopeDriver& d = rig.d();
@@ -738,6 +751,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - the landing puts Tracking back, and 
         REQUIRE(step_parked(rig, [&] { return throws([&] { return d.get_at_park(); }); }, 250ms));
         CHECK(alpaca_error_message([&] { (void)d.get_at_park(); }, AlpacaError::DriverException) ==
               "Park failed: tracking did not stop");
+        check_fault_priority(rig, [&] { (void)d.get_at_park(); });
     }
 }
 
@@ -1028,20 +1042,11 @@ TEST_CASE("Rainbow Astro Telescope Driver - a stop check that cannot start is ra
         throw std::runtime_error("no thread");
     });
     REQUIRE_NOTHROW(d.abort_slew());
-    const auto slewing_error = [&] {
-        return alpaca_error_message([&] { (void)d.get_slewing(); }, AlpacaError::DriverException);
-    };
-    const std::string kept = slewing_error();
+    const std::string kept = alpaca_error_message([&] { (void)d.get_slewing(); }, AlpacaError::DriverException);
     CHECK(contains(kept, std::string("the stop is not verified, the stop check did not start (") +
                              (untyped ? "unknown exception)" : "no thread)")));
 
-    rig.mount.go_silent(":GR#", 3);
-    for (int tick = 1; tick <= 3; ++tick) (void)rainbow::poll_status_tick_for_testing(d, tick);
-    REQUIRE_FALSE(d.get_link_fault().empty());
-    CHECK(contains(slewing_error(), "communications compromised"));
-    (void)rainbow::poll_status_tick_for_testing(d, 4);
-    REQUIRE(d.get_link_fault().empty());
-    CHECK(slewing_error() == kept);
+    check_fault_priority(rig, [&] { (void)d.get_slewing(); });
 
     rig.call_stepping([&] { d.set_connected(false); });
     rig.mount.set_cl_override(std::nullopt);
@@ -1292,7 +1297,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - Park over a running GOTO stops it fi
 // Falsified by: rainbowastro_telescope_driver.cpp goto_tick() or home_tick() treating an unknown end code as an end,
 // home_tick() mapping CH0 to anything but the RA failure, or landing a home search whose flag fell without a CH frame
 // on anything but :GH#.
-TEST_CASE("Rainbow Astro Telescope Driver - the GOTO and home end codes", "[rainbowastro][telescope][unit]") {
+TEST_CASE("Rainbow Astro Telescope Driver - the GOTO and home end codes", "[rainbowastro][telescope][unit][4195]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     Rig rig;
     TelescopeDriver& d = rig.d();
@@ -1315,6 +1320,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - the GOTO and home end codes", "[rain
         REQUIRE(step_parked(rig, [&] { return throws([&] { return d.get_at_home(); }); }, 250ms));
         CHECK(alpaca_error_message([&] { (void)d.get_at_home(); }, AlpacaError::DriverException) ==
               "FindHome failed: the mount reports the RA home search failed");
+        check_fault_priority(rig, [&] { (void)d.get_at_home(); });
     }
     SECTION("an unknown home end code: :GH# decides") {
         rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 6.0, 24.0), -10.0);  // a long search
@@ -1507,7 +1513,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide failures before the pulse
 // Falsified by: rainbowastro_telescope_driver.cpp run_pulse_body() going on after a turn-off or an :AT# read that
 // met a lost link, or not putting back Tracking a turn-off dropped; set_shared_guide_rate() retiming a running pulse.
 TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide body failures and the Tracking put back",
-          "[rainbowastro][telescope][unit]") {
+          "[rainbowastro][telescope][unit][4195]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
     TelescopeDriver& d = rig.d();
@@ -1525,6 +1531,12 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide body failures and the Tra
         REQUIRE(step_parked(rig, [&] { return !d.get_is_pulse_guiding(); }, 100ms));
         CHECK(rig.sent(":CtA#", before + 1));
         CHECK(d.get_tracking());
+    }
+    SECTION("a failed turn-off is kept across a poll fault") {
+        const FailingSends failing(":Qe#", 3);
+        d.pulse_guide(2, 300);
+        REQUIRE(step_parked(rig, [&] { return throws([&] { return d.get_is_pulse_guiding(); }); }));
+        check_fault_priority(rig, [&] { (void)d.get_is_pulse_guiding(); });
     }
     SECTION("the link drops at the turn-off or at the :AT# after it") {
         const bool at_turn_off = GENERATE(true, false);
