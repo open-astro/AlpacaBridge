@@ -191,7 +191,7 @@ struct FakeHandset {
                     return "12AB0500,20000500#";
                 case 'E':  // the V3 (16-bit) position reads
                 case 'Z':
-                    return "1234,4000#";
+                    return "1234,3F00#";
                 case 'L':
                     return goto_in_progress.load() ? "1#" : "0#";
                 case 'J':
@@ -712,7 +712,7 @@ TEST_CASE("SynScan host clock - a re-sync queued behind a PulseGuide's wire turn
 }
 
 // On a V3 handset an async GOTO body waits for the GOTO's end and its landing gate (#2412), on the task clock. The
-// GOTO aims at where the fake already points ("1234,4000"), so it lands without the handset ever reporting it in
+// GOTO aims at where the fake already points ("1234,3F00"), so it lands without the handset ever reporting it in
 // progress. The re-sync asks the handset at its turn.
 TEST_CASE("SynScan host clock - a re-sync after a landed V3 GOTO writes the mount clock", "[synscan][clock]") {
     TrustGuard trust(true);
@@ -739,7 +739,7 @@ TEST_CASE("SynScan host clock - a re-sync after a landed V3 GOTO writes the moun
     rig.connect();
     REQUIRE(rig.handset.count('H') == 1);
 
-    rig.driver->slew_to_coordinates_async(0x1234 / 65536.0 * 24.0, 90.0);
+    rig.driver->slew_to_coordinates_async(0x1234 / 65536.0 * 24.0, 0x3F00 / 65536.0 * 360.0);
     const auto ended = [&] {
         std::lock_guard<std::mutex> lock(slew_end->mutex);
         return slew_end->ended;
