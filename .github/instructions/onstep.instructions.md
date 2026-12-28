@@ -681,8 +681,8 @@ command channel. Nothing scans the network; the host is typed in.
   the frame is still served, the third latches a fault (ERROR): the
   getters throw `DriverException` "OnStep mount communications compromised" while `Connected` stays
   true and `get_link_fault()` reads "Mount not answering (...)". The poll keeps asking every second,
-  and one good tick clears the fault (INFO). A failed `:GA#`/`:GZ#` read on a slow tick is logged and
-  keeps the last Alt/Az; it does not count. Altitude and Azimuth can therefore be older than
+  and one good tick clears the fault (INFO). A failed `:GA#`/`:GZ#` read on a slow tick or the motion-end tick is logged and
+  keeps the last Alt/Az (after a motion, the mid-motion one until the next slow tick); it does not count. Altitude and Azimuth can therefore be older than
   `DeviceState`'s `TimeStamp` when `:GA#`/`:GZ#` reads fail while `:GU#` and RA/Dec answer, because they keep
   their last values. The reads that answer from the driver's own state,
   `SiteLatitude`, `SiteLongitude`, `UTCDate`, `SiderealTime`, `DestinationSideOfPier`, `GuideRate` (the mount's `:GX90#` value),

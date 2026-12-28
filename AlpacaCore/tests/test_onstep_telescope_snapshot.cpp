@@ -54,6 +54,7 @@ using alpacacore::test::ScriptedOnStep;
 using alpacacore::test::onstep_telescope::connect_rates;
 using alpacacore::test::onstep_telescope::goto_started;
 using alpacacore::test::onstep_telescope::has_entry;
+using alpacacore::test::onstep_telescope::kParkedStatus;
 using alpacacore::test::onstep_telescope::pause_poll_inside_its_tick;
 using alpacacore::test::onstep_telescope::Rig;
 using alpacacore::test::onstep_telescope::show;
@@ -857,11 +858,11 @@ TEST_CASE("OnStep PolledState - getters answer during a slow tick, three failed 
 // Falsified by: sample_locked() reading :GA#/:GZ# only with `full` (the end frame reports the mid-motion 45/90).
 TEST_CASE("OnStep snapshot - the frame that shows a motion ended carries the Alt/Az read after the stop",
           "[onstep][telescope][snapshot][altaz-end]") {
-    const char* const moving = GENERATE("pEW180#",     // a GOTO
-                                        "NIpEW180#",   // a park
-                                        "NgpEW180#",   // a MoveAxis
-                                        "NhpEW180#");  // a home search
-    INFO(moving);
+    const auto [moving, ended] = GENERATE(std::pair<const char*, const char*>{"pEW180#", "NpEW180#"},       // a GOTO
+                                          std::pair<const char*, const char*>{"NIpEW180#", kParkedStatus},  // a park
+                                          std::pair<const char*, const char*>{"NgpEW180#", "NpEW180#"},   // a MoveAxis
+                                          std::pair<const char*, const char*>{"NhpEW180#", "NpEW180#"});  // a home
+    INFO(moving << " -> " << ended);
     Rig rig;
     rig.connect();
     rig.pause();
@@ -870,13 +871,13 @@ TEST_CASE("OnStep snapshot - the frame that shows a motion ended carries the Alt
     CHECK(rig.driver->get_altitude() == Approx(45.0).margin(1e-6));
 
     rig.mount->set_alt_az("+46*30#", "091*00#");  // the mount stopped a little further on
-    show(rig, "NpEW180#", false);                 // a non-full tick shows the end
+    show(rig, ended, false);                      // a non-full tick shows the end
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK(rig.driver->get_altitude() == Approx(46.5).margin(1e-6));
     CHECK(rig.driver->get_azimuth() == Approx(91.0).margin(1e-6));
 
     // A tick at rest and not full keeps the frame's Alt/Az: the cadence is unchanged.
     rig.mount->set_alt_az("+10*00#", "010*00#");
-    show(rig, "NpEW180#", false);
+    show(rig, ended, false);
     CHECK(rig.driver->get_altitude() == Approx(46.5).margin(1e-6));
 }

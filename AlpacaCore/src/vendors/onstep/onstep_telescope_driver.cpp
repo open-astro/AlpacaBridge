@@ -76,12 +76,12 @@ namespace {
 // OnStepProtocolWrapper::move_axis_start().
 constexpr double kMaxMoveAxisRateDegPerSec = 4.0;
 // Decision 0010, OnStep adoption (#1783, #2495). util::PolledState runs one poll body that samples the mount every
-// kStatusPollPeriod, start to start on
-// the task clock (ticks missed behind a slow link are skipped, never made up): :GU# and :GRa#/:GDe# on every tick,
-// :GA#/:GZ# on every kSlowPollEvery-th, so Altitude and Azimuth are never older than the 2 s cache they replace. A
-// full tick is five exchanges, about 0.13 s at 9600 baud on the HM-17 (#1242), so the line stays free for commands.
-// kSnapshotMaxAge is the FRESHNESS bound: a frame older than it reads `stale` and is still served. Refusal is the
-// link-loss policy of decision 0009 (the fault latch and util::kLinkStalenessBound), never staleness.
+// kStatusPollPeriod, start to start on the task clock (ticks missed behind a slow link are skipped, never made up):
+// :GU# and :GRa#/:GDe# on every tick, :GA#/:GZ# on every kSlowPollEvery-th and on the tick that first shows a motion
+// ended, so Altitude and Azimuth are never older than the 2 s cache they replace. A full tick is five exchanges, about
+// 0.13 s at 9600 baud on the HM-17 (#1242), so the line stays free for commands. kSnapshotMaxAge is the FRESHNESS
+// bound: a frame older than it reads `stale` and is still served. Refusal is the link-loss policy of decision 0009 (the
+// fault latch and util::kLinkStalenessBound), never staleness.
 constexpr auto kStatusPollPeriod = std::chrono::milliseconds(1000);
 constexpr int kSlowPollEvery = 2;
 constexpr auto kSnapshotMaxAge = std::chrono::milliseconds(3000);
@@ -4184,8 +4184,8 @@ private:
                     AlpacaError::InvalidOperation);
             }
             const MountStatus status = driver.frame_status_locked();
-            if (shows_motion(status) || status.is_parking || driver.goto_unlanded_locked() ||
-                driver.tracking_before_slew_ || driver.manual_axis_slewing_[0] || driver.manual_axis_slewing_[1]) {
+            if (moving_or_parking(status) || driver.goto_unlanded_locked() || driver.tracking_before_slew_ ||
+                driver.manual_axis_slewing_[0] || driver.manual_axis_slewing_[1]) {
                 return;
             }
             require_tracking();
