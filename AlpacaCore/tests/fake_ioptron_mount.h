@@ -125,6 +125,13 @@ public:
         status_on_command_[std::move(cmd)] = status;
     }
 
+    /// Runs on the fake's reader thread for each command, recorded and not yet answered, so a case can act while the
+    /// driver waits for the reply. Pass an empty function to clear it.
+    void set_on_command(std::function<void(const std::string& cmd)> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        on_command_ = std::move(hook);
+    }
+
     /// open-astro#575: answer ":MS1"/":MS2" with "0" (GOTO rejected, as the
     /// firmware does for a target below the altitude limit) instead of "1".
     void set_reject_goto(bool reject) { reject_goto_.store(reject); }
@@ -409,9 +416,11 @@ private:
 
     std::string handle(const std::string& cmd, bool last) {
         int command_delay_ms = 0;
+        std::function<void(const std::string&)> on_command;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             commands_.push_back(cmd);
+            on_command = on_command_;
             if (const auto rule = status_on_command_.find(cmd); rule != status_on_command_.end()) {
                 system_status_.store(rule->second);
             }
@@ -422,7 +431,8 @@ private:
         // The whole chunk is in the log. Without a pause here the server counts it once handle() has returned, so a
         // case that waits for ":MS1#" and then calls set_position() is not overwritten by that GOTO's own landing
         // position.
-        if (last && command_delay_ms > 0) FakeMountServer::note_taken();
+        if (last && (on_command || command_delay_ms > 0)) FakeMountServer::note_taken();
+        if (on_command) on_command(cmd);
         if (command_delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(command_delay_ms));
         }
@@ -773,6 +783,7 @@ private:
     std::string utc_reply_ = "+00000000000000000#";
     std::string park_position_reply_;
     std::vector<std::string> commands_;
+    std::function<void(const std::string&)> on_command_;  // under mutex_
     long long pending_ra_ = 0;
     long long pending_dec_ = 0;
     std::atomic<long long> ra_units_{0};

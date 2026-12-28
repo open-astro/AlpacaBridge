@@ -12,10 +12,10 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/vendor/gemini/gemini_protocol_wrapper.h>
 #include <errno.h>
 #include <termios.h>
@@ -24,8 +24,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
-#include <filesystem>
-#include <set>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -111,17 +110,6 @@ static int probe_port(const std::string& port_path) {
 }
 
 namespace {
-// The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
-// on, so without this check it would open EVERY serial device on the box --
-// unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
-// ttyUSB namespace -- not just CH340/CH341-class focuser hardware. Filters
-// the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_focuser_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, gemini_focuser_usb_tokens());
-}
-
 GeminiFocuserScanHooks& scan_hooks() {
     static GeminiFocuserScanHooks hooks;
     return hooks;
@@ -130,110 +118,27 @@ GeminiFocuserScanHooks& scan_hooks() {
 
 void set_gemini_focuser_scan_hooks_for_testing(GeminiFocuserScanHooks hooks) { scan_hooks() = std::move(hooks); }
 
-std::vector<GeminiPortInfo> enumerate_gemini_ports() {
-    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
-    std::vector<GeminiPortInfo> results;
-
-    // Resolved (canonical) paths already probed via by-id, so the raw-node
-    // pass below never re-opens a port the by-id pass already tried.
-    std::set<std::string> probed;
-
-    struct Candidate {
-        std::string path;
-        std::string name;  // by-id symlink name, empty for raw nodes
+std::vector<GeminiPortInfo> enumerate_gemini_ports(const catalog::AttachedDeviceRoots& roots) {
+    if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, gemini_focuser_usb_tokens());
     };
-    std::vector<Candidate> candidates;
-
-    // Scan /dev/serial/by-id/ for USB-serial adapters
-    const std::filesystem::path& serial_by_id = roots.serial_by_id;
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            const std::string& name = sym.name;
-
-            // CH340/CH341 USB-serial adapters commonly used by MyFocuserPro2 boards
-            // Also accept any USB_Serial device as a candidate
-            bool is_candidate = (name.find("USB_Serial") != std::string::npos) ||
-                                (name.find("CH340") != std::string::npos) ||
-                                (name.find("CH341") != std::string::npos) || (name.find("1a86") != std::string::npos);
-            if (!is_candidate) continue;
-
-            // error_code overload: a device unplugged after the directory scan
-            // leaves a dangling symlink; skip it instead of aborting the
-            // enumeration.
-            std::error_code canon_ec;
-            std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            probed.insert(resolved);
-            candidates.push_back({resolved, name});
-        }
-    }
-
-    // Always also probe raw /dev/ttyUSB* nodes directly, not only when
-    // /dev/serial/by-id is absent. Generic CH340/CH341 adapters (used by
-    // this focuser, and commonly also by mount controllers on the same box)
-    // report identical descriptor strings with no per-device serial number,
-    // so when two such adapters are plugged in at once, udev's by-id naming
-    // collides and only ONE of them gets a symlink -- the other is silently
-    // absent from by-id even though the directory itself exists, so the loop
-    // above never sees it. Deduplicated by resolved canonical path so a port
-    // already tried via by-id isn't opened (and reset) a second time.
-    for (int i = 0; i < 10; ++i) {
-        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
-        if (!alpacacore::util::path_exists(port)) continue;
-
-        std::error_code canon_ec;
-        std::string resolved = std::filesystem::canonical(port, canon_ec).string();
-        if (canon_ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_focuser_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-        candidates.push_back({resolved, ""});
-    }
-
-    // Probe every candidate concurrently: a non-responsive port costs the full
-    // handshake timeout, so serial probing scaled linearly with adapter count
-    // (issue #218); one thread per port bounds the scan to one port's worst case.
-    //
-    // A port a connected device holds is never opened (#1202): another kind's
-    // port is skipped, and a connected Gemini focuser's port keeps its place
-    // in the results unprobed, so "focuser index 1" stays the second focuser
-    // while the first is connected.
-    std::vector<int> firmware(candidates.size(), 0);
-    std::vector<char> sibling(candidates.size(), 0);
-    std::vector<char> skipped(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        const auto use = alpacacore::util::serial_candidate_use(c.path, kSerialOwner);
-        if (use == alpacacore::util::SerialCandidateUse::HeldByOther) {
-            skipped[i] = 1;
-            ALPACA_LOG_DEBUG("Gemini", "Skipping " + c.path + ": held by another connected device");
-            continue;
-        }
-        if (use == alpacacore::util::SerialCandidateUse::HeldBySibling) {
-            sibling[i] = 1;
+    const auto identify = [](const std::string& path) -> std::optional<int> {
+        const int firmware = probe_port(path);
+        if (firmware <= 0) return std::nullopt;
+        return firmware;
+    };
+    auto ports = util::scan_serial_ports<int>(
+        roots, {kSerialOwner, gemini_focuser_usb_tokens(), matches, "a focuser", identify, "Gemini"});
+    std::vector<GeminiPortInfo> results;
+    results.reserve(ports.size());
+    for (auto& port : ports) {
+        if (port.info) {
             ALPACA_LOG_DEBUG("Gemini",
-                             "Counting " + c.path + " without probing it: a connected Gemini focuser holds it");
-            continue;
+                             "Found focuser on " + port.path + " (firmware " + std::to_string(*port.info) + ")");
         }
-        ALPACA_LOG_INFO("Gemini", "Probing " + c.path + (c.name.empty() ? "" : " (" + c.name + ")") + "...");
-        workers.emplace_back([&, i] { firmware[i] = probe_port(candidates[i].path); });
+        results.push_back({std::move(port.path), std::move(port.by_id_name), port.info.value_or(0)});
     }
-    for (auto& w : workers) w.join();
-
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (skipped[i]) continue;
-        const auto& c = candidates[i];
-        if (sibling[i]) {
-            results.push_back({c.path, c.name, 0});  // firmware unknown without I/O
-            continue;
-        }
-        if (firmware[i] <= 0) continue;
-        ALPACA_LOG_INFO("Gemini", "Found focuser on " + c.path + " (firmware " + std::to_string(firmware[i]) + ")");
-        results.push_back({c.path, c.name, firmware[i]});
-    }
-
     return results;
 }
 

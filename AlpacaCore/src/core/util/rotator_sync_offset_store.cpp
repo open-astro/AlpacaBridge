@@ -24,6 +24,7 @@
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 
 namespace alpacacore::util {
@@ -159,7 +160,11 @@ std::size_t RotatorSyncOffsetStore::prune_unknown_unique_ids(const std::set<std:
         auto m = read_all(path);
         std::size_t removed = 0;
         for (auto it = m.begin(); it != m.end();) {
-            if (is_unique_id(it->first) && live_unique_ids.count(it->first) == 0) {
+            std::string id = it->first;
+            if (id.ends_with(kMirrorSuffix)) {
+                id.resize(id.size() - std::string_view(kMirrorSuffix).size());
+            }
+            if (is_unique_id(id) && live_unique_ids.count(id) == 0) {
                 it = m.erase(it);
                 ++removed;
             } else {

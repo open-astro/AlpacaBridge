@@ -114,18 +114,26 @@ struct BoundUdpPort {
     std::uint16_t port;
 };
 
+// Binds a free UDP port below Linux's default ephemeral range (32768 and up). A port from bind(0) that is closed again
+// for the responder can go to any socket the kernel picks a port for: another test's, or a probe of this one, which
+// then reads its own datagram back as the reply.
 BoundUdpPort bind_loopback_udp() {
-    const int socket = ::socket(AF_INET, SOCK_DGRAM, 0);
-    EXPECT(socket >= 0);
-    sockaddr_in local{};
-    local.sin_family = AF_INET;
-    local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    EXPECT(::bind(socket, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0);
-    socklen_t size = sizeof(local);
-    EXPECT(::getsockname(socket, reinterpret_cast<sockaddr*>(&local), &size) == 0);
-    const auto port = ntohs(local.sin_port);
-    EXPECT(port != 0);
-    return {socket, port};
+    constexpr int kFirst = 20000;
+    constexpr int kCount = 12000;                    // up to 31999, short of kDiscoveryPort
+    static int next = static_cast<int>(::getpid());  // tests that run at the same time start apart
+    for (int tries = 0; tries < kCount; ++tries) {
+        const auto port = static_cast<std::uint16_t>(kFirst + next++ % kCount);
+        const int socket = ::socket(AF_INET, SOCK_DGRAM, 0);
+        EXPECT(socket >= 0);
+        sockaddr_in local{};
+        local.sin_family = AF_INET;
+        local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        local.sin_port = htons(port);
+        if (::bind(socket, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0) return {socket, port};
+        EXPECT(::close(socket) == 0);
+    }
+    EXPECT(!"no free UDP port below the ephemeral range");
+    return {-1, 0};
 }
 
 std::uint16_t available_udp_port() {

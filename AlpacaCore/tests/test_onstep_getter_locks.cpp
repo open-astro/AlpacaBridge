@@ -31,6 +31,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -45,6 +46,7 @@
 #include "concurrency_stress.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_onstep_scripted.h"
 #include "fake_task_clock.h"
 
 namespace onstep = alpacacore::vendor::onstep;
@@ -66,91 +68,39 @@ constexpr auto kGetterBudget = milliseconds(100);
 constexpr double kSiteLatitude = -33.856784;
 constexpr double kSiteLongitude = 151.215297;
 
-// An OnStepX that answers what the driver asks, holding each reply for
-// `latency_ms`. Blind commands (no reply) are answered at once, so the driver's
-// drain window never sees a late byte. While `moving`, :GU# shows a guide move
-// ('g') until the first stop arrives.
-struct HeldOnStep {
-    std::atomic<int> latency_ms{0};
-    std::atomic<bool> moving{false};
-    std::atomic<bool> garble_site{false};      // :Gt#/:Gg# answer something that does not parse
-    std::atomic<bool> refuse_latitude{false};  // :St# answers 0
-    std::atomic<bool> refuse_time{false};      // :SL# answers 0
-    std::mutex mutex;
-    std::vector<std::string> log;
-    std::string status;  // non-empty: :GU# answers this (under `mutex`)
+constexpr const char* kIdle = "NpEW180#";     // tracking, no GOTO
+constexpr const char* kMoving = "NpgEW180#";  // the same with a guide move ('g')
 
-    void set_status(const std::string& s) {
-        std::lock_guard<std::mutex> lock(mutex);
-        status = s;
-    }
-
-    std::size_t count(const std::string& needle) {
-        std::lock_guard<std::mutex> lock(mutex);
-        return static_cast<std::size_t>(std::count_if(
-            log.begin(), log.end(), [&](const std::string& c) { return c.find(needle) != std::string::npos; }));
+// The scripted OnStepX, idle. Its `latency_ms` holds each reply; a blind command (no reply) is answered at once, so the
+// driver's drain window never sees a late byte. A stop ends the guide move a case shows with set_status(kMoving).
+struct HeldReplyMount : alpacacore::test::ScriptedOnStep {
+    HeldReplyMount()
+        : ScriptedOnStep({.product = "OnStep",
+                          .version = "10.23a",
+                          .coordinate_mode = "1",
+                          .status = kIdle,
+                          .local_time = "10:20:30",
+                          .local_date = "10/28/26",
+                          .utc_offset = "+00:00"}) {
+        set_on_command([this](const std::string& command) {
+            if (command.rfind(":Q", 0) == 0) set_status(kIdle);
+        });
     }
     std::size_t served() {
         std::lock_guard<std::mutex> lock(mutex);
         return log.size();
     }
-
-    std::string answer(const std::string& chunk) {
-        if (chunk.rfind(":GVP", 0) == 0) return "OnStep#";
-        if (chunk.rfind(":GVN", 0) == 0) return "10.23a#";
-        if (chunk.rfind(":GXEE", 0) == 0) return "1";
-        if (chunk.rfind(":GU", 0) == 0) {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (!status.empty()) return status;
-            return moving.load() ? "NpgEW180#" : "NpEW180#";  // tracking, no GOTO
-        }
-        if (chunk.rfind(":GRa", 0) == 0) return "12:00:00.0000#";
-        if (chunk.rfind(":GDe", 0) == 0) return "+45*00:00.000#";
-        if (chunk.rfind(":GA", 0) == 0) return "+45*00:00#";
-        if (chunk.rfind(":GZ", 0) == 0) return "180*00:00#";
-        if (chunk.rfind(":St", 0) == 0 && refuse_latitude.load()) return "0";
-        if (chunk.rfind(":SL", 0) == 0 && refuse_time.load()) return "0";
-        if (chunk.rfind(":GL", 0) == 0) return "10:20:30#";  // the mount clock, read when no time sync landed
-        if (chunk.rfind(":GC", 0) == 0) return "10/28/26#";
-        if (chunk.rfind(":GG", 0) == 0) return "+00:00#";
-        if (chunk.rfind(":Gt", 0) == 0) return garble_site.load() ? "?#" : "+40*30#";
-        if (chunk.rfind(":Gg", 0) == 0) return garble_site.load() ? "?#" : "+074*00#";
-        if (chunk.rfind(":Gh", 0) == 0) return "-10*#";
-        if (chunk.rfind(":Go", 0) == 0) return "90*#";
-        if (chunk.rfind(":GE", 0) == 0) return "00#";
-        if (chunk.rfind(":CM", 0) == 0) return "N/A#";
-        if (chunk.rfind(":MS", 0) == 0) return "0";  // GOTO accepted (bare digit)
-        if (chunk.rfind(":Q", 0) == 0) {
-            moving = false;
-            return "";
-        }
-        if (chunk.rfind(":M", 0) == 0 || chunk.rfind(":R", 0) == 0 || chunk.rfind(":hC", 0) == 0) return "";
-        if (chunk.rfind(":S", 0) == 0 || chunk.rfind(":h", 0) == 0) return "1";  // :ST, :Sr, :hP, :hQ, :hR ...
-        return "0#";
-    }
-
-    std::string reply(const std::string& chunk) {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            log.push_back(chunk);
-        }
-        std::string r = answer(chunk);
-        if (!r.empty() && latency_ms.load() > 0) {
-            std::this_thread::sleep_for(milliseconds(latency_ms.load()));
-        }
-        return r;
-    }
 };
 
 struct Rig {
-    std::shared_ptr<HeldOnStep> mount = std::make_shared<HeldOnStep>();
+    std::shared_ptr<HeldReplyMount> mount = std::make_shared<HeldReplyMount>();
     alpacacore::test::FakeTaskClock clock;
-    alpacacore::test::FakeMountServer server{[m = mount](const std::string& chunk) { return m->reply(chunk); }};
+    alpacacore::test::FakeMountServer server{alpacacore::test::onstep_responder(mount)};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
     // Without a site in the config the connect reads the mount's (:Gt#/:Gg#).
     explicit Rig(bool moving = false, bool with_site = true) {
-        mount->moving = moving;
+        if (moving) mount->set_status(kMoving);
         driver = onstep::create_onstep_telescope_with_site(
             0, endpoint(), with_site ? std::optional<double>(kSiteLatitude) : std::nullopt,
             with_site ? std::optional<double>(kSiteLongitude) : std::nullopt, std::nullopt, true, clock);
@@ -274,7 +224,7 @@ void check_no_getter_waited(const Sampled& sampled) {
 
 // Blocks until the fake has seen a command past `before`, the sign that the
 // member under test is on the wire.
-void wait_for_exchange(HeldOnStep& mount, std::size_t before) {
+void wait_for_exchange(HeldReplyMount& mount, std::size_t before) {
     for (int i = 0; i < 400 && mount.served() <= before; ++i) {
         std::this_thread::sleep_for(milliseconds(5));
     }
@@ -284,6 +234,7 @@ void wait_for_exchange(HeldOnStep& mount, std::size_t before) {
 struct Command {
     const char* name;
     std::function<void(alpacacore::TelescopeDriver&)> run;
+    bool blind = false;  // no held reply: on the wire only for its drain slices
 };
 
 // Members that reach the wire with a held reply, each with the driver's state
@@ -300,51 +251,133 @@ std::vector<Command> commands() {
         {"UTCDate write", [](auto& d) { d.set_utc_date(std::chrono::system_clock::now()); }},
         {"SiteLatitude write", [](auto& d) { d.set_site_latitude(kSiteLatitude); }},
         // Five blind stops, each drained for 50 ms: no held reply, but 250 ms on the wire.
-        {"AbortSlew", [](auto& d) { d.abort_slew(); }},
+        {"AbortSlew", [](auto& d) { d.abort_slew(); }, true},
     };
+}
+
+// Runs body(i) for each of `n` runs at once, each on its own thread, and rethrows the first run's exception on the
+// case's thread once all are joined (#3274). Each run has its own rig, so the runs share nothing but wall time:
+// their held replies overlap instead of adding up. A run's thread never asserts (Catch2 assertions belong to the
+// case's thread); it leaves what the case checks in its result.
+void run_each_at_once(std::size_t n, const std::function<void(std::size_t)>& body) {
+    std::vector<std::exception_ptr> errors(n);
+    std::vector<std::thread> runs;
+    runs.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        runs.emplace_back([&, i] {
+            try {
+                body(i);
+            } catch (...) {
+                errors[i] = std::current_exception();
+            }
+        });
+    }
+    for (auto& t : runs) {
+        t.join();
+    }
+    for (const auto& error : errors) {
+        if (error) {
+            std::rethrow_exception(error);
+        }
+    }
+}
+
+// `n` rigs, each on its own fake mount, connected at once: every connect spends most of its time in read slices.
+std::vector<std::unique_ptr<Rig>> connected_rigs(std::size_t n, bool moving = false) {
+    std::vector<std::unique_ptr<Rig>> rigs;
+    for (std::size_t i = 0; i < n; ++i) {
+        rigs.push_back(std::make_unique<Rig>(moving));
+        REQUIRE(rigs.back()->server.ok());
+    }
+    run_each_at_once(n, [&](std::size_t i) { rigs[i]->driver->set_connected(true); });
+    for (const auto& rig : rigs) {
+        REQUIRE(rig->driver->get_connected());
+    }
+    return rigs;
+}
+
+// One command on the wire with every reply held, `list` read in rounds until it returns.
+struct CommandRun {
+    bool on_wire = false;  // the fake saw the command before the reads began
+    Sampled sampled;
+};
+
+CommandRun sample_behind(Rig& rig, const Command& command, const std::vector<Getter>& list) {
+    CommandRun run;
+    rig.mount->latency_ms = static_cast<int>(kLatency.count());
+    const std::size_t before = rig.mount->served();
+    std::atomic<bool> done{false};
+    std::thread issuer([&] {
+        try {
+            command.run(*rig.driver);
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): only the reads are under test
+        }
+        done = true;
+    });
+    run.on_wire = alpacacore::test::wait_until([&] { return rig.mount->served() > before; }, std::chrono::seconds(2));
+    if (run.on_wire) {
+        run.sampled = slowest_reads(*rig.driver, list, [&] { return !done.load(); });
+    }
+    rig.mount->latency_ms = 0;
+    issuer.join();
+    return run;
+}
+
+// Every command at once, each on its own connected rig, `list` read behind each; checked on the case's thread.
+void check_none_waits_behind_any_command(const std::vector<Getter>& list) {
+    const auto all = commands();
+    auto rigs = connected_rigs(all.size());
+    for (const auto& rig : rigs) {
+        rig->driver->set_target_right_ascension(2.0);
+        rig->driver->set_target_declination(20.0);
+    }
+    std::vector<CommandRun> runs(all.size());
+    std::vector<std::size_t> held;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (!all[i].blind) {
+            held.push_back(i);
+        }
+    }
+    run_each_at_once(held.size(),
+                     [&](std::size_t k) { runs[held[k]] = sample_behind(*rigs[held[k]], all[held[k]], list); });
+    // A blind command is on the wire for a few rounds only; alone, it does not share the cores with nine others'
+    // readers, so a loaded runner still fits rounds into its window.
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (all[i].blind) {
+            runs[i] = sample_behind(*rigs[i], all[i], list);
+        }
+    }
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        CAPTURE(all[i].name);
+        REQUIRE(runs[i].on_wire);
+        check_no_getter_waited(runs[i].sampled);
+    }
 }
 
 }  // namespace
 
 TEST_CASE("OnStep getters - none waits behind a command that is on the wire", "[onstep][getter-locks]") {
-    for (const auto& command : commands()) {
-        CAPTURE(command.name);
-        Rig rig;
-        REQUIRE(rig.server.ok());
-        rig.driver->set_connected(true);
-        REQUIRE(rig.driver->get_connected());
-        rig.driver->set_target_right_ascension(2.0);
-        rig.driver->set_target_declination(20.0);
-
-        rig.mount->latency_ms = static_cast<int>(kLatency.count());
-        const std::size_t before = rig.mount->served();
-        std::atomic<bool> done{false};
-        std::thread issuer([&] {
-            try {
-                command.run(*rig.driver);
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): only the getters are under test
-            }
-            done = true;
-        });
-        wait_for_exchange(*rig.mount, before);
-        const auto sampled = slowest_reads(*rig.driver, all_getters(), [&] { return !done.load(); });
-        rig.mount->latency_ms = 0;
-        issuer.join();
-        check_no_getter_waited(sampled);
-    }
+    // A mount whose replies never arrive makes each command's connect wait out every read: the case would run for
+    // half an hour. It fails in 120 s instead (#3274); it passes in about 2 s.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    check_none_waits_behind_any_command(all_getters());
 }
 
 // Park and FindHome that first stop a running motion finish in the park_home_
 // body (#1430): its :GU# settle poll and the :hP#, or the :hC# and :GE#, run
 // there after the call has returned.
 TEST_CASE("OnStep getters - none waits behind a Park or FindHome body on the wire", "[onstep][getter-locks]") {
-    for (const bool home : {false, true}) {
-        CAPTURE(home);
-        Rig rig(true);
-        REQUIRE(rig.server.ok());
-        rig.driver->set_connected(true);
-        REQUIRE(rig.driver->get_connected());
-
+    const std::vector<bool> homes = {false, true};
+    auto rigs = connected_rigs(homes.size(), true);
+    struct BodyRun {
+        bool polled = false;   // the body polled :GU# after the call returned
+        bool stopped = false;  // the call sent the stops
+        Sampled sampled;
+    };
+    std::vector<BodyRun> runs(homes.size());
+    run_each_at_once(homes.size(), [&](std::size_t i) {
+        Rig& rig = *rigs[i];
+        const bool home = homes[i];
         rig.mount->latency_ms = static_cast<int>(kLatency.count());
         const char* const last = home ? ":GE" : ":hP";
         // The call reads :GU# once, sees the move and sends the stops; the body's first :GU# is the next.
@@ -355,15 +388,21 @@ TEST_CASE("OnStep getters - none waits behind a Park or FindHome body on the wir
             rig.driver->park();
         }
         // The call has sent the stops and returned; the body is on the wire once it polls.
-        for (int i = 0; i < 400 && rig.mount->count(":GU") < polls + 2; ++i) {
-            std::this_thread::sleep_for(milliseconds(5));
+        runs[i].polled =
+            alpacacore::test::wait_until([&] { return rig.mount->count(":GU") >= polls + 2; }, std::chrono::seconds(2));
+        runs[i].stopped = rig.mount->count(":Q") > 0;
+        if (runs[i].polled && runs[i].stopped) {
+            runs[i].sampled = slowest_reads(*rig.driver, all_getters(), [&] { return rig.mount->count(last) == 0; });
         }
-        REQUIRE(rig.mount->count(":GU") >= polls + 2);
-        REQUIRE(rig.mount->count(":Q") > 0);
-        const auto sampled = slowest_reads(*rig.driver, all_getters(), [&] { return rig.mount->count(last) == 0; });
         rig.mount->latency_ms = 0;
-        check_no_getter_waited(sampled);
-        CHECK(rig.mount->count(last) == 1);  // the body went on to the park or home
+    });
+    for (std::size_t i = 0; i < homes.size(); ++i) {
+        const bool home = homes[i];
+        CAPTURE(home);
+        REQUIRE(runs[i].polled);
+        REQUIRE(runs[i].stopped);
+        check_no_getter_waited(runs[i].sampled);
+        CHECK(rigs[i]->mount->count(home ? ":GE" : ":hP") == 1);  // the body went on to the park or home
     }
 }
 
@@ -376,7 +415,7 @@ TEST_CASE("OnStep getters - none waits behind the MoveAxis re-send tick", "[onst
     REQUIRE(rig.server.ok());
     rig.driver->set_connected(true);
     REQUIRE(rig.driver->get_connected());
-    rig.mount->moving = true;  // the mount shows the move ('g'), so the tick re-sends it
+    rig.mount->set_status(kMoving);  // the mount shows the move ('g'), so the tick re-sends it
     // The rendezvous below counts the re-send body's waits; the status poll (#1783) would add its own.
     onstep::set_status_poll_paused_for_testing(*rig.driver, true);
 
@@ -395,7 +434,7 @@ TEST_CASE("OnStep getters - none waits behind the MoveAxis re-send tick", "[onst
     rig.mount->latency_ms = 0;
     check_no_getter_waited(sampled);
     CHECK(rig.mount->count(":Me#") == moves + 1);  // the tick re-sent the move
-    rig.mount->moving = false;
+    rig.mount->set_status(kIdle);
     rig.driver->move_axis(0, 0.0);
 }
 
@@ -463,7 +502,7 @@ TEST_CASE("OnStep getters - a MoveAxis ended between the re-send tick's reads an
     REQUIRE(rig.server.ok());
     rig.driver->set_connected(true);
     REQUIRE(rig.driver->get_connected());
-    rig.mount->moving = true;  // the mount shows the move ('g'), so the tick would re-send it
+    rig.mount->set_status(kMoving);  // the mount shows the move ('g'), so the tick would re-send it
     // The rendezvous below counts the re-send body's waits; the status poll (#1783) would add its own.
     onstep::set_status_poll_paused_for_testing(*rig.driver, true);
 
@@ -474,54 +513,33 @@ TEST_CASE("OnStep getters - a MoveAxis ended between the re-send tick's reads an
     REQUIRE(rig.clock.wait_for_wait_count(waits + 2, std::chrono::seconds(5)));
     const std::size_t moves = rig.mount->count(":Me#");
     std::atomic<bool> hook_ran{false};
-    onstep::set_move_axis_resend_before_send_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).move_axis_resend_before_send.set([&] {
         hook_ran = true;
         return true;
     });
     rig.clock.advance(std::chrono::seconds(7));
     REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
-    onstep::set_move_axis_resend_before_send_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).move_axis_resend_before_send.set(nullptr);
 
     REQUIRE(hook_ran);
     REQUIRE(rig.mount->count(":Go#") >= 1);    // the tick got through its reads
     CHECK(rig.mount->count(":Me#") == moves);  // and re-sent nothing
-    rig.mount->moving = false;
+    rig.mount->set_status(kIdle);
 }
 
 // Setters with no wire I/O take the state lock alone (#1728 review): they never
 // wait behind a command on the wire.
 TEST_CASE("OnStep setters - none without wire I/O waits behind a command that is on the wire",
           "[onstep][getter-locks]") {
+    // A mount whose replies never arrive makes each command's connect wait out every read: the case would run for
+    // half an hour. It fails in 120 s instead (#3274); it passes in about 2 s.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     const std::vector<Getter> setters = {
         {"TargetRightAscension write", [](auto& d) { d.set_target_right_ascension(3.0); }},
         {"TargetDeclination write", [](auto& d) { d.set_target_declination(30.0); }},
         {"DoesRefraction write", [](auto& d) { d.set_does_refraction(true); }},  // the firmware's own value
     };
-    for (const auto& command : commands()) {
-        CAPTURE(command.name);
-        Rig rig;
-        REQUIRE(rig.server.ok());
-        rig.driver->set_connected(true);
-        REQUIRE(rig.driver->get_connected());
-        rig.driver->set_target_right_ascension(2.0);
-        rig.driver->set_target_declination(20.0);
-
-        rig.mount->latency_ms = static_cast<int>(kLatency.count());
-        const std::size_t before = rig.mount->served();
-        std::atomic<bool> done{false};
-        std::thread issuer([&] {
-            try {
-                command.run(*rig.driver);
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): only the setters are under test
-            }
-            done = true;
-        });
-        wait_for_exchange(*rig.mount, before);
-        const auto sampled = slowest_reads(*rig.driver, setters, [&] { return !done.load(); });
-        rig.mount->latency_ms = 0;
-        issuer.join();
-        check_no_getter_waited(sampled);
-    }
+    check_none_waits_behind_any_command(setters);
 }
 
 // A target written while a slew's exchanges run lands after the slew, so it
@@ -639,7 +657,7 @@ TEST_CASE("OnStep connect - a site write the mount refuses is logged and the con
 
     Rig rig;
     REQUIRE(rig.server.ok());
-    rig.mount->refuse_latitude = true;
+    rig.mount->script(":St", "0");
     rig.driver->set_connected(true);
     CHECK(rig.driver->get_connected());
     CHECK(std::fabs(rig.driver->get_site_latitude() - 40.5) < 1e-9);  // the mount's own site
@@ -696,7 +714,7 @@ TEST_CASE("OnStep connect - a time sync the mount refuses is logged and the conn
     WarnLog warnings("Time sync");
     Rig rig;
     REQUIRE(rig.server.ok());
-    rig.mount->refuse_time = true;
+    rig.mount->script(":SL", "0");
     rig.driver->set_connected(true);
     CHECK(rig.driver->get_connected());
 
@@ -741,7 +759,7 @@ TEST_CASE("OnStep setters - a site read that fails before a site write is logged
     CHECK(warnings.lines().size() == 2);
 
     // The write's own refusal is the client's error.
-    rig.mount->refuse_latitude = true;
+    rig.mount->script(":St", "0");
     rig.clock.advance(milliseconds(2100));
     try {
         rig.driver->set_site_latitude(12.5);
@@ -801,7 +819,7 @@ TEST_CASE("OnStep getters - a getter during a clean disconnect's close reads as 
     bool connected_in_close = true;
     int ra_error = 0;
     int slewing_error = 0;
-    onstep::set_disconnect_before_close_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).disconnect_before_close.set([&] {
         hook_ran = true;
         std::thread reader([&] {
             try {
@@ -815,7 +833,7 @@ TEST_CASE("OnStep getters - a getter during a clean disconnect's close reads as 
         reader.join();
     });
     rig.driver->set_connected(false);
-    onstep::set_disconnect_before_close_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).disconnect_before_close.set(nullptr);
 
     REQUIRE(hook_ran);
     CHECK_FALSE(connected_in_close);

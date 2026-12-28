@@ -57,14 +57,16 @@ ioptron::ConnectionInfo endpoint(int port) {
     return conn;
 }
 
-// A hook the body blocks in until release(); entered() reports it got there.
+// A hook the body blocks in until release(), for at most 20 s of real time as Latch::block() is, so a case that fails
+// before its release() cannot hang in the driver's join of the blocked body (#3149); entered() reports it got there.
+// release() fails the case, naming the gate, when the body ran on after the 20 s instead (#3618).
 class Gate {
 public:
     void block() {
         std::unique_lock<std::mutex> lock(mutex_);
         entered_ = true;
         cv_.notify_all();
-        cv_.wait(lock, [this] { return released_; });
+        if (!cv_.wait_for(lock, std::chrono::seconds(20), [this] { return released_; })) timed_out_ = true;
         finished_ = true;
     }
     bool wait_entered() {
@@ -72,9 +74,14 @@ public:
         return cv_.wait_for(lock, std::chrono::seconds(5), [this] { return entered_; });
     }
     void release() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        released_ = true;
-        cv_.notify_all();
+        bool late = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            released_ = true;
+            late = timed_out_;
+            cv_.notify_all();
+        }
+        if (late) FAIL_CHECK("Gate: the clock sync body ran on after its 20 s hold, before release()");
     }
     bool finished() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -87,6 +94,7 @@ private:
     bool entered_ = false;
     bool released_ = false;
     bool finished_ = false;
+    bool timed_out_ = false;
 };
 
 // The ":GUT#" reply for a mount clock at `utc` (v3.10: sign, timezone, DST, then UTC ms since J2000).
@@ -142,13 +150,17 @@ constexpr std::chrono::milliseconds kRc51Step{24507000};
 
 // A thread for each MoveAxis cap slot that never runs the cap body: the move keeps its axis flag, and no cap waiter
 // joins the task clock.
-void idle_move_axis_cap(alpacacore::TelescopeDriver& driver) {
-    ioptron::set_move_axis_cap_spawn_for_testing(driver, [](std::function<void()>) { return std::thread([] {}); });
+void idle_move_axis_cap(alpacacore::TelescopeDriver& driver, alpacacore::test::FakeTaskClock& clock) {
+    ioptron::seams_for_testing(driver).move_axis_cap_spawn.set(
+        [&clock](std::function<void()>) { return clock.spawn_without_body(); });
 }
 
 // A mount connected on an untrusted host clock: the connect's body has sent its site commands and no clock command.
 // The host UTC seam reads `host`; the clock-sync UTC hook counts the body's finished passes in `passes`.
 struct UntrustedConnect {
+    // An owed re-sync that is never taken loops in a driver call on the case's own thread (SiteElevation, a host clock
+    // event), where no wait in the case can bound it (#3149). First, so it outlives the driver's teardown.
+    alpacacore::test::CaseWatchdog watchdog{std::chrono::seconds(60)};
     alpacacore::test::FakeIoptronMount mount{"0036", 0.0};
     alpacacore::test::FakeTaskClock clock;
     std::atomic<long long> host_s{
@@ -165,7 +177,7 @@ struct UntrustedConnect {
             *driver, true);  // the case is about the clock sync: the poll only waits its ticks
         ioptron::set_host_utc_source_for_testing(
             *driver, [this] { return std::chrono::system_clock::time_point(std::chrono::seconds(host_s.load())); });
-        ioptron::set_clock_sync_utc_hook_for_testing(*driver, [this](bool after_send) {
+        ioptron::seams_for_testing(*driver).clock_sync_utc.set([this](bool after_send) {
             if (after_send) ++passes;
         });
         driver->set_connected(true);
@@ -185,10 +197,10 @@ struct UntrustedConnect {
     // client-silence watchdog as the bound) and gives the cap slots a thread that never runs the body (a refused cap
     // start fails the MoveAxis), so a MoveAxis case holds its motion past the 60 s cap.
     void refuse_motion_bound_watchdog() {
-        ioptron::set_motion_bound_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        ioptron::seams_for_testing(*driver).motion_bound_watchdog_spawn.set([](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
-        idle_move_axis_cap(*driver);
+        idle_move_axis_cap(*driver, clock);
     }
     // Sends the event and lets the re-sync body past its start delay.
     void host_clock_changed(alpacacore::util::HostClockEvent event) {
@@ -214,7 +226,7 @@ TEST_CASE("iOptron Telescope Driver - a clock-sync body that throws is kept unti
         *driver, true);  // the case is about the clock sync: the poll only waits its ticks
     CHECK_FALSE(ioptron::clock_sync_failure_for_testing(*driver).has_value());
 
-    ioptron::set_clock_sync_hook_for_testing(*driver, [] { throw std::runtime_error("clock sync boom"); });
+    ioptron::seams_for_testing(*driver).clock_sync_body.set([] { throw std::runtime_error("clock sync boom"); });
     driver->set_connected(true);
     REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
     clock.advance(std::chrono::milliseconds(250));
@@ -232,7 +244,7 @@ TEST_CASE("iOptron Telescope Driver - a clock-sync body that throws is kept unti
     // Disconnect keeps the failure; the next start clears it.
     driver->set_connected(false);
     CHECK(ioptron::clock_sync_failure_for_testing(*driver).has_value());
-    ioptron::set_clock_sync_hook_for_testing(*driver, {});
+    ioptron::seams_for_testing(*driver).clock_sync_body.set({});
     driver->set_connected(true);
     CHECK_FALSE(ioptron::clock_sync_failure_for_testing(*driver).has_value());
     driver->set_connected(false);
@@ -247,7 +259,7 @@ TEST_CASE("iOptron Telescope Driver - a disconnect joins a clock-sync body that 
     ioptron::set_state_poll_paused_for_testing(
         *driver, true);  // the case is about the clock sync: the poll only waits its ticks
     Gate gate;
-    ioptron::set_clock_sync_hook_for_testing(*driver, [&gate] { gate.block(); });
+    ioptron::seams_for_testing(*driver).clock_sync_body.set([&gate] { gate.block(); });
     driver->set_connected(true);
     REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
     clock.advance(std::chrono::milliseconds(250));
@@ -297,7 +309,7 @@ TEST_CASE("iOptron Telescope Driver - the destructor joins a clock-sync body tha
     ioptron::set_state_poll_paused_for_testing(
         *driver, true);  // the case is about the clock sync: the poll only waits its ticks
     Gate gate;
-    ioptron::set_clock_sync_hook_for_testing(*driver, [&gate] { gate.block(); });
+    ioptron::seams_for_testing(*driver).clock_sync_body.set([&gate] { gate.block(); });
     driver->set_connected(true);
     REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
     clock.advance(std::chrono::milliseconds(250));
@@ -324,7 +336,7 @@ TEST_CASE("iOptron Telescope Driver - a second clock-sync start supersedes a bod
         *driver, true);  // the case is about the clock sync: the poll only waits its ticks
     // The first body blocks in the hook, before it sends any command; once released the hook returns at once.
     Gate gate;
-    ioptron::set_clock_sync_hook_for_testing(*driver, [&gate] { gate.block(); });
+    ioptron::seams_for_testing(*driver).clock_sync_body.set([&gate] { gate.block(); });
     driver->set_connected(true);
     REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
     clock.advance(std::chrono::milliseconds(250));
@@ -401,7 +413,7 @@ TEST_CASE("iOptron Telescope Driver - a client UTCDate write after the clock syn
     // The client's write lands after the body's :SUT and before the body publishes its state.
     const auto client_utc = std::chrono::system_clock::time_point(std::chrono::seconds(1900000000));
     auto* raw = driver.get();
-    ioptron::set_clock_sync_utc_hook_for_testing(*driver, [raw, client_utc](bool after_send) {
+    ioptron::seams_for_testing(*driver).clock_sync_utc.set([raw, client_utc](bool after_send) {
         if (after_send) raw->set_utc_date(client_utc);
     });
     driver->set_connected(true);
@@ -433,7 +445,7 @@ TEST_CASE("iOptron Telescope Driver - client site writes after the clock sync's 
         *driver, true);  // the case is about the clock sync: the poll only waits its ticks
     // The client's writes land after the body's :SLA/:SLO and before the body publishes its state.
     auto* raw = driver.get();
-    ioptron::set_clock_sync_utc_hook_for_testing(*driver, [raw](bool after_send) {
+    ioptron::seams_for_testing(*driver).clock_sync_utc.set([raw](bool after_send) {
         if (!after_send) return;
         raw->set_site_latitude(51.477833);
         raw->set_site_longitude(-0.001500);
@@ -472,7 +484,7 @@ TEST_CASE("iOptron Telescope Driver - a :SUT retry sends the host time of that a
     // Attempt 1 fails before the send. Attempt 2 waits until the host clock has moved on by 2 ms, then notes it.
     std::atomic<int> attempts{0};
     std::atomic<long long> floor_ms{0};
-    ioptron::set_clock_sync_utc_hook_for_testing(*driver, [&](bool after_send) {
+    ioptron::seams_for_testing(*driver).clock_sync_utc.set([&](bool after_send) {
         if (after_send) return;
         if (attempts.fetch_add(1) == 0) throw std::runtime_error("first attempt fails");
         const auto start = std::chrono::system_clock::now();
@@ -588,20 +600,23 @@ TEST_CASE("iOptron host clock resynchronization retries the next event after a r
     alpacacore::util::HostClockTrust::mark_set("test step");
     std::string expected = "Could not start the mount clock re-sync";
     SECTION("the operating system refuses a worker") {
-        ioptron::set_clock_sync_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        ioptron::seams_for_testing(*rig.driver).clock_sync_spawn.set([](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
         expected += ":";
     }
     SECTION("a non-standard exception comes from the thread factory") {
-        ioptron::set_clock_sync_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread { throw 1; });
+        ioptron::seams_for_testing(*rig.driver).clock_sync_spawn.set([](std::function<void()>) -> std::thread {
+            throw 1;
+        });
     }
     rig.driver->on_host_clock_changed(kStepped);
     CHECK(log.contains(expected));
     CHECK(rig.mount.count(":SUT") == 0);
     CHECK(rig.passes.load() == 1);
-    ioptron::set_clock_sync_spawn_for_testing(*rig.driver,
-                                              [](std::function<void()> body) { return std::thread(std::move(body)); });
+    ioptron::seams_for_testing(*rig.driver).clock_sync_spawn.set([](std::function<void()> body) {
+        return std::thread(std::move(body));
+    });
     rig.host_clock_changed(kBecameTrusted);
     REQUIRE(wait_until([&] { return rig.passes.load() == 2; }));
     CHECK(rig.mount.count(":SUT") == 1);
@@ -702,6 +717,8 @@ TEST_CASE("iOptron Telescope Driver - a host clock change leaves a mount clock t
 
 TEST_CASE("iOptron Telescope Driver - a re-sync that supersedes the connect's pass still sends the site",
           "[ioptron][telescope][unit][utcdate][taskclock]") {
+    // An owed re-sync never taken loops in on_host_clock_changed() on this thread, as in UntrustedConnect (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     // The host clock changes in the first second after Connect, while the connect's body is still in its start
     // delay: the re-sync supersedes it, so it must do the connect's work, even on a mount whose clock agrees.
     alpacacore::test::HostClockTrustGuard trusted(true);
@@ -716,7 +733,7 @@ TEST_CASE("iOptron Telescope Driver - a re-sync that supersedes the connect's pa
         *driver, true);  // the case is about the clock sync: the poll only waits its ticks
     ioptron::set_host_utc_source_for_testing(*driver, [] { return kRealHost; });
     std::atomic<int> passes{0};
-    ioptron::set_clock_sync_utc_hook_for_testing(*driver, [&](bool after_send) {
+    ioptron::seams_for_testing(*driver).clock_sync_utc.set([&](bool after_send) {
         if (after_send) ++passes;
     });
     driver->set_connected(true);
@@ -770,7 +787,7 @@ TEST_CASE("iOptron Telescope Driver - a MoveAxis that starts after the re-sync's
     const auto sla = rig.mount.count(":SLA");
     std::atomic<bool> moved{false};
     // The race window: the mount was still when the re-sync looked, and a client's MoveAxis lands before its writes.
-    ioptron::set_clock_sync_resync_hook_for_testing(*rig.driver, [&] {
+    ioptron::seams_for_testing(*rig.driver).clock_sync_resync.set([&] {
         if (!moved.exchange(true)) rig.driver->move_axis(0, rig.driver->get_axis_rate_range(0).first);
     });
 
@@ -802,7 +819,7 @@ TEST_CASE("iOptron Telescope Driver - a host clock change during a held set_conn
     UntrustedConnect rig;
     rig.connect();
     alpacacore::test::Latch held;
-    ioptron::set_connected_entry_hook_for_testing(*rig.driver, [&] { held.block(); });
+    ioptron::seams_for_testing(*rig.driver).connected_entry.set([&] { held.block(); });
     std::thread client([&] { rig.driver->set_connected(true); });
     REQUIRE(held.wait_entered());
 
@@ -831,7 +848,7 @@ TEST_CASE("iOptron host clock re-sync - a change whose lock try fails as set_con
     UntrustedConnect rig;
     rig.connect();
     alpacacore::test::Latch held;
-    ioptron::set_connected_entry_hook_for_testing(*rig.driver, [&] { held.block(); });
+    ioptron::seams_for_testing(*rig.driver).connected_entry.set([&] { held.block(); });
     std::promise<void> returned;
     auto returned_future = returned.get_future();
     std::thread client([&] {
@@ -841,7 +858,7 @@ TEST_CASE("iOptron host clock re-sync - a change whose lock try fails as set_con
     REQUIRE(held.wait_entered());
     std::atomic<bool> busy_seen{false};
     std::atomic<bool> client_returned{false};
-    ioptron::set_host_clock_busy_hook_for_testing(*rig.driver, [&] {
+    ioptron::seams_for_testing(*rig.driver).host_clock_busy.set([&] {
         if (busy_seen.exchange(true)) return;
         held.release();  // the holder finishes, drains and lets go before this call returns
         client_returned = returned_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
@@ -876,12 +893,12 @@ TEST_CASE("iOptron host clock re-sync - a change stored just before set_connecte
     alpacacore::util::HostClockTrust::mark_set("test step");
     const bool callback_fails = GENERATE(false, true);
     std::atomic<bool> busy{false};
-    ioptron::set_host_clock_busy_hook_for_testing(*rig.driver, [&] {
+    ioptron::seams_for_testing(*rig.driver).host_clock_busy.set([&] {
         busy = true;
         if (callback_fails) throw std::runtime_error("clock notifier interrupted");
     });
     std::atomic<bool> delivered{false};
-    ioptron::set_connected_exit_hook_for_testing(*rig.driver, [&] {
+    ioptron::seams_for_testing(*rig.driver).connected_exit.set([&] {
         if (delivered.exchange(true)) return;
         // The timer thread: its lock try fails (this call still holds transition_mutex_), so it leaves the change
         // pending and returns at once.
@@ -891,8 +908,8 @@ TEST_CASE("iOptron host clock re-sync - a change stored just before set_connecte
     rig.driver->set_connected(true);  // a redundant Connected=true, as ConformU sends
     REQUIRE(delivered.load());
     CHECK(busy.load());
-    ioptron::set_host_clock_busy_hook_for_testing(*rig.driver, {});
-    ioptron::set_connected_exit_hook_for_testing(*rig.driver, {});
+    ioptron::seams_for_testing(*rig.driver).host_clock_busy.set({});
+    ioptron::seams_for_testing(*rig.driver).connected_exit.set({});
 
     REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the re-sync, parked in its start delay
     rig.clock.advance(std::chrono::milliseconds(250));
@@ -934,6 +951,8 @@ TEST_CASE("iOptron host clock re-sync - a client UTCDate write while the re-sync
         if (command.rfind(":SUT", 0) == 0) CHECK(sut_time(command) == client_utc);
     }
     CHECK(log.contains("Host clock stepped by 24507000 ms; a client wrote UTCDate since"));
+    // The pass is counted before the body publishes: read what it left, not what it has yet to write.
+    REQUIRE(wait_until([&] { return !ioptron::clock_sync_running_for_testing(*rig.driver); }));
     const auto utc = rig.driver->get_utc_date();
     CHECK(utc >= client_utc);
     CHECK(utc - client_utc < std::chrono::seconds(2));
@@ -952,7 +971,7 @@ TEST_CASE("iOptron host clock re-sync - a client UTCDate write while the re-sync
     rig.connect();
     const auto sla = rig.mount.count(":SLA");
     std::atomic<bool> goto_started{false};
-    ioptron::set_clock_sync_before_utc_exchange_hook_for_testing(*rig.driver, [&] {
+    ioptron::seams_for_testing(*rig.driver).clock_sync_before_utc_exchange.set([&] {
         if (goto_started.load()) return;
         rig.driver->slew_to_coordinates_async(13.0, 20.0);
         goto_started = true;
@@ -979,6 +998,8 @@ TEST_CASE("iOptron host clock re-sync - a client UTCDate write while the re-sync
         if (command.rfind(":SUT", 0) == 0) CHECK(sut_time(command) == client_utc);
     }
     CHECK(log.contains("Host clock stepped by 24507000 ms; a client wrote UTCDate since"));
+    // The pass is counted before the body publishes: read what it left, not what it has yet to write.
+    REQUIRE(wait_until([&] { return !ioptron::clock_sync_running_for_testing(*rig.driver); }));
     const auto utc = rig.driver->get_utc_date();
     CHECK(utc >= client_utc);
     CHECK(utc - client_utc < std::chrono::seconds(2));
@@ -1028,6 +1049,8 @@ TEST_CASE("iOptron host clock re-sync - a MoveAxis held past the motion bound en
 // waits for the motion the driver started, and its writes check for motion, so no :SUT goes out under a MoveAxis.
 TEST_CASE("iOptron Telescope Driver - a re-sync after a failed connect pass waits for a MoveAxis to end",
           "[ioptron][telescope][unit][utcdate][taskclock]") {
+    // An owed re-sync never taken loops in on_host_clock_changed() on this thread, as in UntrustedConnect (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::HostClockTrustGuard trusted(true);
     IoptronLog log;
     alpacacore::test::FakeIoptronMount mount("0036", 0.0);
@@ -1040,11 +1063,11 @@ TEST_CASE("iOptron Telescope Driver - a re-sync after a failed connect pass wait
         *driver, true);  // the case is about the clock sync: the poll only waits its ticks
     ioptron::set_host_utc_source_for_testing(*driver, [] { return kRealHost; });
     std::atomic<int> passes{0};
-    ioptron::set_clock_sync_utc_hook_for_testing(*driver, [&](bool after_send) {
+    ioptron::seams_for_testing(*driver).clock_sync_utc.set([&](bool after_send) {
         if (after_send) ++passes;
     });
     std::atomic<bool> failed_once{false};
-    ioptron::set_clock_sync_hook_for_testing(*driver, [&] {
+    ioptron::seams_for_testing(*driver).clock_sync_body.set([&] {
         if (!failed_once.exchange(true)) throw std::runtime_error("connect pass refused");
     });
     driver->set_connected(true);
@@ -1055,7 +1078,7 @@ TEST_CASE("iOptron Telescope Driver - a re-sync after a failed connect pass wait
     CHECK(mount.count(":SUT") == 0);
 
     // The MoveAxis cap (#2396 AB-9, #2651) would stop the axis long before the 15 min motion bound; it never runs here.
-    idle_move_axis_cap(*driver);
+    idle_move_axis_cap(*driver, clock);
     driver->move_axis(0, driver->get_axis_rate_range(0).first);
     driver->on_host_clock_changed(kStepped);
     REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
@@ -1103,7 +1126,7 @@ TEST_CASE("iOptron Telescope Driver - a host clock change starts nothing while d
         ioptron::set_state_poll_paused_for_testing(
             *driver, true);  // the case is about the clock sync: the poll only waits its ticks
         std::atomic<int> passes{0};
-        ioptron::set_clock_sync_utc_hook_for_testing(*driver, [&](bool after_send) {
+        ioptron::seams_for_testing(*driver).clock_sync_utc.set([&](bool after_send) {
             if (after_send) ++passes;
         });
         driver->set_connected(true);
@@ -1121,6 +1144,8 @@ TEST_CASE("iOptron Telescope Driver - a host clock change starts nothing while d
 
 TEST_CASE("iOptron Telescope Driver - a host clock change racing a disconnect leaves no clock-sync body behind",
           "[ioptron][telescope][unit][utcdate][taskclock]") {
+    // An owed re-sync never taken loops in on_host_clock_changed() on this thread, as in UntrustedConnect (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::HostClockTrustGuard trusted(true);
     alpacacore::test::FakeIoptronMount mount("0036", 0.0);
     REQUIRE(mount.ok());

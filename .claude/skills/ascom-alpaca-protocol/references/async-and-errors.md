@@ -66,6 +66,7 @@ A valid, understood request whose ASCOM operation fails returns HTTP 200 with ca
 | Invalid operation | `0x40B` | 1035 |
 | Action not implemented | `0x40C` | 1036 |
 | Not in cache | `0x40D` | 1037 |
+| Operation cancelled | `0x40E` | 1038 |
 | Unspecified error | `0x4FF` | 1279 |
 
 Driver-specific errors occupy `0x500` through `0xFFF`. Prefer an accurate reserved error. Keep custom meanings stable and documented.

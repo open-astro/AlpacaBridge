@@ -17,6 +17,8 @@
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/util/synscan_handset_probe.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
 #include <arpa/inet.h>
@@ -37,8 +39,8 @@
 #include <cctype>
 #include <chrono>
 #include <cstddef>
-#include <filesystem>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -211,6 +213,24 @@ private:
 bool trace_enabled() { return alpacacore::logging::get_log_level() <= alpacacore::logging::LogLevel::Trace; }
 
 }  // namespace
+
+std::string detail::datagram_text(std::string_view datagram) {
+    while (!datagram.empty() && (datagram.back() == '\r' || datagram.back() == '\n')) {
+        datagram.remove_suffix(1);
+    }
+    return std::string(datagram);
+}
+
+std::string detail::version_from_datagram(std::string_view datagram) {
+    if (datagram.size() < 7 || datagram[0] != kReplyOk) return "";
+    std::string version = format_mc_version(datagram_text(datagram).substr(1));
+    return version.empty() ? "unknown" : version;
+}
+
+bool detail::is_ok_reply(const std::string& reply, int expected_data_len) {
+    return !reply.empty() && reply[0] == kReplyOk &&
+           (expected_data_len < 0 || static_cast<int>(reply.size()) - 1 == expected_data_len);
+}
 
 // Mount-code byte of the ":e" reply. Values follow INDI's skywatcherAPI.cpp
 // MountType enum, plus 0x32 for the EQM-35 Pro and 0x09 for the EQ-AL55i Pro,
@@ -438,98 +458,27 @@ bool probe_skywatcher_port_any_baud(const std::string& port_path, MotorBoardInfo
     return false;
 }
 
-namespace {
-
-std::string describe_found_port(const SkyWatcherPortInfo& port) {
-    return "Found Sky-Watcher " + port.model_name + " on " + port.port_path + " (MC firmware " + port.firmware_version +
-           ", " + std::to_string(port.baud_rate) + " baud)";
-}
-
-bool raw_port_looks_like_skywatcher_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    if (!descriptor) return false;
-    // Wave-series mounts expose an STM32 CDC-ACM virtual COM port (0483:5740,
-    // /dev/ttyACM*); also accept the classic EQDIRECT cable chips.
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, skywatcher_usb_tokens());
-}
-}  // namespace
-
 std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports(const catalog::AttachedDeviceRoots& roots) {
-    std::vector<SkyWatcherPortInfo> results;
-
-    std::set<std::string> probed;
-
-    // One candidate, in scan order (#1202; issue #230 before it). A port
-    // another vendor's connected device (iOptron, ZWO EAF, Gemini, ...: several
-    // share the PL2303/CH340/FTDI chip families) holds is never opened. A port
-    // a connected Sky-Watcher mount holds is not probed either, but keeps its
-    // place in the results so the auto-detect index of every other mount stays
-    // stable; a driver that picks it is refused by its link claim, which names
-    // the holder.
-    auto consider = [&results](const std::string& resolved, const std::string& name) {
-        switch (util::serial_candidate_use(resolved, kSerialOwner)) {
-            case util::SerialCandidateUse::HeldByOther:
-                ALPACA_LOG_DEBUG("SkyWatcher", "Skipping " + resolved + ": held by another connected device");
-                return;
-            case util::SerialCandidateUse::HeldBySibling:
-                ALPACA_LOG_DEBUG("SkyWatcher", "Not probing " + resolved + ": a connected Sky-Watcher mount holds it");
-                results.push_back(SkyWatcherPortInfo{resolved, name, "", 9600, 0, ""});
-                return;
-            case util::SerialCandidateUse::Free:
-                break;
-        }
-        ALPACA_LOG_INFO("SkyWatcher", "Probing " + resolved + (name.empty() ? "" : " (" + name + ")") + "...");
-        int baud = 9600;
-        MotorBoardInfo board;
-        if (probe_skywatcher_port_any_baud(resolved, board, baud)) {
-            SkyWatcherPortInfo found{resolved, name, board.firmware_version, baud, board.mount_code, board.model_name};
-            ALPACA_LOG_INFO("SkyWatcher", describe_found_port(found));
-            results.push_back(std::move(found));
-        }
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, skywatcher_usb_tokens());
     };
-
-    if (alpacacore::util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
-            const std::string& name = sym.name;
-            bool is_candidate =
-                (name.find("STM32") != std::string::npos) || (name.find("STMicroelectronics") != std::string::npos) ||
-                (name.find("Prolific") != std::string::npos) || (name.find("PL2303") != std::string::npos) ||
-                (name.find("067b") != std::string::npos) || (name.find("FTDI") != std::string::npos) ||
-                (name.find("CP210") != std::string::npos) || (name.find("CH340") != std::string::npos) ||
-                (name.find("1a86") != std::string::npos) || (name.find("Silicon_Labs") != std::string::npos) ||
-                (name.find("USB_Serial") != std::string::npos) || (name.find("USB-Serial") != std::string::npos);
-            if (!is_candidate) continue;
-
-            std::error_code canon_ec;
-            std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            probed.insert(resolved);
-            consider(resolved, name);
-        }
+    const auto probe = [](const std::string& path) -> std::optional<SkyWatcherPortInfo> {
+        int baud = 0;
+        MotorBoardInfo board;
+        if (!probe_skywatcher_port_any_baud(path, board, baud)) return std::nullopt;
+        ALPACA_LOG_DEBUG("SkyWatcher", "Found Sky-Watcher " + board.model_name + " on " + path + " (MC firmware " +
+                                           board.firmware_version + ", " + std::to_string(baud) + " baud)");
+        return SkyWatcherPortInfo{path, "", board.firmware_version, baud, board.mount_code, board.model_name};
+    };
+    std::vector<SkyWatcherPortInfo> ports;
+    for (auto& port : util::scan_serial_ports<SkyWatcherPortInfo>(
+             roots, {kSerialOwner, skywatcher_usb_tokens(), matches, kSerialOwner, probe, "SkyWatcher"})) {
+        // Only a port a connected Sky-Watcher mount holds has no info; it keeps its place in the index.
+        auto& info = ports.emplace_back(std::move(port.info).value_or(SkyWatcherPortInfo{}));
+        info.port_path = std::move(port.path);
+        info.device_id = std::move(port.by_id_name);
     }
-
-    // Raw /dev/ttyUSB* fallback: udev by-id naming collides for serial-number-
-    // less adapters, silently dropping one of two identical dongles from by-id
-    // (same rationale as the SynScan/Gemini scans).
-    std::vector<std::string> raw_candidates;
-    for (int i = 0; i < 10; ++i) {
-        // Wave mounts enumerate as CDC-ACM (/dev/ttyACM*); EQDIRECT cables as
-        // /dev/ttyUSB*.
-        raw_candidates.push_back((roots.dev / ("ttyACM" + std::to_string(i))).string());
-        raw_candidates.push_back((roots.dev / ("ttyUSB" + std::to_string(i))).string());
-    }
-    for (const std::string& port : raw_candidates) {
-        if (!alpacacore::util::path_exists(port)) continue;
-        std::error_code canon_ec;
-        std::string resolved = std::filesystem::canonical(port, canon_ec).string();
-        if (canon_ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_skywatcher_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-        consider(resolved, "");
-    }
-
-    return results;
+    return ports;
 }
 
 // ── Wi-Fi (UDP) discovery ───────────────────────────────────────────────────
@@ -551,10 +500,6 @@ std::string probe_skywatcher_udp(const SkyWatcherDiscoveryTargets& discovery, in
         close(fd);
         return "";
     }
-    timeval tv{};
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = static_cast<long>(timeout_ms % 1000) * 1000;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     const char probe[] = ":e1\r";
     if (sendto(fd, probe, sizeof(probe) - 1, 0, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
@@ -565,17 +510,15 @@ std::string probe_skywatcher_udp(const SkyWatcherDiscoveryTargets& discovery, in
     sockaddr_in from{};
     socklen_t from_len = sizeof(from);
     if (discovery.on_receive_wait) discovery.on_receive_wait(true);
-    ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&from), &from_len);
+    pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    ssize_t n = -1;
+    if (util::poll_until(&pfd, 1, std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms)) > 0) {
+        n = recvfrom(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&from), &from_len);
+    }
     close(fd);
-    if (n < 7 || buf[0] != kReplyOk) {
-        return "";
-    }
-    std::string reply(buf, static_cast<std::size_t>(n));
-    while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n')) {
-        reply.pop_back();
-    }
-    std::string version = format_mc_version(reply.substr(1));
-    return version.empty() ? "unknown" : version;
+    return n < 0 ? "" : detail::version_from_datagram(std::string_view(buf, static_cast<std::size_t>(n)));
 }
 
 // Broadcast the version probe on every broadcast-capable IPv4 interface and
@@ -629,23 +572,19 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, const SkyWatch
         socklen_t from_len = sizeof(from);
         if (discovery.on_receive_wait) discovery.on_receive_wait(false);
         ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&from), &from_len);
-        if (n < 7 || buf[0] != kReplyOk) {
-            continue;
-        }
+        if (n < 0) continue;
+        const std::string version = detail::version_from_datagram(std::string_view(buf, static_cast<std::size_t>(n)));
+        if (version.empty()) continue;
         // An AF_INET address always fits INET_ADDRSTRLEN, so inet_ntop() cannot fail here.
         char host_buf[INET_ADDRSTRLEN] = {};
         inet_ntop(AF_INET, &from.sin_addr, host_buf, sizeof(host_buf));
         std::string host(host_buf);
         if (seen.count(host) != 0) continue;
         seen.insert(host);
-        std::string reply(buf, static_cast<std::size_t>(n));
-        while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n')) {
-            reply.pop_back();
-        }
-        std::string version = format_mc_version(reply.substr(1));
-        results.push_back({host, port, version.empty() ? "unknown" : version});
-        ALPACA_LOG_INFO("SkyWatcher", "Discovered motor controller at " + host + " (MC firmware " +
-                                          (version.empty() ? "unknown" : version) + ")");
+        results.push_back({host, port, version});
+        std::string found = "Discovered motor controller at ";
+        found.append(host).append(" (MC firmware ").append(version).append(")");
+        ALPACA_LOG_INFO("SkyWatcher", found);
     }
     close(fd);
 }
@@ -1170,7 +1109,7 @@ private:
     // Open socket_fd_ as a datagram socket connect()ed to @p info's host and
     // port. On failure it stays -1 and @p failure says why.
     bool open_udp_socket(const ConnectionInfo& info, std::string& failure) {
-        socket_fd_ = socket(AF_INET, SOCK_DGRAM, 0);
+        socket_fd_ = os_.socket ? os_.socket(AF_INET, SOCK_DGRAM, 0) : ::socket(AF_INET, SOCK_DGRAM, 0);
         if (socket_fd_ < 0) {
             failure = "no network socket could be created (" + util::errno_string(errno) + ")";
             return false;
@@ -1397,7 +1336,7 @@ private:
                 throw AlpacaException("Serial write failed: " + util::errno_string(err));
             }
             std::string reply;
-            while (std::chrono::steady_clock::now() < deadline) {
+            for (;;) {  // ends at `remaining` below: one deadline check, so which one sees it is no race (#3371)
                 const auto remaining =
                     std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now())
                         .count();
@@ -1482,6 +1421,12 @@ private:
 
     std::string exchange_udp(const std::string& frame, int timeout_ms, int expected_data_len) {
         for (int attempt = 0; attempt < kUdpRetries; ++attempt) {
+            if (socket_fd_ < 0 && !rebuild_udp_socket()) {
+                // An earlier rebuild found no route and left no socket (open-astro#3903): this attempt tries again,
+                // and a stop then goes out as soon as the route is back.
+                link_dirty_ = true;
+                udp_socket_error_locked("UDP send failed: " + util::errno_string(errno), ENETUNREACH);
+            }
             // Drain any stale datagram (a late reply to a timed-out command)
             // before sending, so replies can't get off-by-one.
             drain_udp();
@@ -1509,8 +1454,7 @@ private:
                 // (every send then fails ENETUNREACH even after the link is
                 // back). Rebuild the socket and retry instead of wedging until
                 // the client power-cycles the connection.
-                if ((errno == ENETUNREACH || errno == EADDRNOTAVAIL || errno == EHOSTUNREACH) && rebuild_udp_socket() &&
-                    udp_send(frame) >= 0) {
+                if (stale_socket_errno(errno) && rebuild_udp_socket() && udp_send(frame) >= 0) {
                     ALPACA_LOG_WARN("SkyWatcher",
                                     "UDP socket went stale (interface address changed); rebuilt and resent");
                 } else {
@@ -1533,10 +1477,7 @@ private:
                 ssize_t n = udp_recv(buf, sizeof(buf) - 1, 0);
                 if (n > 0) {
                     exchange_saw_frame_ = true;  // open-astro#505: the board is talking
-                    std::string reply(buf, static_cast<std::size_t>(n));
-                    while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n')) {
-                        reply.pop_back();
-                    }
+                    std::string reply = detail::datagram_text(std::string_view(buf, static_cast<std::size_t>(n)));
                     if (!reply.empty() && reply[0] == kReplyError) {
                         if (was_dirty) {
                             // Just after a timeout, a stale error reply from
@@ -1549,8 +1490,7 @@ private:
                         }
                         return reply;
                     }
-                    if (!reply.empty() && reply[0] == kReplyOk &&
-                        (expected_data_len < 0 || static_cast<int>(reply.size()) - 1 == expected_data_len)) {
+                    if (detail::is_ok_reply(reply, expected_data_len)) {
                         return reply;
                     }
                     // Wrong shape for THIS command (a mis-paired duplicate ACK
@@ -1558,7 +1498,8 @@ private:
                     // and keep waiting for the matching reply.
                     continue;
                 }
-                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                if (n < 0 && errno == EINTR) continue;  // a signal, not a timeout (#4069)
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                     break;  // timeout — retransmit
                 }
                 if (n < 0) {
@@ -1586,6 +1527,11 @@ private:
         }
     }
 
+    // The send errnos of a socket whose interface address is gone.
+    static bool stale_socket_errno(int err) {
+        return err == ENETUNREACH || err == EADDRNOTAVAIL || err == EHOSTUNREACH;
+    }
+
     // Recreate the connect()ed datagram socket against the stored peer after
     // the kernel invalidated the old one (interface address change). Returns
     // false if the peer cannot be resolved/connected right now.
@@ -1608,7 +1554,9 @@ private:
             return true;  // no baseline captured; fall back to drains only
         }
         const std::string probe = ":e1\r";
-        if (udp_send(probe) < 0) {
+        // A stale socket is rebuilt here too: every attempt on a dirty link starts with this probe, so the rebuild
+        // after the frame's own send is never reached (open-astro#3903).
+        if (udp_send(probe) < 0 && !(stale_socket_errno(errno) && rebuild_udp_socket() && udp_send(probe) >= 0)) {
             return false;
         }
         auto deadline = udp_now() + std::chrono::milliseconds(400);
@@ -1623,11 +1571,7 @@ private:
             if (n <= 0) {
                 continue;
             }
-            std::string reply(buf, static_cast<std::size_t>(n));
-            while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n')) {
-                reply.pop_back();
-            }
-            if (reply == fw_reply_) {
+            if (detail::datagram_text(std::string_view(buf, static_cast<std::size_t>(n))) == fw_reply_) {
                 return true;  // stream aligned on the known probe answer
             }
             // Stale reply from an earlier command — keep draining until the
@@ -1926,8 +1870,11 @@ uint32_t SkyWatcherProtocolWrapper::get_steps_per_worm(int axis) { return decode
 uint32_t SkyWatcherProtocolWrapper::inquire_position(int axis) { return decode_u24(send_command('j', axis)); }
 
 AxisStatus SkyWatcherProtocolWrapper::inquire_status(int axis) {
+    return detail::parse_axis_status(send_command('f', axis));
+}
+
+AxisStatus detail::parse_axis_status(const std::string& data) {
     // send_command() returns an OK ":f" reply only with exactly three data characters (expected_reply_data_len).
-    std::string data = send_command('f', axis);
     int n0 = hex_nibble(data[0]);
     int n1 = hex_nibble(data[1]);
     int n2 = hex_nibble(data[2]);

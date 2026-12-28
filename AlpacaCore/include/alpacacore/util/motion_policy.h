@@ -116,9 +116,10 @@ constexpr auto kMoveAxisDurationMin = std::chrono::seconds(5);
 constexpr auto kMoveAxisDurationMax = std::chrono::seconds(300);
 
 // open-astro#2405: the landing gate's far miss. A mount that has come to rest more than 600 arcsec (10 arcmin) from
-// its target on either axis did not land: the GOTO was refused, stopped at a limit or never ran. Smaller residuals
-// are pointing error a re-GOTO or a sync corrects, not a failure. The one copy of the 600 arcsec in every mount driver
-// (#2701), the Celestron Park arrival check and the SynScan landing refine limit included.
+// its target on the sky (util::landing_miss_arcsec, #4147) did not land: the GOTO was refused, stopped at a limit or
+// never ran. Smaller residuals are pointing error a re-GOTO or a sync corrects, not a failure. The one copy of the 600
+// arcsec in every mount driver (#2701), the Celestron Park arrival check and the SynScan landing refine limit
+// included.
 constexpr double kLandingFarMissArcsec = 600.0;
 
 // open-astro#2405: the sync bound. A sync re-defines where the mount points, so a sync far from where the mount

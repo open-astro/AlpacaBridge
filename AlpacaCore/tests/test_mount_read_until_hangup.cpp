@@ -64,6 +64,13 @@
 #endif
 #ifdef ALPACACORE_ENABLE_ONSTEP
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
+
+#include "onstep_read_slice.h"
+#endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+#include <alpacacore/vendor/rainbowastro/rainbowastro_protocol_wrapper.h>
+
+#include "fake_rainbowastro_mount.h"
 #endif
 
 namespace {
@@ -174,7 +181,7 @@ std::string hangup_message(Command&& command, Clock::duration& took) {
 TEST_CASE("iOptron mount - a hangup while a command waits for its reply reads as a hangup",
           "[ioptron][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -196,7 +203,7 @@ TEST_CASE("iOptron mount - a hangup while a command waits for its reply reads as
 TEST_CASE("Celestron mount - a hangup while a command waits for its reply reads as a hangup",
           "[celestron][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::celestron::CelestronProtocolWrapper::instance();
+    alpacacore::vendor::celestron::CelestronProtocolWrapper wrapper;
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -218,7 +225,7 @@ TEST_CASE("Celestron mount - a hangup while a command waits for its reply reads 
 TEST_CASE("SynScan mount - a hangup while a command waits for its reply reads as a hangup",
           "[synscan][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+    alpacacore::vendor::synscan::SynScanProtocolWrapper wrapper;
     alpacacore::vendor::synscan::ConnectionInfo info;
     info.type = alpacacore::vendor::synscan::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -270,7 +277,7 @@ std::string timed_reply(Command&& command, Clock::duration& took) {
 TEST_CASE("iOptron mount - a read that does not require the '#' ends at the '#'",
           "[ioptron][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -289,7 +296,7 @@ TEST_CASE("iOptron mount - a read that does not require the '#' ends at the '#'"
 TEST_CASE("iOptron mount - a blind-command ack drain reads on while acks keep coming",
           "[ioptron][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -314,7 +321,7 @@ TEST_CASE("iOptron mount - a blind-command ack drain reads on while acks keep co
 TEST_CASE("Celestron mount - a read that does not require the '#' ends at the '#'",
           "[celestron][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::celestron::CelestronProtocolWrapper::instance();
+    alpacacore::vendor::celestron::CelestronProtocolWrapper wrapper;
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -335,7 +342,7 @@ TEST_CASE("Celestron mount - a read that does not require the '#' ends at the '#
 TEST_CASE("SynScan mount - a read that does not require the '#' ends at the '#'",
           "[synscan][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+    alpacacore::vendor::synscan::SynScanProtocolWrapper wrapper;
     alpacacore::vendor::synscan::ConnectionInfo info;
     info.type = alpacacore::vendor::synscan::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -418,7 +425,7 @@ TEST_CASE("iOptron mount - a '#' that arrives within one read slice after the ti
           "[ioptron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -438,7 +445,7 @@ TEST_CASE("iOptron mount - a reply that starts after the timeout is still a time
           "[ioptron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -456,7 +463,7 @@ TEST_CASE("iOptron mount - a TCP flush waits one read slice for each stale byte"
           "[ioptron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -490,7 +497,7 @@ TEST_CASE("Celestron mount - a '#' that arrives within one read slice after the 
           "[celestron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::celestron::CelestronProtocolWrapper::instance();
+    alpacacore::vendor::celestron::CelestronProtocolWrapper wrapper;
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -510,7 +517,7 @@ TEST_CASE("Celestron mount - a reply that starts after the timeout is still a ti
           "[celestron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::celestron::CelestronProtocolWrapper::instance();
+    alpacacore::vendor::celestron::CelestronProtocolWrapper wrapper;
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -527,7 +534,7 @@ TEST_CASE("Celestron mount - a binary reply that starts after the timeout is rea
           "[celestron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::celestron::CelestronProtocolWrapper::instance();
+    alpacacore::vendor::celestron::CelestronProtocolWrapper wrapper;
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -562,7 +569,7 @@ TEST_CASE("SynScan mount - a '#' that arrives within one read slice after the ti
           "[synscan][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+    alpacacore::vendor::synscan::SynScanProtocolWrapper wrapper;
     alpacacore::vendor::synscan::ConnectionInfo info;
     info.type = alpacacore::vendor::synscan::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -582,7 +589,7 @@ TEST_CASE("SynScan mount - a reply that starts after the timeout is still a time
           "[synscan][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+    alpacacore::vendor::synscan::SynScanProtocolWrapper wrapper;
     alpacacore::vendor::synscan::ConnectionInfo info;
     info.type = alpacacore::vendor::synscan::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -599,7 +606,7 @@ TEST_CASE("SynScan mount - a binary reply that starts after the timeout is read 
           "[synscan][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+    alpacacore::vendor::synscan::SynScanProtocolWrapper wrapper;
     alpacacore::vendor::synscan::ConnectionInfo info;
     info.type = alpacacore::vendor::synscan::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -753,6 +760,7 @@ TEST_CASE("OnStep mount - a TCP hangup while a command waits for its reply reads
 // a blind command, inside the 200 ms TCP read slice, stays and answers "Next" with "11")
 TEST_CASE("OnStep mount - a blind-command drain waits one read slice for a stray ack",
           "[onstep][network][serial_read][issue1644]") {
+    const alpacacore::test::ProductionOnStepReadSlice production_slice;  // the case times the 200 ms TCP slice
     alpacacore::test::FakeMountServer server([](const std::string& chunk) {
         if (chunk.rfind(":Blind", 0) == 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(120));
@@ -820,6 +828,7 @@ TEST_CASE("OnStep mount - a read that does not require the '#' ends at the '#'",
 // 300 ms and the late '#' answers "Next")
 TEST_CASE("OnStep mount - a '#' that arrives within one read slice after the timeout ends its own reply",
           "[onstep][network][serial_read][issue1644]") {
+    const alpacacore::test::ProductionOnStepReadSlice production_slice;  // the case times the 200 ms TCP slice
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
     alpacacore::vendor::onstep::OnStepProtocolWrapper wrapper;  // a link of its own, outside the registry (#2223)
@@ -844,5 +853,62 @@ TEST_CASE("OnStep mount - a reply that starts after the timeout is still a timeo
         [&](const std::string& c, int timeout) { return wrapper.send_command(c, true, timeout); }, "Slow");
     wrapper.disconnect();
     CHECK(result.first.find("Timeout waiting for OnStep response") != std::string::npos);
+}
+#endif
+
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+// The Rainbow Astro wrapper reads frames through util::read_until (USB) and util::read_until_socket (WiFi): a hangup
+// while a query waits for its reply is positive evidence the link is gone (decision 0009 rule 2a), reported at once as
+// LinkLost, never waited out as a NoReply. The mount is the stateful FakeRainbowAstroMount on each transport, so the
+// connect's :AV# identity check passes first.
+namespace {
+
+constexpr int kRainbowAstroReplyTimeoutMs = 3000;
+
+}  // namespace
+
+// Falsified by: rainbowastro_protocol_wrapper.cpp read_locked() reading a LinkDead on the tty as a timeout (the :GR#
+// query waits out its 3 s and reports NoReply, and the link reads alive)
+TEST_CASE("Rainbow Astro mount - a hangup while a query waits for its reply loses the link",
+          "[rainbowastro][serial][serial_read][issue1644]") {
+    alpacacore::test::FakeRainbowAstroOptions options;
+    options.transport = alpacacore::test::FakeRainbowAstroOptions::Transport::Serial;
+    alpacacore::test::FakeRainbowAstroMount mount(alpacacore::test::FakeRainbowAstroMount::conformu_motion_config(),
+                                                  options);
+    REQUIRE(mount.ok());
+    alpacacore::vendor::rainbowastro::RainbowAstroProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(mount.connection_info(kRainbowAstroReplyTimeoutMs)));
+    // The USB cable comes out after the query is written: the reply never comes and the line is gone.
+    mount.unplug_on([](const std::string& chunk) { return chunk.rfind(":GR", 0) == 0; });
+    const auto start = Clock::now();
+    const auto reply = wrapper.read_right_ascension();
+    const auto took = Clock::now() - start;
+    INFO("detail: " << reply.detail);
+    CHECK(reply.status == alpacacore::vendor::rainbowastro::ExchangeStatus::LinkLost);
+    CHECK_FALSE(reply.detail.empty());
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK(took < std::chrono::seconds(2));
+    wrapper.disconnect();
+}
+
+// Falsified by: rainbowastro_protocol_wrapper.cpp read_locked() reading a LinkDead on the socket as a timeout (a
+// closed peer read as silence: the :GR# query waits out its 3 s and reports NoReply)
+TEST_CASE("Rainbow Astro mount - a TCP hangup while a query waits for its reply reads as a hangup",
+          "[rainbowastro][network][serial_read][issue1644]") {
+    alpacacore::test::FakeRainbowAstroMount mount(alpacacore::test::FakeRainbowAstroMount::conformu_motion_config());
+    REQUIRE(mount.ok());
+    alpacacore::vendor::rainbowastro::RainbowAstroProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(mount.connection_info(kRainbowAstroReplyTimeoutMs)));
+    // The mount takes the query and then resets the connection: the write succeeded, the reply never comes.
+    mount.hang_up_on(":GR");
+    const auto start = Clock::now();
+    const auto reply = wrapper.read_right_ascension();
+    const auto took = Clock::now() - start;
+    INFO("detail: " << reply.detail);
+    CHECK(reply.status == alpacacore::vendor::rainbowastro::ExchangeStatus::LinkLost);
+    CHECK(reply.detail.find("Rainbow Astro network link lost (hangup)") != std::string::npos);
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK(took < std::chrono::seconds(2));
+    wrapper.disconnect();
 }
 #endif

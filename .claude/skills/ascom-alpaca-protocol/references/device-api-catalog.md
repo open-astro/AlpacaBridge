@@ -204,9 +204,9 @@ Total: **1**.
 | Access | Endpoints |
 | --- | --- |
 | GET | `maxswitch`, `canasync`, `canwrite`, `getswitch`, `getswitchdescription`, `getswitchname`, `getswitchvalue`, `minswitchvalue`, `maxswitchvalue`, `statechangecomplete`, `switchstep` |
-| PUT | `setasync`, `setasyncvalue`, `setswitch`, `setswitchname`, `setswitchvalue` |
+| PUT | `cancelasync`, `setasync`, `setasyncvalue`, `setswitch`, `setswitchname`, `setswitchvalue` |
 
-Total: **16**.
+Total: **17**.
 
 ### Critical checks
 
@@ -215,6 +215,7 @@ Total: **16**.
 - Keep Boolean and numeric views consistent with min, max, and step.
 - `CanWrite` and `CanAsync` are per-channel capability promises.
 - Async setters return after acceptance and use `StateChangeComplete` for completion; synchronous setters complete before returning.
+- `CancelAsync` (ISwitchV3, PUT only) cancels a running async change; `StateChangeComplete` then raises `OperationCancelledException` (`0x40E`) until the next async setter. The Master Interface makes it mandatory (never `MethodNotImplemented`); this repository answers `NotImplemented` from the `SwitchDriver::cancel_async()` default for a driver with no asynchronous switch, and the remotealpaca proxy forwards it.
 - Do not clamp an invalid value unless the Master Interface explicitly requires it.
 
 ## Telescope
@@ -259,7 +260,7 @@ The pinned schema contains **15 common paths** plus these device-specific paths:
 | ObservingConditions | 17 |
 | Rotator | 12 |
 | SafetyMonitor | 1 |
-| Switch | 16 |
+| Switch | 17 |
 | Telescope | 65 |
 
 If a later schema changes these counts, update the version record and catalog together.

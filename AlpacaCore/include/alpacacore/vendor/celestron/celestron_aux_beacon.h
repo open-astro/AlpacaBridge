@@ -15,7 +15,9 @@
 #include <sys/socket.h>
 
 #include <chrono>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace alpacacore::vendor::celestron {
@@ -44,6 +46,9 @@ struct AuxBeacon {
 std::vector<AuxBeacon> listen_for_aux_beacons(std::chrono::milliseconds window, int port = kAuxBeaconPort);
 
 namespace detail {
+
+// The "ssid" and "module" of one datagram (`ip` left empty), or nullopt when it is not a Celestron beacon.
+std::optional<AuxBeacon> parse_aux_beacon(std::string_view payload);
 
 // Used by tests to supply socket and address conversion failures. The returned socket is owned by the listener.
 struct BeaconSocketOps {

@@ -14,7 +14,9 @@
 # C/C++ file in the tree, so without this the SDKs' unbuilt sample programs
 # (SVBONY's demo/, for example) raise alerts on every scan. Our
 # own code that calls the SDKs lives under AlpacaCore/src/vendors/ and is still
-# scanned.
+# scanned. A vendored header that our sources #include (external/stb) is
+# extracted anyway, so codeql.yml also drops the results under this path from
+# the SARIF before it uploads it. Keep the two paths equal.
 paths-ignore:
   - AlpacaCore/external/**
 query-filters:

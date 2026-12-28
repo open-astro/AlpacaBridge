@@ -90,7 +90,10 @@ public:
           device_number_(device_number),
           // IRotatorV4 is the first Rotator with Connect; an older upstream gets Connected=true.
           proxy_({"rotator", "Rotator", 4, [this] { return sample(); }}, config, std::move(http), std::move(self),
-                 clock) {}
+                 clock) {
+        proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
+    }
 
     ~RemoteAlpacaRotatorDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members the task touches die.
@@ -131,7 +134,7 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(proxy_.connected_flag().load())) {
             return;
         }
-        if (connected && consume_pending_disconnect(proxy_.connected_flag().load())) {
+        if (connected && consume_pending_disconnect(get_connected())) {
             return;
         }
         if (connected) {
@@ -195,19 +198,20 @@ public:
     void set_reverse(bool reverse) override {
         require_frame();
         run([this, reverse](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
-            proxy_.client().put("reverse", {{"Reverse", reverse ? "True" : "False"}});
+            seams_.command();
+            proxy_.checked_put("reverse", {{"Reverse", reverse ? "True" : "False"}});
             write_through(ctx, [reverse](Frame& frame) { frame.reverse = {reverse, 0, {}}; });
         });
     }
 
     // Forwarded even while the link is faulted: the safety stop is refused only for a lost link (NotConnected).
-    // Written through, so IsMoving reads false right after Halt, not after the next poll.
+    // One with no usable reply is sent again (put_stop()), three tries of 2 s in all, then raised. Written through, so
+    // IsMoving reads false right after Halt, not after the next poll.
     void halt() override {
         proxy_.require_connected();
         run([this](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
-            proxy_.client().put("halt");
+            seams_.command();
+            proxy_.put_stop("halt");
             write_through(ctx, [](Frame& frame) { frame.is_moving = {false, 0, {}}; });
         });
     }
@@ -244,19 +248,16 @@ public:
         require_mechanical("Sync");
         require_frame();
         run([this, position](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
-            proxy_.client().put("sync", {{"Position", number_text(position)}});
+            seams_.command();
+            proxy_.checked_put("sync", {{"Position", number_text(position)}});
             write_through(ctx, [position](Frame& frame) { frame.position = {util::wrap_degrees(position), 0, {}}; });
         });
     }
 
     void set_poll_paused(bool paused) { proxy_.set_poll_paused(paused); }
 
-    // Set while no command runs; a command body calls it first, before its PUT.
-    void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
-
-    // Set while no command runs; a caller that waits for an earlier command calls it first.
-    void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+    // The test seams, for seams_for_testing().
+    RemoteAlpacaCommandSeams& seams() { return seams_; }
 
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
@@ -289,18 +290,26 @@ private:
     // one until the next poll, which also drops any sample taken before the command (decision 0010 rule 4).
     void start_move(const char* member, double position, bool moves) {
         run([this, member, position, moves](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             RemoteAlpacaClient& client = proxy_.client();
-            client.put(member, {{"Position", number_text(position)}});
             std::optional<Answer<double>> target;
+            const auto note_move = [&] {
+                write_through(ctx, [moves, &target](Frame& frame) {
+                    if (moves) frame.is_moving = {true, 0, {}};
+                    if (target) frame.target_position = *target;
+                });
+            };
+            try {
+                proxy_.checked_put(member, {{"Position", number_text(position)}});
+            } catch (const RemoteReplyLost&) {
+                note_move();  // the upstream may run it; the next poll says (#3922)
+                throw;
+            }
             try {
                 target = answer_of([&] { return client.get_double("targetposition"); });
             } catch (const RemoteTransportError&) {  // NOLINT(bugprone-empty-catch): the next poll reads it
             }
-            write_through(ctx, [moves, &target](Frame& frame) {
-                if (moves) frame.is_moving = {true, 0, {}};
-                if (target) frame.target_position = *target;
-            });
+            note_move();
         });
     }
 
@@ -347,8 +356,7 @@ private:
     }
 
     const int device_number_;
-
-    std::function<void()> command_hook_;  // test seam: set_command_hook_for_testing()
+    RemoteAlpacaCommandSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // Under the proxy's state lock (with_connected(), with_state(), the Connect's store).
     Limits limits_;
@@ -382,16 +390,8 @@ void set_poll_paused_for_testing(RotatorDriver& driver, bool paused) {
     }
 }
 
-void set_command_hook_for_testing(RotatorDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaRotatorDriver*>(&driver)) {
-        remote->set_command_hook(std::move(hook));
-    }
-}
-
-void set_command_waiting_hook_for_testing(RotatorDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaRotatorDriver*>(&driver)) {
-        remote->set_command_waiting_hook(std::move(hook));
-    }
+RemoteAlpacaCommandSeams& seams_for_testing(RotatorDriver& driver) {
+    return dynamic_cast<RemoteAlpacaRotatorDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::remotealpaca

@@ -27,13 +27,20 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+#include <alpacacore/vendor/wandererastro/wandererastro_rotator_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -128,7 +135,7 @@ TEST_CASE("Remote Alpaca Rotator Driver - Defaults", "[remotealpaca][rotator][un
 TEST_CASE("Remote Alpaca Rotator Driver - Device metadata", "[remotealpaca][rotator][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "Rotator of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote Rotator on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca Rotator Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 4);
@@ -373,6 +380,47 @@ TEST_CASE("Remote Alpaca Rotator Driver - Halt is forwarded while the link is fa
     CHECK_FALSE(r.get_is_moving());
 }
 
+// A Halt with no usable reply is sent again, a bounded number of times (put_stop()); an error answer and a refused
+// connection are not sent again.
+TEST_CASE("Remote Alpaca Rotator Driver - a Halt with no reply is sent again, then raised",
+          "[remotealpaca][rotator][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& r = *rig.driver;
+    const auto halt_puts = [&] {
+        int count = 0;
+        for (const auto& request : rig.http.requests()) {
+            if (request.method == "PUT" && request.url.find("/halt") != std::string::npos) ++count;
+        }
+        return count;
+    };
+    SECTION("the first one is lost: the second one stops the rotator") {
+        r.move_absolute(200.0);
+        REQUIRE(r.get_is_moving());
+        rig.http.fail_next(1);
+        r.halt();
+        CHECK(halt_puts() == 2);
+        CHECK(rig.upstream.calls("halt") == 1);
+        CHECK_FALSE(r.get_is_moving());
+    }
+    SECTION("all are lost: DriverException after three tries") {
+        r.move_absolute(200.0);
+        REQUIRE(r.get_is_moving());
+        rig.http.fail_next(1000);
+        require_alpaca_error([&] { r.halt(); }, AlpacaError::DriverException);
+        CHECK(halt_puts() == 3);
+        CHECK(rig.http.requests().back().timeout == std::chrono::seconds(2));
+        CHECK(r.get_connected());
+        CHECK(r.get_is_moving());
+    }
+    SECTION("an error answer is a reply: it is not sent again") {
+        rig.upstream.set_put_error("halt", 0x401, "stop refused");
+        require_alpaca_error([&] { r.halt(); }, AlpacaError::InvalidValue);
+        CHECK(halt_puts() == 1);
+        CHECK(r.get_connected());
+    }
+}
+
 // Commands reach the upstream in caller order (UpstreamProxy's command order mutex): a Halt sent while a move's body
 // is held before its PUT waits for that move, so the rotator never moves after the Halt, and IsMoving reads false.
 TEST_CASE("Remote Alpaca Rotator Driver - a Halt sent during a move reaches the upstream after the move",
@@ -381,14 +429,14 @@ TEST_CASE("Remote Alpaca Rotator Driver - a Halt sent during a move reaches the 
     rig.connect();
     alpacacore::test::Latch move_body;
     std::atomic<bool> held{false};  // only the first body (the move's) holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) move_body.block();
     });
     std::thread mover([&] { rig.driver->move_absolute(200.0); });
     REQUIRE(move_body.wait_entered());
     // The Halt's caller finds the move's command running and waits for it: the hook marks the moment.
     alpacacore::test::Latch halt_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { halt_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { halt_waits.block(); });
     std::thread halter([&] { rig.driver->halt(); });
     CHECK(halt_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.calls("halt") == 0);
@@ -414,7 +462,7 @@ TEST_CASE("Remote Alpaca Rotator Driver - a Disconnect waits for a running comma
     Rig rig;
     rig.connect();
     alpacacore::test::Latch halt_body;
-    remote::set_command_hook_for_testing(*rig.driver, [&] { halt_body.block(); });
+    remote::seams_for_testing(*rig.driver).command.set([&] { halt_body.block(); });
     std::thread halter([&] { rig.driver->halt(); });
     REQUIRE(halt_body.wait_entered());
     std::atomic<bool> returned{false};
@@ -722,6 +770,7 @@ HaltRaceOutcome write_during_a_connect() {
     alpacacore::test::Latch waiting;
     std::atomic<bool> a_held{false};
     std::atomic<bool> armed{false};
+    std::atomic<bool> b_body{false};
     std::atomic<bool> b_put{false};
     std::atomic<bool> b_done{false};
     std::atomic<bool> frame_seen{false};
@@ -732,6 +781,8 @@ HaltRaceOutcome write_during_a_connect() {
             const bool get = request.method == "GET";
             if (get && request.url.find("/stepsize?") != std::string::npos) {
                 waiting.release();  // the Connect's last read of the limits: the write queues its body
+                // Its body thread runs; the pause then lets it reach the client's call lock.
+                static_cast<void>(alpacacore::test::wait_until([&] { return b_body.load(); }, kRendezvous));
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             } else if (!get && request.url.find("/halt") != std::string::npos) {
                 b_put = true;
@@ -746,10 +797,14 @@ HaltRaceOutcome write_during_a_connect() {
     });
     rig.connect();
     auto& r = *rig.driver;
-    remote::set_command_hook_for_testing(r, [&] {
-        if (!a_held.exchange(true)) first_held.block();
+    remote::seams_for_testing(r).command.set([&] {
+        if (!a_held.exchange(true)) {
+            first_held.block();
+        } else {
+            b_body = true;
+        }
     });
-    remote::set_command_waiting_hook_for_testing(r, [&] { waiting.block(); });
+    remote::seams_for_testing(r).command_waiting.set([&] { waiting.block(); });
     std::thread a([&] { r.move_absolute(50.0); });  // holds the command order
     REQUIRE(first_held.wait_entered());
     std::thread b([&] {
@@ -790,3 +845,124 @@ TEST_CASE("Remote Alpaca Rotator Driver - a write checked before a Disconnect ch
     }
     CHECK(inside);
 }
+
+namespace {
+
+struct Command {
+    const char* name;
+    std::function<void(RotatorDriver&)> run;
+};
+
+// One command per write-through in the driver.
+const std::vector<Command>& commands() {
+    static const std::vector<Command> all = {
+        {"Move", [](RotatorDriver& d) { d.move(10.0); }},
+        {"Sync", [](RotatorDriver& d) { d.sync(30.0); }},
+        {"Reverse", [](RotatorDriver& d) { d.set_reverse(true); }},
+        {"Halt", [](RotatorDriver& d) { d.halt(); }},
+    };
+    return all;
+}
+
+}  // namespace
+
+// The frame passes the loss bound while the upstream holds a command's PUT, and a getter finds the loss: the command
+// the upstream took still succeeds, and the link stays lost. The poll is paused, so only the getter's latch says so.
+// Falsified by: remotealpaca_rotator_driver.cpp:119 get_connected()'s `&& !proxy_.link_lost()` removed (the client
+// still reads Connected true on the lost link).
+TEST_CASE("Remote Alpaca Rotator Driver - a link lost during a command's PUT stays lost after it",
+          "[remotealpaca][rotator][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        remote::set_poll_paused_for_testing(*rig.driver, true);
+        std::atomic<bool> armed{true};
+        rig.upstream.set_call_hook([&] {
+            if (!armed.exchange(false)) return;
+            rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+            CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_position(); }) ==
+                  AlpacaError::NotConnected);
+        });
+        CHECK(alpacacore::test::error_code_of([&] { command.run(*rig.driver); }) == 0);
+        CHECK_FALSE(armed.load());
+        CHECK_FALSE(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault() == "no answer for 30 s");
+        require_alpaca_error([&] { (void)rig.driver->get_position(); }, AlpacaError::NotConnected);
+    }
+}
+
+// Falsified by: remotealpaca_rotator_driver.cpp:248 the synced Position written through before the PUT (the client
+// reads a Position the rotator was never synced to).
+TEST_CASE("Remote Alpaca Rotator Driver - a command with no reply is a DriverException and writes nothing through",
+          "[remotealpaca][rotator][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        if (std::string_view(command.name) == "Move") continue;  // it reads moving: the case below
+        Rig rig;
+        rig.connect();
+        const auto state = [&rig] {
+            const auto& d = *rig.driver;
+            return std::make_tuple(d.get_is_moving(), d.get_position(), d.get_target_position(), d.get_reverse());
+        };
+        const auto before = state();
+        // Halt is sent again when it gets no reply (put_stop()): lose all three tries so it still fails.
+        rig.http.fail_next(std::string(command.name) == "Halt" ? 3 : 1);
+        require_alpaca_error([&] { command.run(*rig.driver); }, AlpacaError::DriverException);
+        CHECK(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault().empty());
+        CHECK(state() == before);
+    }
+}
+
+// #3922: the PUT went out and no reply came, so the upstream may run the move. The next poll ends the state.
+TEST_CASE("Remote Alpaca Rotator Driver - a move whose reply is lost reads moving until the next poll",
+          "[remotealpaca][rotator][unit]") {
+    const std::vector<Command> moves = {
+        {"Move", [](RotatorDriver& d) { d.move(10.0); }},
+        {"MoveAbsolute", [](RotatorDriver& d) { d.move_absolute(200.0); }},
+        {"MoveMechanical", [](RotatorDriver& d) { d.move_mechanical(200.0); }},
+    };
+    for (const Command& command : moves) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        REQUIRE_FALSE(rig.driver->get_is_moving());
+        rig.http.fail_next(1);
+        require_alpaca_error([&] { command.run(*rig.driver); }, AlpacaError::DriverException);
+        CHECK(rig.driver->get_is_moving());  // before any poll ran
+        rig.poll();
+        CHECK_FALSE(rig.driver->get_is_moving());  // the upstream never saw this one
+    }
+}
+
+TEST_CASE("Remote Alpaca Rotator Driver - a move that the upstream did not take does not read moving",
+          "[remotealpaca][rotator][unit]") {
+    Rig rig;
+    rig.connect();
+    double offset = 10.0;
+    SECTION("an HTTP error status") {
+        rig.http.set_responder([](const alpacacore::test::FakeHttpClient::Request&) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        });
+    }
+    SECTION("a server that was not found") {
+        rig.http.set_responder([](const alpacacore::test::FakeHttpClient::Request&) -> alpacacore::util::HttpResponse {
+            throw alpacacore::util::HttpNotSent("no route");
+        });
+    }
+    SECTION("a relative Move of 0 whose reply is lost") {
+        offset = 0.0;
+        rig.http.fail_next(1);
+    }
+    require_alpaca_error([&] { rig.driver->move(offset); }, AlpacaError::DriverException);
+    CHECK_FALSE(rig.driver->get_is_moving());
+}
+
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+TEST_CASE("Remote Alpaca Rotator Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][rotator][unit][test-seams]") {
+    auto other = alpacacore::vendor::wandererastro::create_wandererastro_rotator(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

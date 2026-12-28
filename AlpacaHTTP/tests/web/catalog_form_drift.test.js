@@ -17,7 +17,7 @@
 // data-config-key; every catalog field has a form field, through a control
 // that fits its type and role. The exceptions, each
 // with its reason, are in catalog_form_drift.json. The catalog side is the
-// committed fixture tests/fixtures/devicecatalog.json, which test_routing.cpp
+// committed fixture tests/fixtures/devicecatalog.json, which test_routing_catalog_and_attached_devices.cpp
 // holds equal to what the server serves.
 //
 // Run: node --test AlpacaHTTP/tests/web/catalog_form_drift.test.js

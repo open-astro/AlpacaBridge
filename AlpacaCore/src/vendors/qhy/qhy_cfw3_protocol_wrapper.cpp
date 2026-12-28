@@ -18,11 +18,11 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/qhy/qhy_cfw3_protocol_wrapper.h>
 #include <errno.h>
@@ -36,11 +36,9 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <mutex>
-#include <set>
+#include <optional>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -195,117 +193,37 @@ static bool probe_port(const std::string& port_path, int boot_timeout_ms, Cfw3De
     return true;
 }
 
-namespace {
-// The raw /dev/ttyUSBn fallback has no by-id name to filter on; restrict it
-// to the Silicon Labs CP210x class the wheel ships with so the scan never
-// DTR-resets an unrelated adapter (a CH340 mount cable, an FTDI focuser).
-bool raw_port_looks_like_cfw3_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, cfw3_usb_tokens());
-}
-}  // namespace
-
 std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms, const catalog::AttachedDeviceRoots& roots) {
-    std::vector<Cfw3PortInfo> results;
-
-    std::set<std::string> probed;
-
-    struct Candidate {
-        std::string path;
-        std::string name;
-        bool sibling = false;  // held by a connected (or held-open) QHYCFW3: listed, never probed
+    // Only by-id names use Silicon_Labs. A literal underscore on an unrelated raw device must not trigger a reset.
+    auto by_id = cfw3_usb_tokens();
+    for (auto& token : by_id) std::ranges::replace(token, ' ', '_');
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, cfw3_usb_tokens());
     };
-    std::vector<Candidate> candidates;
-
-    // #1202: a port another vendor's connected device holds is never opened
-    // (the probe DTR-resets whatever is behind it). A port another QHYCFW3
-    // holds -- connected, or disconnected with its fd held to skip the boot
-    // -- is not probed either but keeps its place in the scan order, so the
-    // auto-detect index of every other wheel stays stable; a driver that
-    // picks it is refused by its link claim, which names the holder.
-    auto add_candidate = [&candidates](const std::string& resolved, const std::string& name) {
-        switch (util::serial_candidate_use(resolved, kSerialOwner)) {
-            case util::SerialCandidateUse::HeldByOther:
-                ALPACA_LOG_DEBUG(kLogTag, "Skipping " + resolved + ": held by another connected device");
-                return;
-            case util::SerialCandidateUse::HeldBySibling:
-                candidates.push_back({resolved, name, true});
-                return;
-            case util::SerialCandidateUse::Free:
-                candidates.push_back({resolved, name, false});
-                return;
-        }
+    const auto identify = [boot_timeout_ms](const std::string& path) -> std::optional<Cfw3DeviceInfo> {
+        Cfw3DeviceInfo info;
+        if (!probe_port(path, boot_timeout_ms, info)) return std::nullopt;
+        return info;
     };
-
-    if (alpacacore::util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
-            const std::string& name = sym.name;
-            // udev name seen on hardware:
-            // usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
-            const bool is_candidate = (name.find("Silicon_Labs") != std::string::npos) ||
-                                      (name.find("CP210") != std::string::npos) ||
-                                      (name.find("10c4") != std::string::npos);
-            if (!is_candidate) continue;
-
-            std::error_code canon_ec;
-            std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            probed.insert(resolved);
-            add_candidate(resolved, name);
-        }
-    }
-
-    // Raw /dev/ttyUSB* pass, run unconditionally: two CP2102s with the same
-    // (absent) serial number collide on their by-id name and only one gets a
-    // symlink. Descriptor-filtered and deduped against the by-id pass.
-    for (int i = 0; i < 10; ++i) {
-        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
-        if (!alpacacore::util::path_exists(port)) continue;
-        std::error_code canon_ec;
-        std::string resolved = std::filesystem::canonical(port, canon_ec).string();
-        if (canon_ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_cfw3_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-        add_candidate(resolved, "");
-    }
-
-    const auto to_probe = static_cast<std::size_t>(
-        std::count_if(candidates.begin(), candidates.end(), [](const Candidate& c) { return !c.sibling; }));
-    if (to_probe != 0) {
-        ALPACA_LOG_WARN(kLogTag, "Probing " + std::to_string(to_probe) +
+    const auto warn = [](std::size_t count) {
+        ALPACA_LOG_WARN(kLogTag, "Probing " + std::to_string(count) +
                                      " CP210x port(s) for a QHYCFW3; opening a port resets the device behind "
                                      "it and a wheel takes ~17 s to home");
-    }
-
-    // Probe concurrently so the wall time is one boot, not one per adapter.
-    std::vector<Cfw3DeviceInfo> infos(candidates.size());
-    std::vector<char> found(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.sibling) continue;
-        ALPACA_LOG_INFO(kLogTag, "Probing " + c.path + (c.name.empty() ? "" : " (" + c.name + ")") + " for QHYCFW3...");
-        workers.emplace_back([&, i] { found[i] = probe_port(candidates[i].path, boot_timeout_ms, infos[i]) ? 1 : 0; });
-    }
-    for (auto& w : workers) w.join();
-
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.sibling) {
-            ALPACA_LOG_DEBUG(kLogTag, "Not probing " + c.path + ": another QHYCFW3 holds it");
-            results.push_back({c.path, c.name, Cfw3DeviceInfo{}});
-            continue;
+    };
+    auto ports = util::scan_serial_ports<Cfw3DeviceInfo>(
+        roots, {kSerialOwner, by_id, matches, "QHYCFW3", identify, kLogTag}, warn);
+    std::vector<Cfw3PortInfo> results;
+    results.reserve(ports.size());
+    for (auto& port : ports) {
+        if (port.info) {
+            const auto& info = *port.info;
+            ALPACA_LOG_DEBUG(kLogTag, "Found QHYCFW3 on " + port.path + " (" + std::to_string(info.slot_count) +
+                                          " slots, firmware " + (info.firmware.empty() ? "unknown" : info.firmware) +
+                                          ")");
         }
-        if (!found[i]) continue;
-        ALPACA_LOG_INFO(kLogTag, "Found QHYCFW3 on " + c.path + " (" + std::to_string(infos[i].slot_count) +
-                                     " slots, firmware " + (infos[i].firmware.empty() ? "unknown" : infos[i].firmware) +
-                                     ")");
-        results.push_back({c.path, c.name, infos[i]});
+        results.push_back(
+            {std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or(Cfw3DeviceInfo{})});
     }
-
     return results;
 }
 
@@ -604,6 +522,7 @@ private:
         try {
             std::string reason = link_.fault();
             if (reason.empty()) reason = util::serial_link_unplugged_text();  // a Disconnect cleared it meanwhile
+            util::link_loss_recheck_gap();
             std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
             if (!lock.owns_lock()) {
                 if (publish_link_loss(reason, session)) {
@@ -633,6 +552,7 @@ private:
     // was in flight) is published here, once, for the session under way; connected_ under mutex_ means it is live.
     void release_lost_port() noexcept {
         try {
+            util::link_loss_recheck_gap();
             std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
             if (!lock.owns_lock() || !connected_ || !(link_lost_.load() || link_.lost())) return;
             std::string reason = link_.fault();

@@ -177,19 +177,33 @@ if [[ -n "${CTEST_SHARD:-}" ]]; then
   SHARD_ARGS=(-I "${BASH_REMATCH[1]},,${BASH_REMATCH[2]}")
   echo "== ctest shard ${CTEST_SHARD}: every ${BASH_REMATCH[2]}th test from #${BASH_REMATCH[1]} =="
 fi
-if ! ctest --test-dir "${BUILD_DIR}" --output-on-failure --no-tests=error --timeout "${CTEST_TIMEOUT}" \
-     -j "${CTEST_PARALLEL}" ${SHARD_ARGS[@]+"${SHARD_ARGS[@]}"}; then
-  # CTEST_RERUN_FAILED=1 (the nightly jobs set it): the failed cases run once
-  # more, alone and serially, and that run is the verdict. The all-vendors
-  # suite is ~3800 cases that wait on fake hardware in real time; at 2x nproc
-  # under ASan + UBSan a different case lost a scheduler race on five nights
-  # out of seven (runs 40665928481, 40775992105, 40853696579, 40862920401,
-  # 40958614341), and each per-case fix was followed by the next case. A
-  # sanitizer finding is deterministic and fails again here; a case that only
-  # loses under oversubscription passes, and the first run's output above
-  # still names it. PR CI keeps the single run: the oversubscription is what
-  # surfaces a scheduler-dependent assertion (see CTEST_PARALLEL above).
-  [ "${CTEST_RERUN_FAILED:-0}" = "1" ] || exit 1
-  echo "== Rerunning the failed tests alone (-j 1); this run is the verdict =="
-  ctest --test-dir "${BUILD_DIR}" --rerun-failed --output-on-failure --timeout "${CTEST_TIMEOUT}" -j 1
+# run_ctest [ctest args]: one ctest run over the tree, with the rerun policy.
+run_ctest() {
+  if ! ctest --test-dir "${BUILD_DIR}" --output-on-failure --no-tests=error --timeout "${CTEST_TIMEOUT}" \
+       -j "${CTEST_PARALLEL}" ${SHARD_ARGS[@]+"${SHARD_ARGS[@]}"} "$@"; then
+    # CTEST_RERUN_FAILED=1 (the nightly jobs set it): the failed cases run once
+    # more, alone and serially, and that run is the verdict. The all-vendors
+    # suite is ~3800 cases that wait on fake hardware in real time; at 2x nproc
+    # under ASan + UBSan a different case lost a scheduler race on five nights
+    # out of seven (runs 40665928481, 40775992105, 40853696579, 40862920401,
+    # 40958614341), and each per-case fix was followed by the next case. A
+    # sanitizer finding is deterministic and fails again here; a case that only
+    # loses under oversubscription passes, and the first run's output above
+    # still names it. PR CI keeps the single run: the oversubscription is what
+    # surfaces a scheduler-dependent assertion (see CTEST_PARALLEL above).
+    [ "${CTEST_RERUN_FAILED:-0}" = "1" ] || exit 1
+    echo "== Rerunning the failed tests alone (-j 1); this run is the verdict =="
+    ctest --test-dir "${BUILD_DIR}" --rerun-failed --output-on-failure --timeout "${CTEST_TIMEOUT}" -j 1
+  fi
+}
+# BEFORE_STRESS_CMD=<command line> (CI's build-vendors-shard sets it): run the
+# [stress] cases last and run this command just before them. The branch ratchet
+# compares the counters it collects there: which branches a [stress] case takes
+# depends on thread timing (issue #3371). Unset runs everything in one ctest.
+if [[ -n "${BEFORE_STRESS_CMD:-}" ]]; then
+  run_ctest -LE '^stress$'
+  bash -c "${BEFORE_STRESS_CMD}"
+  run_ctest -L '^stress$'
+else
+  run_ctest
 fi

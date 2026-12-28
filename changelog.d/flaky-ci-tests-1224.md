@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **Three tests no longer fail at random in CI.** The Sky-Watcher case for an RA pulse sent with no live drive rate (#821) waits until the pulse's own stop went out before it counts stops. The ToupTek case for a thermal read during a Disconnect (#3924) waits for the poller tick it woke. The two HTTP server cases that lose the listener in `accept()` no longer require the waking client's `connect()` to succeed, because the rebind can reset that client first.

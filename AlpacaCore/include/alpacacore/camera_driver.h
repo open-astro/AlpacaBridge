@@ -169,6 +169,12 @@ public:
     virtual double get_heat_sink_temperature() const = 0;
 
     virtual ImageArray get_image_array() const = 0;
+
+    // False ends an image download inside get_image_array() and refuses new ones until true. The HTTP server
+    // disables downloads when it removes or replaces a camera and before it stops. It enables them at startup.
+    // Never blocks. Only a camera that waits for another computer needs to override this.
+    virtual void set_image_downloads_allowed(bool allowed) { (void)allowed; }
+
     virtual std::string get_image_array_variant() const = 0;
 
     virtual bool get_image_ready() const = 0;

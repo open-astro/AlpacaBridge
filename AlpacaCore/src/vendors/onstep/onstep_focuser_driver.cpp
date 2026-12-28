@@ -278,7 +278,10 @@ public:
         std::lock_guard<std::mutex> io(io_mutex_);
         live_link()->focuser_halt(focuser_number_);
         // Write-through: IsMoving reads false right after Halt, not after the next poll.
-        state_.write([](Frame& frame) { frame.moving = false; });
+        state_.write([](Frame& frame) {
+            frame.moving = false;
+            frame.commanded = true;
+        });
     }
 
     void move(int position) override {
@@ -299,22 +302,33 @@ public:
         // focuser to stop there, not an InvalidValue (ascom-contract.instructions.md, #2028).
         position = std::clamp(position, 0, max_step);
         const auto link = live_link();
-        bool accepted = false;
-        int code = -1;
+        std::optional<bool> accepted;
+        std::optional<int> code;
         {
             const auto sequence = link->hold_sequence();  // the reply and its :GE# together (#2223)
             accepted = link->focuser_goto(focuser_number_, min_position + position);
-            if (!accepted) {
-                code = link->get_last_command_error().value_or(-1);
+            if (!accepted.value_or(false)) {
+                code = link->get_last_command_error();
             }
         }
-        if (!accepted && code != 0 && code != 25) {
-            throw AlpacaException("Move refused by the controller (" + describe_focuser_error(code) + ")",
+        // Neither the goto nor its :GE# was answered: the controller may have taken the goto (#3922). The state is
+        // written as for an accepted one, and the next poll reads the firmware's own motion flag.
+        const bool unanswered = !accepted.has_value() && !code.has_value();
+        if (!accepted.value_or(false) && !unanswered && code != 0 && code != 25) {
+            throw AlpacaException("Move refused by the controller (" + describe_focuser_error(code.value_or(-1)) + ")",
                                   AlpacaError::InvalidOperation);
         }
         // Write-through (decision 0010): IsMoving reads true right after a Move that has somewhere to go; Position
-        // stays the measured one until the next poll, which also drops any sample taken before the command.
-        state_.write([position](Frame& frame) { frame.moving = frame.position != position; });
+        // stays the measured one until the next poll, which also drops any sample taken before the command. It reads
+        // false only when the frame shows the motor at rest at the target with no command since (#3922).
+        state_.write([position](Frame& frame) {
+            frame.moving = frame.moving || frame.commanded || frame.position != position;
+            frame.commanded = true;
+        });
+        if (unanswered) {
+            throw AlpacaException("The OnStepX focuser did not answer the move; it may be moving",
+                                  AlpacaError::DriverException);
+        }
     }
 
     // Test seams.
@@ -330,6 +344,9 @@ private:
     struct Frame {
         int position = 0;
         bool moving = false;
+        // A Move, or a Halt that may have stopped the motor anywhere, went out since this frame was measured: the
+        // position is from before it and does not say where the motor is.
+        bool commanded = false;
         std::optional<double> temperature;  // the last :F<n>t# reading; nullopt when it read none
         bool temp_comp = false;             // the last :F<n>c# answer, or the driver's own write
     };
@@ -341,10 +358,13 @@ private:
         // a port a connected OnStep device holds keeps its place, so the focuser lands on the telescope's link.
         util::connect_resolved(
             connection_info_, connection_resolved_, connection_resolver_,
-            [&link](const ConnectionInfo& info) {
+            [this, &link](const ConnectionInfo& info) {
                 std::string reason;
-                link = OnStepProtocolWrapper::acquire(info, &reason);
+                link = OnStepProtocolWrapper::acquire(info, &reason, connect_cancel());
                 if (!link) {
+                    if (const std::string cancelled = connect_cancel_message("OnStep focuser"); !cancelled.empty()) {
+                        throw AlpacaException(cancelled);
+                    }
                     const std::string message = reason.empty()
                                                     ? "Failed to connect to the OnStep controller"
                                                     : "Failed to connect to the OnStep controller: " + reason;
@@ -470,11 +490,13 @@ private:
     // another device's declaration, the poll's latch); the first sight by an operation, a Connect or the poll stamps it
     // (decision 0009 rule 3). Connected reads link_live() and never stamps, so it stays lock-free (decision 0016).
     bool link_live() const {
+        detail::run_link_read_hook();  // a test lands a Disconnect here
         const auto link = link_.load();
         return link && link->link_alive() && !state_.link_lost();
     }
 
     bool link_up() const {
+        detail::run_link_read_hook();  // a test lands a Disconnect here
         const auto link = link_.load();
         const bool up = link && link->link_alive() && !state_.link_lost();
         if (!up && link && connected_.load()) {

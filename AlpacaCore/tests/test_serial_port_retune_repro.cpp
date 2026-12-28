@@ -162,7 +162,7 @@ TEST_CASE("Serial port retune - rotator disconnect returns after the link is ret
     REQUIRE(rotator.connect(rcfg) == "WandererRotatorMini");
 
     // 30 degrees: the monitor budget is about 19 s, so its own deadline cannot end it.
-    rotator.move_relative(30.0);
+    rotator.move_to(30.0);
     REQUIRE(rotator.get_state().moving);
 
     struct termios tty {};

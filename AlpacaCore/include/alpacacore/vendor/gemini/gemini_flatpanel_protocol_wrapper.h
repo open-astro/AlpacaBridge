@@ -110,13 +110,12 @@ struct GeminiFlatPanelPortInfo {
 /**
  * @brief Enumerate serial ports that could be a Gemini Flat Panel Cover Lite.
  *
- * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
- * then probes each with the identity handshake (>H#). Only ports that respond
- * with a valid, '#'-terminated reply are returned.
+ * Scans by-id links and matching raw ttyUSB and ttyACM nodes. A connected sibling
+ * keeps its slot without a probe. Free ports must pass the >H# handshake.
  *
  * @return Vector of detected flat panel ports
  */
-std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports();
+std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a Gemini flat panel adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
@@ -135,12 +134,11 @@ bool probe_gemini_flatpanel_port(const std::string& port_path);
 
 /// Test seam for the driver's port search: @p on_probe sees every
 /// probe_gemini_flatpanel_port() call; @p enumerate, when set, replaces
-/// enumerate_gemini_flatpanel_ports(). @p roots is where the real scan looks.
+/// enumerate_gemini_flatpanel_ports().
 /// Default members restore the real behaviour.
 struct GeminiFlatPanelScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<GeminiFlatPanelPortInfo>()> enumerate;
-    catalog::AttachedDeviceRoots roots;
 };
 void set_gemini_flatpanel_scan_hooks_for_testing(GeminiFlatPanelScanHooks hooks);
 

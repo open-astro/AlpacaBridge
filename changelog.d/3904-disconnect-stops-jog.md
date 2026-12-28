@@ -1,0 +1,5 @@
+### Changed
+- **iOptron, ZWO AM, Celestron NexStar, SynScan and OnStep telescopes: a Disconnect stops a running MoveAxis** (AlpacaCore, issue #3904): a client that disconnected during a MoveAxis, a device removed in the web UI and a service shutdown left the axis turning, with no 60 s limit left to stop it (OnStep's firmware ends a move by itself after some seconds). The driver now sends the stop of each moving axis before it closes the link, as Bisque already did. An accepted GOTO still runs on after a Disconnect. The stop has a short time limit, so a mount that does not answer cannot hold up the Disconnect. If the stop could not be sent, or the mount was not answering, the next Connect stops the mount first. Not tested on hardware.
+
+### Added (tests)
+- **Shared mount scenarios for a Disconnect during motion** (issue #3904): a Disconnect, a device removal and a service shutdown during a MoveAxis, a stop that cannot be sent, a silent mount, and a GOTO that runs on, over every mount with a sequence test. Cases for iOptron, ZWO AM and SynScan check the exact stops sent, and cases for SynScan and OnStep that an unheard stop is owed to the next Connect.

@@ -90,12 +90,13 @@ public:
     // Switch: a Switch 3 upstream (Platform 7) named "Alpaca Simulator Switch" with three switches: 0 "Power" (0 to 1,
     // on), 1 "Dew Heater" (0 to 100 in steps of 1, at 40, asynchronous) and 2 "Sensor" (0 to 10 in steps of 0.5, at
     // 2.5, read-only). An asynchronous write leaves StateChangeComplete false until the clock deadline or an explicit
-    // finish_async(). Telescope: an ITelescopeV4 upstream (Platform 7) named "Alpaca Simulator Telescope", a German
-    // equatorial mount at RA 6 h, Dec 30 deg, tracking, not parked, not home, pier east, every capability true (CanSlew
-    // and CanSlewAltAz too: the driver answers its own for those), axes 0 and 1 movable at up to 4 deg/s, axis 2 not,
-    // its targets not set (InvalidOperation). A slew, Park or FindHome lands at once unless hold_motion(true): then it
-    // runs until finish_motion() or AbortSlew. A MoveAxis runs until MoveAxis(axis, 0) or AbortSlew; a pulse until
-    // finish_pulse(). While parked a motion command, a sync and AbortSlew answer InvalidWhileParked (0x408).
+    // finish_async(); a CancelAsync stops it, and StateChangeComplete then raises OperationCancelled (0x40E) until the
+    // next asynchronous write. Telescope: an ITelescopeV4 upstream (Platform 7) named "Alpaca Simulator Telescope", a
+    // German equatorial mount at RA 6 h, Dec 30 deg, tracking, not parked, not home, pier east, every capability true
+    // (CanSlew and CanSlewAltAz too: the driver answers its own for those), axes 0 and 1 movable at up to 4 deg/s, axis
+    // 2 not, its targets not set (InvalidOperation). A slew, Park or FindHome lands at once unless hold_motion(true):
+    // then it runs until finish_motion() or AbortSlew. A MoveAxis runs until MoveAxis(axis, 0) or AbortSlew; a pulse
+    // until finish_pulse(). While parked a motion command, a sync and AbortSlew answer InvalidWhileParked (0x408).
     // Focuser: an absolute Focuser 4 upstream (Platform 7) named "Alpaca Simulator Focuser" at 25000 of MaxStep 50000,
     // not moving, StepSize 20, 5.0 degrees, TempComp available and off. Without a motion clock, a Move runs until
     // finish_move() or a Halt. Camera: a Camera 4 upstream (Platform 7) named "Alpaca Simulator Camera": an 8 x 6
@@ -379,6 +380,11 @@ public:
         }
         if (rotator_target_) finish_rotator_locked();
     }
+
+    // ConformU reads the cover's motion again after half the open time it measured, and it sees an end only on the
+    // driver's next poll. The travel must outlast half of travel plus one 2 s poll period (kDefaultPollPeriod), so it
+    // must be longer than the period; 2 s raced it (#3787).
+    static constexpr std::chrono::seconds kTimedCoverTravel{5};
 
     // ConformU observes each part moving before it settles. Unit tests retain manual completion.
     void set_cover_completion_clock(util::TaskClock& clock) {
@@ -723,7 +729,7 @@ private:
         } else if (member == "slaved") {
             replies_[{"slaved", ""}] = {lower(field(params, "Slaved")), 0, {}};
         } else if (member == "opencover" || member == "closecover") {
-            cover_completion_.start(std::chrono::seconds(2));
+            cover_completion_.start(kTimedCoverTravel);
             cover_target_ = member == "opencover" ? 3 : 1;  // Open, Closed
             replies_[{"coverstate", ""}] = {"2", 0, {}};    // Moving
             replies_[{"covermoving", ""}] = {"true", 0, {}};
@@ -743,6 +749,8 @@ private:
         } else if (member == "setswitch" || member == "setswitchvalue" || member == "setasync" ||
                    member == "setasyncvalue") {
             return put_switch_locked(member, params);
+        } else if (member == "cancelasync") {
+            return cancel_switch_locked(params);
         } else if (member == "setswitchname") {
             replies_[{"getswitchname", key_of(params)}] = {"\"" + decode(field(params, "Name")) + "\"", 0, {}};
         } else if (member != "refresh") {
@@ -802,6 +810,20 @@ private:
         } else {
             apply_switch_value_locked(id, value);
         }
+        return {{}, 0, {}};
+    }
+
+    // ISwitchV3 CancelAsync, as a compliant server takes it: an Id it does not have is InvalidValue; on an asynchronous
+    // switch a running write stops where it is (its value unchanged) and StateChangeComplete raises OperationCancelled
+    // (0x40E) until the next asynchronous write; any other switch takes it as a no-op (the member is mandatory, never
+    // NotImplemented).
+    Reply cancel_switch_locked(const std::string& params) {
+        const std::string id = field(params, "Id");
+        if (replies_.find({"canwrite", id}) == replies_.end()) return {{}, 0x401, "Switch " + id + " does not exist"};
+        if (replies_[{"canasync", id}].value_json != "true") return {{}, 0, {}};
+        pending_async_.erase(id);
+        switch_timers_.erase(id);
+        replies_[{"statechangecomplete", id}] = {{}, 0x40E, "Switch " + id + "'s asynchronous change was cancelled"};
         return {{}, 0, {}};
     }
 
@@ -1061,7 +1083,7 @@ private:
                 model_->set_position(ra, dec);
             else {
                 select_model_side_locked(ra);
-                model_->goto_radec(ra, dec);
+                model_->goto_held_hour_angle(ra, dec);  // it ends on the Alt/Az, however long it takes
             }
         } else if (member == "moveaxis") {
             model_->move_axis(n("Axis") == 0 ? Axis::Ra : Axis::Dec, n("Rate"));

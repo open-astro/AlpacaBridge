@@ -336,7 +336,7 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("SiteElevation");
                 telescope->set_site_elevation(value);
-                persist_client_site(*telescope, "siteElevation", value);  // open-astro#444
+                persist_client_site(telescope, "siteElevation", value);  // open-astro#444
                 return call.ok_void();
             }
         }
@@ -344,7 +344,7 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("SiteLatitude");
                 telescope->set_site_latitude(value);
-                persist_client_site(*telescope, "siteLatitude", value);  // open-astro#444
+                persist_client_site(telescope, "siteLatitude", value);  // open-astro#444
                 return call.ok_void();
             }
         }
@@ -352,7 +352,7 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("SiteLongitude");
                 telescope->set_site_longitude(value);
-                persist_client_site(*telescope, "siteLongitude", value);  // open-astro#444
+                persist_client_site(telescope, "siteLongitude", value);  // open-astro#444
                 return call.ok_void();
             }
         }

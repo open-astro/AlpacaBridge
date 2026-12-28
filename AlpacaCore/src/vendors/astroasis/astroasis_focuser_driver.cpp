@@ -111,6 +111,8 @@ public:
         return link_lost_at_.consume();
     }
 
+    AstroasisFocuserSeams& seams_for_testing() { return seams_; }
+
     void set_connected(bool connected) override {
         // Serializes whole transitions against each other (AsyncConnectable
         // obligations 4/5): this driver's disconnect() calls set_connected
@@ -174,7 +176,6 @@ public:
             if (!state_.start()) {
                 state_.stop_and_join();
                 state_.reset();
-                max_step_.store(0);
                 protocol_.disconnect();
                 throw AlpacaException("Astroasis focuser did not answer the first state poll",
                                       AlpacaError::DriverException);
@@ -194,11 +195,11 @@ public:
         // checklist): a throwing close must not leave the driver
         // half-connected.
         connected_.store(false);
-        max_step_.store(0);
         // Join the poll before the transport closes; its body takes no lock
         // this thread holds.
         state_.stop_and_join();
         state_.reset();
+        seams_.teardown_before_close();
         protocol_.disconnect();
     }
 
@@ -263,19 +264,26 @@ public:
         // serialises the exchange. The write drops a poll in flight whatever the
         // outcome: a halt whose reply was lost may still have stopped the device,
         // and the next poll measures which.
+        // Held over the send and the write, as in move(): the state then shows the command that went out last (#3922).
+        std::lock_guard<std::mutex> command(command_mutex_);
         try {
             protocol_.stop_move();
         } catch (...) {
-            state_.write([](StateFrame&) {});
+            state_.write([](StateFrame& frame) { frame.commanded = true; });
             throw;
         }
+        seams_.halt_sent();
         // Write-through (decision 0010, point 3): IsMoving reads false now, not after the next poll.
-        state_.write([](StateFrame& frame) { frame.moving = false; });
+        state_.write([](StateFrame& frame) {
+            frame.moving = false;
+            frame.commanded = true;
+        });
     }
 
     void move(int position) override {
         // No transition_mutex_: see halt().
         (void)served_frame();  // refused while the link is faulted or lost
+        seams_.move_checked();
         const int max_step = max_step_.load();
         // ConformU requires graceful clamping, not exceptions.
         if (position < 0) {
@@ -283,15 +291,23 @@ public:
         } else if (position > max_step) {
             position = max_step;
         }
+        // Write-through: IsMoving must read true right after a successful Move,
+        // not after the next poll. Position stays the measured one. It reads false only when the frame shows the motor
+        // at rest at the target with no command since (#3922).
+        const auto note_move = [this, position] {
+            state_.write([position](StateFrame& frame) {
+                frame.moving = frame.moving || frame.commanded || frame.position != position;
+                frame.commanded = true;
+            });
+        };
+        std::lock_guard<std::mutex> command(command_mutex_);  // see halt()
         try {
             protocol_.move_to(position);
         } catch (...) {
-            state_.write([](StateFrame&) {});  // the device may have moved; the next poll measures it
+            note_move();  // the device may be moving; the next poll measures it. A failed write has lost the link.
             throw;
         }
-        // Write-through: IsMoving must read true right after a successful Move,
-        // not after the next poll. Position stays the measured one.
-        state_.write([position](StateFrame& frame) { frame.moving = frame.position != position; });
+        note_move();
     }
 
 private:
@@ -299,6 +315,9 @@ private:
     struct StateFrame {
         int position = 0;
         bool moving = false;
+        // A Move, or a Halt that may have stopped the motor anywhere, went out since this frame was measured: the
+        // position is from before it and does not say where the motor is.
+        bool commanded = false;
         double temperature = 0.0;
     };
 
@@ -368,6 +387,8 @@ private:
         return frame;
     }
 
+    std::mutex command_mutex_;  // halt() and move(): the command and its state write; taken before the wrapper's
+    AstroasisFocuserSeams seams_;
     util::TaskClock& clock_;
     // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
     util::LinkLostStamp link_lost_at_;
@@ -380,7 +401,9 @@ private:
     bool connection_resolved_ = false;
     std::atomic<bool> connected_;
     AstroasisProtocolWrapper protocol_;
-    std::atomic<int> max_step_{0};  // read at connect, cleared at disconnect
+    // Read at each connect and kept across a disconnect: a Move past its connection check clamps to it, and a cleared
+    // limit would send that Move to position 0. Every reader checks the connection first.
+    std::atomic<int> max_step_{0};
     util::OperationGeneration state_poll_generation_;
     // Position, motion and temperature served to the getters (open-astro#1327).
     // Declared after clock_ and protocol_: it is destroyed first and joins its
@@ -409,6 +432,10 @@ std::unique_ptr<FocuserDriver> create_astroasis_focuser(int device_number, const
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
     return dynamic_cast<AstroasisFocuserDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+AstroasisFocuserSeams& seams_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<AstroasisFocuserDriver&>(driver).seams_for_testing();
 }
 
 std::unique_ptr<FocuserDriver> create_astroasis_focuser_deferred(int device_number,

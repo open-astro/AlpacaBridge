@@ -383,6 +383,7 @@ ASI_ERROR_CODE ASIStartExposure(int iCameraID, ASI_BOOL bIsDark) {
 }
 
 ASI_ERROR_CODE ASIStopExposure(int iCameraID) {
+    if (const auto hook = std::exchange(asi().inside_stop, nullptr)) hook();
     return camera_call("ASIStopExposure", iCameraID, [&](AsiCamera& camera) {
         // A stopped exposure has no frame to read: FAILED, the harsher of the two answers.
         if (camera.exposure_status == ASI_EXP_WORKING) camera.exposure_status = ASI_EXP_FAILED;
@@ -556,9 +557,9 @@ EAF_ERROR_CODE EAFGetType(int ID, EAF_TYPE* pEAFType) {
     });
 }
 
-const char* EAFGetSDKVersion() {
+char* EAFGetSDKVersion() {
     enter(eaf(), "EAFGetSDKVersion", -1);
-    return eaf().sdk_version;
+    return const_cast<char*>(eaf().sdk_version);  // NOLINT(cppcoreguidelines-pro-type-const-cast): the C signature
 }
 
 // ---- EFW_filter.h ----------------------------------------------------------------------------------------------

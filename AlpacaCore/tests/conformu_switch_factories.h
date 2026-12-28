@@ -188,6 +188,11 @@ inline std::unique_ptr<SwitchDriver> make_gemini_pdh_switch(int device_number) {
 #ifdef FAKE_CONFORMU_CELESTRON
 inline FakeCelestronDewHeater& celestron_dew_heater() {
     static FakeCelestronDewHeater fake;
+    // Both rings have their thermistor: a missing one raises on its id.
+    [[maybe_unused]] static const bool ringed = [] {
+        fake.set_thermistor(1, true);
+        return true;
+    }();
     return fake;
 }
 inline std::unique_ptr<SwitchDriver> make_celestron_dew_heater_switch(int device_number) {
@@ -252,12 +257,12 @@ inline std::unique_ptr<SwitchDriver> make_touptek_thermal_switch(int device_numb
 #endif
 
 #ifdef FAKE_CONFORMU_WANDERERASTRO
-// The WandererBox Pro V3 status frame of the WandererAstro box tests, streamed every 500 ms. The streamer's box mode
-// is off, so no output state follows a command (the driver reports the commanded value either way).
+// The WandererBox Pro V3 status frame of the WandererAstro box tests with its three probes connected (a missing one
+// raises on its id), streamed every 500 ms. The box mode is on: the driver serves what the frames say about an output.
 inline FakeSerialStreamer& wandererastro_box() {
     static FakeSerialStreamer streamer(
-        "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n",
-        std::chrono::milliseconds(500));
+        "ZXWBProV3A20250410A12.50A13.50A14.50A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n",
+        std::chrono::milliseconds(500), std::chrono::milliseconds(0), std::chrono::milliseconds(0), 0.0, true);
     return streamer;
 }
 inline std::unique_ptr<SwitchDriver> make_wandererastro_box_switch(int device_number) {

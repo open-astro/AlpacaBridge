@@ -90,6 +90,12 @@ public:
         drop_times_ = times;
     }
 
+    // The next reply to this command goes out with a wrong checksum.
+    void corrupt_next_reply(std::uint8_t command) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        corrupt_next_ = command;
+    }
+
     // Shorten the next emitted payload for this command while keeping its AUX frame valid.
     void truncate_next_reply(std::uint8_t command, std::size_t size) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -225,8 +231,9 @@ private:
             auto payload = respond(request);
             if (!payload || muted_.load() || take_drop(request.command)) continue;
             truncate_if_requested(request.command, *payload);
-            const auto bytes = encode_aux_frame(AuxFrame{
+            auto bytes = encode_aux_frame(AuxFrame{
                 .source = 0x12, .destination = request.source, .command = request.command, .payload = *payload});
+            corrupt_if_requested(request.command, bytes);
             static_cast<void>(
                 pty_write_bounded(pty_.master_fd(), reinterpret_cast<const char*>(bytes.data()), bytes.size(), stop_));
         }
@@ -254,6 +261,13 @@ private:
         if (!truncation_ || truncation_->first != command) return;
         payload.resize(std::min(payload.size(), truncation_->second));
         truncation_.reset();
+    }
+
+    void corrupt_if_requested(std::uint8_t command, std::vector<std::uint8_t>& bytes) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (corrupt_next_ != command) return;
+        bytes.back() ^= 0xff;
+        corrupt_next_.reset();
     }
 
     static void put_be(std::vector<std::uint8_t>& out, std::uint32_t value, int bytes) {
@@ -346,6 +360,7 @@ private:
     mutable std::chrono::steady_clock::time_point travel_stamp_ = std::chrono::steady_clock::now();
     std::optional<std::uint32_t> last_goto_;
     std::optional<std::uint8_t> drop_next_;
+    std::optional<std::uint8_t> corrupt_next_;
     int drop_times_ = 0;
     std::optional<std::pair<std::uint8_t, std::size_t>> truncation_;
     bool calibrating_ = false;

@@ -38,9 +38,25 @@ jobs:
     # The same read the decision-record gate makes for its permission lookup.
     permissions:
       contents: read
+      pull-requests: read  # the ci-hold label
     outputs:
       trusted: ${{ steps.check.outputs.trusted }}
     steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The default branch, explicitly: never the PR head.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/ci-hold.sh
+          sparse-checkout-cone-mode: false
+
+      # Fails, not skips: ci-resume.yml re-runs a failed job when the label comes off.
+      - name: Stop while the pull request carries ci-hold
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/ci-hold.sh
+
       - name: Check the PR author's access
         id: check
         env:
@@ -346,7 +362,7 @@ jobs:
             echo "ADR_SCOPE_EOF"
           } >> "${GITHUB_OUTPUT}"
 
-      - uses: anthropics/claude-code-action@55f40d5a5f8e26ab89392273c9ba4aa91db07a19  # v1
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23  # v1
         env:
           # allowed_non_write_users turns on subprocess secret scrubbing, which
           # strips the GitHub token the agent's `gh` calls need. The trust job
@@ -359,11 +375,6 @@ jobs:
         with:
           # Subscription auth: `claude setup-token`, stored as CLAUDE_CODE_OAUTH_TOKEN.
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # TEMPORARY (2026-10-11): every run since 14:28 UTC ends 2 s after init
-          # with is_error:true, cost 0, no model usage, and the action hides the
-          # API error body by default. Print it once, then revert this line: it
-          # also prints the whole review session into the public job log.
-          show_full_output: true
           # The cached CLI above; its version must match the action's pinned
           # `claudeCodeVersion` (src/entrypoints/run.ts) whenever the action SHA is bumped.
           path_to_claude_code_executable: /home/runner/.local/bin/claude

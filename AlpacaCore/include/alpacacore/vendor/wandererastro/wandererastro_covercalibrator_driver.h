@@ -12,8 +12,10 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/covercalibrator_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <memory>
 #include <optional>
@@ -45,13 +47,24 @@ std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator(
  *
  * @param device_number Alpaca device number
  * @param cover_index 0-based index into the list of detected covers
+ * @param roots Device and sysfs roots for serial discovery
  * @return Unique pointer to CoverCalibrator driver
  */
-std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_index(int device_number,
-                                                                                     int cover_index = 0);
+std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_index(
+    int device_number, int cover_index = 0, const catalog::AttachedDeviceRoots& roots = {});
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver);
+
+/// Test seams of the WandererCover (issue #3888).
+struct WandererCoverCalibratorSeams {
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+WandererCoverCalibratorSeams& seams_for_testing(CoverCalibratorDriver& driver);
 
 }  // namespace alpacacore::vendor::wandererastro

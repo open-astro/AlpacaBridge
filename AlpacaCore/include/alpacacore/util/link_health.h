@@ -224,6 +224,11 @@ public:
         }
     }
 
+    bool noted() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return at_.has_value();
+    }
+
     std::optional<time_point> consume() {
         std::lock_guard<std::mutex> lock(mutex_);
         auto at = at_;
@@ -232,7 +237,7 @@ public:
     }
 
 private:
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::optional<time_point> at_;
 };
 

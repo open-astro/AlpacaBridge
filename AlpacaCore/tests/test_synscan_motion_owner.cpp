@@ -70,7 +70,7 @@ struct PulseBesideJogRig {
         auto id = std::make_shared<std::promise<std::thread::id>>();
         auto named = std::make_shared<std::atomic<bool>>(false);
         auto body = id->get_future().share();
-        alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*driver, [id, named](std::function<void()> fn) {
+        alpacacore::vendor::synscan::seams_for_testing(*driver).pulse_spawn.set([id, named](std::function<void()> fn) {
             std::thread thread(std::move(fn));
             if (!named->exchange(true)) {
                 id->set_value(thread.get_id());
@@ -164,10 +164,14 @@ TEST_CASE("SynScan PulseGuide - still refused during a MoveAxis on its own axis 
                          Case{"Dec jog, North pulse", 1, 0}, Case{"Dec jog, South pulse", 1, 1}}) {
         INFO(c.name);
         PulseBesideJogRig rig;
+        alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*rig.driver, true);
         rig.driver->move_axis(c.jog_axis, 0.5);
         const int rate_commands = rig.st->command_count('P');
-        alpacacore::test::require_alpaca_error([&] { rig.driver->pulse_guide(c.direction, 200); },
-                                               alpacacore::AlpacaError::InvalidOperation);
+        const int slew_reads = rig.st->command_count('L');
+        const auto message = alpacacore::test::alpaca_error_message([&] { rig.driver->pulse_guide(c.direction, 200); },
+                                                                    alpacacore::AlpacaError::InvalidOperation);
+        CHECK(message == "PulseGuide is not allowed on an axis MoveAxis is moving");
+        CHECK(rig.st->command_count('L') == slew_reads);  // refused before the handset slew check
         CHECK(rig.st->command_count('P') == rate_commands);
         CHECK_FALSE(rig.driver->get_is_pulse_guiding());
         CHECK(rig.driver->get_slewing());
@@ -191,8 +195,8 @@ TEST_CASE("SynScan PulseGuide - a replacement pulse supersedes the older one bef
         auto ended = std::make_shared<std::promise<void>>();
         auto started = std::make_shared<std::promise<std::thread::id>>();
         auto first = std::make_shared<std::atomic<bool>>(false);
-        alpacacore::vendor::synscan::set_pulse_spawn_for_testing(
-            *rig.driver, [ended, started, first](std::function<void()> body) {
+        alpacacore::vendor::synscan::seams_for_testing(*rig.driver)
+            .pulse_spawn.set([ended, started, first](std::function<void()> body) {
                 if (first->exchange(true)) {
                     return std::thread(std::move(body));
                 }
@@ -212,13 +216,13 @@ TEST_CASE("SynScan PulseGuide - a replacement pulse supersedes the older one bef
         // In the gap, step past the older pulse's end and wait (real time) for its body to return.
         std::size_t after_rate = 0;
         bool old_returned = false;
-        alpacacore::vendor::synscan::set_pulse_start_hook_for_testing(*rig.driver, [&](int) {
+        alpacacore::vendor::synscan::seams_for_testing(*rig.driver).pulse_start.set([&](int) {
             after_rate = rig.st->command_snapshot().size();
             rig.clock.advance(std::chrono::milliseconds(2500));  // past the old pulse's 2 s, inside the new window
             old_returned = old_ended.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
         });
         rig.driver->pulse_guide(c.direction, 2000);
-        alpacacore::vendor::synscan::set_pulse_start_hook_for_testing(*rig.driver, nullptr);
+        alpacacore::vendor::synscan::seams_for_testing(*rig.driver).pulse_start.set(nullptr);
         REQUIRE(old_returned);
         CHECK(rig.commands_since(after_rate, [&](const std::string& command) {
             return is_zero_rate_command(command, c.device) || command[0] == 'T';

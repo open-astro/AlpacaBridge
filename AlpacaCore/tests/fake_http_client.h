@@ -17,8 +17,11 @@
 // which answers each request from its method, URL and form body. Thread-safe, because a
 // driver calls it from its connect thread and its poll thread. It never blocks unless a test sets a delay, so a
 // driver that joins its threads always gets them back (decision 0015 rule 5). The fake does not apply the libcurl
-// bounds: those are tested against a loopback server in test_http_client.cpp; a get_with() call's Accept header and
-// body cap are recorded in its Request for a test to read.
+// bounds: those are tested against a loopback server in test_http_client.cpp; a get_with() or head() call's Accept
+// header, body cap and conditional headers are recorded in its Request for a test to read. A call whose HttpAbort is
+// set throws util::HttpAborted, before or after the scripted delay, as the libcurl client does. stall() holds the
+// requests for one URL until their HttpAbort is set, release_stall(), or kStallLimit of real time, which fails the
+// request as a timeout does: a driver that never ends its stalled call still gets its thread back.
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/error_handling.h>
@@ -43,30 +46,37 @@ namespace alpacacore::test {
 class FakeHttpClient final : public util::HttpClient {
 public:
     struct Request {
-        std::string method;  // "GET" or "PUT"
+        std::string method;  // "GET", "HEAD" or "PUT"
         std::string url;
         std::string form_body;
         std::chrono::milliseconds timeout{0};
-        // A get_with() call's options; get() and put_form() record the defaults.
+        // A get_with() or head() call's options; get() and put_form() record the defaults.
         std::string accept;
         std::size_t max_body_bytes = util::kHttpMaxResponseBytes;
+        std::string if_none_match;
+        std::string if_modified_since;
     };
 
     FakeHttpClient() = default;
     explicit FakeHttpClient(std::function<std::string()> body_source) : body_source_(std::move(body_source)) {}
 
     util::HttpResponse get(const std::string& url, std::chrono::milliseconds timeout) override {
-        return answer({"GET", url, {}, timeout, {}, util::kHttpMaxResponseBytes});
+        return answer({"GET", url, {}, timeout, {}, util::kHttpMaxResponseBytes, {}, {}}, nullptr);
     }
 
     util::HttpResponse get_with(const std::string& url, std::chrono::milliseconds timeout,
                                 const util::HttpGetOptions& options) override {
-        return answer({"GET", url, {}, timeout, options.accept, options.max_body_bytes});
+        return answer(with_options("GET", url, timeout, options), options.abort);
+    }
+
+    util::HttpResponse head(const std::string& url, std::chrono::milliseconds timeout,
+                            const util::HttpGetOptions& options) override {
+        return answer(with_options("HEAD", url, timeout, options), options.abort);
     }
 
     util::HttpResponse put_form(const std::string& url, const std::string& form_body,
                                 std::chrono::milliseconds timeout) override {
-        return answer({"PUT", url, form_body, timeout, {}, util::kHttpMaxResponseBytes});
+        return answer({"PUT", url, form_body, timeout, {}, util::kHttpMaxResponseBytes, {}, {}}, nullptr);
     }
 
     // A non-owning handle for a factory that takes a shared_ptr: the fake must outlive every user.
@@ -84,6 +94,20 @@ public:
 
     // Every request sleeps this long before answering (an explicit hook; no delay by default).
     void set_delay(std::chrono::milliseconds delay) { delay_ms_.store(delay.count()); }
+
+    // Requests whose URL holds `url_part` stall (the file comment); an empty string stalls none. A request that already
+    // stalls keeps waiting.
+    void stall(std::string url_part) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stall_url_part_ = std::move(url_part);
+    }
+    // Ends every stall: the stalled requests answer as scripted, and no later one stalls.
+    void release_stall() {
+        stall({});
+        stall_releases_.fetch_add(1);
+    }
+    // Requests that are stalling now.
+    int stalled() const { return stalled_.load(); }
 
     void set_status(long status) { status_.store(status); }
 
@@ -115,22 +139,60 @@ public:
     }
 
 private:
-    util::HttpResponse answer(Request request) {
+    static Request with_options(std::string method, const std::string& url, std::chrono::milliseconds timeout,
+                                const util::HttpGetOptions& options) {
+        Request request;
+        request.method = std::move(method);
+        request.url = url;
+        request.timeout = timeout;
+        request.accept = options.accept;
+        request.max_body_bytes = options.max_body_bytes;
+        request.if_none_match = options.if_none_match;
+        request.if_modified_since = options.if_modified_since;
+        return request;
+    }
+
+    static void throw_if_aborted(const util::HttpAbort* abort) {
+        if (abort != nullptr && abort->aborted()) throw util::HttpAborted("scripted HTTP request aborted");
+    }
+
+    static constexpr std::chrono::seconds kStallLimit{10};
+
+    void hold_while_stalled(const util::HttpAbort* abort) {
+        const int releases = stall_releases_.load();
+        const auto limit = std::chrono::steady_clock::now() + kStallLimit;
+        stalled_.fetch_add(1);
+        while (stall_releases_.load() == releases && (abort == nullptr || !abort->aborted()) &&
+               std::chrono::steady_clock::now() < limit) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        stalled_.fetch_sub(1);
+        if (std::chrono::steady_clock::now() >= limit) {
+            throw AlpacaException("scripted HTTP request failure (timed out)", AlpacaError::DriverException);
+        }
+    }
+
+    util::HttpResponse answer(Request request, const util::HttpAbort* abort) {
         calls_.fetch_add(1);
         InFlight guard(in_flight_, max_in_flight_);
         std::function<std::string()> source;
         Responder responder;
         const Request seen = request;
+        bool stalls = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             requests_.push_back(std::move(request));
             source = body_source_;
             responder = responder_;
+            stalls = !stall_url_part_.empty() && seen.url.find(stall_url_part_) != std::string::npos;
         }
+        throw_if_aborted(abort);
+        if (stalls) hold_while_stalled(abort);
         const auto delay = delay_ms_.load();
         if (delay > 0) {
             alpacacore::test::connect_hold(std::chrono::milliseconds(delay));  // connect_hold_gate.h
         }
+        throw_if_aborted(abort);
         int pending = failures_.load();
         while (pending > 0) {
             if (failures_.compare_exchange_weak(pending, pending - 1)) {
@@ -164,6 +226,9 @@ private:
     std::function<std::string()> body_source_;
     Responder responder_;
     std::vector<Request> requests_;
+    std::string stall_url_part_;
+    std::atomic<int> stall_releases_{0};
+    std::atomic<int> stalled_{0};
     std::atomic<int> in_flight_{0};
     std::atomic<int> max_in_flight_{0};
     std::atomic<int> calls_{0};

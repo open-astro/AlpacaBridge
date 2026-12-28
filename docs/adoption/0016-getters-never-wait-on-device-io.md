@@ -41,6 +41,7 @@ Symbol: `transition_mutex_`
 | Jackery safety monitor |  | `AlpacaCore/src/vendors/jackery/jackery_safetymonitor_driver.cpp` | adopted | #3345 | served from `PolledState`; the I/O lock is the shared `JackeryLink`'s `io_mutex_` |
 | Jackery switch |  | `AlpacaCore/src/vendors/jackery/jackery_switch_driver.cpp` | adopted | #3345 | served from `PolledState`; the I/O lock is the shared `JackeryLink`'s `io_mutex_` |
 | OnStep telescope | | `AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp` | adopted | | `util::LockGate` drops `mutex_` per exchange |
+| Rainbow Astro telescope | | `AlpacaCore/src/vendors/rainbowastro/rainbowastro_telescope_driver.cpp` | adopted | | `util::LockGate` drops `mutex_` per exchange; the wrapper's link mutex is taken only with `mutex_` released |
 | OnStep focuser |  | `AlpacaCore/src/vendors/onstep/onstep_focuser_driver.cpp` | adopted | #2223 | served from `PolledState`; the I/O lock is the shared link's (its sequence lock, then its wire lock), and `io_mutex_` orders `Move`, `Halt` and the `TempComp` write |
 | OnStep rotator |  | `AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp` | adopted | #2221 | served from `PolledState`; the I/O lock is the shared link's (its sequence lock, then its wire lock), and `io_mutex_` orders the moves, `Halt` and `Sync` |
 | OnStep switch |  | `AlpacaCore/src/vendors/onstep/onstep_switch_driver.cpp` | adopted | #2222 | served from `PolledState`; the I/O lock is the shared link's (its sequence lock, then its wire lock), and `io_mutex_` orders the writes |
@@ -65,6 +66,8 @@ Symbol: `transition_mutex_`
 | WandererAstro rotator |  | `AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp` | adopted |  |  |
 | WeeWX observing conditions |  | `AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp` | adopted |  |  |
 | OpenWeather observing conditions |  | `AlpacaCore/src/vendors/openweather/openweather_observingconditions_driver.cpp` | adopted |  |  |
+| Allsky camera observing conditions |  | `AlpacaCore/src/vendors/allsky/allsky_observingconditions_driver.cpp` | adopted | #3761 | the getters answer from the last analysed frame; the download and the JPEG decode run outside `data_mutex_`, a leaf lock held only to store or read the result |
+| Conditions safety monitor |  | `AlpacaCore/src/vendors/conditions/conditions_safetymonitor_driver.cpp` | adopted | #3631 | reads its sources' getters, which answer from their own caches; `mutex_` (the verdict) is a leaf never held across a source read |
 | ZWO ASIAIR Plus switch |  | `AlpacaCore/src/vendors/zwo/zwo_asiair_plus_switch_driver.cpp`, `AlpacaCore/include/alpacacore/util/power_port_switch_driver.h` | adopted |  |  |
 | ZWO ASIAIR switch |  | `AlpacaCore/src/vendors/zwo/zwo_asiair_switch_driver.cpp`, `AlpacaCore/include/alpacacore/util/power_port_switch_driver.h` | adopted |  |  |
 | ZWO camera |  | `AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp` | adopted |  |  |

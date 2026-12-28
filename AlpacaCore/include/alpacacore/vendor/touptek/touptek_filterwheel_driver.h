@@ -14,8 +14,8 @@
 
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -54,15 +54,19 @@ std::unique_ptr<FilterWheelDriver> create_touptek_filterwheel_by_id(
     int device_number, const std::string& wheel_id, ToupTekSDK& sdk,
     util::TaskClock& clock = util::default_task_clock());
 
-/// Test seam (#2892): `hook` runs on a set_position() thread after the move passed its checks under the state
-/// lock and before it waits for the I/O lock, with no driver lock held, so a case can land a disconnect in that
-/// window. Pass an empty function to clear it; a driver that is not a ToupTek AFW ignores it.
-void set_move_io_wait_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
+/// Test seams of the AFW (issue #3888). Empty in production.
+struct ToupTekFilterWheelSeams {
+    /// On a set_position() thread after the move passed its checks under the state lock and before it waits for the
+    /// I/O lock, with no driver lock held, so a case can land a disconnect in that window (#2892).
+    util::TestHook<void()> move_io_wait;
+    /// On a set_connected(false) thread right after the link word is closed and before the status cache is reset, with
+    /// transition_mutex_ held and no other driver lock, so a case can hold the Disconnect there while a read from
+    /// before it meets a stale fault (#3443).
+    util::TestHook<void()> after_link_closed;
+};
 
-/// Test seam (#3443): `hook` runs on a set_connected(false) thread right after the link word is closed and before
-/// the status cache is reset, with no driver lock held, so a case can hold the Disconnect there while a read from
-/// before it meets a stale fault. Pass an empty function to clear it; a driver that is not a ToupTek AFW ignores it.
-void set_after_link_closed_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
+/// The seams of an AFW from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+ToupTekFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver);
 
 /// Test seam (#3253): reads and clears the AFW's loss stamp (decision 0009 rule 3); a driver that is not a ToupTek AFW
 /// is a bad_cast.

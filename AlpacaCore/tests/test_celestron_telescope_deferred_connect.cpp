@@ -24,6 +24,7 @@
 
 #include "catch2_compat.h"
 #include "deferred_connect_cases.h"
+#include "fake_celestron_handset.h"
 #include "fake_mount_server.h"
 
 namespace {
@@ -31,30 +32,6 @@ namespace {
 using Info = alpacacore::vendor::celestron::ConnectionInfo;
 
 using Fake = alpacacore::test::FakeMountServer;
-
-// Enough of the NexStar hand controller for connect: a parseable position
-// pair, alignment complete, not slewing, and an ack for everything else.
-std::string celestron_responder(const std::string& chunk) {
-    if (chunk.empty()) return "0#";
-    switch (chunk[0]) {
-        case 'e':
-        case 'E':
-        case 'z':
-        case 'Z':
-            return "12AB0500,20000500#";
-        case 'J':
-            return "1#";
-        case 'L':
-            return "0#";
-        case 'M':
-        case 'T':
-            return "#";
-        case 'P':
-            return std::string("\xFF#");
-        default:
-            return "0#";
-    }
-}
 
 Info endpoint(int port) {
     Info info;
@@ -66,7 +43,10 @@ Info endpoint(int port) {
 }
 
 Info spawn(std::unique_ptr<Fake>& fake) {
-    auto next = std::make_unique<Fake>(celestron_responder);
+    const auto handset = std::make_shared<alpacacore::test::FakeCelestronHandset>(
+        alpacacore::util::default_task_clock(), alpacacore::test::CelestronTracking::Off, "12AB0500,20000500#");
+    auto next = std::make_unique<Fake>(
+        [handset, answer = handset->responder()](const std::string& chunk) { return answer(chunk); });
     REQUIRE(next->ok());
     fake = std::move(next);
     return endpoint(fake->port());

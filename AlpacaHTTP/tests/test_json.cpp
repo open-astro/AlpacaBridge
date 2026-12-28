@@ -153,6 +153,8 @@ int main() {
             {AE::InvalidWhileSlaved, "Invalid while slaved"},
             {AE::InvalidOperation, "Invalid operation"},
             {AE::ActionNotImplemented, "Action not implemented"},
+            {AE::NotInCacheException, "Not in cache"},
+            {AE::OperationCancelled, "Operation cancelled"},
             {AE::DriverException, "Driver error"},
         };
         for (const auto& [code, message] : errors) {

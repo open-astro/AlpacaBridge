@@ -78,10 +78,9 @@ struct IeafPortInfo {
 /**
  * @brief Enumerate serial ports that could be iOptron iEAF focusers.
  *
- * Scans /dev/serial/by-id/ for USB-serial adapters, then falls back to raw
- * /dev/ttyUSB0..9 nodes, probing each candidate with the :DeviceInfo#
- * handshake. Only ports whose reply parses and whose code names no other
- * iOptron product (ieaf_refuses_model()) are returned.
+ * Scan matching by-id links and raw ttyUSB and ttyACM nodes. Keep connected
+ * siblings in place. Probe free ports with :DeviceInfo# and keep replies
+ * that parse and name no other iOptron product (ieaf_refuses_model()).
  */
 std::vector<IeafPortInfo> enumerate_ieaf_ports(const catalog::AttachedDeviceRoots& roots = {});
 

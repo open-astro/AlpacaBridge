@@ -13,6 +13,9 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/zwo/zwo_filterwheel_driver.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_IOPTRON
+#include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -20,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -31,6 +35,8 @@
 
 namespace {
 
+namespace AlpacaError = alpacacore::AlpacaError;
+using alpacacore::test::alpaca_error_message;
 using alpacacore::test::require_alpaca_error;
 
 } // namespace
@@ -251,3 +257,161 @@ TEST_CASE("ZWO EFW - a position equal to the connected wheel slot count never re
     require_alpaca_error([&] { driver->set_position(sdk.slot_count); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(sdk.last_set_position == sdk.slot_count - 1);
 }
+
+// Issue #3920: the driver keeps a move's target. Until the wheel reports it Position reads -1, and a move that has not
+// reported it after 30 s has failed: Position raises that until the next accepted move or a reconnect. Each case drives
+// the fake SDK and a FakeTaskClock from one thread.
+
+// Falsified by: zwo_filterwheel_driver.cpp judge_move_locked() without its deadline branch (Position reads -1 for
+// ever).
+TEST_CASE("ZWO EFW Filter Wheel Driver - a move that rests on another slot fails after 30 s until the next move",
+          "[zwo][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeZWOEFWSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel(0, sdk.id, sdk, clock);
+    driver->set_connected(true);
+    driver->set_position(4);
+    sdk.position = 2;  // the wheel stops short
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::milliseconds(29999));
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::milliseconds(1));
+    const std::string failure =
+        "Filter wheel move to position 4 did not arrive within 30 s: the wheel still reports position 2";
+    for (int i = 0; i < 2; ++i) {
+        CHECK(alpaca_error_message([&] { (void)driver->get_position(); }, AlpacaError::DriverException) == failure);
+    }
+    CHECK(driver->get_device_state().empty());  // Position is the only member, and it is omitted
+    // Every read was answered: the link is healthy.
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+
+    // A move the SDK refuses is no new move: the failure stands.
+    sdk.fail_set_position = true;
+    require_alpaca_error([&] { driver->set_position(3); }, AlpacaError::DriverException);
+    CHECK(alpaca_error_message([&] { (void)driver->get_position(); }, AlpacaError::DriverException) == failure);
+    sdk.fail_set_position = false;
+
+    driver->set_position(5);
+    CHECK(driver->get_position() == 5);
+}
+
+// Falsified by: zwo_filterwheel_driver.cpp publish_connect_state() without move_fault_.clear() (the new session's
+// Position raises the old session's failure).
+TEST_CASE("ZWO EFW Filter Wheel Driver - a move still turning after 30 s fails until a reconnect",
+          "[zwo][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeZWOEFWSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel(0, sdk.id, sdk, clock);
+    driver->set_connected(true);
+    sdk.moving_reads = 1000;
+    driver->set_position(4);
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::seconds(30));
+    CHECK(alpaca_error_message([&] { (void)driver->get_position(); }, AlpacaError::DriverException) ==
+          "Filter wheel move to position 4 did not arrive within 30 s: the wheel still reports that it is moving");
+
+    driver->set_connected(false);
+    driver->set_connected(true);
+    // The new session has sent no move: the SDK's own -1 comes through, with no deadline.
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::seconds(60));
+    CHECK(driver->get_position() == -1);
+}
+
+// Falsified by: zwo_filterwheel_driver.cpp publish_connect_state() without move_.reset() (Position waits for the lost
+// session's target and reads -1).
+TEST_CASE("ZWO EFW Filter Wheel Driver - a Connect after a wheel lost mid-move waits for no old target",
+          "[zwo][filterwheel][unit][fake-sdk][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeZWOEFWSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel(0, sdk.id, sdk, clock);
+    driver->set_connected(true);
+    driver->set_position(4);
+    sdk.remove();
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    sdk.replug(sdk.id);
+    sdk.position = 2;
+    driver->set_connected(true);
+    clock.advance(std::chrono::seconds(1));  // past the frame the Connect cached
+    CHECK(driver->get_position() == 2);
+}
+
+// Falsified by: zwo_filterwheel_driver.cpp get_position() raising move_fault_ before its device read (the removed wheel
+// stays Connected with the move's failure).
+TEST_CASE("ZWO EFW Filter Wheel Driver - a wheel removed after a failed move reads Connected false",
+          "[zwo][filterwheel][unit][fake-sdk][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeZWOEFWSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel(0, sdk.id, sdk, clock);
+    driver->set_connected(true);
+    driver->set_position(4);
+    sdk.position = 2;
+    clock.advance(std::chrono::seconds(30));
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::DriverException);
+    sdk.remove();
+    clock.advance(std::chrono::seconds(1));
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: zwo_filterwheel_driver.cpp set_position() storing move_ before the SDK call (Position waits for the
+// refused target and reads -1 with the wheel at rest on 4).
+TEST_CASE("ZWO EFW Filter Wheel Driver - a move refused while the wheel turns keeps the first target",
+          "[zwo][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeZWOEFWSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel(0, sdk.id, sdk, clock);
+    driver->set_connected(true);
+    sdk.moving_reads = 1;
+    driver->set_position(4);
+    require_alpaca_error([&] { driver->set_position(1); }, AlpacaError::InvalidOperation);
+    CHECK(sdk.moving_refusals == 1);
+    CHECK(driver->get_position() == -1);
+    CHECK(driver->get_position() == 4);
+}
+
+// Falsified by: zwo_filterwheel_driver.cpp set_connected() taking the seed through fetch_status() (the failed read of
+// the Connect counts, and the second failed Position latches the fault).
+TEST_CASE("ZWO EFW Filter Wheel Driver - a Position read that fails at Connect neither fails it nor counts as a fault",
+          "[zwo][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeZWOEFWSDK sdk;
+    sdk.position = 3;
+    sdk.fail_reads = true;
+    auto driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel(0, sdk.id, sdk, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(sdk.position_calls == 1);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(alpaca_error_message([&] { (void)driver->get_position(); }, AlpacaError::DriverException) == "link down");
+    }
+    CHECK(driver->get_link_fault().empty());
+    sdk.fail_reads = false;
+    CHECK(driver->get_position() == 3);
+}
+
+// Falsified by: zwo_filterwheel_driver.cpp read_connect_position_locked() without its kMovingPosition return (the first
+// Position is a cached -1 and the second still reads -1).
+TEST_CASE("ZWO EFW Filter Wheel Driver - a wheel that turns at Connect leaves no moving frame in the cache",
+          "[zwo][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeZWOEFWSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel(0, sdk.id, sdk, clock);
+    driver->set_connected(true);
+    sdk.moving_reads = 2;
+    driver->set_position(4);
+    driver->set_connected(false);
+    driver->set_connected(true);  // reads the first -1
+    CHECK(driver->get_position() == -1);
+    CHECK(driver->get_position() == 4);
+}
+
+#ifdef ALPACACORE_ENABLE_IOPTRON
+TEST_CASE("ZWO EFW Filter Wheel Driver - the test seams refuse another vendor's driver",
+          "[zwo][filterwheel][unit][test-seams]") {
+    auto other = alpacacore::vendor::ioptron::create_iefw_filterwheel_by_index(0);
+    CHECK_THROWS_AS(alpacacore::vendor::zwo::seams_for_testing(*other), std::bad_cast);
+}
+#endif

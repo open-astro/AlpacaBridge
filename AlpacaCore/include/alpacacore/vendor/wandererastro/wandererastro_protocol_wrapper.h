@@ -16,10 +16,9 @@
 #include <alpacacore/util/task_clock.h>
 
 #include <chrono>
-#include <cstddef>
+#include <cmath>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -55,19 +54,39 @@ struct WandererStatus {
     double current_position = 0.0;  // current cover angle (degrees)
     double voltage = 0.0;           // input voltage (V)
     int brightness = 0;             // flat panel PWM (0-255)
+    bool has_brightness = false;    // the frame carried the brightness field
     int dew_heater = 0;             // dew heater power (0/50/100/150)
     bool asiair_control = false;    // ASIAIR control enabled flag
+
+    // Set by the protocol wrapper as a frame lands, counted from 1 at each connect. A client that waits for the
+    // cover to arrive compares closed_frame or open_frame with the frame its command went out at.
+    std::uint64_t frame = 0;         // this frame's number
+    std::uint64_t closed_frame = 0;  // the last frame that found the cover at its closed angle; 0 for none
+    std::uint64_t open_frame = 0;    // the last frame that found the cover at its open angle; 0 for none
 };
+
+/// How far from a configured end the cover still counts as there. The cover reports no "motion complete" signal; the
+/// INDI driver uses the same tolerance.
+inline constexpr double kCoverEndToleranceDeg = 10.0;
+
+/// True when @p s shows the cover at its closed angle.
+inline bool cover_at_closed_end(const WandererStatus& s) {
+    return std::fabs(s.current_position - s.close_position) <= kCoverEndToleranceDeg;
+}
+
+/// True when @p s shows the cover at its open angle.
+inline bool cover_at_open_end(const WandererStatus& s) {
+    return std::fabs(s.current_position - s.open_position) <= kCoverEndToleranceDeg;
+}
 
 /**
  * @brief Connection configuration for the WandererCover.
  */
 struct ConnectionConfig {
     ConnectionType type = ConnectionType::Serial;
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"
     int baud_rate = 19200;    // WandererCover V4 fixed protocol baud
     int serial_timeout_s = 3;
-    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
     // The frame the auto-detect scan read on serial_port, and when: it seeds the Connect while it is fresh
     // (detail::kScanFrameMaxAge), so the Connect does not wait for a second frame. Empty on a fixed port.
     std::optional<WandererStatus> scan_frame;
@@ -93,20 +112,12 @@ struct WandererPortInfo {
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
  * then listens on each for the continuously-streamed status frame, accepting a
- * port whose status line reports a "WandererCover" model. Falls back to
- * /dev/ttyUSB0..9 if /dev/serial/by-id is absent.
+ * port whose status line reports a "WandererCover" model.
+ * Also checks matching raw ttyUSB and ttyACM nodes.
  *
  * @return Vector of detected WandererCover ports
- *
- * @param max_results Stop once this many entries are listed (a Connect for match n passes n + 1): a port
- *        probed after the match only delays the Connect, and ages the frame it seeds the Connect with.
  */
-std::vector<WandererPortInfo> enumerate_wanderer_ports(
-    std::size_t max_results = std::numeric_limits<std::size_t>::max());
-
-/// Test seam for enumerate_wanderer_ports(): @p roots is where the scan looks. A default-constructed value restores
-/// the real paths.
-void set_wanderer_cover_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
+std::vector<WandererPortInfo> enumerate_wanderer_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a WandererCover adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

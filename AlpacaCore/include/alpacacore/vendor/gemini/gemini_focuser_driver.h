@@ -15,6 +15,7 @@
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/gemini/gemini_protocol_wrapper.h>
 
 #include <memory>
@@ -48,7 +49,7 @@ std::unique_ptr<FocuserDriver> create_gemini_focuser_deferred(int device_number,
                                                               util::ConnectionResolver<ConnectionConfig> resolver);
 
 /// The serial scan behind create_gemini_focuser_by_index(); throws when nothing answers.
-ConnectionConfig resolve_gemini_focuser_by_index(int focuser_index);
+ConnectionConfig resolve_gemini_focuser_by_index(int focuser_index, const catalog::AttachedDeviceRoots& roots = {});
 
 /**
  * @brief Create a Gemini Automatic Astro Focuser Pro driver by auto-detecting the serial port.
@@ -70,5 +71,14 @@ std::unique_ptr<FocuserDriver> create_gemini_focuser_by_index(int device_number,
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
+
+/// The Gemini focuser's test seams (util/test_seams.h); empty in production.
+struct GeminiFocuserSeams {
+    /// In halt(), after the stop went out and before the driver state is written; command_mutex_ held.
+    util::TestHook<void()> halt_sent;
+};
+
+/// `driver` must come from the factories above (anything else throws std::bad_cast).
+GeminiFocuserSeams& seams_for_testing(FocuserDriver& driver);
 
 } // namespace alpacacore::vendor::gemini

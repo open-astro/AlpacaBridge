@@ -24,7 +24,9 @@
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/poll_settle.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/slew_settle.h>
 #include <alpacacore/util/telescope_command_gate.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_geometry.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
@@ -43,7 +45,6 @@
 #include <numbers>
 #include <optional>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -205,6 +206,8 @@ public:
               [this] { release_lost_link(); }) {
         if (!system_now_) system_now_ = [] { return std::chrono::system_clock::now(); };
         guide_rate_ = {kSiderealDegreesPerSecond * 0.5, kSiderealDegreesPerSecond * 0.5};
+        seams_.state_poll_spawn.bind(polled_);
+        seams_.stop_spawn.bind(stop_slot_);
     }
 
     ~CelestronCgxTelescopeDriver() override {
@@ -236,7 +239,7 @@ public:
     std::string fallback_unique_id() const override { return "Celestron_CGX_" + std::to_string(device_number_); }
     std::string get_description() const override {
         if (!tcp_) return "Celestron CGX/CGX-L direct USB mount";
-        return "Celestron CGX/CGX-L mount over SkyPortal WiFi (TCP); lost replies recovered: " +
+        return "Celestron CGX over SkyPortal WiFi; lost replies recovered: " +
                std::to_string(protocol_.recovered_retries());
     }
     std::string get_driver_info() const override { return "AlpacaCore Celestron CGX AUX Driver"; }
@@ -400,44 +403,12 @@ public:
     void slew_to_alt_az_async(double, double) override;
     void sync_to_alt_az(double, double) override;
 
-    void set_state_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        polled_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The hook and spawn seams, for cgx_seams_for_testing().
+    CelestronCgxTelescopeSeams& seams() { return seams_; }
     void set_state_poll_paused_for_testing(bool paused) { polled_.pause_for_testing(paused); }
     void poll_state_now_for_testing() { polled_.poll_now_for_testing(); }
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_lost_at_.consume();
-    }
-    void set_stop_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        stop_slot_.set_spawn_for_testing(std::move(spawn));
-    }
-    void set_stop_worker_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stop_worker_hook_for_testing_ = std::move(hook);
-    }
-    void set_coordinate_read_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        coordinate_read_hook_for_testing_ = std::move(hook);
-    }
-    void set_stop_completion_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stop_completion_hook_for_testing_ = std::move(hook);
-    }
-    void set_drain_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        drain_hook_for_testing_ = std::move(hook);
-    }
-    void set_pulse_poll_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        pulse_poll_hook_for_testing_ = std::move(hook);
-    }
-    void set_pulse_pre_lock_hook_for_testing(std::function<void(CgxPulsePreLockPoint)> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        pulse_pre_lock_hook_for_testing_ = std::move(hook);
-    }
-    void set_guide_end_read_hook_for_testing(std::function<void(CelestronCgxProtocol::Timeout)> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        guide_end_read_hook_for_testing_ = std::move(hook);
     }
 
 protected:
@@ -703,6 +674,8 @@ private:
     std::atomic<bool> connected_{false};
     std::atomic<bool> unknown_motor_model_{false};
     mutable CelestronCgxProtocol protocol_;
+    // Test seams, bound in the constructor; empty in production. Declared before the slots, whose bodies run the hooks.
+    CelestronCgxTelescopeSeams seams_;
     // Who owns the axes (#2263; CONTEXT.md, "Cancelled vs superseded"): a slew, Park or FindHome claims both, a
     // PulseGuide its own, under motion_start_mutex_ and mutex_, and a stop cancels both. Each body asks it why to stop.
     util::MotionOwner motion_owner_;
@@ -723,34 +696,6 @@ private:
     // stays true until the mount reports the packet inactive, as it does while a pulse body watches its own packet.
     std::atomic<bool> guide_end_pending_{false};
     bool unpark_after_stop_ = false;
-    // Test seam (set_stop_worker_hook_for_testing): runs at the top of stop_motion_worker_checked(), before it takes
-    // motion_start_mutex_. Guarded by mutex_.
-    std::function<void()> stop_worker_hook_for_testing_;
-    std::function<void()> coordinate_read_hook_for_testing_;  // guarded by mutex_
-    std::function<void()> stop_completion_hook_for_testing_;  // guarded by mutex_
-    // Test seam (set_drain_hook_for_testing): runs in MotionTransition's guide handoff (the join of the pulse
-    // bodies, or a slew, Park or FindHome's wait on the mount), with motion_start_mutex_ released. Guarded by mutex_.
-    std::function<void()> drain_hook_for_testing_;
-    // Test seam (set_pulse_poll_hook_for_testing): runs on the pulse body's thread at the top of every guide poll,
-    // before it reads its stop reason, with no driver lock held. Guarded by mutex_.
-    std::function<void()> pulse_poll_hook_for_testing_;
-    // Test seam (set_pulse_pre_lock_hook_for_testing): runs on the pulse body's thread just before it takes
-    // motion_start_mutex_ for a guide poll's read or for publish_guide_end_frame(), with no driver lock held. Guarded
-    // by mutex_.
-    std::function<void(CgxPulsePreLockPoint)> pulse_pre_lock_hook_for_testing_;
-    // Test seam (set_guide_end_read_hook_for_testing): runs on the initiator's thread in wait_for_guide_end() just
-    // before each MC_AUX_GUIDE_ACTIVE read, passed that read's timeout, with transition_mutex_ held and no other driver
-    // lock. Guarded by mutex_.
-    std::function<void(CelestronCgxProtocol::Timeout)> guide_end_read_hook_for_testing_;
-    template <typename... Args>
-    void run_hook_for_testing(const std::function<void(Args...)>& seam, std::type_identity_t<Args>... args) {
-        std::function<void(Args...)> hook;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            hook = seam;
-        }
-        if (hook) hook(args...);
-    }
     bool calibrated_ = false;
     std::uint64_t reference_generation_ = 0;
     std::optional<std::pair<std::uint32_t, std::uint32_t>> disconnected_checkpoint_;
@@ -811,7 +756,11 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
         throw AlpacaException("Celestron CGX is changing motion ownership", AlpacaError::InvalidOperation);
     }
     if (driver_.stop_slot_.running()) {
-        throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
+        // The motion_transition_ check above excludes a stop still waiting for transition_mutex_.
+        // Only publication remains. Sync, Tracking and TrackingRate may wait, never a new motion (#3621).
+        // The wait holds motion_start_mutex_, so an AbortSlew or Unpark arriving meanwhile waits up to 100 ms too.
+        if (supersede_motion || !driver_.stop_slot_.wait_for_return(std::chrono::milliseconds(100)))
+            throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
     }
     if (!supersede_motion && driver_.motion_slot_.running()) {
         throw AlpacaException("Celestron CGX is already moving", AlpacaError::InvalidOperation);
@@ -851,7 +800,7 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
     }
     lock_.unlock();
     try {
-        driver_.run_hook_for_testing(driver_.drain_hook_for_testing_);
+        driver_.seams_.drain();
         if (supersede_motion) {
             driver_.wait_for_guide_end(superseded_pulses);
         } else {
@@ -913,7 +862,7 @@ void CelestronCgxTelescopeDriver::wait_for_guide_end(const std::array<bool, 2>& 
         while (!stop_pending_.load()) {
             const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - clock_.now());
             if (remaining <= std::chrono::milliseconds::zero()) throw timed_out();
-            run_hook_for_testing(guide_end_read_hook_for_testing_, CelestronCgxProtocol::Timeout{remaining});
+            seams_.guide_end_read(remaining);
             if (!protocol_.is_aux_guide_active(axis, remaining)) break;
             if (clock_.now() >= deadline) throw timed_out();
             clock_.sleep_for(std::chrono::milliseconds(20));
@@ -1034,7 +983,6 @@ CgxSkyPosition CelestronCgxTelescopeDriver::read_sky_position(std::unique_lock<s
                                                               std::uint32_t* dec_encoder) const {
     require_readable_locked();
     const auto session = protocol_.session_generation();
-    const auto after_read = coordinate_read_hook_for_testing_;
     std::uint32_t ra;
     std::uint32_t dec;
     {
@@ -1043,7 +991,7 @@ CgxSkyPosition CelestronCgxTelescopeDriver::read_sky_position(std::unique_lock<s
         // UTC the position is computed at. Read first, it lagged by the Dec exchange: ~0.3" at 21 ms over WiFi.
         dec = protocol_.get_axis_position(CgxAxis::Declination);
         ra = protocol_.get_axis_position(CgxAxis::RightAscension);
-        if (after_read) after_read();
+        seams_.coordinate_read();
     }
     // The pair may be from a session that no longer exists: re-validate before publishing either coordinate.
     require_readable_locked(session);
@@ -1512,15 +1460,18 @@ void CelestronCgxTelescopeDriver::set_guide_rate_declination(double value) {
 bool CelestronCgxTelescopeDriver::get_is_pulse_guiding() const {
     require_connected();
     require_healthy_transport();
-    if (const auto failure = pulse_failure()) {
-        throw AlpacaException("Celestron CGX pulse guide failed: " + *failure, AlpacaError::DriverException);
-    }
     // Driver state, not the wire: the guide body runs until the mount reports the packet inactive (the firmware times
     // it), and disconnect joins it; a pulse a slew, Park or FindHome superseded ends its body at once, and that
     // command's wait on the mount stands in for it (guide_end_pending_, #2263). A guide outlives both only when
     // another AUX client started it, which this backend does not support (decision 0011 Consequences). Either axis's
-    // pulse counts.
-    return pulse_running() || guide_end_pending_.load();
+    // pulse counts. The running state is read before the failure: a body keeps its failure as it stops running, so a
+    // pulse that fails between the two reads raises here and never reads false (#3921).
+    const bool guiding = pulse_running() || guide_end_pending_.load();
+    seams_.pulse_guiding_read();
+    if (const auto failure = pulse_failure()) {
+        throw AlpacaException("Celestron CGX pulse guide failed: " + *failure, AlpacaError::DriverException);
+    }
+    return guiding;
 }
 double CelestronCgxTelescopeDriver::get_right_ascension() const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1563,8 +1514,7 @@ void CelestronCgxTelescopeDriver::set_does_refraction(bool does_refraction) {
     if (does_refraction) not_implemented("atmospheric refraction", true);
 }
 void CelestronCgxTelescopeDriver::set_slew_settle_time(int seconds) {
-    if (seconds < 0 || seconds > 300)
-        throw AlpacaException("SlewSettleTime must be in [0, 300] seconds", AlpacaError::InvalidValue);
+    util::check_slew_settle_time(seconds);
     require_connected();
     std::lock_guard<std::mutex> lock(mutex_);
     slew_settle_time_seconds_ = seconds;
@@ -1783,6 +1733,10 @@ void CelestronCgxTelescopeDriver::write_tracking_state_locked(bool tracking, int
     // Zero-rate cleanup remains available after a session fault.
     if (tracking && !reference_valid_locked())
         throw AlpacaException("Run FindHome before enabling Celestron CGX tracking", AlpacaError::InvalidOperation);
+    if (tracking) {
+        if (const auto failure = stop_slot_.last_failure())
+            throw AlpacaException("Celestron CGX stop failed: " + *failure, AlpacaError::DriverException);
+    }
     const auto hemisphere = hemisphere_locked();  // Read before the exchanges may drop mutex_.
     const auto previous_rate = tracking_rate_;
     // The exchanges run with the caller's mutex_ dropped, so the I/O lock is never taken under it (decision 0016).
@@ -1879,7 +1833,7 @@ double CelestronCgxTelescopeDriver::get_target_declination() const {
         throw AlpacaException("TargetDeclination is unavailable while parked", AlpacaError::InvalidWhileParked);
     }
     if (!target_dec_set_) {
-        throw AlpacaException("TargetDeclination has not been set", AlpacaError::InvalidOperation);
+        throw AlpacaException::asked_too_early("TargetDeclination has not been set");
     }
     return target_dec_degrees_;
 }
@@ -1900,7 +1854,7 @@ double CelestronCgxTelescopeDriver::get_target_right_ascension() const {
         throw AlpacaException("TargetRightAscension is unavailable while parked", AlpacaError::InvalidWhileParked);
     }
     if (!target_ra_set_) {
-        throw AlpacaException("TargetRightAscension has not been set", AlpacaError::InvalidOperation);
+        throw AlpacaException::asked_too_early("TargetRightAscension has not been set");
     }
     return target_ra_hours_;
 }
@@ -2086,8 +2040,7 @@ void CelestronCgxTelescopeDriver::slew_to_target_async() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!target_ra_set_ || !target_dec_set_)
-            throw AlpacaException("Both target coordinates must be set before SlewToTargetAsync",
-                                  AlpacaError::InvalidOperation);
+            throw AlpacaException::asked_too_early("Both target coordinates must be set before SlewToTargetAsync");
         ra = target_ra_hours_;
         dec = target_dec_degrees_;
     }
@@ -2211,8 +2164,7 @@ void CelestronCgxTelescopeDriver::sync_to_target() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!target_ra_set_ || !target_dec_set_)
-            throw AlpacaException("Both target coordinates must be set before SyncToTarget",
-                                  AlpacaError::InvalidOperation);
+            throw AlpacaException::asked_too_early("Both target coordinates must be set before SyncToTarget");
         ra = target_ra_hours_;
         dec = target_dec_degrees_;
     }
@@ -2262,8 +2214,9 @@ void CelestronCgxTelescopeDriver::start_stop_operation(bool unpark) {
     motion_transition_ = true;
     try {
         stop_slot_.start([this](util::OperationContext& context) {
+            seams_.stop_start(context);
             run_stop_operation(context);
-            run_hook_for_testing(stop_completion_hook_for_testing_);
+            seams_.stop_completion();
         });
     } catch (...) {
         motion_transition_ = was_transitioning;
@@ -2329,12 +2282,7 @@ void CelestronCgxTelescopeDriver::sync_to_alt_az(double, double) {
 }
 
 void CelestronCgxTelescopeDriver::stop_motion_worker_checked(const util::MotionClaim& claim) {
-    std::function<void()> hook;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        hook = stop_worker_hook_for_testing_;
-    }
-    if (hook) hook();
+    seams_.stop_worker();
     // Serialize check + dispatch with the explicit-stop ownership publication.
     // Never take transition_mutex_: the reaper holds it while joining us.
     std::lock_guard<std::mutex> start_lock(motion_start_mutex_);
@@ -2787,7 +2735,7 @@ void CelestronCgxTelescopeDriver::start_slew_operation(double ra, double dec) {
     // #2640: the pose guard, before the tracking-off write and the claim, so a refusal sends nothing and leaves a slew
     // in flight alone. The flip GOTO checks its own target again after the home route.
     if (const auto refusal = cgx_encoder_target_refusal(positions.first, positions.second, hemisphere, side, latitude))
-        throw AlpacaException("Celestron CGX GOTO refused: " + *refusal, AlpacaError::InvalidValue);
+        throw AlpacaException("Celestron CGX GOTO refused: " + *refusal, AlpacaError::InvalidOperation);
     util::MotionClaim claim;
     {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -2966,7 +2914,8 @@ void CelestronCgxTelescopeDriver::run_flip_slew_operation(util::OperationContext
                         // #2640: the target, at the sidereal time after the route, passes the pose guard again.
                         if (const auto refusal = cgx_encoder_target_refusal(target.first, target.second, hemisphere,
                                                                             destination_side, latitude))
-                            throw AlpacaException("Celestron CGX GOTO refused: " + *refusal, AlpacaError::InvalidValue);
+                            throw AlpacaException("Celestron CGX GOTO refused: " + *refusal,
+                                                  AlpacaError::InvalidOperation);
                         flip_leg = {target.first, target.second};
                         protocol_.goto_axis_fast(CgxAxis::RightAscension, target.first);
                         protocol_.goto_axis_fast(CgxAxis::Declination, target.second);
@@ -3026,7 +2975,7 @@ void CelestronCgxTelescopeDriver::run_flip_slew_operation(util::OperationContext
 // reads and writes nothing (decision 0006 rule 6). A cancelled pulse still publishes where it stopped.
 void CelestronCgxTelescopeDriver::publish_guide_end_frame(util::OperationContext& context,
                                                           const util::MotionClaim& claim) {
-    run_hook_for_testing(pulse_pre_lock_hook_for_testing_, CgxPulsePreLockPoint::GuideEndFrame);
+    seams_.pulse_pre_lock(CgxPulsePreLockPoint::GuideEndFrame);
     const std::lock_guard<std::mutex> start_lock(motion_start_mutex_);
     if (superseded(context, claim)) return;
     try {
@@ -3056,7 +3005,7 @@ void CelestronCgxTelescopeDriver::run_pulse_guide(util::OperationContext& contex
     int current_chunk = first_chunk_centiseconds;
     auto segment_deadline = clock_.now() + std::chrono::milliseconds(current_chunk * 10) + kGuideEndMargin;
     while (true) {
-        run_hook_for_testing(pulse_poll_hook_for_testing_);
+        seams_.pulse_poll();
         const auto reason = motion_stop_reason(context, claim);
         // A newer pulse on this axis, or a slew, Park or FindHome, owns it now (decision 0006 rule 6): send it
         // nothing more, the end-of-pulse read included.
@@ -3068,7 +3017,7 @@ void CelestronCgxTelescopeDriver::run_pulse_guide(util::OperationContext& contex
             // motion_start_mutex_, which every supersede of a pulse is made under, and hold it across the read, as
             // publish_guide_end_frame() does (decision 0006 rule 6). The lock order allows it: motion_start_mutex_,
             // then the protocol I/O lock.
-            run_hook_for_testing(pulse_pre_lock_hook_for_testing_, CgxPulsePreLockPoint::GuidePoll);
+            seams_.pulse_pre_lock(CgxPulsePreLockPoint::GuidePoll);
             const std::lock_guard<std::mutex> start_lock(motion_start_mutex_);
             if (superseded(context, claim)) return;
             active = protocol_.is_aux_guide_active(axis);
@@ -3091,7 +3040,7 @@ void CelestronCgxTelescopeDriver::run_pulse_guide(util::OperationContext& contex
             return;
         }
         current_chunk = std::min(255, remaining_centiseconds);
-        run_hook_for_testing(pulse_pre_lock_hook_for_testing_, CgxPulsePreLockPoint::GuideNextChunk);
+        seams_.pulse_pre_lock(CgxPulsePreLockPoint::GuideNextChunk);
         if (!run_motion_stage(context, claim, [this, axis, velocity_percent, current_chunk] {
                 protocol_.pulse_guide_axis(axis, velocity_percent, current_chunk);
             })) {
@@ -3123,11 +3072,8 @@ std::unique_ptr<TelescopeDriver> create_celestron_cgx_telescope(int device_numbe
     return std::make_unique<CelestronCgxTelescopeDriver>(device_number, info, clock, std::move(system_now));
 }
 
-void set_state_poll_spawn_for_testing(TelescopeDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
-        cgx->set_state_poll_spawn_for_testing(std::move(spawn));
-    }
+CelestronCgxTelescopeSeams& cgx_seams_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<CelestronCgxTelescopeDriver&>(driver).seams();
 }
 
 void set_state_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
@@ -3147,55 +3093,6 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
         return cgx->consume_link_lost_at_for_testing();
     }
     return std::nullopt;
-}
-
-void set_cgx_stop_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
-        cgx->set_stop_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_stop_worker_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
-        cgx->set_stop_worker_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_coordinate_read_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
-        cgx->set_coordinate_read_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_stop_completion_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
-        cgx->set_stop_completion_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_drain_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
-        cgx->set_drain_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_pulse_poll_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
-        cgx->set_pulse_poll_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_pulse_pre_lock_hook_for_testing(TelescopeDriver& driver, std::function<void(CgxPulsePreLockPoint)> hook) {
-    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
-        cgx->set_pulse_pre_lock_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_guide_end_read_hook_for_testing(TelescopeDriver& driver,
-                                         std::function<void(std::optional<std::chrono::milliseconds>)> hook) {
-    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
-        cgx->set_guide_end_read_hook_for_testing(std::move(hook));
-    }
 }
 
 }  // namespace alpacacore::vendor::celestron

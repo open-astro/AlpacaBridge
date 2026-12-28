@@ -55,6 +55,9 @@ public:
     // Safe to call from any thread, before or after start().
     void set_advertised_port(std::uint16_t port) { advertised_port_.store(port); }
 
+    // Whether a received datagram is the discovery request. Public for the fuzz target.
+    static bool is_discovery_probe(const std::string& datagram);
+
 private:
     Config config_;
     const SocketCalls socket_calls_;
@@ -65,7 +68,6 @@ private:
 
     void run_discovery();
     void handle_probe(const std::string& probe_data, const std::string& sender_address, std::uint16_t sender_port);
-    static bool is_discovery_probe(const std::string& datagram);
 
     static constexpr const char* ALPACA_DISCOVERY_MULTICAST_GROUP = "239.12.255.254";
 };

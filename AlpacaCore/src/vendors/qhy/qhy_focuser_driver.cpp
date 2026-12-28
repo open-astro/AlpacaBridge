@@ -331,6 +331,7 @@ public:
             frame.target.reset();
             if (frame.moving) frame.telemetry_idle_since = now;
             frame.moving = false;
+            frame.commanded = true;
         });
     }
 
@@ -345,16 +346,26 @@ public:
         // reach the device in one order while the frame records the other (see
         // halt() for the lock-order note).
         std::lock_guard<std::mutex> lock(status_mutex_);
-        protocol_.move_to(position);
-        const auto now = clock_.now();
         // Write-through (decision 0010, point 3): IsMoving reads true right
         // after a successful Move that has somewhere to go; Position stays the
-        // measured one until the next poll.
-        state_.write([position, now](StateFrame& frame) {
-            frame.target = position;
-            frame.last_change = now;
-            frame.moving = frame.position != position;
-        });
+        // measured one until the next poll. It reads false only when the frame
+        // shows the motor at rest at the target with no command since (#3922).
+        const auto note_move = [this, position] {
+            const auto now = clock_.now();
+            state_.write([position, now](StateFrame& frame) {
+                frame.target = position;
+                frame.last_change = now;
+                frame.moving = frame.moving || frame.commanded || frame.position != position;
+                frame.commanded = true;
+            });
+        };
+        try {
+            protocol_.move_to(position);
+        } catch (const UnconfirmedCommand&) {
+            note_move();  // the motor may run; the poll ends it on arrival or after kMotionGrace
+            throw;
+        }
+        note_move();
     }
 
 private:
@@ -366,6 +377,9 @@ private:
     struct StateFrame {
         int position = 0;
         bool moving = false;
+        // A Move, or a Halt that may have stopped the motor anywhere, went out since this frame was measured: the
+        // position is from before it and does not say where the motor is.
+        bool commanded = false;
         std::optional<int> target;
         util::TaskClock::clock::time_point last_change{};
         QFocuserTelemetry telemetry;

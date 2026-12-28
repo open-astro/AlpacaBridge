@@ -133,6 +133,22 @@ TEST_CASE("Rotator sync offset store - prune drops GUID keys no device holds and
     CHECK(RotatorSyncOffsetStore::prune_unknown_unique_ids({live}) == 0);
 }
 
+TEST_CASE("Rotator sync offset store - prune drops the Reverse entry of a removed rotator with its offset",
+          "[rotator][sync-offset][unit][issue3912]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    const std::string suffix = RotatorSyncOffsetStore::kMirrorSuffix;
+    const std::string live = alpacacore::util::generate_unique_id();
+    const std::string removed = alpacacore::util::generate_unique_id();
+    for (const std::string& key : {live, removed, std::string("WANDERERASTRO_ROTATOR_3")}) {
+        REQUIRE(RotatorSyncOffsetStore::save(key, 5.0));
+        REQUIRE(RotatorSyncOffsetStore::save(key + suffix, 1.0));
+    }
+    CHECK(RotatorSyncOffsetStore::prune_unknown_unique_ids({live}) == 2);
+    CHECK(RotatorSyncOffsetStore::load(live + suffix) == 1.0);
+    CHECK(RotatorSyncOffsetStore::load(removed + suffix) == 0.0);
+    CHECK(RotatorSyncOffsetStore::load("WANDERERASTRO_ROTATOR_3" + suffix) == 1.0);
+}
+
 // open-astro#2896: the reader logs a WARN on a malformed file; a log sink that throws there reaches each catch.
 TEST_CASE("Rotator sync offset store - a read that throws a non-std exception is swallowed",
           "[rotator][sync-offset][unit]") {

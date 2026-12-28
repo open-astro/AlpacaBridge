@@ -1,0 +1,21 @@
+FAKE REPORT: ConformU Alpaca protocol check against FakeSkyWatcherMount (simulated mount over loopback UDP), not hardware. Not hardware validation.
+17:01:24.187 Check Alpaca Protocol - Conform Universal 4.6.0-rc.1 (Build 56430.825bb4e) 
+17:01:24.188                                     
+17:01:24.189 Test Telescope device:  - 127.0.0.1:11111 through URL: http://127.0.0.1:11111 
+17:01:24.189                                     
+17:01:24.192 OK messages are suppressed, they can be enabled through the Alpaca and COM settings page. 
+17:01:24.192                                     
+17:01:24.192 Connecting to device...             
+17:01:24.285                                     
+17:01:24.285 Successfully connected to device, disconnecting in order to test that connection using a different PUT parameter order is successful... 
+17:01:24.337                                     
+17:01:24.337 Successfully disconnected from device, re-connecting using re-ordered PUT parameters... 
+17:01:24.337                                     
+17:01:24.388 Successfully connected to device using re-ordered PUT parameters, testing device... 
+17:01:24.388                                     
+17:01:24.391 Device exposes interface version 4  
+17:02:24.651                                     
+17:02:24.652                                     
+17:02:24.653 Successfully disconnected from device. 
+17:02:24.653                                     
+17:02:24.653 Congratulations there were no errors, issues or information alerts - Your device passes ASCOM Alpaca protocol validation!! 

@@ -26,6 +26,10 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_GEMINI
+#include <alpacacore/vendor/gemini/gemini_focuser_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -33,6 +37,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -126,7 +131,7 @@ TEST_CASE("Remote Alpaca Focuser Driver - Defaults", "[remotealpaca][focuser][un
 TEST_CASE("Remote Alpaca Focuser Driver - Device metadata", "[remotealpaca][focuser][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "Focuser of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote Focuser on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca Focuser Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 4);
@@ -334,6 +339,47 @@ TEST_CASE("Remote Alpaca Focuser Driver - Halt is forwarded while the link is fa
     CHECK_FALSE(f.get_is_moving());
 }
 
+// A Halt with no usable reply is sent again, a bounded number of times (put_stop()); an error answer and a refused
+// connection are not sent again.
+TEST_CASE("Remote Alpaca Focuser Driver - a Halt with no reply is sent again, then raised",
+          "[remotealpaca][focuser][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& f = *rig.driver;
+    const auto halt_puts = [&] {
+        int count = 0;
+        for (const auto& request : rig.http.requests()) {
+            if (request.method == "PUT" && request.url.find("/halt") != std::string::npos) ++count;
+        }
+        return count;
+    };
+    SECTION("the first one is lost: the second one stops the focuser") {
+        f.move(30000);
+        REQUIRE(f.get_is_moving());
+        rig.http.fail_next(1);
+        f.halt();
+        CHECK(halt_puts() == 2);
+        CHECK(rig.upstream.calls("halt") == 1);
+        CHECK_FALSE(f.get_is_moving());
+    }
+    SECTION("all are lost: DriverException after three tries") {
+        f.move(30000);
+        REQUIRE(f.get_is_moving());
+        rig.http.fail_next(1000);
+        require_alpaca_error([&] { f.halt(); }, AlpacaError::DriverException);
+        CHECK(halt_puts() == 3);
+        CHECK(rig.http.requests().back().timeout == std::chrono::seconds(2));
+        CHECK(f.get_connected());
+        CHECK(f.get_is_moving());
+    }
+    SECTION("an error answer is a reply: it is not sent again") {
+        rig.upstream.set_put_error("halt", 0x401, "stop refused");
+        require_alpaca_error([&] { f.halt(); }, AlpacaError::InvalidValue);
+        CHECK(halt_puts() == 1);
+        CHECK(f.get_connected());
+    }
+}
+
 // The Move's body is held before its PUT; a Halt sent meanwhile waits for it (run_command() keeps caller order), so the
 // upstream gets the Move and then the Halt, never the Halt first with the Move after it.
 TEST_CASE("Remote Alpaca Focuser Driver - a Halt sent during a move reaches the upstream after the move",
@@ -342,14 +388,14 @@ TEST_CASE("Remote Alpaca Focuser Driver - a Halt sent during a move reaches the 
     rig.connect();
     alpacacore::test::Latch move_body;
     std::atomic<bool> held{false};  // only the first body (the Move's) holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) move_body.block();
     });
     std::thread mover([&] { rig.driver->move(30000); });
     CHECK(move_body.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     // The Halt's caller finds the Move's command running and waits for it: the hook marks the moment.
     alpacacore::test::Latch halt_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { halt_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { halt_waits.block(); });
     std::thread halter([&] { rig.driver->halt(); });
     CHECK(halt_waits.wait_entered());
     CHECK(rig.upstream.calls("halt") == 0);
@@ -504,6 +550,62 @@ TEST_CASE("Remote Alpaca Focuser Driver - an upstream Move error passes through 
     CHECK(rig.driver->get_link_fault().empty());
 }
 
+// #3922: the PUT went out and no usable reply came, so the upstream may run the move. The next poll ends the state.
+TEST_CASE("Remote Alpaca Focuser Driver - a Move whose reply is lost reads moving until the next poll",
+          "[remotealpaca][focuser][unit]") {
+    Rig rig;
+    std::string body;
+    SECTION("no reply") {}
+    SECTION("a reply that is not JSON") { body = "gateway"; }
+    SECTION("a reply with no ErrorNumber") { body = "{\"Value\":1}"; }
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        alpacacore::util::HttpResponse reply = rig.upstream.answer(request);
+        if (request.method != "PUT" || request.url.find("/move") == std::string::npos) return reply;
+        if (body.empty()) throw alpacacore::AlpacaException("timed out", AlpacaError::DriverException);
+        reply.body = body;
+        return reply;
+    });
+    rig.connect();
+    auto& f = *rig.driver;
+    require_alpaca_error([&] { f.move(30000); }, AlpacaError::DriverException);
+    CHECK(rig.upstream.calls("move") == 1);
+    CHECK(f.get_is_moving());  // before any poll ran
+    rig.poll();
+    CHECK(f.get_is_moving());
+    rig.upstream.finish_move();
+    rig.poll();
+    CHECK_FALSE(f.get_is_moving());
+    CHECK(f.get_position() == 30000);
+}
+
+TEST_CASE("Remote Alpaca Focuser Driver - a Move that the upstream did not take does not read moving",
+          "[remotealpaca][focuser][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& f = *rig.driver;
+    SECTION("an HTTP error status") {
+        rig.http.set_responder([](const alpacacore::test::FakeHttpClient::Request&) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        });
+        require_alpaca_error([&] { f.move(30000); }, AlpacaError::DriverException);
+    }
+    SECTION("a server that was not found") {
+        rig.http.set_responder([](const alpacacore::test::FakeHttpClient::Request&) -> alpacacore::util::HttpResponse {
+            throw alpacacore::util::HttpNotSent("no route");
+        });
+        require_alpaca_error([&] { f.move(30000); }, AlpacaError::DriverException);
+    }
+    SECTION("a relative step of 0 whose reply is lost") {
+        rig.driver->set_connected(false);
+        rig.upstream.set("absolute", "false");
+        rig.connect();
+        rig.http.fail_next(1);
+        require_alpaca_error([&] { f.move(0); }, AlpacaError::DriverException);
+    }
+    CHECK(f.get_connected());
+    CHECK_FALSE(f.get_is_moving());
+}
+
 TEST_CASE("Remote Alpaca Focuser Driver - Connect refuses an upstream that is this server",
           "[remotealpaca][focuser][unit]") {
     // This server listens on every address (a wildcard bind) on the upstream's port: 127.0.0.1 is one of its own.
@@ -656,6 +758,7 @@ HaltRaceOutcome write_during_a_connect() {
     alpacacore::test::Latch waiting;
     std::atomic<bool> a_held{false};
     std::atomic<bool> armed{false};
+    std::atomic<bool> b_body{false};
     std::atomic<bool> b_put{false};
     std::atomic<bool> b_done{false};
     std::atomic<bool> frame_seen{false};
@@ -666,6 +769,8 @@ HaltRaceOutcome write_during_a_connect() {
             const bool get = request.method == "GET";
             if (get && request.url.find("/tempcompavailable?") != std::string::npos) {
                 waiting.release();  // the Connect's last read of the limits: the write queues its body
+                // Its body thread runs; the pause then lets it reach the client's call lock.
+                static_cast<void>(alpacacore::test::wait_until([&] { return b_body.load(); }, kRendezvous));
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             } else if (!get && request.url.find("/halt") != std::string::npos) {
                 b_put = true;
@@ -680,10 +785,14 @@ HaltRaceOutcome write_during_a_connect() {
     });
     rig.connect();
     auto& f = *rig.driver;
-    remote::set_command_hook_for_testing(f, [&] {
-        if (!a_held.exchange(true)) first_held.block();
+    remote::seams_for_testing(f).command.set([&] {
+        if (!a_held.exchange(true)) {
+            first_held.block();
+        } else {
+            b_body = true;
+        }
     });
-    remote::set_command_waiting_hook_for_testing(f, [&] { waiting.block(); });
+    remote::seams_for_testing(f).command_waiting.set([&] { waiting.block(); });
     std::thread a([&] { f.move(50); });  // holds the command order
     REQUIRE(first_held.wait_entered());
     std::thread b([&] {
@@ -741,3 +850,11 @@ TEST_CASE("Remote Alpaca Focuser Driver - a loss a getter latched is stamped whe
     const auto lost_at = rig.clock.now();
     CHECK(remote::consume_link_lost_at_for_testing(*rig.driver) == lost_at);
 }
+
+#ifdef ALPACACORE_ENABLE_GEMINI
+TEST_CASE("Remote Alpaca Focuser Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][focuser][unit][test-seams]") {
+    auto other = alpacacore::vendor::gemini::create_gemini_focuser(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

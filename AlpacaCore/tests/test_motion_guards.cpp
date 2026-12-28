@@ -16,6 +16,7 @@
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/async_operation.h>
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/hold_window.h>
 #include <alpacacore/util/motion_guards.h>
@@ -353,6 +354,43 @@ TEST_CASE("run_verified_stop - reads and stops that throw count as not verified"
     REQUIRE(failure.has_value());
     CHECK(*failure == kStopNotVerifiedText);
     CHECK(stops == 3);
+}
+
+// A jog slower than the still tolerance reads as stopped, so the reads prove nothing while no stop went out.
+TEST_CASE("run_verified_stop - a still mount is not verified while no stop went out", "[motion-guards]") {
+    FakeTaskClock clock;
+    ScriptedMount mount{clock};
+    int failing = 0;
+    StopVerifyHooks hooks = mount.hooks();
+    hooks.send_stop = [&] {
+        if (++mount.stops <= failing) throw std::runtime_error("send failed");
+    };
+    std::optional<bool> verified;
+    const auto run = [&] {
+        return run_in_slot(clock, [&](OperationContext& ctx) { verified = run_verified_stop(ctx, clock, hooks); });
+    };
+    SECTION("the resend goes out: verified by the reads after it") {
+        failing = 1;
+        CHECK_FALSE(run().has_value());
+        CHECK(verified == true);
+        CHECK(mount.stops == 2);
+    }
+    SECTION("no stop goes out: it fails after three") {
+        failing = 3;
+        CHECK(run() == std::string(kStopNotVerifiedText));
+        CHECK(mount.stops == 3);
+    }
+    SECTION("the caller sent the first stop itself") {
+        const bool went_out = GENERATE(true, false);
+        bool first_call = true;
+        hooks.send_stop = [&] {
+            if (caller_sent_first_stop(first_call, went_out)) return;
+            ++mount.stops;
+        };
+        CHECK_FALSE(run().has_value());
+        CHECK(verified == true);
+        CHECK(mount.stops == (went_out ? 0 : 1));
+    }
 }
 
 TEST_CASE("run_verified_stop - a body superseded before a resend sends nothing more", "[motion-guards]") {
@@ -733,8 +771,9 @@ TEST_CASE("LandingGate - landed only after two reads 500 ms apart agree within 3
     CHECK(gate.feed(read_at(1100ms, 6.0, 20.0 + 110 * kArcsecToDegrees)) == Landing::Landed);
 }
 
-TEST_CASE("LandingGate - a still mount more than 600 arcsec off in RA or Dec is a far miss", "[motion-guards]") {
+TEST_CASE("LandingGate - a still mount more than 600 arcsec off on the sky is a far miss", "[motion-guards]") {
     const double ra_arcsec_hours = 1.0 / 15.0 / 3600.0;
+    const double cos_dec_80 = 0.17364817766693;
     SECTION("Dec 600.1 arcsec off") {
         LandingGate gate(MountPosition{6.0, 20.0}, at(0ms));
         CHECK(gate.feed(read_at(0ms, 6.0, 20.0 + 600.1 * kArcsecToDegrees)) == Landing::Settling);
@@ -745,28 +784,55 @@ TEST_CASE("LandingGate - a still mount more than 600 arcsec off in RA or Dec is 
         CHECK(gate.feed(read_at(0ms, 6.0, 20.0 - 599.9 * kArcsecToDegrees)) == Landing::Settling);
         CHECK(gate.feed(read_at(500ms, 6.0, 20.0 - 599.9 * kArcsecToDegrees)) == Landing::Landed);
     }
-    SECTION("RA 600.1 arcsec off across 0 h, unprojected even at Dec 80") {
+    SECTION("RA 600.1 arcsec off on the sky across 0 h at Dec 80") {
         LandingGate gate(MountPosition{0.0, 80.0}, at(0ms));
-        const double ra = 24.0 - 600.1 * ra_arcsec_hours;
+        const double ra = 24.0 - 600.1 / cos_dec_80 * ra_arcsec_hours;
         CHECK(gate.feed(read_at(0ms, ra, 80.0)) == Landing::Settling);
         CHECK(gate.feed(read_at(500ms, ra, 80.0)) == Landing::FarMiss);
     }
-    SECTION("RA 599.9 arcsec off lands") {
+    SECTION("RA 599.9 arcsec off on the sky at Dec 80 lands: 3455 arcsec of RA angle (#4147)") {
         LandingGate gate(MountPosition{0.0, 80.0}, at(0ms));
-        CHECK(gate.feed(read_at(0ms, 599.9 * ra_arcsec_hours, 80.0)) == Landing::Settling);
-        CHECK(gate.feed(read_at(500ms, 599.9 * ra_arcsec_hours, 80.0)) == Landing::Landed);
+        const double ra = 599.9 / cos_dec_80 * ra_arcsec_hours;
+        CHECK(gate.feed(read_at(0ms, ra, 80.0)) == Landing::Settling);
+        CHECK(gate.feed(read_at(500ms, ra, 80.0)) == Landing::Landed);
+    }
+    SECTION("500 arcsec off in RA and in Dec is 707 in total") {
+        LandingGate gate(MountPosition{6.0, 0.0}, at(0ms));
+        const double ra = 6.0 + 500.0 * ra_arcsec_hours;
+        CHECK(gate.feed(read_at(0ms, ra, 500.0 * kArcsecToDegrees)) == Landing::Settling);
+        CHECK(gate.feed(read_at(500ms, ra, 500.0 * kArcsecToDegrees)) == Landing::FarMiss);
     }
 }
 
-// Falsified by: axis_miss_arcsec() returning the NaN that std::max keeps, so `NaN > tolerance` is false and a NaN or
-// infinite position reads as still and on target (#2464).
+// #4147: the still check reads the angle of the axis, not the distance on the sky. At Dec 89.9 an RA axis at 4 deg/s
+// moves the pointing about 13 arcsec in 500 ms, which is inside the still tolerance.
+// Falsified by: StillnessCheck::feed() comparing the reads with landing_miss_arcsec().
+TEST_CASE("StillnessCheck - an RA axis that turns near the pole is never still (#4147)", "[motion-guards]") {
+    const double step_hours = 2.0 / 15.0;  // 2 degrees each 500 ms
+    REQUIRE(landing_miss_arcsec({step_hours, 89.9}, {0.0, 89.9}) < kStillToleranceArcsec);
+    StillnessCheck still(at(0ms));
+    LandingGate gate(MountPosition{0.0, 89.9}, at(0ms));
+    for (int i = 0; i < 20; ++i) {
+        CAPTURE(i);
+        const auto reading = read_at(std::chrono::milliseconds(500 * i), step_hours * i, 89.9);
+        CHECK_FALSE(still.feed(reading));
+        CHECK(gate.feed(reading) == Landing::Settling);
+    }
+}
+
+// Falsified by: axis_movement_arcsec() returning the NaN that std::max keeps, so `NaN > tolerance` is false and a NaN
+// or infinite position reads as still and on target (#2464).
 TEST_CASE("LandingGate - a non-finite position is never still and never lands", "[motion-guards]") {
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double inf = std::numeric_limits<double>::infinity();
-    SECTION("axis_miss_arcsec is +inf") {
-        CHECK(std::isinf(axis_miss_arcsec(MountPosition{nan, 20.0}, MountPosition{6.0, 20.0})));
-        CHECK(std::isinf(axis_miss_arcsec(MountPosition{6.0, nan}, MountPosition{6.0, 20.0})));
-        CHECK(std::isinf(axis_miss_arcsec(MountPosition{6.0, 20.0}, MountPosition{inf, 20.0})));
+    SECTION("axis_movement_arcsec is +inf") {
+        CHECK(std::isinf(axis_movement_arcsec(MountPosition{nan, 20.0}, MountPosition{6.0, 20.0})));
+        CHECK(std::isinf(axis_movement_arcsec(MountPosition{6.0, nan}, MountPosition{6.0, 20.0})));
+        CHECK(std::isinf(axis_movement_arcsec(MountPosition{6.0, 20.0}, MountPosition{inf, 20.0})));
+    }
+    SECTION("landing_miss_arcsec is far past every limit") {
+        CHECK(landing_miss_arcsec(MountPosition{nan, 20.0}, MountPosition{6.0, 20.0}) > kLandingFarMissArcsec);
+        CHECK(landing_miss_arcsec(MountPosition{6.0, 20.0}, MountPosition{6.0, inf}) > kLandingFarMissArcsec);
     }
     SECTION("NaN Dec") {
         LandingGate gate(MountPosition{6.0, 20.0}, at(0ms));
@@ -930,6 +996,16 @@ TEST_CASE("RelinkMotionStop - a loss during a GoTo or MoveAxis owes one stop unt
     CHECK_FALSE(relink.stop_owed());
 }
 
+TEST_CASE("RelinkMotionStop - a stop that is not verified is owed without a lost link", "[motion-guards]") {
+    RelinkMotionStop relink;
+    relink.owe();
+    CHECK(relink.stop_owed());
+    relink.note_link_lost(false);
+    CHECK(relink.stop_owed());
+    relink.stop_sent();
+    CHECK_FALSE(relink.stop_owed());
+}
+
 TEST_CASE("RelinkMotionStop - polls after the stop that show the mount at rest end it", "[motion-guards]") {
     using namespace std::chrono_literals;
     const MotionTime sent{10s};
@@ -937,7 +1013,6 @@ TEST_CASE("RelinkMotionStop - polls after the stop that show the mount at rest e
     const MountPosition there{5.0, 21.0};
     RelinkMotionStop relink;
     relink.owe(sent);
-    relink.note_link_lost(false);
     relink.note_poll(false, here, sent - 1s);  // from before the stop
     relink.note_poll(false, here, sent);
     CHECK(relink.stop_owed());
@@ -949,6 +1024,25 @@ TEST_CASE("RelinkMotionStop - polls after the stop that show the mount at rest e
     CHECK_FALSE(relink.stop_owed());
     relink.note_poll(false, there, sent + 4s);
     CHECK_FALSE(relink.stop_owed());
+}
+
+TEST_CASE("send_new_motion - only a motion that was refused or never went out keeps the older stop (#4029)",
+          "[motion-guards]") {
+    const alpacacore::AlpacaException refused("refused", alpacacore::AlpacaError::InvalidOperation);
+    int ended = 0;
+    const auto end_owed_stop = [&] { ++ended; };
+    alpacacore::util::send_new_motion([] {}, end_owed_stop);
+    CHECK(ended == 1);
+    CHECK_THROWS_AS(alpacacore::util::send_new_motion([&] { throw refused; }, end_owed_stop),
+                    alpacacore::AlpacaException);
+    CHECK(ended == 1);
+    alpacacore::test::require_alpaca_error(
+        [&] {
+            alpacacore::util::send_new_motion([&] { throw alpacacore::util::CommandUnanswered(refused); },
+                                              end_owed_stop);
+        },
+        alpacacore::AlpacaError::InvalidOperation);
+    CHECK(ended == 2);
 }
 
 TEST_CASE("RelinkMotionStop - no poll ends a stop that did not go out", "[motion-guards]") {
@@ -1151,9 +1245,30 @@ TEST_CASE("run_park_slew - a mount that has not reported slewing is polled throu
     CHECK(completed_at - start >= std::chrono::seconds(5));  // the grace, then the 3 s settle
 }
 
+TEST_CASE("run_park_slew - the target is checked before the settle time, and tracking stops after it (#4015)",
+          "[motion-guards][park-slew]") {
+    FakeTaskClock clock;
+    ParkRecord r;
+    ParkSlewHooks h = park_hooks(r);
+    auto checked_at = clock.now();
+    auto stopped_at = checked_at;
+    h.verify_at_target = [&] {
+        r.calls.emplace_back("verify");
+        checked_at = clock.now();
+        return std::string();
+    };
+    h.stop_tracking = [&] {
+        r.calls.emplace_back("stop_tracking");
+        stopped_at = clock.now();
+    };
+    run_park(clock, 30, h);
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "verify", "stop_tracking", "complete"});
+    CHECK(stopped_at - checked_at >= 30s);
+}
+
 // A mount that went silent in the settle time must not end the Park at its position, and a client that turned tracking
 // on in it leaves the position.
-TEST_CASE("run_park_slew - tracking that stops on arrival is stopped again after the settle time (#4114)",
+TEST_CASE("run_park_slew - tracking that stops on arrival is stopped again after the settle time (#4015)",
           "[motion-guards][park-slew]") {
     for (const int settle_seconds : {0, 30}) {
         for (const bool silent : {false, true}) {
@@ -1259,8 +1374,8 @@ TEST_CASE("run_park_slew - a missed target repeats once at most", "[motion-guard
 
     run_park(clock, 0, hooks);
 
-    CHECK(r.calls == std::vector<std::string>{"dispatch", "stop_tracking", "verify", "dispatch", "stop_tracking",
-                                              "verify", "fail"});
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "verify", "stop_tracking", "dispatch", "verify",
+                                              "stop_tracking", "fail"});
     CHECK(r.failure == "park target missed");
 }
 
@@ -1281,7 +1396,7 @@ TEST_CASE("run_park_slew - a repeat refusal keeps the original miss and sends no
 
     run_park(clock, 0, hooks);
 
-    CHECK(r.calls == std::vector<std::string>{"dispatch", "stop_tracking", "verify", "repeat_allowed", "fail"});
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "verify", "stop_tracking", "repeat_allowed", "fail"});
     CHECK(r.failure == "park target missed; the GOTO was not repeated");
 }
 

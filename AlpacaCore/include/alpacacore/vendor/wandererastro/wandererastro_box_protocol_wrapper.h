@@ -17,9 +17,8 @@
 
 #include <array>
 #include <chrono>
-#include <cstddef>
+#include <cstdint>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -59,17 +58,22 @@ struct BoxState {
     std::string model;         // identity token of the frame
     int firmware_version = 0;  // YYYYMMDD
 
+    std::uint64_t frame_number = 0;  // frames landed in this session, this one included (util::CommandedValue)
+
+    // A reading is empty when the frame has none: the box sends "nan" for a DHT22 that is not there and -127 for an
+    // unconnected DS18B20 probe.
+
     // Environment sensors (raw units from the frame).
-    std::array<double, 3> probe_temps{};  // DS18B20 probes 1-3, deg C
-    double humidity = 0.0;                // DHT22 relative humidity, %
-    double ambient_temp = 0.0;            // DHT22 temperature, deg C
-    double dew_point = 0.0;               // computed (Magnus formula), deg C
+    std::array<std::optional<double>, 3> probe_temps{};  // DS18B20 probes 1-3, deg C
+    std::optional<double> humidity;                      // DHT22 relative humidity, %
+    std::optional<double> ambient_temp;                  // DHT22 temperature, deg C
+    std::optional<double> dew_point;                     // computed (Magnus formula), deg C
 
     // Power monitor.
-    double total_current = 0.0;  // A
-    double v19_current = 0.0;    // A (DC2 19V rail)
-    double adj_current = 0.0;    // A (DC3-4 adjustable rail)
-    double input_voltage = 0.0;  // V
+    std::optional<double> total_current;  // A
+    std::optional<double> v19_current;    // A (DC2 19V rail)
+    std::optional<double> adj_current;    // A (DC3-4 adjustable rail)
+    std::optional<double> input_voltage;  // V
 
     // Output states.
     bool usb31_1 = false;
@@ -83,7 +87,7 @@ struct BoxState {
     int dc7_pwm = 0;  // 0-255
     bool dc8_9 = false;
     bool dc10_11 = false;
-    double dc3_4_voltage = 0.0;  // setpoint, volts (frame value / 10)
+    std::optional<double> dc3_4_voltage;  // setpoint, volts (frame value / 10)
 };
 
 /**
@@ -93,10 +97,9 @@ struct BoxState {
  * its full status frame continuously, so identification is passive.
  */
 struct BoxConnectionConfig {
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"
     int baud_rate = 19200;    // WandererBox fixed protocol baud
     int serial_timeout_s = 3;
-    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
     // The frame the auto-detect scan read on serial_port, and when: it seeds the Connect while it is fresh
     // (detail::kScanFrameMaxAge), so the Connect does not wait for a second frame. Empty on a fixed port.
     std::optional<BoxState> scan_frame;
@@ -122,20 +125,13 @@ struct BoxPortInfo {
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86)
  * and listens on each for the streamed status frame, accepting ports whose
- * identity token starts with "ZXWBPro". Falls back to /dev/ttyUSB0..9 if
- * /dev/serial/by-id is absent. Fully passive — nothing is written to a
+ * identity token starts with "ZXWBPro".
+ * Also checks matching raw ttyUSB and ttyACM nodes. Fully passive — nothing is written to a
  * candidate port.
  *
  * @return Vector of detected WandererBox Pro V3 ports
- *
- * @param max_results Stop once this many entries are listed (a Connect for match n passes n + 1): a port
- *        probed after the match only delays the Connect, and ages the frame it seeds the Connect with.
  */
-std::vector<BoxPortInfo> enumerate_wandererbox_ports(std::size_t max_results = std::numeric_limits<std::size_t>::max());
-
-/// Test seam for enumerate_wandererbox_ports(): @p roots is where the scan looks. A default-constructed value
-/// restores the real paths.
-void set_wandererbox_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
+std::vector<BoxPortInfo> enumerate_wandererbox_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a WandererBox adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

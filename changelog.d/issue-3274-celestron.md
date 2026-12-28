@@ -1,0 +1,3 @@
+### Changed (tests)
+
+- **Faster Celestron test binary for the weekly Mull run**, tests, issue #3274. The Celestron-only test binary on arm64 goes from about 998 s to about 543 s. The Celestron fakes answer every probe and binary read at its own length, so a connect no longer waits out a 1 s read for each AUX bus probe that the fake answered short. Cases that leave a read unanswered on purpose use shorter reply timeouts through the existing `response_timeout_ms`. One PulseGuide case steps its chain on the fake task clock, the getter-lock cases remove their wire latency once the getters are checked, and the supersede and CGX probe-wait cases end their hold as soon as the timed call returns. No production code changes, and no assertion is dropped.

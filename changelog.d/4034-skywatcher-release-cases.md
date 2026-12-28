@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **Three nightly cases no longer depend on the build or on the host's load** (AlpacaCore), issue #4034. The two Sky-Watcher cases for a pulse with no live drive rate use a rate that runs RA in bursts on every build (on arm64 Release the cancelling rate left a rounding remainder, and thus bursts, only there), and the board-restart rig waits for every task that a clock step woke. The Celestron CGX late-ACK case makes an attempt again when the host stopped the driver or the fake adapter for longer than the driver's 300 ms window.

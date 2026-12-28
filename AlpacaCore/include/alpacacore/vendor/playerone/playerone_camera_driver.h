@@ -14,13 +14,12 @@
 
 #include <alpacacore/camera_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/playerone/playerone_sdk_wrapper.h>
 
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <optional>
-#include <thread>
 
 namespace alpacacore::vendor::playerone {
 
@@ -40,21 +39,27 @@ std::unique_ptr<CameraDriver> create_playerone_camera(
     std::chrono::steady_clock::duration completion_grace = std::chrono::seconds(15),
     util::TaskClock& clock = util::default_task_clock());
 
-/// Test seam (issue #2886): replaces the thread factory of the pulse-guide timer slot, so a case can make the timer's
-/// start fail. Call before the first PulseGuide. A driver not from the factories is ignored.
-void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the Player One camera (issue #3888): each field is one hook point or one slot's thread factory. Empty
+/// in production.
+struct PlayerOneCameraSeams {
+    /// In pulse_guide(), between its connection check and its locked section, on the calling thread with no driver
+    /// lock held, so a case can lose the link there (#3639).
+    util::TestHook<void()> pulse_gap;
+    /// On a disconnect just before its SDK exposure stop, on the disconnecting thread, with transition_mutex_ held and
+    /// mutex_ free, so a hook must not connect or disconnect (#3571). The destructor's disconnect runs it too, inside
+    /// its catch.
+    util::TestHook<void()> before_disconnect_stop;
+    /// The same, just after the SDK exposure stop.
+    util::TestHook<void()> after_disconnect_stop;
+    /// The pulse-guide timer slot, so a case can make the timer's start fail (#2886). Set it before the first
+    /// PulseGuide.
+    util::TestSpawn pulse_spawn;
+};
+
+/// The seams of a camera from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+PlayerOneCameraSeams& seams_for_testing(CameraDriver& driver);
 
 /// Test seam (issue #3254): reads and clears the loss stamp (decision 0009 rule 3) of a driver from the factories.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver);
-
-/// Test seam (issue #3639): runs between PulseGuide's connection check and its locked section, so a case can lose the
-/// link there. Call before the first PulseGuide.
-void set_pulse_gap_for_testing(CameraDriver& driver, std::function<void()> gap);
-
-/// Test seam (issue #3571): runs `before_stop` and `after_stop` on a disconnect just before and just after its SDK
-/// exposure stop, on the disconnecting thread with `mutex_` not held but the transition lock held, so a hook must not
-/// connect or disconnect. Set before the disconnect.
-void set_disconnect_stop_gaps_for_testing(CameraDriver& driver, std::function<void()> before_stop,
-                                          std::function<void()> after_stop);
 
 }  // namespace alpacacore::vendor::playerone

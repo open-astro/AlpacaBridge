@@ -66,15 +66,7 @@ bool step_clock(FakeTaskClock& clock) {
 }
 
 bool run_clock_until(FakeTaskClock& clock, const std::function<bool()>& pred, std::chrono::milliseconds budget) {
-    for (std::chrono::milliseconds done{0}; done < budget; done += kClockStep) {
-        if (pred()) {
-            return true;
-        }
-        if (!step_clock(clock)) {
-            return pred();
-        }
-    }
-    return wait_until(pred, 200ms);
+    return alpacacore::test::step_until(clock, pred, {.step = kClockStep, .limit = budget, .rendezvous = kRendezvous});
 }
 
 struct SinkGuard {
@@ -224,6 +216,7 @@ TEST_CASE("SkyWatcher motion owner - a superseded pulse dispatch logs INFO, not 
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
     mount.jump_axis_degrees(2, 45.0);
     SinkGuard sink_guard;
     std::atomic<bool> warned{false};

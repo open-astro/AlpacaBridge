@@ -23,9 +23,9 @@
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/remotealpaca/remote_device_config.h>
+#include <alpacacore/vendor/remotealpaca/remotealpaca_test_seams.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 
@@ -55,12 +55,7 @@ void set_poll_paused_for_testing(FocuserDriver& driver, bool paused);
 // come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
 
-// Runs `hook` inside each Move, Halt and TempComp body, before its PUT, so a test can hold a body there. Set it while
-// no command runs.
-void set_command_hook_for_testing(FocuserDriver& driver, std::function<void()> hook);
-
-// Runs `hook` in a command's caller that finds an earlier command still running, before it waits for it (commands
-// reach the upstream in caller order), so a test knows the caller is waiting. Set it while no command runs.
-void set_command_waiting_hook_for_testing(FocuserDriver& driver, std::function<void()> hook);
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+RemoteAlpacaCommandSeams& seams_for_testing(FocuserDriver& driver);
 
 }  // namespace alpacacore::vendor::remotealpaca

@@ -69,7 +69,10 @@ public:
                   // Every loss ends here, once: a command that saw the port gone is found by the next poll.
                   link_lost_at_.note(clock_.now());
                   if (protocol_.link_alive()) protocol_.disconnect();
-              }) {}
+              }) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~DeepSkyDadCoverCalibratorDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members it touches die.
@@ -223,8 +226,9 @@ public:
     }
 
     bool get_calibrator_changing() const override {
-        // [SLBR]/[SLON] take effect within their own exchange; the light never warms up.
-        ensure_connected();
+        // [SLBR]/[SLON] take effect within their own exchange; the light never warms up. A faulted link throws, as
+        // CalibratorState is Unknown then.
+        (void)served();
         return false;
     }
 
@@ -262,9 +266,8 @@ public:
 
     void set_brightness(int brightness) override { calibrator_on(brightness); }
 
-    void set_connect_task_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        AsyncConnectable::set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    DeepSkyDadCoverCalibratorSeams& seams() { return seams_; }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_lost_at_.consume();
@@ -287,22 +290,30 @@ public:
         return cover_state_locked(*reading, end);
     }
 
-    bool get_cover_moving() const override { return get_cover_state() == CoverState::Moving; }
+    // True exactly while CoverState is Moving. A failed move and a faulted link throw: false would say the flap is
+    // still (decision 0030).
+    bool get_cover_moving() const override {
+        const auto reading = served();
+        const auto end = cover_end_for(protocol_.model(), reading.value.cover_raw);
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto state = cover_state_locked(reading, end);
+        if (cover_failure_) {
+            throw AlpacaException("Deep Sky Dad flat panel cover move failed: " + *cover_failure_,
+                                  AlpacaError::DriverException);
+        }
+        return state == CoverState::Moving;
+    }
 
     void open_cover() override { start_cover_move(true); }
 
     void close_cover() override { start_cover_move(false); }
 
+    // INDI documents no stop command for the flap, so there is nothing to halt it with: the move goes on and stays
+    // reported (decision 0030).
     void halt_cover() override {
-        (void)served();
-        // TODO(deepskydad): INDI documents no stop command for the flap. Like the Gemini Rev2
-        // and WandererCover drivers, stop reporting the move: CoverState reads the panel's own
-        // end (or Unknown part-way) from now on, while the motor finishes its travel.
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (cover_target_ != CoverTarget::None) {
-            cover_target_ = CoverTarget::None;
-            cover_halted_ = true;
-        }
+        ensure_connected();
+        throw AlpacaException("The Deep Sky Dad flat panel has no command to stop its flap",
+                              AlpacaError::MethodNotImplemented);
     }
 
     // No per-vendor get_device_state(): the CoverCalibratorDriver base builds it from these getters.
@@ -323,7 +334,6 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             cover_target_ = open ? CoverTarget::Open : CoverTarget::Closed;
             cover_command_at_ = clock_.now();
-            cover_halted_ = false;
             cover_failure_.reset();  // a new command clears the previous failure
         }
         state_.write([](FlatPanelStatus& s) { s.motor_moving = true; });
@@ -337,19 +347,14 @@ private:
         }
         const auto& s = reading.value;
         if (cover_target_ == CoverTarget::None) {
-            if (s.motor_moving && !cover_halted_) return CoverState::Moving;
+            if (s.motor_moving) return CoverState::Moving;
             if (end == FlatPanelCoverEnd::Closed) return CoverState::Closed;
-            if (end == FlatPanelCoverEnd::Open) return CoverState::Open;
-            // A halted move is no longer reported, even while the motor finishes its travel.
-            return s.motor_moving && !cover_halted_ ? CoverState::Moving : CoverState::Unknown;
+            return end == FlatPanelCoverEnd::Open ? CoverState::Open : CoverState::Unknown;
         }
+        // A target still set means no poll since the command found the flap still at the wanted end: note_settled()
+        // drops it on the first one that does, before that frame is published.
         const auto now = clock_.now();
         const bool fresh = reading.measured_at > cover_command_at_;  // polled after the command
-        const bool wanted_end = (cover_target_ == CoverTarget::Open && end == FlatPanelCoverEnd::Open) ||
-                                (cover_target_ == CoverTarget::Closed && end == FlatPanelCoverEnd::Closed);
-        if (fresh && !s.motor_moving && wanted_end) {
-            return cover_target_ == CoverTarget::Open ? CoverState::Open : CoverState::Closed;
-        }
         if (now - cover_command_at_ > kMoveTimeout) {
             cover_failure_ = "the flap did not reach its end within " +
                              std::to_string(std::chrono::duration_cast<std::chrono::seconds>(kMoveTimeout).count()) +
@@ -365,9 +370,23 @@ private:
         return CoverState::Error;
     }
 
+    // A move is over once a poll asked after the command finds the flap still at the wanted end. The poll drops the
+    // target then, whether or not a client read the state in between: a target kept past the move would take a later
+    // move outside the driver for this one and, 90 s after the command, report it as an Error. A poll asked at the
+    // command's own instant counts (a frozen task clock): one that began before the command never publishes, because
+    // the command's state write drops it (decision 0010 point 4), so every published frame passes through here.
+    void note_settled(const FlatPanelStatus& s, util::TaskClock::clock::time_point asked_at) {
+        const auto end = cover_end_for(protocol_.model(), s.cover_raw);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (cover_target_ == CoverTarget::None || s.motor_moving || asked_at < cover_command_at_) return;
+        if ((cover_target_ == CoverTarget::Open && end == FlatPanelCoverEnd::Open) ||
+            (cover_target_ == CoverTarget::Closed && end == FlatPanelCoverEnd::Closed)) {
+            cover_target_ = CoverTarget::None;
+        }
+    }
+
     void clear_cover_command_locked() {
         cover_target_ = CoverTarget::None;
-        cover_halted_ = false;
         cover_failure_.reset();
     }
 
@@ -388,8 +407,11 @@ private:
 
     FlatPanelStatus probe() {
         // An exchange that saw the port gone throws NotConnected and leaves the wrapper's loss verdict set.
+        const auto asked_at = clock_.now();
         try {
-            return protocol_.get_status();
+            const auto status = protocol_.get_status();
+            note_settled(status, asked_at);
+            return status;
         } catch (...) {
             if (!protocol_.link_alive()) state_.lose_link();
             throw;
@@ -427,6 +449,7 @@ private:
 
     util::TaskClock& clock_;
     int device_number_;
+    DeepSkyDadCoverCalibratorSeams seams_;  // test seams, bound in the constructor; empty in production
     FlatPanelConnectionConfig config_;
     util::ConnectionResolver<FlatPanelConnectionConfig> resolver_;
     bool resolved_ = false;
@@ -444,7 +467,6 @@ private:
     bool calibrator_ready_at_zero_ = false;
     CoverTarget cover_target_ = CoverTarget::None;
     util::TaskClock::clock::time_point cover_command_at_{};
-    bool cover_halted_ = false;
     mutable std::optional<std::string> cover_failure_;  // set by the first read that sees the failure
 
     mutable std::mutex firmware_mutex_;
@@ -477,11 +499,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<DeepSkyDadCoverCalibratorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_connection_spawn_for_testing(CoverCalibratorDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* panel = dynamic_cast<DeepSkyDadCoverCalibratorDriver*>(&driver)) {
-        panel->set_connect_task_spawn_for_testing(std::move(spawn));
-    }
+DeepSkyDadCoverCalibratorSeams& seams_for_testing(CoverCalibratorDriver& driver) {
+    return dynamic_cast<DeepSkyDadCoverCalibratorDriver&>(driver).seams();
 }
 
 FlatPanelConnectionConfig resolve_deepskydad_flatpanel_by_index(int panel_index) {

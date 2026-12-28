@@ -236,13 +236,10 @@ void check_landing(const LandedFrame& f, double latitude, double target_ra, doub
 // ── Fake-clock helpers (open-astro#715) ─────────────────────────────────────
 //
 // The goto-jump pumping lives in skywatcher_fake_clock.h (open-astro#1221).
+using alpacacore::test::step_until;
 using alpacacore::test::skywatcher_clock::pump_until;
 
-LandedFrame land_on_fake_clock(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
-                               FakeSkyWatcherBoard& mount, double ra_hours, double dec) {
-    driver.slew_to_coordinates_async(ra_hours, dec);
-    REQUIRE(driver.get_slewing());
-    REQUIRE(pump_until(clock, mount, [&] { return !driver.get_slewing(); }, std::chrono::seconds(60)));
+LandedFrame read_landing(alpacacore::TelescopeDriver& driver, FakeSkyWatcherBoard& mount) {
     LandedFrame f{};
     f.lst = driver.get_sidereal_time();
     f.a1 = mount.physical_degrees(1);
@@ -253,14 +250,51 @@ LandedFrame land_on_fake_clock(alpacacore::test::FakeTaskClock& clock, alpacacor
     return f;
 }
 
+// A driver on the wall clock: virtual time follows wall time outside the goto
+// jumps, so the hold for the sky ends when the host LST reaches the target.
+// Kept by the cases whose subject is that timing (the end of
+// skywatcher_fake_clock.h says why).
+LandedFrame land_on_fake_clock(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
+                               FakeSkyWatcherBoard& mount, double ra_hours, double dec) {
+    driver.slew_to_coordinates_async(ra_hours, dec);
+    REQUIRE(driver.get_slewing());
+    REQUIRE(pump_until(clock, mount, [&] { return !driver.get_slewing(); }, std::chrono::seconds(60)));
+    return read_landing(driver, mount);
+}
+
+// #3274: a driver on the fake's own clock (clocked() below), stepped until
+// Slewing clears: the goto, its landing settle, the hold for the sky and the
+// post-slew rate check pass in virtual time. The landing reads a few seconds
+// of RA ahead of a wall-clock one, well inside kHaToleranceHours; what these
+// cases pin is the branch, the side and the hour-angle model, which do not
+// move with it.
+LandedFrame land_stepped(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
+                         FakeSkyWatcherBoard& mount, double ra_hours, double dec) {
+    driver.slew_to_coordinates_async(ra_hours, dec);
+    REQUIRE(driver.get_slewing());
+    REQUIRE(step_until(clock, [&] { return !driver.get_slewing(); }, {.limit = std::chrono::seconds(300)}));
+    return read_landing(driver, mount);
+}
+
+// A driver on `clock`, connected (#3274). Pointing time stays host time.
+std::unique_ptr<alpacacore::TelescopeDriver> clocked(const sw::ConnectionInfo& info, double latitude, double longitude,
+                                                     double elevation, alpacacore::test::FakeTaskClock& clock) {
+    auto driver = sw::create_skywatcher_telescope(0, info, latitude, longitude, elevation, {}, {}, clock);
+    driver->set_connected(true);
+    return driver;
+}
+
 // What the driver itself reports for the sky when the fake's axes are stamped
 // at (a1, a2) degrees from count home, tracking off so nothing drifts. The
 // pure-oracle cases judge a transcription of the model; this puts the
 // driver's own counts-to-sky path under the same rows (open-astro#1860).
+// The driver's status poll runs on a fake clock that report_at() steps one
+// poll period at a time (#3274); the fake answers on the wall clock.
 class StampedDriver {
 public:
     StampedDriver(const alpacacore::test::FakeMountProfile& profile, double latitude)
-        : mount_(profile), driver_(sw::create_skywatcher_telescope(0, endpoint(mount_), latitude, 151.215297, 42.0)) {
+        : mount_(profile),
+          driver_(sw::create_skywatcher_telescope(0, endpoint(mount_), latitude, 151.215297, 42.0, {}, {}, clock_)) {
         REQUIRE(mount_.ok());
         driver_->set_connected(true);
     }
@@ -271,11 +305,16 @@ public:
         mount_.jump_axis_degrees(2, a2);
         // Four status reads after the jump: the first may predate it.
         const int reads = mount_.frames_seen('j');
-        REQUIRE(mount_.wait_for_frames('j', reads + 4, std::chrono::seconds(10)));
+        alpacacore::test::wait_for_a_parked_waiter(clock_);
+        for (int i = 0; i < 40 && mount_.frames_seen('j') < reads + 4; ++i) {
+            alpacacore::test::tick(clock_, std::chrono::milliseconds(100), std::chrono::seconds(2));
+        }
+        REQUIRE(mount_.frames_seen('j') >= reads + 4);
         return {wrap_ha(driver_->get_sidereal_time() - driver_->get_right_ascension()), driver_->get_declination()};
     }
 
 private:
+    alpacacore::test::FakeTaskClock clock_;
     FakeSkyWatcherMount mount_;
     std::unique_ptr<alpacacore::TelescopeDriver> driver_;
 };
@@ -386,8 +425,7 @@ TEST_CASE("SkyWatcher pointing - a goto west of the meridian lands on the sky, s
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
     const double latitude = -35.0;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 150.0, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 150.0, 80.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
@@ -395,7 +433,7 @@ TEST_CASE("SkyWatcher pointing - a goto west of the meridian lands on the sky, s
     const double target_dec = -20.0;
     REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == 0);
 
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+    const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
     check_landing(f, latitude, target_ra, target_dec, 0, -1);
     // HA >= 0 takes the a2 >= 0 branch here because k = s * eps = +1 for
     // this board in the south (#458); south of the equator the RA axis then
@@ -412,8 +450,7 @@ TEST_CASE("SkyWatcher pointing - a goto east of the meridian lands on the sky, s
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
     const double latitude = -35.0;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 150.0, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 150.0, 80.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
@@ -421,7 +458,7 @@ TEST_CASE("SkyWatcher pointing - a goto east of the meridian lands on the sky, s
     const double target_dec = -60.0;
     REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == 1);
 
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+    const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
     check_landing(f, latitude, target_ra, target_dec, 1, -1);
     CHECK(f.a2 < 0.0);
     CHECK(std::abs(f.a1 + 45.0) < 1.0);
@@ -454,8 +491,7 @@ TEST_CASE("SkyWatcher pointing - the EQ-AL55i Pro reaches a southern target on t
     REQUIRE(mount.ok());
     REQUIRE(mount.kCprDec != mount.kCpr);
     const double latitude = -35.0;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 150.0, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 150.0, 80.0, clock);
 
     // ":e" -> "=032E09": firmware 3.46, mount code 0x09. The name comes from
     // mount_code_to_name(), so this is the only thing that pins `case 0x09`.
@@ -473,7 +509,7 @@ TEST_CASE("SkyWatcher pointing - the EQ-AL55i Pro reaches a southern target on t
     // Board-independent: the EQM-35 Pro answers 0 for this target too.
     REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == 0);
 
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+    const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
     check_landing(f, latitude, target_ra, target_dec, 0, +1);
     // k = -1 here, so the a2 >= 0 branch would need a1 = -135 and is out of
     // reach; the goto takes the other branch. The EQM-35 Pro case above lands
@@ -496,8 +532,7 @@ TEST_CASE("SkyWatcher pointing - the Wave 150i goto from the #432 report lands o
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     const double latitude = 45.45;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 11.0, 200.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 11.0, 200.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
@@ -505,7 +540,7 @@ TEST_CASE("SkyWatcher pointing - the Wave 150i goto from the #432 report lands o
     const double target_dec = 19.05;
     REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == 0);
 
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+    const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
     check_landing(f, latitude, target_ra, target_dec, 0);
     // The shipped build sent a1 = +62 here and the tube ended 20 deg below
     // the horizon. The correct axis angle is (4.12 - 6) * 15 = -28.2.
@@ -522,8 +557,7 @@ TEST_CASE("SkyWatcher pointing - a goto east of the meridian lands on the sky, n
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     const double latitude = 45.45;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 11.0, 200.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 11.0, 200.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
@@ -531,7 +565,7 @@ TEST_CASE("SkyWatcher pointing - a goto east of the meridian lands on the sky, n
     const double target_dec = 40.0;
     REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == 1);
 
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+    const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
     check_landing(f, latitude, target_ra, target_dec, 1);
     CHECK(f.a2 < 0.0);
     CHECK(std::abs(f.a1 - 45.0) < 1.0);
@@ -588,35 +622,29 @@ TEST_CASE("SkyWatcher pointing - tracking holds the physical hour angle in both 
     }
 }
 
-TEST_CASE("SkyWatcher pointing - an East guide pulse with Tracking off runs the southern way",
+TEST_CASE("SkyWatcher pointing - an East guide pulse with no live drive rate runs the southern way",
           "[skywatcher][telescope][pointing][eqm35][hemisphere]") {
-    // Round-2 review finding: pulse_guide()'s not-tracking RA branch is the
-    // SECOND call site of ra_axis_sign_locked() and had no case of its own.
-    // Every other pulse test connects at latitude +39.7392, where the sign is
-    // +1 and the factor is a no-op, and the southern East-pulse case below
-    // enables tracking, so it takes the ra_rate_adjust branch instead. Delete
-    // `ra_axis_sign_locked() *` from that line and the whole suite stayed
-    // green while an autoguider pulsing a parked-rate mount below the equator
-    // pushed the star the wrong way.
+    // A RightAscensionRate near 1 leaves the RA drive below the slow-mode floor, so the drive runs in bursts and the
+    // pulse nudges the axis at the guide rate. That is the second use of ra_axis_sign_locked() in pulse_guide().
     //
-    // Sky sense, south: guide East = RA increasing. dec = -(90 - |a2|) and
-    // HA = -(a1/15) + 6 on this branch, so RA = LST - HA rises when a1 rises:
-    // the axis must run in the INCREASING-count direction, the opposite of
-    // the same pulse in the north.
-    FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro());
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), -35.0, 150.0, 80.0);
-    driver->set_connected(true);
+    // Sky sense, south: guide East = RA increasing. dec = -(90 - |a2|) and HA = -(a1/15) + 6 on this branch, so RA =
+    // LST - HA rises when a1 rises: the axis runs in the increasing-count direction, the opposite of the north.
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
+    auto driver = clocked(endpoint(mount), -35.0, 150.0, 80.0, clock);
     mount.jump_axis_degrees(2, 45.0);
-    REQUIRE_FALSE(driver->get_tracking());
+    driver->set_tracking(true);
+    driver->set_right_ascension_rate(0.995);  // below this board's slow-mode floor
 
     const double a1_before = mount.physical_degrees(1);
-    driver->pulse_guide(2, 1500);  // East, 1.5 s, no tracking to fold it into
+    driver->pulse_guide(2, 1500);  // East, 1.5 s
     REQUIRE(driver->get_is_pulse_guiding());
-    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 8s));
+    REQUIRE(step_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, {.limit = std::chrono::seconds(8)}));
     const double moved = mount.physical_degrees(1) - a1_before;
 
-    INFO("south, Tracking off, East pulse: axis 1 moved " << moved << " deg");
-    CHECK(moved > 0.0);
+    INFO("south, bursting drive, East pulse: axis 1 moved " << moved << " deg");
+    const double expected = 1.5 * 0.5 * 360.0 / 86164.0905;  // the guide rate, 0.5x sidereal
+    CHECK(std::abs(moved - expected) < 0.3 * expected);
 
     driver->set_connected(false);
 }
@@ -634,18 +662,20 @@ TEST_CASE("SkyWatcher pointing - a southern East guide pulse stays on the in-pla
     //
     // This is the southern twin of the northern assertion in
     // test_skywatcher_async.cpp ("a kick, never a stop/restart").
-    FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro());
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), -35.0, 150.0, 80.0);
-    driver->set_connected(true);
+    // The board and the driver share a fake clock (#3274): the pulse runs in
+    // virtual time.
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
+    auto driver = clocked(endpoint(mount), -35.0, 150.0, 80.0, clock);
     mount.jump_axis_degrees(2, 45.0);
     driver->set_tracking(true);
     REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));  // past the ramp
+    alpacacore::test::advance_polling(clock, std::chrono::milliseconds(500));  // past the ramp
     const int stops_before = mount.stop_count(1);
 
     driver->pulse_guide(2, 1200);  // East, at the 0.5x default guide rate
     REQUIRE(driver->get_is_pulse_guiding());
-    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 8s));
+    REQUIRE(step_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, {.limit = std::chrono::seconds(8)}));
 
     INFO("south, tracking, East pulse: RA stops " << stops_before << " -> " << mount.stop_count(1));
     CHECK(mount.stop_count(1) == stops_before);
@@ -718,8 +748,7 @@ TEST_CASE("SkyWatcher pointing - a slew to the exact pole reads back the target 
         alpacacore::test::FakeTaskClock clock;
         FakeSkyWatcherMount mount(c.profile, clock);
         REQUIRE(mount.ok());
-        auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), c.latitude, c.longitude, 100.0);
-        driver->set_connected(true);
+        auto driver = clocked(endpoint(mount), c.latitude, c.longitude, 100.0, clock);
         driver->set_tracking(true);
 
         const double lst = driver->get_sidereal_time();
@@ -728,7 +757,7 @@ TEST_CASE("SkyWatcher pointing - a slew to the exact pole reads back the target 
         INFO("HA " << c.ha_hours << " h, latitude " << c.latitude);
         REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == c.expected_side);
 
-        const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+        const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
         INFO("axes a1=" << f.a1 << " a2=" << f.a2 << " reported RA " << f.reported_ra << " target " << target_ra);
         // The dec axis really is at the pole, inside the two-count deadband
         // where branch_from_axis_locked() consults the memory: the encoder
@@ -751,13 +780,12 @@ TEST_CASE("SkyWatcher pointing - after leaving the pole the branch comes from th
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     const double latitude = 45.0;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 11.0, 200.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 11.0, 200.0, clock);
     driver->set_tracking(true);
 
     // Park the remembered branch on the NEGATIVE side with a pole slew ...
     double lst = driver->get_sidereal_time();
-    const LandedFrame pole = land_on_fake_clock(clock, *driver, mount, std::fmod(lst + 0.1, 24.0), 90.0);
+    const LandedFrame pole = land_stepped(clock, *driver, mount, std::fmod(lst + 0.1, 24.0), 90.0);
     REQUIRE(pole.side_of_pier == 1);
 
     // ... then a goto west of the meridian, which commands the positive
@@ -766,7 +794,7 @@ TEST_CASE("SkyWatcher pointing - after leaving the pole the branch comes from th
     lst = driver->get_sidereal_time();
     const double target_ra = std::fmod(lst - 3.0 + 24.0, 24.0);  // HA +3 h
     const double target_dec = 20.0;
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+    const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
     check_landing(f, latitude, target_ra, target_dec, 0);
     CHECK(f.a2 > 1.0);
 
@@ -815,25 +843,24 @@ TEST_CASE("SkyWatcher pointing - AutoHome resets the remembered branch to the po
     REQUIRE(mount.ok());
     mount.set_home_index_degrees(1, 2.0);
     mount.set_home_index_degrees(2, 2.0);
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 45.0, 11.0, 100.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), 45.0, 11.0, 100.0, clock);
     driver->set_tracking(true);
 
     // Park the memory on the negative branch with an east-of-meridian goto,
     // close to the pole so the AutoHome hunt afterwards is short.
     const double lst = driver->get_sidereal_time();
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, std::fmod(lst + 2.0, 24.0), 85.0);  // HA -2 h
+    const LandedFrame f = land_stepped(clock, *driver, mount, std::fmod(lst + 2.0, 24.0), 85.0);  // HA -2 h
     REQUIRE(f.side_of_pier == 1);
     REQUIRE(f.a2 < -1.0);
 
     // Tracking off, as the FindHome fixture in test_skywatcher_async.cpp does;
     // the hunt starts 40 degrees from the index, so it takes longer than the
-    // from-home run there. The hunt runs in speed mode, not a goto, so the
-    // fake-clock wait lets virtual time follow wall time: it stays real-rate.
+    // from-home run there. The hunt runs in speed mode, not a goto; the
+    // driver is on the fake's clock, so it runs in virtual time (#3274).
     driver->set_tracking(false);
     driver->find_home();
-    REQUIRE(pump_until(clock, mount, [&] { return driver->get_at_home(); }, std::chrono::seconds(180)));
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(5)));
+    REQUIRE(step_until(clock, [&] { return driver->get_at_home(); }, {.limit = std::chrono::seconds(300)}));
+    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, {.limit = std::chrono::seconds(300)}));
 
     INFO("after AutoHome a2=" << mount.physical_degrees(2) << " reported RA " << driver->get_right_ascension());
     REQUIRE(std::abs(driver->get_declination() - 90.0) < 0.2);
@@ -852,19 +879,17 @@ TEST_CASE("SkyWatcher pointing - the no-indexer FindHome lands on the positive b
     // does for the same mechanical state.
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), -35.0, 150.0, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), -35.0, 150.0, 80.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
-    const LandedFrame f =
-        land_on_fake_clock(clock, *driver, mount, std::fmod(lst + 2.0, 24.0), -50.0);  // HA -2 h, east
+    const LandedFrame f = land_stepped(clock, *driver, mount, std::fmod(lst + 2.0, 24.0), -50.0);  // HA -2 h, east
     REQUIRE(f.side_of_pier == 1);
     REQUIRE(f.a2 < -1.0);
 
     driver->find_home();
-    REQUIRE(pump_until(clock, mount, [&] { return driver->get_at_home(); }, std::chrono::seconds(60)));
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(5)));
+    REQUIRE(step_until(clock, [&] { return driver->get_at_home(); }, {.limit = std::chrono::seconds(300)}));
+    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, {.limit = std::chrono::seconds(300)}));
     INFO("after FindHome a2=" << mount.physical_degrees(2) << " reported RA " << driver->get_right_ascension());
     CHECK(driver->get_side_of_pier() == 0);
     CHECK(std::abs(wrap_ha(driver->get_right_ascension() - (driver->get_sidereal_time() - 6.0))) < 0.05);
@@ -880,20 +905,18 @@ TEST_CASE("SkyWatcher pointing - FindHome on a k = -1 board reports the side its
     // SideOfPier agrees with DestinationSideOfPier for the reported position.
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 35.0, 11.0, 100.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), 35.0, 11.0, 100.0, clock);
     driver->set_tracking(true);
 
     // Start on the other branch: west of the meridian is pierEast, a2 < 0 here.
     const double lst = driver->get_sidereal_time();
-    const LandedFrame f =
-        land_on_fake_clock(clock, *driver, mount, std::fmod(lst + 22.0, 24.0), 50.0);  // HA +2 h, west
+    const LandedFrame f = land_stepped(clock, *driver, mount, std::fmod(lst + 22.0, 24.0), 50.0);  // HA +2 h, west
     REQUIRE(f.side_of_pier == 0);
     REQUIRE(f.a2 < -1.0);
 
     driver->find_home();
-    REQUIRE(pump_until(clock, mount, [&] { return driver->get_at_home(); }, std::chrono::seconds(60)));
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(5)));
+    REQUIRE(step_until(clock, [&] { return driver->get_at_home(); }, {.limit = std::chrono::seconds(300)}));
+    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, {.limit = std::chrono::seconds(300)}));
     const double ra = driver->get_right_ascension();
     const double dec = driver->get_declination();
     INFO("after FindHome a2=" << mount.physical_degrees(2) << " reported RA " << ra << " dec " << dec);
@@ -943,8 +966,7 @@ TEST_CASE("SkyWatcher pointing - a reconnect that fails to identify forgets the 
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
     const double latitude = 37.2;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 174.88, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 174.88, 80.0, clock);
     driver->set_connected(false);
     mount.set_garbled_version_replies(true);
     driver->set_connected(true);
@@ -956,7 +978,7 @@ TEST_CASE("SkyWatcher pointing - a reconnect that fails to identify forgets the 
     const double target_dec = 30.0;
     REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == 1);
 
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+    const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
     check_landing(f, latitude, target_ra, target_dec, 1, 0);
     // The unmeasured branch; the stale -1 would have put a2 at +60.
     CHECK(f.a2 < 0.0);
@@ -975,8 +997,7 @@ TEST_CASE("SkyWatcher pointing - an unidentified board points on the unmeasured 
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
     mount.set_garbled_version_replies(true);
     const double latitude = -35.0;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 150.0, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 150.0, 80.0, clock);
     REQUIRE(driver->get_connected());
     driver->set_tracking(true);
 
@@ -985,7 +1006,7 @@ TEST_CASE("SkyWatcher pointing - an unidentified board points on the unmeasured 
     const double target_dec = -30.0;
     REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == 1);
 
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+    const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
     check_landing(f, latitude, target_ra, target_dec, 1, 0);
 
     driver->set_tracking(false);
@@ -999,17 +1020,16 @@ TEST_CASE("SkyWatcher pointing - the default Park lands on the positive branch (
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 45.0, 11.0, 100.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), 45.0, 11.0, 100.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, std::fmod(lst + 2.0, 24.0), 40.0);  // HA -2 h, east
+    const LandedFrame f = land_stepped(clock, *driver, mount, std::fmod(lst + 2.0, 24.0), 40.0);  // HA -2 h, east
     REQUIRE(f.side_of_pier == 1);
 
     driver->park();
-    REQUIRE(pump_until(clock, mount, [&] { return driver->get_at_park(); }, std::chrono::seconds(60)));
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(5)));
+    REQUIRE(step_until(clock, [&] { return driver->get_at_park(); }, {.limit = std::chrono::seconds(300)}));
+    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, {.limit = std::chrono::seconds(300)}));
     INFO("parked a2=" << mount.physical_degrees(2));
     CHECK(driver->get_side_of_pier() == 0);
 
@@ -1026,12 +1046,11 @@ TEST_CASE("SkyWatcher pointing - a reconnect forgets the commanded branch (#459)
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 45.0, 11.0, 100.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), 45.0, 11.0, 100.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
-    const LandedFrame pole = land_on_fake_clock(clock, *driver, mount, std::fmod(lst + 0.1, 24.0), 90.0);  // HA -0.1 h
+    const LandedFrame pole = land_stepped(clock, *driver, mount, std::fmod(lst + 0.1, 24.0), 90.0);  // HA -0.1 h
     REQUIRE(pole.side_of_pier == 1);
 
     driver->set_tracking(false);
@@ -1110,8 +1129,7 @@ TEST_CASE("SkyWatcher pointing - an EQM-35 Pro goto east of the meridian lands o
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
     const double latitude = 37.2;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 174.88, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 174.88, 80.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
@@ -1119,7 +1137,7 @@ TEST_CASE("SkyWatcher pointing - an EQM-35 Pro goto east of the meridian lands o
     const double target_dec = 30.0;
     REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == 1);
 
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+    const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
     check_landing(f, latitude, target_ra, target_dec, 1, -1);
     // The RA axis turns the same way as on a board that counts the other
     // way; only the dec axis swings to the other side of the meridian.
@@ -1135,8 +1153,7 @@ TEST_CASE("SkyWatcher pointing - an EQM-35 Pro goto west of the meridian lands o
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
     const double latitude = 37.2;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 174.88, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 174.88, 80.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
@@ -1144,7 +1161,7 @@ TEST_CASE("SkyWatcher pointing - an EQM-35 Pro goto west of the meridian lands o
     const double target_dec = 30.0;
     REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == 0);
 
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+    const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
     check_landing(f, latitude, target_ra, target_dec, 0, -1);
     CHECK(std::abs(f.a1 + 45.0) < 1.0);
     CHECK(std::abs(f.a2 + 60.0) < 0.2);
@@ -1161,22 +1178,20 @@ TEST_CASE("SkyWatcher pointing - DeclinationRate raises the physical Dec of an E
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
     const double latitude = 37.2;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 174.88, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 174.88, 80.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, std::fmod(lst + 3.0, 24.0), 30.0);  // HA -3 h
+    const LandedFrame f = land_stepped(clock, *driver, mount, std::fmod(lst + 3.0, 24.0), 30.0);  // HA -3 h
     REQUIRE(f.a2 > 0.0);
 
     const double dec_start =
         sky_from_axes(latitude, mount.physical_degrees(1), mount.physical_degrees(2), -1).dec_degrees;
     driver->set_declination_rate(10.0);  // arcsec/s, well above the ~0.26 floor
-    REQUIRE(pump_until(clock, mount, [&] { return mount.axis_running(2); }, std::chrono::seconds(3)));
-    // Real-rate motion: no goto runs here, so virtual time follows wall time
-    // for the 2 s the rate is measured over.
-    const auto rate_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
-    pump_until(clock, mount, [&] { return std::chrono::steady_clock::now() >= rate_end; }, std::chrono::seconds(3));
+    REQUIRE(wait_until([&] { return mount.axis_running(2); }, 3s));
+    // The driver and the fake share the clock (#3274): the rate is measured
+    // over 2 s of virtual time.
+    alpacacore::test::advance_polling(clock, std::chrono::milliseconds(2000));
     const double dec_end =
         sky_from_axes(latitude, mount.physical_degrees(1), mount.physical_degrees(2), -1).dec_degrees;
     const double moved_arcsec = (dec_end - dec_start) * 3600.0;
@@ -1185,7 +1200,7 @@ TEST_CASE("SkyWatcher pointing - DeclinationRate raises the physical Dec of an E
     CHECK(moved_arcsec < 40.0);
 
     driver->set_declination_rate(0.0);
-    REQUIRE(pump_until(clock, mount, [&] { return !mount.axis_running(2); }, std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return !mount.axis_running(2); }, 5s));
     driver->set_tracking(false);
     driver->set_connected(false);
 }
@@ -1202,18 +1217,18 @@ struct MoveAxisSite {
     double dec;  // target Dec well inside the hemisphere's sky
 };
 
+// The driver and the fake share the clock (#3274): the jog runs for 1.5 s of
+// virtual time.
 void jog_on_fake_clock(alpacacore::test::FakeTaskClock& clock, FakeSkyWatcherMount& mount,
                        alpacacore::TelescopeDriver& driver, int axis, double rate) {
     driver.move_axis(axis, rate);
-    REQUIRE(pump_until(clock, mount, [&] { return mount.axis_running(axis + 1); }, std::chrono::seconds(3)));
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
-    pump_until(clock, mount, [&] { return std::chrono::steady_clock::now() >= end; }, std::chrono::seconds(3));
+    REQUIRE(wait_until([&] { return mount.axis_running(axis + 1); }, 3s));
+    alpacacore::test::advance_polling(clock, std::chrono::milliseconds(1500));
 }
 
-void stop_jog_on_fake_clock(alpacacore::test::FakeTaskClock& clock, FakeSkyWatcherMount& mount,
-                            alpacacore::TelescopeDriver& driver, int axis) {
+void stop_jog_on_fake_clock(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver, int axis) {
     driver.move_axis(axis, 0.0);
-    REQUIRE(pump_until(clock, mount, [&] { return !driver.get_slewing(); }, std::chrono::seconds(10)));
+    REQUIRE(step_until(clock, [&] { return !driver.get_slewing(); }, {.limit = std::chrono::seconds(10)}));
 }
 
 }  // namespace
@@ -1227,12 +1242,11 @@ TEST_CASE("SkyWatcher pointing - MoveAxis is sky-referenced on the primary axis,
             alpacacore::test::FakeTaskClock clock;
             FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
             REQUIRE(mount.ok());
-            auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), site.latitude, site.longitude, 40.0);
-            driver->set_connected(true);
+            auto driver = clocked(endpoint(mount), site.latitude, site.longitude, 40.0, clock);
             driver->set_tracking(true);  // equatorial slews need Tracking (open-astro#1274)
 
             const double lst = driver->get_sidereal_time();
-            land_on_fake_clock(clock, *driver, mount, std::fmod(lst + 1.0, 24.0), site.dec);  // HA -1 h
+            land_stepped(clock, *driver, mount, std::fmod(lst + 1.0, 24.0), site.dec);  // HA -1 h
 
             const double ra0 = driver->get_right_ascension();
             jog_on_fake_clock(clock, mount, *driver, 0, rate);
@@ -1243,7 +1257,7 @@ TEST_CASE("SkyWatcher pointing - MoveAxis is sky-referenced on the primary axis,
             } else {
                 CHECK(ra_moved < -0.02);  // west: RA falls
             }
-            stop_jog_on_fake_clock(clock, mount, *driver, 0);
+            stop_jog_on_fake_clock(clock, *driver, 0);
             driver->set_connected(false);
         }
     }
@@ -1262,13 +1276,11 @@ TEST_CASE(
                 alpacacore::test::FakeTaskClock clock;
                 FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
                 REQUIRE(mount.ok());
-                auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), site.latitude, site.longitude, 40.0);
-                driver->set_connected(true);
+                auto driver = clocked(endpoint(mount), site.latitude, site.longitude, 40.0, clock);
                 driver->set_tracking(true);  // equatorial slews need Tracking (open-astro#1274)
 
                 const double lst = driver->get_sidereal_time();
-                const LandedFrame f =
-                    land_on_fake_clock(clock, *driver, mount, std::fmod(lst - ha + 24.0, 24.0), site.dec);
+                const LandedFrame f = land_stepped(clock, *driver, mount, std::fmod(lst - ha + 24.0, 24.0), site.dec);
                 INFO("landed on a2 " << f.a2);
                 (f.a2 >= 0.0 ? seen_positive_branch : seen_negative_branch) = true;
 
@@ -1281,7 +1293,7 @@ TEST_CASE(
                 } else {
                     CHECK(dec_moved < -0.2);
                 }
-                stop_jog_on_fake_clock(clock, mount, *driver, 1);
+                stop_jog_on_fake_clock(clock, *driver, 1);
                 driver->set_connected(false);
             }
         }
@@ -1300,8 +1312,7 @@ TEST_CASE("SkyWatcher pointing - a Wave 150i goto lands on the sky, south (#458,
     FakeSkyWatcherMount mount(wave_150i_mount_code(), clock);
     REQUIRE(mount.ok());
     const double latitude = -35.0;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 150.0, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 150.0, 80.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
@@ -1309,7 +1320,7 @@ TEST_CASE("SkyWatcher pointing - a Wave 150i goto lands on the sky, south (#458,
     const double target_dec = -30.0;
     REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == 1);
 
-    const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+    const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
     check_landing(f, latitude, target_ra, target_dec, 1, +1);
 
     driver->set_tracking(false);
@@ -1324,15 +1335,14 @@ TEST_CASE("SkyWatcher pointing - an unmeasured board keeps the #432 model in bot
         alpacacore::test::FakeTaskClock clock;
         FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
         REQUIRE(mount.ok());
-        auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 150.0, 80.0);
-        driver->set_connected(true);
+        auto driver = clocked(endpoint(mount), latitude, 150.0, 80.0, clock);
         driver->set_tracking(true);
 
         const double lst = driver->get_sidereal_time();
         const double target_ra = std::fmod(lst + 3.0, 24.0);  // HA -3 h
         const double target_dec = latitude < 0.0 ? -30.0 : 30.0;
         INFO("latitude " << latitude);
-        const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+        const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
         check_landing(f, latitude, target_ra, target_dec, 1);
 
         driver->set_tracking(false);
@@ -1351,8 +1361,7 @@ TEST_CASE("SkyWatcher pointing - a sync away from the pole survives a goto and t
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
     const double latitude = -35.0;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 150.0, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 150.0, 80.0, clock);
 
     const double lst = driver->get_sidereal_time();
     const double sync_ra = std::fmod(lst - 2.0 + 24.0, 24.0);  // HA +2 h
@@ -1377,7 +1386,7 @@ TEST_CASE("SkyWatcher pointing - a sync away from the pole survives a goto and t
     // tube has to move, and the readback has to follow the new target.
     const double other_ra = std::fmod(lst - 4.0 + 24.0, 24.0);  // HA +4 h
     const double other_dec = -55.0;
-    const LandedFrame away = land_on_fake_clock(clock, *driver, mount, other_ra, other_dec);
+    const LandedFrame away = land_stepped(clock, *driver, mount, other_ra, other_dec);
     INFO("away: physical a1=" << away.a1 << " a2=" << away.a2);
     CHECK(std::abs(wrap_ha(away.reported_ra - other_ra)) < kHaToleranceHours);
     CHECK(std::abs(away.reported_dec - other_dec) < kDecToleranceDegrees);
@@ -1387,7 +1396,7 @@ TEST_CASE("SkyWatcher pointing - a sync away from the pole survives a goto and t
 
     // Back on the synced target the tube is where the sync was made, i.e.
     // home, apart from the tracking drift.
-    const LandedFrame back = land_on_fake_clock(clock, *driver, mount, sync_ra, sync_dec);
+    const LandedFrame back = land_stepped(clock, *driver, mount, sync_ra, sync_dec);
     INFO("back: physical a1=" << back.a1 << " a2=" << back.a2);
     CHECK(std::abs(wrap_ha(back.reported_ra - sync_ra)) < kHaToleranceHours);
     CHECK(std::abs(back.reported_dec - sync_dec) < kDecToleranceDegrees);
@@ -1410,8 +1419,7 @@ TEST_CASE("SkyWatcher pointing - consecutive meridian flips return to the same a
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
     const double latitude = -35.0;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 150.0, 80.0);
-    driver->set_connected(true);
+    auto driver = clocked(endpoint(mount), latitude, 150.0, 80.0, clock);
     driver->set_tracking(true);
 
     const double lst = driver->get_sidereal_time();
@@ -1422,15 +1430,15 @@ TEST_CASE("SkyWatcher pointing - consecutive meridian flips return to the same a
     REQUIRE(driver->get_destination_side_of_pier(west_ra, west_dec) == 0);
     REQUIRE(driver->get_destination_side_of_pier(east_ra, east_dec) == 1);
 
-    const LandedFrame first = land_on_fake_clock(clock, *driver, mount, west_ra, west_dec);
+    const LandedFrame first = land_stepped(clock, *driver, mount, west_ra, west_dec);
     check_landing(first, latitude, west_ra, west_dec, 0, -1);
     CHECK(first.a2 > 0.0);
 
-    const LandedFrame flipped = land_on_fake_clock(clock, *driver, mount, east_ra, east_dec);
+    const LandedFrame flipped = land_stepped(clock, *driver, mount, east_ra, east_dec);
     check_landing(flipped, latitude, east_ra, east_dec, 1, -1);
     CHECK(flipped.a2 < 0.0);
 
-    const LandedFrame back = land_on_fake_clock(clock, *driver, mount, west_ra, west_dec);
+    const LandedFrame back = land_stepped(clock, *driver, mount, west_ra, west_dec);
     check_landing(back, latitude, west_ra, west_dec, 0, -1);
     CHECK(back.a2 > 0.0);
     CHECK(std::abs(back.a2 - first.a2) < 0.05);
@@ -1462,8 +1470,7 @@ TEST_CASE("SkyWatcher pointing - the pier side changes at HA 0 and the axes stay
     for (const double ha : {+0.05, -0.05}) {
         alpacacore::test::FakeTaskClock clock;
         FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
-        auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), latitude, 150.0, 80.0);
-        driver->set_connected(true);
+        auto driver = clocked(endpoint(mount), latitude, 150.0, 80.0, clock);
         driver->set_tracking(true);
 
         const double lst = driver->get_sidereal_time();
@@ -1473,7 +1480,7 @@ TEST_CASE("SkyWatcher pointing - the pier side changes at HA 0 and the axes stay
         INFO("target HA " << ha << " h");
         REQUIRE(driver->get_destination_side_of_pier(target_ra, target_dec) == side);
 
-        const LandedFrame f = land_on_fake_clock(clock, *driver, mount, target_ra, target_dec);
+        const LandedFrame f = land_stepped(clock, *driver, mount, target_ra, target_dec);
         check_landing(f, latitude, target_ra, target_dec, side, -1);
         if (ha > 0.0) {
             CHECK(f.a2 > 0.0);
@@ -1691,7 +1698,7 @@ void connect_and_land(const alpacacore::test::FakeMountProfile& profile, bool se
                              const int destination_side = driver.get_destination_side_of_pier(target_ra, dec);
                              CHECK(destination_side == 1);
 
-                             const LandedFrame f = land_on_fake_clock(clock, driver, mount, target_ra, dec);
+                             const LandedFrame f = land_stepped(clock, driver, mount, target_ra, dec);
                              check_landing(f, latitude, target_ra, dec, 1, expected_eps);
                              CHECK((f.a2 > 0.0 ? 1 : -1) == expected_a2_sign);
                              CHECK(f.side_of_pier == destination_side);

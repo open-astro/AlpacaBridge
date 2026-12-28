@@ -71,7 +71,6 @@ The guide includes:
 - Focuser
 - Rotator
 - Dome
-- Shutter
 - Switch
 - CoverCalibrator
 - ObservingConditions
@@ -81,7 +80,7 @@ The guide includes:
 
 For detailed build instructions, prerequisites, build options, and troubleshooting, see the [Building Guide](../docs/development.md#build-and-run).
 
-**Quick Start**:
+**Quick Start** (install the [prerequisites](../docs/development.md#prerequisites) first, the bundled libgphoto2 included):
 ```bash
 mkdir build && cd build
 cmake ..

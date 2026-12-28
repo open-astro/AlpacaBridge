@@ -1,0 +1,2 @@
+### Changed (tooling)
+- **A `P1` or `P2` bug of any age is fixed on the stable branch first** (docs): a bug that `stable/X.Y` has and that is `P1` or `P2`, or is new since the previous stable release, gets its PR against `stable/X.Y` and reaches `main` through the merge down. Before, an older bug went to `main`, and a fix that the beta needed was then written a second time as a port. The branch is now decided before the work starts. The rule is in `docs/beta-channel.md`.

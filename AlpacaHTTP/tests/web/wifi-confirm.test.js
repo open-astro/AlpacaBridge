@@ -31,6 +31,7 @@ function makeEl(props) {
             contains(c) { return classes.has(c); },
         },
         addEventListener(name, fn) { handlers[name] = fn; },
+        setAttribute() {},
     }, props);
 }
 

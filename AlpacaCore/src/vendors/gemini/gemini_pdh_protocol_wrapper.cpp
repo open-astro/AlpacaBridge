@@ -13,9 +13,10 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_scan.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/vendor/gemini/gemini_pdh_protocol_wrapper.h>
 #include <errno.h>
 #include <termios.h>
@@ -29,10 +30,9 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
-#include <filesystem>
+#include <limits>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -85,12 +85,14 @@ constexpr const char* kSerialOwner = "Gemini power hub";
 // its stop flag and the stale-cache poll promptly.
 constexpr int kReadWindowMs = 500;
 
-double parse_double_or(const std::string& text, double fallback) {
-    if (text.empty()) return fallback;
+// A field the hub measured, bounded to [min, max]; empty when it is not a finite number.
+std::optional<double> parse_reading(const std::string& text, double min = -std::numeric_limits<double>::infinity(),
+                                    double max = std::numeric_limits<double>::infinity()) {
+    if (text.empty()) return std::nullopt;
     char* end = nullptr;
     const double v = std::strtod(text.c_str(), &end);
-    if (end == text.c_str() || *end != '\0' || !std::isfinite(v)) return fallback;
-    return v;
+    if (end == text.c_str() || *end != '\0' || !std::isfinite(v)) return std::nullopt;
+    return std::clamp(v, min, max);
 }
 
 int parse_int_or(const std::string& text, int fallback) {
@@ -245,14 +247,6 @@ bool probe_pdh_port(const std::string& port_path) {
     return found;
 }
 
-// The raw /dev/ttyUSBn fallback has no by-id name to filter on, so without
-// this check it would open (and DTR-reset) EVERY serial device on the box.
-bool raw_port_looks_like_pdh_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, gemini_pdh_usb_tokens());
-}
-
 }  // namespace
 
 bool is_pdh_handshake_reply(const std::string& reply) {
@@ -315,15 +309,17 @@ std::optional<PdhState> parse_pdh_status_frame(const std::string& frame_in) {
     s.dew7.manual_pwm = std::clamp(parse_int_or(f[9], 0), 0, kPdhDewPwmMax);
 
     // Absent sensors: the firmware's fields are meaningless (the vendor app
-    // shows "NaN"), so apply the -127 degC / 0 % RH unconnected convention.
-    s.lens_temp = s.ds18b20_attached ? parse_double_or(f[10], -127.0) : -127.0;
-    s.ambient_temp = s.aht20_attached ? parse_double_or(f[11], -127.0) : -127.0;
-    s.humidity = s.aht20_attached ? std::clamp(parse_double_or(f[12], 0.0), 0.0, 100.0) : 0.0;
-    s.dew_point = s.aht20_attached ? parse_double_or(f[13], -127.0) : -127.0;
+    // shows "NaN"), so they stay empty.
+    if (s.ds18b20_attached) s.lens_temp = parse_reading(f[10]);
+    if (s.aht20_attached) {
+        s.ambient_temp = parse_reading(f[11]);
+        s.humidity = parse_reading(f[12], 0.0, 100.0);
+        s.dew_point = parse_reading(f[13]);
+    }
 
-    s.input_voltage = std::max(0.0, parse_double_or(f[14], 0.0));
-    s.output_current = std::max(0.0, parse_double_or(f[15], 0.0));
-    s.output_power = std::max(0.0, parse_double_or(f[16], 0.0));
+    s.input_voltage = parse_reading(f[14], 0.0);
+    s.output_current = parse_reading(f[15], 0.0);
+    s.output_power = parse_reading(f[16], 0.0);
     s.valid = true;
     return s;
 }
@@ -362,89 +358,22 @@ bool probe_gemini_pdh_port(const std::string& port_path) {
     return probe_pdh_port(port_path);
 }
 
-std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports() {
+std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports(const catalog::AttachedDeviceRoots& roots) {
     if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
-    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
-    std::vector<GeminiPdhPortInfo> results;
-
-    // Canonical paths already queued from by-id, so the raw-node pass never
-    // re-opens (and DTR-resets) a port the by-id pass already claimed.
-    std::set<std::string> probed;
-
-    struct Candidate {
-        std::string path;
-        std::string name;  // by-id symlink name, empty for raw nodes
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, gemini_pdh_usb_tokens());
     };
-    std::vector<Candidate> candidates;
-
-    const std::filesystem::path& serial_by_id = roots.serial_by_id;
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            const std::string& name = sym.name;
-            // The hub uses a CH340/CH341 USB-serial bridge (vendor 1a86): the
-            // vendor's ReadMe requires the CH341 driver on Windows.
-            const bool is_candidate =
-                (name.find("USB_Serial") != std::string::npos) || (name.find("CH340") != std::string::npos) ||
-                (name.find("CH341") != std::string::npos) || (name.find("1a86") != std::string::npos);
-            if (!is_candidate) continue;
-
-            std::error_code ec;
-            std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (ec) continue;  // unplugged mid-scan -- skip, don't abort the enumeration
-            probed.insert(resolved);
-            candidates.push_back({resolved, name});
-        }
+    const auto identify = [](const std::string& path) -> std::optional<bool> {
+        if (!probe_pdh_port(path)) return std::nullopt;
+        return true;
+    };
+    auto ports = util::scan_serial_ports<bool>(
+        roots, {kSerialOwner, gemini_pdh_usb_tokens(), matches, "a Power & Data Hubs Advanced 3", identify, "Gemini"});
+    std::vector<GeminiPdhPortInfo> results;
+    results.reserve(ports.size());
+    for (auto& port : ports) {
+        results.push_back({std::move(port.path), std::move(port.by_id_name)});
     }
-
-    // Also probe raw /dev/ttyUSB* nodes: generic CH340 adapters report identical
-    // descriptor strings with no serial number, so udev's by-id naming collides
-    // when two are plugged in and only ONE gets a symlink.
-    for (int i = 0; i < 10; ++i) {
-        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
-        if (!alpacacore::util::path_exists(port)) continue;
-        std::error_code ec;
-        std::string resolved = std::filesystem::canonical(port, ec).string();
-        if (ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_pdh_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-        candidates.push_back({resolved, ""});
-    }
-
-    // Probe every candidate concurrently: a non-responsive port costs the full
-    // handshake timeout, so one thread per port bounds the scan to one port's
-    // worst case (issue #218 lesson).
-    //
-    // A port a connected device holds is never opened (#1202). Another kind's
-    // port is skipped; a connected hub's port keeps its place in the results
-    // unprobed, so the auto-detect index stays stable while it is connected.
-    std::vector<char> found(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        const auto use = util::serial_candidate_use(c.path, kSerialOwner);
-        if (use == util::SerialCandidateUse::HeldByOther) {
-            ALPACA_LOG_DEBUG("Gemini", "Skipping " + c.path + ": held by another connected device");
-            continue;
-        }
-        if (use == util::SerialCandidateUse::HeldBySibling) {
-            found[i] = 1;
-            ALPACA_LOG_DEBUG("Gemini", "Counting " + c.path + " without probing it: a connected power hub holds it");
-            continue;
-        }
-        ALPACA_LOG_INFO("Gemini", "Probing " + c.path + (c.name.empty() ? "" : " (" + c.name + ")") +
-                                      " for a Power & Data Hubs Advanced 3...");
-        workers.emplace_back([&, i] { found[i] = probe_pdh_port(candidates[i].path) ? 1 : 0; });
-    }
-    for (auto& w : workers) w.join();
-
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (!found[i]) continue;
-        ALPACA_LOG_INFO("Gemini", "Found Power & Data Hubs Advanced 3 on " + candidates[i].path);
-        results.push_back({candidates[i].path, candidates[i].name});
-    }
-
     return results;
 }
 
@@ -663,9 +592,26 @@ public:
         send_command(">M" + std::to_string(channel - 5) + std::to_string(static_cast<int>(mode)) + "#");
     }
 
-    void request_status() { send_command(">G#"); }
+    void request_status() {
+        {
+            std::lock_guard<std::mutex> state_lock(state_mutex_);
+            ++state_.frames_due;  // before the write, so the answer cannot land first
+        }
+        try {
+            send_command(">G#");
+        } catch (...) {
+            forget_frame_request();
+            throw;
+        }
+    }
 
 private:
+    // A status request that was never sent brings no frame.
+    void forget_frame_request() {
+        std::lock_guard<std::mutex> state_lock(state_mutex_);
+        if (state_.frames_due > 0) --state_.frames_due;
+    }
+
     static void validate_dew_channel(int channel) {
         if (channel < kPdhDewChannelFirst || channel > kPdhDewChannelLast) {
             throw AlpacaException("Dew heater channel must be 6 or 7, got " + std::to_string(channel),
@@ -808,6 +754,8 @@ private:
                     if (link_lost_.load()) {
                         return;  // a write saw the port gone: the cleared cache stays cleared
                     }
+                    state->frame_number = state_.frame_number + 1;
+                    state->frames_due = state_.frames_due > 0 ? state_.frames_due - 1 : 0;
                     state_ = *state;
                     last_frame_ = std::chrono::steady_clock::now();
                     restored = health_.on_reply();
@@ -874,6 +822,11 @@ private:
             }
             if (stale && (now - last_poll) > std::chrono::milliseconds(kStatusPollMs)) {
                 last_poll = now;
+                {
+                    // Nothing for a poll period: the answers to earlier requests are lost.
+                    std::lock_guard<std::mutex> state_lock(state_mutex_);
+                    state_.frames_due = 1;
+                }
                 std::optional<std::string> write_error;
                 bool polled = false;
                 {
@@ -891,6 +844,7 @@ private:
                         }
                     }
                 }
+                if (!polled || write_error) forget_frame_request();
                 if (polled && record_poll_outcome(write_error)) {
                     // The link just latched faulted. If another program
                     // retuned the port (the #1202 flat panel scan left it at
@@ -914,7 +868,7 @@ private:
     }
 
     // True when this call ended the link: the latched fault has stood for the
-    // staleness bound. The loss reason is the fault text.
+    // staleness bound. The loss reason is util::stale_fault_reason()'s text, with the fault in it.
     bool lose_link_if_fault_stale() {
         const auto now = clock_.now();
         std::string reason;
@@ -923,7 +877,7 @@ private:
             if (!health_.fault_stale(now)) {
                 return false;
             }
-            reason = health_.fault();
+            reason = util::stale_fault_reason("Gemini PDH", health_.fault());
         }
         std::lock_guard<std::mutex> lock(io_mutex_);
         if (connected_) {
@@ -1034,7 +988,7 @@ private:
     PdhState state_;
     std::string firmware_;  // "3.0.8", from >V#
     std::chrono::steady_clock::time_point last_frame_{};
-    util::PolledLinkHealth health_;             // the #237 fault latch, stamped on clock_ (decision 0009)
+    util::PolledLinkHealth health_;  // the #237 fault latch, stamped on clock_ (decision 0009)
     // Why the link was lost; kept until the next connect or disconnect. The wrapper publishes its own latch rather
     // than read link_.lost(): Connected must not read false before the cache and firmware are cleared (rule 3, one
     // critical section), and a fault past the staleness bound is a loss with no errno. The errno verdict itself is

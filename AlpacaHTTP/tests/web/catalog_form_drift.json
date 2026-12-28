@@ -5,6 +5,7 @@
     "aperture-area": "Aperture area, derived from the diameter for display; not saved.",
     "synscan-aperture-area": "Aperture area, derived from the diameter for display; not saved.",
     "onstep-aperture-area": "Aperture area, derived from the diameter for display; not saved.",
+    "rainbowastro-aperture-area": "Aperture area, derived from the diameter for display; not saved.",
     "skywatcher-aperture-area": "Aperture area, derived from the diameter for display; not saved.",
     "zwo-mount-aperture-area": "Aperture area, derived from the diameter for display; not saved."
   },
@@ -34,6 +35,7 @@
     "onstep/telescope/siteLongitude": "No site inputs for this mount; the client sets the site.",
     "onstep/telescope/siteElevation": "No site inputs for this mount; the client sets the site.",
     "onstep/telescope/syncTimeOnConnect": "Not offered by the form for this mount.",
+    "rainbowastro/telescope/mountIndex": "Not offered by the form; the catalog default applies.",
     "skywatcher/telescope/mountIndex": "Not offered by the form; the catalog default applies.",
     "skywatcher/telescope/responseTimeoutMs": "Not offered by the form; set in the device JSON only.",
     "synscan/telescope/mountIndex": "Not offered by the form; the catalog default applies.",

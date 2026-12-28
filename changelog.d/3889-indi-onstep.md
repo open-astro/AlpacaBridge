@@ -1,0 +1,2 @@
+### Changed
+- **INDI OnStep reference baseline advanced** (tooling), issue #3889: INDI's `lx200_OnStep` change (`bf9abb7e` to `5ee0c37a`) ends Go Home when `:GU#` shows `H` with no GOTO, with a 300 s limit, ends a home move on Abort with an error, and saves the slew rate when a client changes it. The AlpacaBridge OnStep driver already ends FindHome on `H` and does not fail it while the status shows neither `h` nor `H` before arrival. Alpaca has no saved slew rate. So no driver change.

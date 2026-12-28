@@ -52,7 +52,7 @@ using alpacacore::test::StubDeviceFile;
 using alpacacore::test::alpaca_error_message;
 using alpacacore::test::require_alpaca_error;
 
-} // namespace
+}  // namespace
 
 TEST_CASE("ZWO ASIAIR Plus Switch Driver - Defaults", "[zwo][switch][asiair-plus][unit]") {
     auto driver = alpacacore::vendor::zwo::create_zwo_asiair_plus_switch(

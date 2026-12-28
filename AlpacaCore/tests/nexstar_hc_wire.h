@@ -14,7 +14,8 @@
 
 // The NexStar hand-controller wire both FakeSynScanHandset and FakeCelestronHandset speak in ConformU mode (#2692):
 // position pairs as fractions of a turn, and the eight-byte site and clock records. The motion is
-// FakeMountMotionModel's, not here: these functions only convert between its degrees and the wire.
+// FakeMountMotionModel's, not here: these functions only convert between its degrees and the wire. The scripted mode
+// uses the clock record and the `J` reply too.
 
 #include <alpacacore/util/pointing.h>
 
@@ -104,6 +105,12 @@ inline std::string time_bytes(std::chrono::system_clock::time_point at) {
         out += static_cast<char>(v);
     }
     return out;
+}
+
+// The `J` reply, "is alignment complete": chr(1) or chr(0) & "#" (SynScan protocol v3.3 "Is Alignment Complete?",
+// nexstar_protocol_reference.md "Miscellaneous Commands"), or ASCII '1' / '0', which both wrappers accept too.
+inline std::string alignment_reply(bool aligned, bool ascii) {
+    return std::string(1, static_cast<char>((ascii ? '0' : 0) + (aligned ? 1 : 0))) + "#";
 }
 
 // The model's UTC plus the offset an H write set.

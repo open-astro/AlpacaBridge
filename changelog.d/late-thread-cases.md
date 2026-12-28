@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **Test cases that failed at random on a busy host no longer depend on when a thread starts** (AlpacaCore tests; iOptron, SynScan, Celestron, Sky-Watcher, Bisque, Gemini, remote Alpaca and the capture session). Some cases moved the simulated clock, sent an answer or closed the link before the thread that they test was ready. Others counted a command before the fake mount had read it, or counted the start of a thread as part of a short time limit. Each case now waits for the thread or the command. No time limit is longer and no check is weaker.

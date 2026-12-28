@@ -19,9 +19,10 @@ What counts as a new case (read from `git diff <merge-base>...HEAD`):
     `check_stress_registration.py`, comments stripped the same way) whose name
     is absent from that file at the merge-base, unless the base declared it in
     a file that no longer does (a moved case). A renamed case is new.
-  * AlpacaHTTP hand-rolled tests: an added top-level block in `main()` (a line
-    that is exactly `    {`) must open with `// case: <name>`; the name is then
-    treated like a Catch2 name.
+  * AlpacaHTTP hand-rolled tests: an added top-level block in `main()` or in a
+    `void run_<name>(...)` runner (a line that is exactly `    {`) must open with
+    `// case: <name>`; the name is then treated like a Catch2 name.
+    test_routing's cases live in such runners, one per file (#3751).
   * `AlpacaHTTP/tests/web/*.test.js`: `test('<name>', ...)` calls whose name is
     absent from that file at the merge-base, with the same moved-case allowance.
   * Parameterised cases (`GENERATE`, `TEMPLATE_TEST_CASE`) take one line per
@@ -111,25 +112,56 @@ def web_cases(text):
 
 
 HUNK_RE = re.compile(r"^@@ -\S+ \+(\d+)")
-MAIN_RE = re.compile(r"^int\s+main\s*\(", re.M)
+# The functions whose top-level blocks are cases: main() and the test_routing runners (#3751).
+RUNNER_RE = re.compile(r"^(?:int\s+main|void\s+run_\w+)\s*\(", re.M)
 
 
-def hand_rolled_cases(diff_text, head_text):
-    """(names, errors) for the added top-level `main()` blocks in a -U0 unified diff.
+def top_level_blocks(text):
+    """(opener line, [body line numbers]) for each top-level block of `main()` and the `run_*()` runners.
+
+    A runner runs from its signature to the next line that is exactly `}`; a block from a line that
+    is exactly `    {` to the next `    }`. Blank body lines are left out."""
+    lines = text.splitlines()
+    for m in RUNNER_RE.finditer(text):
+        first = text.count("\n", 0, m.start()) + 1
+        last = next((k for k in range(first + 1, len(lines) + 1) if lines[k - 1].rstrip() == "}"), len(lines))
+        for no in range(first + 1, last):
+            if lines[no - 1].rstrip() != "    {":
+                continue
+            body = []
+            for k in range(no + 1, len(lines) + 1):
+                if lines[k - 1].rstrip() == "    }":
+                    break
+                if lines[k - 1].strip():
+                    body.append(k)
+            if body:
+                yield no, body
+
+
+def block_key(lines, body):
+    """A block's body with all whitespace removed: a block moved and reformatted keeps its key."""
+    return re.sub(r"\s+", "", "".join(lines[k - 1] for k in body))
+
+
+def block_texts(text):
+    """The keys of every top-level block in `text`, for recognising a moved block."""
+    lines = text.splitlines()
+    return {block_key(lines, body) for _no, body in top_level_blocks(text)}
+
+
+def hand_rolled_cases(diff_text, head_text, moved_blocks=frozenset()):
+    """(names, errors) for the added top-level blocks of `main()` and `run_*()` in a -U0 unified diff.
 
     The diff only says which lines were added; the marker text is read from
     `head_text` (the file at HEAD), because git may slide an inserted block so
     that the added `    {` is the next existing block's opener (issue #993). So a
-    block is judged by its body, not its opener: for each `    {` after `main(` in
-    `head_text`, a first body line that is an added `// case: <name>` is collected;
-    a block whose body lines were ALL added and which lacks that marker is an error.
-    Any other block (an untouched body line, no added marker) existed before and is skipped.
-    Scoped blocks in helper functions above `main()` are not cases.
+    block is judged by its body, not its opener: for each `    {` inside `main(` or a
+    `run_*(` runner in `head_text`, a first body line that is an added `// case: <name>` is collected;
+    a block whose body lines were ALL added and which lacks that marker is an error,
+    unless its body is in `moved_blocks` (the base's block texts: a block moved into
+    another file, #3751). Any other block (an untouched body line, no added marker)
+    existed before and is skipped. Scoped blocks in helper functions are not cases.
     """
-    m = MAIN_RE.search(head_text)
-    main_line = head_text.count("\n", 0, m.start()) + 1 if m else None
-    if main_line is None:
-        return {}, []
     head = head_text.splitlines()
     added, n = [], 0
     for ln in diff_text.splitlines():
@@ -140,28 +172,16 @@ def hand_rolled_cases(diff_text, head_text):
             added.append(n)
             n += 1
 
-    def line(no):
-        return head[no - 1] if 1 <= no <= len(head) else ""
-
     added_set = set(added)
     names, errors = {}, []
-    for no in range(main_line + 1, len(head) + 1):
-        if line(no).rstrip() != "    {":
-            continue
-        body = []
-        for k in range(no + 1, len(head) + 1):
-            if line(k).rstrip() == "    }":
-                break
-            if line(k).strip():
-                body.append(k)
-        if not body:
-            continue
+    for no, body in top_level_blocks(head_text):
         first = body[0]
-        mk = CASE_MARKER_RE.match(line(first))
+        mk = CASE_MARKER_RE.match(head[first - 1])
         if mk and first in added_set:
             # An added marker names a case even when a later body line is unchanged (a split block).
             names[mk.group("name")] = set()
-        elif not mk and all(k in added_set for k in body):
+        elif (not mk and all(k in added_set for k in body)
+              and block_key(head, body) not in moved_blocks):
             # No marker is an error only for a wholly added block: a shared opener (slider
             # placement) or an edit to the top of an existing block leaves a body line untouched.
             errors.append("added or rewritten top-level block in an AlpacaHTTP test has no "
@@ -300,7 +320,7 @@ def case_names_in(path, text):
     return names
 
 
-def new_cases_in(path, text, base_names, diff_for_path):
+def new_cases_in(path, text, base_names, diff_for_path, moved_blocks=frozenset()):
     """({name: tags}, [error]) for the cases `text` adds over `base_names`.
 
     `diff_for_path()` returns the unified diff of `path`; it is read only for a
@@ -312,7 +332,7 @@ def new_cases_in(path, text, base_names, diff_for_path):
     elif is_catch_file(path):
         found = catch_cases(text)
         if is_hand_rolled_file(path) and not found:
-            found, errs = hand_rolled_cases(diff_for_path(), text)
+            found, errs = hand_rolled_cases(diff_for_path(), text, moved_blocks)
             errors.extend("%s: %s" % (path, e) for e in errs)
     else:
         found = {}
@@ -338,11 +358,14 @@ def gather_new_cases(base):
     Base names are kept per path, so a new case named like a case that stays in
     another file is still new (a single set across all files hid it)."""
     changed = set(git("diff", "-z", "--name-only", "--diff-filter=AMR", base + "...HEAD").split("\0"))
-    base_by_path = {}
+    base_by_path, base_blocks = {}, set()
     for path in git("ls-tree", "-r", "-z", "--name-only", base, "--", "AlpacaCore/tests", "AlpacaHTTP/tests").split("\0"):
         if not path:
             continue
-        base_by_path[path] = set(case_names_in(path, git("show", "%s:%s" % (base, path), check=False)))
+        base_text = git("show", "%s:%s" % (base, path), check=False)
+        base_by_path[path] = set(case_names_in(path, base_text))
+        if is_hand_rolled_file(path):
+            base_blocks |= block_texts(base_text)
     new, errors, head_cases = {}, [], {}
     head_by_path, head_texts = {}, {}
     for path in git("ls-files", "-z", "AlpacaCore/tests", "AlpacaHTTP/tests").split("\0"):
@@ -361,7 +384,7 @@ def gather_new_cases(base):
         if path in changed:
             known = base_by_path.get(path, set()) | moved
             found, errs = new_cases_in(path, text, known,
-                                       lambda p=path: git("diff", "-U0", base + "...HEAD", "--", p))
+                                       lambda p=path: git("diff", "-U0", base + "...HEAD", "--", p), base_blocks)
             new.update(found)
             errors.extend(errs)
     return new, errors, head_cases
@@ -550,6 +573,28 @@ TEST_CASE("Con" "cat", "[a]" "[b]") { }
     check("nested block ignored", not names and not errs)
     names, errs = hand_rolled_cases("@@ -0,0 +2,3 @@\n+    {\n+        x();\n+    }\n", head)
     check("scoped block in a helper before main is not a case", not names and not errs)
+    # Issue #3751: test_routing's cases live in `run_*()` runners in files without a main().
+    runner = ("static void helper() {\n    {\n    }\n}\nvoid run_part(alpacahttp::Router& router) {\n"
+              "    {\n        // case: in a runner\n        EXPECT(1);\n    }\n}\n")
+    names, errs = hand_rolled_cases(diff, runner)
+    check("block in a run_* runner is a case", set(names) == {"in a runner"} and not errs)
+    names, errs = hand_rolled_cases("@@ -0,0 +6,3 @@\n+    {\n+        EXPECT(1);\n+    }\n",
+                                    runner.replace("        // case: in a runner\n", ""))
+    check("unmarked block in a run_* runner is an error", not names and len(errs) == 1)
+    names, errs = hand_rolled_cases("@@ -0,0 +2,3 @@\n+    {\n+        x();\n+    }\n", runner)
+    check("scoped block in a helper beside a runner is not a case", not names and not errs)
+    # An unmarked block moved unchanged from the base's main() into a runner is not new (#3751).
+    unmarked = runner.replace("        // case: in a runner\n", "")
+    old_main = "int main() {\n    {\n        EXPECT(1);\n    }\n}\n"
+    names, errs = hand_rolled_cases("@@ -0,0 +6,3 @@\n+    {\n+        EXPECT(1);\n+    }\n", unmarked,
+                                    block_texts(old_main))
+    check("unmarked block moved from the base is not an error", not names and not errs)
+    names, errs = hand_rolled_cases("@@ -0,0 +6,3 @@\n+    {\n+        EXPECT(1);\n+    }\n", unmarked,
+                                    block_texts(old_main.replace("EXPECT(1)", "EXPECT(2)")))
+    check("unmarked block changed in the move is still an error", not names and len(errs) == 1)
+    names, errs = hand_rolled_cases("@@ -0,0 +6,3 @@\n+    {\n+        EXPECT(1);\n+    }\n", unmarked,
+                                    block_texts(old_main.replace("EXPECT(1);", "EXPECT( 1 )  ;")))
+    check("unmarked block moved and reformatted is not an error", not names and not errs)
     # Issue #993: a new block inserted directly before an existing one. Git slides it, so the
     # added lines are the new block's body plus the NEXT block's `    {`; the old reading
     # saw that `{` with no added marker after it.
