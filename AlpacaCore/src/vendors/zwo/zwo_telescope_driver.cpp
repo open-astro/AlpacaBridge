@@ -1022,7 +1022,7 @@ public:
     void set_tracking(bool tracking) override { write_tracking(tracking, TrackingWriter::Client); }
 
 private:
-    enum class TrackingWriter { Client, Park, JogEnd };
+    enum class TrackingWriter : std::uint8_t { Client, Park, JogEnd };
 
     // #4169 (decided by the owner on 2026-12-28): the client's last Tracking write is the state the mount has after a
     // jog ends. A client write the mount took is therefore the state the running jog's end puts back. It goes to every
