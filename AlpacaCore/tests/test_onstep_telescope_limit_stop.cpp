@@ -785,3 +785,26 @@ TEST_CASE("OnStep limit switch open - a GOTO that ends short names the stop code
         CHECK_FALSE(contains(message, "general error"));
     }
 }
+
+// #4112: a general error that is no limit stop (limit_stop_reason() is nullptr: 8 sync, 9 park, 10 goto sync, 11
+// unspecified) in the end frame of a GOTO is not a stop code. The GOTO is judged as usual: one that ended far from its
+// target is a far miss ("The GOTO ended N arcsec from its target"), and its text carries no stop-code suffix.
+// Falsified by: limit_stop_reason() returning a reason for code 8, 9, 10 or 11 (the GOTO then fails as "OnStep stopped
+// the GOTO ..." with the code in it).
+TEST_CASE("OnStep limit stop - a GOTO whose end frame has a general error that is no limit stop is judged as usual",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    for (const char digit : {'8', '9', ':', ';'}) {  // codes 8 to 11: '0' + code
+        CAPTURE(digit);
+        Rig rig;
+        rig.mount->hash_acks = true;
+        goto_started(rig);
+        show(rig, "npEW180#");
+        show(rig, (std::string("nNpEW18") + digit + "#").c_str());
+        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "The GOTO ended"));
+        CHECK(contains(message, "arcsec from its target"));
+        CHECK_FALSE(contains(message, "general error"));
+        CHECK_FALSE(contains(message, "OnStep stopped the GOTO"));
+    }
+}
