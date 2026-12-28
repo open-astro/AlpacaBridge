@@ -235,12 +235,12 @@ public:
             if (!arr[i].model) {
                 continue;
             }
-            // EnumV2 also lists standalone AFW filter wheels and AAF focusers,
-            // which are not cameras. Skip them (mirroring the flag guards in
-            // enumerate_filter_wheels/enumerate_focusers) so cameras[cameraIndex]
-            // — and the cameraIndex=0 default — never resolves to an accessory
-            // when a camera and an AFW/AAF are attached together.
-            if ((arr[i].model->flag & (Api::FLAG_FILTERWHEEL | Api::FLAG_AUTOFOCUSER)) != 0) {
+            // EnumV2 also lists standalone accessories (AFW filter wheels, AAF
+            // focusers, and ToupTek's CAA since SDK 62), which are not cameras.
+            // Skip them (mirroring the flag guards in enumerate_filter_wheels/
+            // enumerate_focusers) so cameras[cameraIndex] — and the cameraIndex=0
+            // default — never resolves to an accessory when both are attached.
+            if ((arr[i].model->flag & Api::kAccessoryFlags) != 0) {
                 continue;
             }
             ToupCameraInfo info;

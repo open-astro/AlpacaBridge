@@ -22,12 +22,14 @@ of Altair's download is vendored. The SDK ships no static library.
   new SDK directory needs its `license.txt`, and the `debian/copyright` path
   and year must follow.
 
-- **altaircam is the ToupTek SDK renamed.** Against `toupcam.h` 60.31488 it
-  differs only in the `Altaircam_` / `ALTAIRCAM_` prefixes, comments, the
-  `HToupCam` typedef alias that only `toupcam.h` declares, and
-  `Altaircam_Reset`, which only `altaircam.h` declares and the wrappers do not
-  call; every function the wrappers call has the same signature, every struct
-  the same layout, every constant the same value. Recheck that claim when either
+- **altaircam is the ToupTek SDK renamed.** Against `toupcam.h` 62.33366
+  every function the wrappers call has the same signature, every struct the
+  same layout, and every constant the wrappers use the same value. The rest
+  differs in the prefixes, comments, parameter and field names, and API that
+  only the newer `toupcam.h` declares. One flag bit has two meanings:
+  `0x0001000000000000` is `TOUPCAM_FLAG_CAA` (an accessory) in `toupcam.h` and
+  `ALTAIRCAM_FLAG_40GIGE` (a camera) in `altaircam.h`, so each traits struct
+  has its own `kAccessoryFlags`. Recheck that claim when either
   SDK is bumped: rename the prefixes in a copy of `altaircam.h` and diff it
   against `toupcam.h`.
 - **One wrapper implementation for both brands.** `ToupcamFamilySDK<Api>`

@@ -368,9 +368,12 @@ private:
     // retries and connect() closes the port itself, and a link already lost keeps its first reason.
     void lose_link_locked(const std::string& reason) {
         if (connected_) {
-            ALPACA_LOG_ERROR("iOptron",
-                             "iEFW link lost on " + config_.serial_port + ": " + reason + " (port released)");
-            set_fault(reason);
+            // A node-check latch that came first keeps its text (decision 0009 rule 5, issue #4177): the exchange's
+            // errno is only the dead fd that latch already reported.
+            const std::string latched = link_.fault();
+            const std::string& kept = latched == util::serial_link_unplugged_text() ? latched : reason;
+            ALPACA_LOG_ERROR("iOptron", "iEFW link lost on " + config_.serial_port + ": " + kept + " (port released)");
+            set_fault(kept);
             link_lost_.store(true);
             disconnect_locked();
         }
