@@ -77,7 +77,7 @@ Runs ConformU against a connected AlpacaBridge device and processes the results:
 - Safety checks: refuses to PR from `main`, blocks on uncommitted changes and failing ConformU reports
 - Auto-detects direct contributor vs fork and handles both flows
 - Runs the pre-submission checklist (tests, ConformU, changelog fragment, SUPPORTED-DRIVERS, instruction files, license headers, SDK cleanup)
-- Runs the quick pre-flight (`scripts/ci_preflight.sh`, every gate that needs no build) before pushing; CI runs the build and test gates, and the review waits for them
+- Runs the quick pre-flight (`scripts/ci_preflight.sh`) before pushing; CI runs the build and test gates, and the review waits for them
 - Builds the PR title and a body that follows `.github/PULL_REQUEST_TEMPLATE.md` (thinking path, linked issues, what changed, falsified by, decision records, verification, risks, model used), then creates the PR via `gh`; the `pr-template` job in `.github/workflows/pr-body.yml` (`scripts/check_pr_template.py`) fails a PR whose body drops a template section or leaves one unfilled, links no issue with `Fixes`/`Closes`/`Resolves`/`Refs #N` (or the bold labels of an in-PR issue description), gives no command under Verification, or writes a bare `None` (no reason) under Falsified by
 - Watches for the automated review verdict and batches fixes into single pushes (every push restarts a full fresh review)
 
@@ -207,7 +207,9 @@ Before pushing, run the quick pre-flight:
 ./scripts/ci_preflight.sh
 ```
 
-The default run takes about a minute and builds nothing: clang-format, the Unicode/Trojan-Source scan, the Python gates (stress registration, ConformU reports, docs drift, connect-error hook, layering, contract sweep, and the PR-body gates when `PR_BODY_FILE` is set), the beta VERSION split, cppcheck on changed C/C++ files, and — when the relevant files changed — shellcheck, the web UI JavaScript gate (`node --check` for syntax plus `node --test` for the pure formatters in `AlpacaHTTP/web/format.js`, triggered by changes under `AlpacaHTTP/web/` or `AlpacaHTTP/tests/web/`), and zizmor. It also runs on macOS with the stock bash 3.2 (pass `PREFLIGHT_NO_INSTALL=1` there). `/submit-pr` runs it automatically. `./scripts/ci_preflight.sh --self-test` checks the script itself (bash 3.2 guards, empty-diff SKIPs, quick-run SKIPs, no bash 4 construct); the CI `static-checks` job runs it on every PR.
+The default run builds nothing. Both `/submit-pr` and `/pr-checker` use it, including on docs-only branches. It runs the Python gates and the unit tests under `scripts/tests`. Set `PR_BODY_FILE` to check a draft PR. The [script header](../scripts/ci_preflight.sh) lists the exceptions left to CI. Docs-drift check 34 compares the commands in the `static-checks` job with the script and flags any gap outside `CI_ONLY_STATIC_GATES`.
+
+It also runs on macOS with the stock bash 3.2 (pass `PREFLIGHT_NO_INSTALL=1` there). `./scripts/ci_preflight.sh --self-test` checks the script itself (bash 3.2 guards, empty-diff SKIPs, quick-run SKIPs, no bash 4 construct); the CI `static-checks` job runs it on every PR.
 
 The build and test gates are reported `[SKIP]` in that run, because CI runs them on every PR and the review bot waits for them before it reviews. `PREFLIGHT_FULL=1 ./scripts/ci_preflight.sh` runs them locally on an arm64 Linux host too: both build+test configurations (vendors OFF and ON), clang-tidy, and the ASan+UBSan pass, which is on by default inside a full run since #588 and runs last, after zizmor; `RUN_SANITIZERS=0` opts out. The opt-in `RUN_TSAN=1` and `RUN_SCAN_BUILD=1` passes build their own trees and run in either mode.
 

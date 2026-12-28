@@ -284,21 +284,14 @@ skip or assume the answer:
 
 ## Step 4 — Local CI pre-flight, quick set (HARD BLOCK)
 
-CI runs a strict set of gates on every PR (`.github/workflows/ci.yml`), and the review bot waits for CI's build and test jobs before it reviews, so a red build costs CI minutes, not a review round. Locally, run the **quick set** before pushing: every gate that needs no build, in about a minute.
+Run the **quick set** before pushing. The default run builds nothing.
 
 ```bash
 ./scripts/ci_preflight.sh
 ```
 
-The script prints a `[PASS]/[FAIL]/[SKIP]` summary. The quick set, in order:
-
-1. **clang-format** changed lines (CI `format`)
-2. **Python gates**: Unicode / Trojan-Source scan, stress registration, `Falsified by` and PR template (when `PR_BODY_FILE` is set), ConformU reports, docs drift, connect-error hook, layering, contract sweep (each a step of CI `static-checks`, named after its gate; `Falsified by` and the PR template run in `pr-body.yml`)
-3. **Beta VERSION split** (`cmake -P` only, no configure; CI `build-test` step)
-4. **cppcheck** changed files (CI `cppcheck`)
-5. **shellcheck** — only if shell scripts changed (CI `static-checks`)
-6. **javascript** — `node --check` of web UI JS AND `node --test AlpacaHTTP/tests/web/*.test.js` (the file form -- the directory form breaks on Node 22), if either `AlpacaHTTP/web/*.js` or `AlpacaHTTP/tests/web/*.js` changed (CI `static-checks`)
-7. **zizmor** — only if `.github/workflows/*` changed (CI `zizmor`)
+The script owns the gate list and prints a `[PASS]/[FAIL]/[SKIP]` summary. Its header names the
+checks left to CI. Set `PR_BODY_FILE` to check the draft against the PR body gates in `pr-body.yml`.
 
 The build and test gates are reported `[SKIP] ... (quick run; PREFLIGHT_FULL=1 runs it, CI always does)`: both `run_all_tests.sh` passes (CI `build-test`, and `build-vendors-shard`, whose three shards each run every third test), clang-tidy and the ASan+UBSan pass (CI `sanitizers`). `PREFLIGHT_FULL=1` runs them too on an arm64 Linux host; they are full rebuilds and the slow part. `build-vendors-shard` in CI builds instrumented for gcov with atomic counters and the full pre-flight does not, so a test that only fails instrumented can pass locally and fail CI; read the failing shard's log, since `build-vendors` only reports that a shard did not pass.
 

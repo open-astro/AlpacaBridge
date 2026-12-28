@@ -308,6 +308,10 @@ Checks:
      exempt by name: they are paced by real time, which step_until is not.
      A helper that runs a call until it returns, or that wraps step_until,
      is not a copy.
+ 34. The quick pre-flight covers the repository scripts, unittest discovery,
+     ShellCheck and Node commands in ci.yml's static-checks job, apart from
+     CI_ONLY_STATIC_GATES (issue #4172). Compare each script and its mode:
+     a self-test does not replace a scan. File selection stays local.
 """
 
 import glob
@@ -3784,6 +3788,55 @@ def check_clock_stepper_single_home(root=ROOT):
     return _clock_stepper_findings(files)
 
 
+# --- check 34: Static checks vs quick pre-flight ----------------------------
+
+# The fragment requirement uses PR metadata for exemptions. The pre-flight
+# self-test runs a quick pre-flight itself. CI also runs the shell fixtures.
+CI_ONLY_STATIC_GATES = {
+    "python3 scripts/changelog_fragments.py --check-pr",
+    "scripts/ci_preflight.sh --self-test",
+    "scripts/test_host_setup.sh",
+    "scripts/test_build_deb.sh",
+    "scripts/test_run_fake_conformu.sh",
+}
+
+# Literal commands as written in run: lines, block scripts and shell if/&&
+# chains. The first option distinguishes --self-test, --check and --check-pr.
+# Base revisions and file lists differ by design. Ignore comments and prose.
+_STATIC_GATE = re.compile(
+    r"^(?:(?:- )?run: |(?:el)?if )?(?:! )?(?:bash )?(?:\./)?"
+    r"(python3 (?:-I )?(?:(?:\./)?(?:\.github/)?scripts/[\w./-]+\.py(?: --[\w-]+)?"
+    r"|-m unittest discover -s scripts/tests)"
+    r"|(?:\.github/)?scripts/[\w./-]+\.sh(?: --[\w-]+)?|shellcheck|node --(?:check|test))(?= |;|$)"
+)
+
+
+def _static_gates(text):
+    gates = set()
+    for line in text.splitlines():
+        for command in line.partition("#")[0].split("&&"):
+            match = _STATIC_GATE.match(" ".join(command.split()))
+            if match:
+                gates.add(match.group(1))
+    return gates
+
+
+def _static_gate_findings(ci, preflight, ci_only=CI_ONLY_STATIC_GATES):
+    required = _static_gates(_ci_job_block(ci, "static-checks") or "")
+    local = _static_gates(preflight)
+    if not required or not local:
+        return ["no static gates found in ci.yml's static-checks job or scripts/ci_preflight.sh"]
+    failures = ["scripts/ci_preflight.sh is missing a static-checks command: " + gate
+                for gate in sorted(required - ci_only - local)]
+    for gate in sorted(ci_only - (required - local)):
+        failures.append("stale CI_ONLY_STATIC_GATES entry: " + gate)
+    return failures
+
+
+def check_static_gates(root=ROOT):
+    return _static_gate_findings(read(".github/workflows/ci.yml", root), read("scripts/ci_preflight.sh", root))
+
+
 CHECKS = [
     ("Instruction discovery and Claude adapters", check_instruction_structure),
     ("CMake options documented in docs/development.md", check_cmake_options_documented),
@@ -3820,6 +3873,7 @@ CHECKS = [
     ("No udev rule the package installs lets every user open a device", check_installed_udev_rules_not_world),
     ("Test files use the one predicate wait in driver_rig.h", check_predicate_wait_single_home),
     ("Test files step the fake clock with step_until in driver_rig.h", check_clock_stepper_single_home),
+    ("Quick pre-flight covers static-checks commands", check_static_gates),
 ]
 
 
@@ -5496,6 +5550,34 @@ def self_test():
           _clock_stepper_findings({**cs_ok, "AlpacaCore/tests/test_z.cpp": cs_other}) == [])
     f = _clock_stepper_findings({"AlpacaCore/tests/test_ok.cpp": "int x;\n"})
     check("clock stepper: a rig with no step_until is a floor finding", len(f) == 1 and "defines no step_until" in f[0])
+
+    # Check 34: literal workflow and shell forms, including more than one mode per script.
+    ci = """jobs:
+  static-checks:
+    steps:
+      - run: python3 -I scripts/tool.py --self-test && python3 scripts/tool.py --check
+      - run: |
+          python3 -I -m unittest discover -s scripts/tests
+          ./scripts/only.sh
+          node --test "${tests[@]}"
+  build:
+    steps:
+      - run: python3 scripts/unrelated.py
+"""
+    local = """if python3 -I scripts/tool.py --self-test && python3 scripts/tool.py --check; then
+    python3 -I -m unittest discover -s scripts/tests
+elif ! node --test "${JS_TEST_FILES[@]}"; then
+    echo failure
+fi"""
+    only = {"scripts/only.sh"}
+    check("static gates: scoped to one job, with an explicit exception", not _static_gate_findings(ci, local, only))
+    for gate in ("python3 -I scripts/tool.py --self-test", "python3 scripts/tool.py --check",
+                 "python3 -I -m unittest discover -s scripts/tests", "node --test"):
+        changed = local.replace(gate, "python3 scripts/other.py") + "\n# " + gate
+        f = _static_gate_findings(ci, changed, only)
+        check("static gates: missing " + gate, len(f) == 1 and f[0].endswith(gate))
+    check("static gates: stale exemption", bool(_static_gate_findings(ci, local + "\n./scripts/only.sh", only)))
+    check("static gates: missing job", bool(_static_gate_findings("", local, set())))
 
     from check_instruction_structure import self_test as instruction_self_test
     instruction_self_test()
