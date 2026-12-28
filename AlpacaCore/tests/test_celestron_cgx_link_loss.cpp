@@ -506,7 +506,8 @@ TEST_CASE("Celestron CGX link loss - a Connect after a loss during a GoTo stops 
     const auto last_stop = std::max(ra_stop, dec_stop);
     for (auto frame = requests.begin(); frame != last_stop; ++frame) {
         INFO("command " << static_cast<int>(frame->command) << " to " << static_cast<int>(frame->destination));
-        CHECK((frame->command == 0xfe || frame->command == 0x05 || frame->command == 0x24));
+        const bool zero_rate = frame->command == 0x06 && frame->payload == std::vector<std::uint8_t>{0, 0, 0};
+        CHECK((frame->command == 0xfe || frame->command == 0x05 || frame->command == 0x24 || zero_rate));
     }
     CHECK(rig.mount->count_command(0x10, 0x24) == 1);
     CHECK(rig.mount->count_command(0x11, 0x24) == 1);
