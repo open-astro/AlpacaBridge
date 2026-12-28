@@ -40,6 +40,7 @@ using alpacacore::test::onstep_telescope::elapse;
 using alpacacore::test::onstep_telescope::index_of;
 using alpacacore::test::onstep_telescope::Rig;
 using alpacacore::test::onstep_telescope::show;
+using alpacacore::test::onstep_telescope::synchronous_call;
 using std::chrono::milliseconds;
 using std::chrono::seconds;
 
@@ -71,6 +72,11 @@ void land_first_goto(Rig& rig) {
     rig.mount->set_position(ra, dec);
     rig.mount->end_goto();
     REQUIRE(rig.tick());
+}
+
+// A synchronous SlewToAltAz, its wait stepped on the rig's clock.
+void synchronous_slew_alt_az(Rig& rig) {
+    synchronous_call(rig, [&] { rig.driver->slew_to_alt_az(40.0, 0.0); });
 }
 
 }  // namespace
@@ -664,4 +670,57 @@ TEST_CASE("OnStep Alt/Az correction - a plain :MS# with no reply is stopped and 
     CHECK_FALSE(contains(message, "no :MS# reply before the timeout"));
     CHECK(rig.mount->count(":Q#") == 1);
     CHECK(rig.mount->count(":MS#") == 1);
+}
+
+// A home someone else starts right after the GOTO (an 'h' frame, see the home watch tests) ends it: OnStepX refuses a
+// GOTO during a home (10.30h Goto.cpp request() ~l.439-443), so the :ST0# and the Alt/Az correction that a first GOTO
+// owes are not sent on that frame, and none later (a home with no switches shows 'h' with a GOTO, which sends nothing
+// anyway while it runs: the home watch test checks that bound).
+// Falsified by: judge_landing_locked() not testing end_goto_for_other_home_locked() (the poll section with no GOTO
+// sends :ST0# from the frame's own tracking stop); the synchronous section needs both judge_landing_locked() and
+// finish_slew_tracking_from_frame_locked() to stop testing it.
+TEST_CASE("OnStep Alt/Az correction - a home someone else started after the GOTO ends it: no :ST0#, no correction",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    const auto sends_nothing = [&] {
+        elapse(rig, seconds(1));
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 0);
+        CHECK(rig.mount->count(":MS#") == 1);
+        CHECK(rig.mount->count(":Q#") == 0);
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(rig.driver->get_slewing());  // Slewing follows the home
+    };
+    SECTION("poll, a home on switches: 'h' with no GOTO") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = mount_target(rig);
+        REQUIRE(rig.tick());
+        elapse(rig, seconds(30));
+        rig.mount->set_position(ra, dec);
+        show(rig, "NphgEW180#");  // the GOTO ended on its RA, tracking; a hand controller's home runs
+        rig.clock.advance(seconds(3));
+        sends_nothing();
+    }
+    SECTION("synchronous, a home on switches") {
+        std::atomic<int> stage{-1};
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":MS", 0) == 0) {
+                stage = 0;
+            } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 0) {
+                stage = 1;  // the GOTO the fake shows runs
+            } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 1) {
+                const auto [ra, dec] = mount_target(rig);
+                rig.mount->set_position(ra, dec);
+                rig.mount->set_status("NphgEW180#");
+                stage = 2;
+            }
+        });
+        CHECK_NOTHROW(synchronous_slew_alt_az(rig));
+        rig.mount->set_on_command(nullptr);
+        CHECK(rig.mount->count(":ST0#") == 0);
+        CHECK(rig.mount->count(":MS#") == 1);
+        CHECK(rig.mount->count(":Q#") == 0);
+        CHECK(rig.driver->get_slewing());
+    }
 }

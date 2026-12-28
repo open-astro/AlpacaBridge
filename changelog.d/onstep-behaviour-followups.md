@@ -1,0 +1,3 @@
+### Fixed
+
+- **OnStep: a home someone else starts right after this driver's GOTO is no longer judged or stopped as part of that GOTO**. OnStepX refuses a home while a GOTO runs, so an `h` in `:GU#` after this driver's GOTO is a new home (a hand controller's, or another program's). On a mount with switches the frame shows `h` with no GOTO and the driver judged the home's position as a far miss (`:Q#`); on a mount without switches the home runs as a GOTO (`h` with a GOTO), so the GOTO bound stopped it, or the old target was judged a far miss when it ended. Either frame now ends this driver's GOTO: no landing judgement, no GOTO bound stop, no Alt/Az correction and no tracking restore or stop (OnStepX refuses a GOTO during a home); the home runs on and Slewing follows it.

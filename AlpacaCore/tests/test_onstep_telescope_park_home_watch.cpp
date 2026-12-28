@@ -600,6 +600,70 @@ TEST_CASE("OnStep home watch - a hand-controller home does not end a synchronous
     CHECK(rig.mount->count(":hQ#") == 0);
 }
 
+// A home someone else starts right after this driver's GOTO ends that GOTO: OnStepX refuses a home while a GOTO runs
+// (10.30h Home.cpp request()), and this driver's own GOTO never shows 'h' (only Home.cpp sets HS_HOMING), so an 'h' in
+// a frame after the GOTO is a new home. Its target is dropped: the home, which has moved the mount 45 degrees of RA
+// from the target, is no far miss (no :Q#), the GOTO bound does not stop it, and Slewing follows it. A mount with
+// switches shows the home as 'h' with no GOTO; one without runs it as a GOTO (Home.cpp l.137-139), 'h' with a GOTO and
+// no 'N'. Falsified by: judge_landing_locked() not testing end_goto_for_other_home_locked() (the "no GOTO" sections: a
+// far miss, :Q#); finish_slew_if_ended_locked() not calling it for a frame with a GOTO (the "poll" sections with a
+// GOTO: the GOTO bound stops the home, and the far miss is judged when it ends); other_home_after_goto_locked()
+// requiring
+// "!status.is_slewing" again (the synchronous section with a GOTO runs to the bound and stops the home).
+TEST_CASE("OnStep home watch - a home someone else started right after a GOTO is not that GOTO's far miss",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    constexpr double kFarRaHours = 15.0;  // 3 hours (45 degrees) of RA from the GOTO's target
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    // The home after the call or the poll has run for far longer than the GOTO bound; it ends by itself.
+    const auto home_runs_on_and_ends = [&] {
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(rig.driver->get_slewing());
+        for (int i = 0; i < 3; ++i) {
+            elapse(rig, seconds(500));  // past the longest GOTO bound (20 minutes)
+        }
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(rig.driver->get_slewing());
+        show(rig, "NpHEo180#");
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK(rig.mount->count(":Q#") == 0);
+        CHECK(rig.mount->count(":hQ#") == 0);
+        CHECK(rig.mount->count(":MS#") == 1);
+    };
+    const auto synchronous_slew_over = [&](const char* home_status) {
+        std::atomic<int> stage{-1};  // -1: the :MS# has not gone out
+        rig.mount->set_on_command([&, home_status](const std::string& chunk) {
+            if (chunk.rfind(":MS", 0) == 0) {
+                stage = 0;
+            } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 0) {
+                rig.mount->set_status("pEW180#");  // the GOTO runs
+                stage = 1;
+            } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 1) {
+                rig.mount->set_position(kFarRaHours, 45.0);  // it ended, and someone's home has moved the mount
+                rig.mount->set_status(home_status);
+                stage = 2;
+            }
+        });
+        CHECK_NOTHROW(synchronous_slew(rig, 12.0, 45.0));
+        rig.mount->set_on_command(nullptr);
+        home_runs_on_and_ends();
+    };
+    const auto poll_over = [&](const char* home_status) {
+        rig.driver->slew_to_coordinates_async(12.0, 45.0);
+        show(rig, "pEW180#");  // the GOTO runs
+        rig.clock.advance(seconds(3));
+        rig.mount->set_position(kFarRaHours, 45.0);
+        show(rig, home_status);
+        home_runs_on_and_ends();
+    };
+    SECTION("synchronous, a home on switches: 'h' with no GOTO") { synchronous_slew_over("NphgEW180#"); }
+    SECTION("synchronous, a home with no switches: 'h' with a GOTO") { synchronous_slew_over("phEW180#"); }
+    SECTION("poll, a home on switches: 'h' with no GOTO") { poll_over("NphgEW180#"); }
+    SECTION("poll, a home with no switches: 'h' with a GOTO") { poll_over("phEW180#"); }
+}
+
 // OnStep 4.x has no 'h' in :GU# (Command.ino ~721): its switch home shows 'g'. checkHome() (Home.ino) leaves no frame
 // between the passes or before 'H' on ESP32 (a sub-millisecond window on other boards), so Slewing follows the 'g' of
 // the FindHome this driver started and watches; a frame with no 'g' and no 'H' reads false, and a plain guide 'g' with

@@ -4887,6 +4887,9 @@ private:
 
     // finish_slew_tracking_locked() on the frame's status, written through. True when it sent the Alt/Az correction.
     bool finish_slew_tracking_from_frame_locked() const {
+        if (end_goto_for_other_home_locked(frame_status_locked())) {
+            return false;  // OnStepX refuses a GOTO during a home: no correction, no tracking write
+        }
         bool correction_started = false;
         if (const auto tracking = finish_slew_tracking_locked(frame_status_locked().is_tracking, correction_started)) {
             write_status_locked([on = *tracking](MountStatus& status) { status.is_tracking = on; });
@@ -4942,18 +4945,49 @@ private:
         }
     }
 
-    // A frame with no GOTO and 'h': a home started after this GOTO ended, by a hand controller or by a FindHome on this
-    // driver, whoever started it (OnStepX refuses a home while a GOTO runs, 10.30h Home.cpp request(): goTo.state !=
-    // GS_NONE -> CE_SLEW_IN_MOTION). Slewing follows that 'h' (get_slewing_locked()), but it is no part of this
-    // slew: the synchronous wait ends with the GOTO, and the home is left running, not stopped at the GOTO bound.
-    // Nothing else that holds Slewing true (a MoveAxis, the grace window, a stop owed) is overridden.
+    // An 'h' in the status of a mount this driver has no FindHome running on (no park_home_request_ for one): a home
+    // someone else started after this driver's GOTO ended, by a hand controller or by a FindHome from another program.
+    // OnStepX refuses a home while a GOTO runs (10.30h Home.cpp request(): goTo.state != GS_NONE ->
+    // CE_SLEW_IN_MOTION), and this driver's own GOTO shows no 'h' (it never sets home.state; Status.command.cpp:49
+    // writes 'h' for HS_HOMING alone). The home shows with no GOTO on a mount that homes on switches ('N') and as a
+    // GOTO on one without (Home.cpp l.137-139 sets HS_HOMING, then goTo.request()), so 'h' decides, not the GOTO flag.
+    bool shows_other_home_locked(const MountStatus& status) const { return status.is_homing && !park_home_request_; }
+
+    // The status shows a home someone else started after this driver's GOTO (shows_other_home_locked()): that ends
+    // this GOTO. Its target is dropped (no far-miss judgement, so no :Q#), and with it the Alt/Az correction, the
+    // tracking restore or stop and the GOTO bound: OnStepX refuses a GOTO during a home, and the bound would stop a
+    // home that is no part of this slew. The home runs on, and Slewing follows its 'h' (get_slewing_locked()). True
+    // when the status shows one. A home of this driver's own FindHome finds nothing of a GOTO left to drop
+    // (begin_motion_command_locked()).
+    bool end_goto_for_other_home_locked(const MountStatus& status) const {
+        if (!shows_other_home_locked(status)) {
+            return false;
+        }
+        if (goto_target_ || goto_deadline_ || goto_unlanded_locked() || alt_az_correction_) {
+            ALPACA_LOG_INFO("OnStep",
+                            "A home that someone else started ended this driver's GOTO: its landing is not judged "
+                            "and no correction or tracking write follows");
+        }
+        alt_az_correction_.reset();
+        goto_deadline_.reset();
+        goto_target_.reset();
+        goto_first_stop_code_ = 0;
+        goto_running_ = false;
+        goto_seen_slewing_ = false;
+        tracking_before_slew_ = false;
+        untrack_after_slew_ = false;
+        return true;
+    }
+
+    // A status with 'h' after this GOTO (shows_other_home_locked(), with or without a GOTO flag): the synchronous wait
+    // ends with the GOTO, and the home is left running, not stopped at the GOTO bound. Nothing else that holds Slewing
+    // true (a MoveAxis, the grace window, a stop owed) is overridden.
     bool other_home_after_goto_locked() const {
         if (manual_axis_slewing_[0] || manual_axis_slewing_[1] || relink_stop_.stop_owed() ||
             slew_hold_.active(clock_.now())) {
             return false;
         }
-        const MountStatus status = served_status_locked();
-        return status.is_homing && !status.is_slewing;
+        return shows_other_home_locked(served_status_locked());
     }
 
     void wait_for_slew_complete_locked(StateLock& lock) const {
@@ -5563,6 +5597,9 @@ private:
                                                  ? std::optional<Position>(Position{frame.ra_hours, frame.dec_degrees})
                                                  : std::nullopt);
         if (frame.status.is_slewing) {
+            // A home on a mount without switches runs as a GOTO and shows both (10.30h Home.cpp l.137-139): it ends
+            // this GOTO (a frame with no GOTO is judged, and so tested, in judge_landing_locked()).
+            end_goto_for_other_home_locked(frame.status);
             goto_seen_slewing_ = goto_seen_slewing_ || goto_target_.has_value();  // its end is judged (#2406)
             return;
         }
@@ -5635,7 +5672,8 @@ private:
     // during the GOTO leaves it unjudged; one that changes nothing keeps the check (set_tracking()).
     // TODO(#2406): check on a rig that :GU# shows no GOTO only once both axes have stopped.
     void judge_landing_locked(const PolledFrame& frame) const {
-        if (!goto_target_ || !goto_seen_slewing_ || frame.status.is_slewing || !frame.equatorial_known) {
+        if (end_goto_for_other_home_locked(frame.status) || !goto_target_ || !goto_seen_slewing_ ||
+            frame.status.is_slewing || !frame.equatorial_known) {
             return;
         }
         util::MountPosition target = *goto_target_;
