@@ -381,10 +381,10 @@ TEST_CASE("ZWO Camera Driver - Name and identity getters answer while a connect 
     std::thread connector([&] { camera->set_connected(true); });
     REQUIRE(wait_for_flag(open_entered));
 
-    CHECK(timed([&] { (void)camera->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)camera->get_unique_id(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)camera->get_sensor_name(); }) < kGetterBudget);
-    CHECK(timed([&] { CHECK_FALSE(camera->get_connected()); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { (void)camera->get_name(); }));
+    CHECK(answers_while_held([&] { (void)camera->get_unique_id(); }));
+    CHECK(answers_while_held([&] { (void)camera->get_sensor_name(); }));
+    CHECK(answers_while_held([&] { CHECK_FALSE(camera->get_connected()); }));
     CHECK_FALSE(info_read_during_open.load());  // the name getter does not reach the SDK behind the open
     CHECK_FALSE(release_open.load());           // the open is still held, so the timings above are not vacuous
 

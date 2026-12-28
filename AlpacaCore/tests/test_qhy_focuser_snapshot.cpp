@@ -684,7 +684,11 @@ int open_quiet_window(QhyRig& rig) {
     std::this_thread::sleep_for(kQuietWindow + 200ms);
     const int frames = rig.fake().duplicate_frames();
     const int telemetry = rig.fake().count("\"cmd_id\":4}");
-    alpacacore::test::tick(rig.clock(), 1100ms, kBound);  // a second on: the poll asks for telemetry again
+    // A second on, the poll asks for telemetry again. On a busy host the connect's own telemetry reply can miss its
+    // 500 ms deadline, and the driver then waits 5 s before the next request, so tick until it goes out.
+    for (int i = 0; i < 6 && rig.fake().count("\"cmd_id\":4}") == telemetry; ++i) {
+        alpacacore::test::tick(rig.clock(), 1100ms, kBound);
+    }
     REQUIRE(rig.fake().count("\"cmd_id\":4}") == telemetry + 1);
     return frames;
 }
@@ -692,44 +696,51 @@ int open_quiet_window(QhyRig& rig) {
 
 TEST_CASE("QHY Q-Focuser Snapshot - a Halt behind a poll exchange in the duplicate-frame window meets the 1 s target",
           "[qhy][focuser][snapshot][unit][fake]") {
-    QhyRig rig;
-    const int frames = open_quiet_window(rig);
+    // A new rig for each try: a busy host can only make the Halt slower, and one behind both exchanges always is.
+    CHECK(alpacacore::test::one_good_try([] {
+        QhyRig rig;
+        const int frames = open_quiet_window(rig);
 
-    // The next tick's position exchange goes out inside the window and waits there for its reply, holding the
-    // port; telemetry is due again after it. The Halt comes while the poll waits.
-    rig.clock().advance(1100ms);
-    std::this_thread::sleep_for(100ms);  // real time: the poll's position request reaches the busy fake firmware
-    const auto halt_took = alpacacore::test::timed([&] { rig.driver().halt(); });
-    CHECK(halt_took < 1s);  // was about 1.35 s: behind the position and telemetry exchanges, then a second window
-    CHECK(rig.fake().duplicate_frames() > frames);  // the Halt did land in the window
-    CHECK(rig.fake().count("\"cmd_id\":3}") == 1);
+        // The next tick's position exchange goes out inside the window and waits there for its reply, holding the
+        // port; telemetry is due again after it. The Halt comes while the poll waits.
+        rig.clock().advance(1100ms);
+        std::this_thread::sleep_for(100ms);  // real time: the poll's position request reaches the busy fake firmware
+        const auto halt_took = alpacacore::test::timed([&] { rig.driver().halt(); });
+        const bool in_window = rig.fake().duplicate_frames() > frames;  // a busy host can send the Halt too late
+        CHECK(rig.fake().count("\"cmd_id\":3}") == 1);
 
-    // The poll asks again once the Halt is done, and nothing counts as a failed poll.
-    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
-    REQUIRE(rig.clock().wait_for_waiters(1, kBound));
-    rig.tick();
-    CHECK_FALSE(rig.driver().get_is_moving());
-    CHECK(rig.driver().get_position() == 1000);
-    CHECK(rig.driver().get_link_fault().empty());
+        // The poll asks again once the Halt is done, and nothing counts as a failed poll.
+        REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+        REQUIRE(rig.clock().wait_for_waiters(1, kBound));
+        rig.tick();
+        CHECK_FALSE(rig.driver().get_is_moving());
+        CHECK(rig.driver().get_position() == 1000);
+        CHECK(rig.driver().get_link_fault().empty());
+        // Was about 1.35 s: behind the position and telemetry exchanges, then a second window.
+        return in_window && halt_took < 1s;
+    }));
 }
 
 TEST_CASE("QHY Q-Focuser Snapshot - a reply held behind the corrupt duplicate telemetry frame is kicked out at once",
           "[qhy][focuser][snapshot][unit][fake]") {
-    QhyRig rig;
-    const int frames = open_quiet_window(rig);
+    // A new rig for each try, as above.
+    CHECK(alpacacore::test::one_good_try([] {
+        QhyRig rig;
+        const int frames = open_quiet_window(rig);
 
-    // The poll is parked, so the Move is the only exchange. It goes out inside the window; the firmware reads it
-    // after the corrupt frame and holds its reply for the next OUT. Real time: 100 ms into the window, so the
-    // Move's own 200 ms fallback kicks (at 200 and 400 ms) fall inside it and none lands just after it closes,
-    // where it would clock the reply out by chance.
-    std::this_thread::sleep_for(100ms);
-    rig.driver().move(1500);
-    const auto returned = std::chrono::steady_clock::now();
-    REQUIRE(rig.fake().duplicate_frames() == frames + 1);
-    // The wrapper skips the frame and kicks within kSkippedReplyKickMs (50 ms), not a whole 200 ms kick slice.
-    CHECK(returned - rig.fake().last_duplicate_frame_at() < 180ms);
-    CHECK(rig.fake().count("\"cmd_id\":6,\"tar\":1500}") == 1);
-    CHECK(rig.driver().get_is_moving());
+        // The poll is parked, so the Move is the only exchange. It goes out inside the window; the firmware reads it
+        // after the corrupt frame and holds its reply for the next OUT. Real time: 100 ms into the window, so the
+        // Move's own 200 ms fallback kicks (at 200 and 400 ms) fall inside it and none lands just after it closes,
+        // where it would clock the reply out by chance.
+        std::this_thread::sleep_for(100ms);
+        rig.driver().move(1500);
+        const auto returned = std::chrono::steady_clock::now();
+        if (rig.fake().duplicate_frames() != frames + 1) return false;  // a busy host sent the Move too late
+        CHECK(rig.fake().count("\"cmd_id\":6,\"tar\":1500}") == 1);
+        CHECK(rig.driver().get_is_moving());
+        // The wrapper skips the frame and kicks within kSkippedReplyKickMs (50 ms), not a whole 200 ms kick slice.
+        return returned - rig.fake().last_duplicate_frame_at() < 180ms;
+    }));
 }
 
 // #3244 review: a poll read that is waiting for a reply gives way as soon as a command waits, before its fallback

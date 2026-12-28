@@ -61,12 +61,15 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <deque>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::test {
 
@@ -165,7 +168,16 @@ public:
             tcsetattr(keepalive_fd_, TCSANOW, &tty);
         }
     }
-    ~PtyPair() { close_all(); }
+    /// The master closes, so the node is gone, but the slave handle goes to retired_slaves() and keeps the number
+    /// allocated, as sever() does: a driver whose fake a case destroyed still holds the path, and its next connect
+    /// must get ENOENT, not the port of a fake in another test process that was given the freed number.
+    ~PtyPair() {
+        if (master_fd_ >= 0) {
+            ::close(master_fd_);
+            master_fd_ = -1;
+        }
+        retired_slaves().keep(std::exchange(keepalive_fd_, -1));
+    }
     PtyPair(const PtyPair&) = delete;
     PtyPair& operator=(const PtyPair&) = delete;
 
@@ -175,7 +187,7 @@ public:
     /// The keep-alive slave handle. It shares one termios with every other
     /// fd open on the slave, so a fake can read back the line speed the
     /// driver configured (FakeSkyWatcherSerialBoard::line_baud()).
-    /// -1 after sever(), but the descriptor stays a live slave until the destructor, on purpose (see sever()).
+    /// -1 after sever(), but the descriptor stays a live slave on purpose, past the destructor too (see ~PtyPair()).
     int keepalive_fd() const { return severed_.load() ? -1 : keepalive_fd_; }
     /// Empty after sever(): the path named a pty that no longer exists. By
     /// value, so a copy taken before the cut is not emptied underneath the
@@ -184,12 +196,12 @@ public:
 
     /// Release the pty master now: the driver's writes on the slave fail with EIO
     /// and its reads return 0 at once from here on, which is what a USB
-    /// unplug looks like (issues #237, #772). Not reversible, and slave_path() is cleared here (not
-    /// in close_all(), which the destructor also runs) so a test that tried
-    /// to reopen the severed pty fails on an empty path.
+    /// unplug looks like (issues #237, #772). Not reversible, and slave_path() is cleared here so a
+    /// test that tried to reopen the severed pty fails on an empty path. (close_all() is only for a
+    /// constructor that fails; the destructor does not run it.)
     ///
     /// The driver still holds the path it was made with, so the keep-alive slave
-    /// stays open until the destructor (issue #3802): the node is gone with the
+    /// stays open (issue #3802), past the destructor too: the node is gone with the
     /// master, but an open slave keeps its number allocated, so a reconnect gets
     /// ENOENT. A freed number goes to the next pty on the host, often a fake of a
     /// case ctest runs beside this one, whose port the reconnect would claim.
@@ -212,7 +224,41 @@ public:
         slave_path_.clear();
     }
 
+    /// Closes the slave handles that destroyed pairs left behind, for a case that counts descriptors.
+    static void release_retired() { retired_slaves().release(); }
+
+    /// How many destroyed pairs keep their number. A case that destroys more before a driver retries an old path has
+    /// no such guard for the oldest ones; the limit keeps a run of the whole suite in one process inside its
+    /// descriptor limit.
+    static constexpr std::size_t kMaxRetired = 16;
+
 private:
+    class RetiredSlaves {
+    public:
+        ~RetiredSlaves() { release(); }
+        void keep(int fd) {
+            if (fd < 0) return;
+            const std::lock_guard<std::mutex> lock(mutex_);
+            fds_.push_back(fd);
+            if (fds_.size() <= kMaxRetired) return;
+            ::close(fds_.front());
+            fds_.pop_front();
+        }
+        void release() {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            for (const int fd : fds_) ::close(fd);
+            fds_.clear();
+        }
+
+    private:
+        std::mutex mutex_;
+        std::deque<int> fds_;
+    };
+    static RetiredSlaves& retired_slaves() {
+        static RetiredSlaves slaves;
+        return slaves;
+    }
+
     void close_all() {
         if (keepalive_fd_ >= 0) {
             ::close(keepalive_fd_);

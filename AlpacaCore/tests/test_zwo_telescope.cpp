@@ -844,8 +844,8 @@ TEST_CASE("ZWO Mount Telescope Driver - Name and UniqueID answer while a connect
     driver->connect();
     REQUIRE(mount.wait_until_held(std::chrono::seconds(2)));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { (void)driver->get_name(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_unique_id(); }));
     CHECK(driver->get_connecting());  // the reply is still held, so the timings above are not vacuous
 
     mount.release();
@@ -899,9 +899,9 @@ TEST_CASE("ZWO Mount Telescope Driver - Name answers while a site write is in fl
     });
     REQUIRE(mount.wait_until_held(std::chrono::seconds(2)));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_aperture_diameter(); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { (void)driver->get_name(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_unique_id(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_aperture_diameter(); }));
 
     mount.release();
     writer.join();

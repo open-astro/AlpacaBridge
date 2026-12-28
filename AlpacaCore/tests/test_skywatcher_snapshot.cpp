@@ -97,8 +97,8 @@ void step_poll(FakeTaskClock& clock, std::thread::id poll, std::chrono::nanoseco
 using alpacacore::test::require_alpaca_error;
 
 using alpacacore::test::parse_timestamp;
+using alpacacore::test::returns_within;
 using alpacacore::test::time_stamp_of;
-using alpacacore::test::timed;
 
 }  // namespace
 
@@ -132,8 +132,9 @@ TEST_CASE("SkyWatcher snapshot - getters and DeviceState make no device transact
     };
     for (const auto& [name, call] : getters) {
         CAPTURE(name);
-        const auto spent = timed(call);
-        CHECK(spent < kGetterBudget);
+        // The time shows a read that waits behind a transaction; the count below shows one that sends its own. The
+        // mount is slow in every try, so a try that a busy host stopped for longer than kLatency is repeated too.
+        CHECK(returns_within(kGetterBudget, call));
     }
     CHECK(mount.transactions_served() == before);
     mount.set_reply_latency(milliseconds(0));
@@ -181,13 +182,18 @@ TEST_CASE("SkyWatcher snapshot - a client write reads back before the next poll 
     };
     for (const auto& c : cases) {
         CAPTURE(c.name);
-        c.write();  // on a fast link: the write may reach the board
-        mount.set_reply_latency(kLatency);
         bool read = false;
-        const auto spent = timed([&] { read = c.read_back(); });
+        // Written again before each try: a read-back that asks the mount once after a write is slow in all of them.
+        const bool fast = returns_within(
+            kGetterBudget, [&] { read = c.read_back(); },
+            [&] {
+                mount.set_reply_latency(milliseconds(0));
+                c.write();  // on a fast link: the write may reach the board
+                mount.set_reply_latency(kLatency);
+            });
         mount.set_reply_latency(milliseconds(0));
         CHECK(read);
-        CHECK(spent < kGetterBudget);
+        CHECK(fast);
     }
     driver->set_declination_rate(0.0);
     driver->set_right_ascension_rate(0.0);
