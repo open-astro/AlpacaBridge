@@ -410,6 +410,7 @@ public:
             throw AlpacaException("Not connected to mount");
         }
 
+        discard_stale_input_locked();
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to mount");
@@ -934,6 +935,20 @@ private:
         if (socket_fd_ >= 0) {
             close(socket_fd_);
             socket_fd_ = -1;
+        }
+    }
+
+    // What came in since the last exchange answers nothing that is still asked: a handset that stops a moving axis
+    // acknowledges the blind stop commands after send_command_blind() has stopped reading (#4213). Left in the buffer,
+    // one of those '#' ends the next reply before it arrives, and every reply after it is one behind. A dead link is
+    // left to the write and the read that follow.
+    void discard_stale_input_locked() {
+        if (connection_type_ == ConnectionType::Serial) {
+            tcflush(serial_fd_, TCIFLUSH);
+            return;
+        }
+        char stale[64];
+        while (::recv(socket_fd_, stale, sizeof stale, MSG_DONTWAIT) > 0) {
         }
     }
 

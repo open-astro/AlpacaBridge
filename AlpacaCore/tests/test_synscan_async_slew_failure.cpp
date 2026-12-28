@@ -1670,6 +1670,74 @@ TEST_CASE("SynScan AbortSlew - the status poll stays off the line just after a s
     driver->set_connected(false);
 }
 
+// The handset acknowledges the stop commands late, after the blind send stopped reading: the '#' of one of them ended
+// the next `L` at once, with no answer, and every reply after it was one behind (EQM-35 Pro, 2026-12-28).
+TEST_CASE("SynScan - an acknowledgement that comes late does not answer the next query (#4213)",
+          "[synscan][telescope][protocol]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+
+    server.push("##0#");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the bytes are in the client's buffer
+    const int reads_before = st->command_count('e');
+    CHECK_NOTHROW(wrapper.get_ra_dec_raw(true));
+    CHECK(st->command_count('e') == reads_before + 1);  // a reply that is not the pair is asked for again
+    driver->set_connected(false);
+}
+
+// The handset answers nothing for 1.55 s after a stop of a moving axis (EQM-35 Pro, 2026-12-28). A poll that came due
+// while the stop commands went out sent its `L` right behind them, and the next command waited for its timeout.
+TEST_CASE("SynScan - a poll that meets the stop of a moving mount waits out the quiet window (#4213)",
+          "[synscan][telescope][moveaxis][abort][timing]") {
+    const bool abort = GENERATE(false, true);
+    const bool sampling = GENERATE(false, true);  // the poll is between two exchanges, not just due
+    CAPTURE(abort, sampling);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_tracking(false);
+    advance_for(clock, std::chrono::milliseconds(3500));
+    driver->move_axis(0, 4.0);
+    advance_for(clock, std::chrono::milliseconds(200));
+
+    const auto stop = [&] { abort ? driver->abort_slew() : driver->move_axis(0, 0.0); };
+    std::atomic<bool> fired{false};
+    std::future<void> stopping;
+    st->before_reply = [&](const std::string& command) {
+        if (command[0] != (sampling ? 'L' : (abort ? 'M' : 'P')) || fired.exchange(true)) return;
+        if (sampling) {
+            stopping = std::async(std::launch::async, stop);
+        } else {
+            clock.advance(std::chrono::seconds(1));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the other thread reaches the line
+    };
+    const int reads_before = st->command_count('e');
+    if (sampling) {
+        clock.advance(std::chrono::seconds(1));
+        REQUIRE(wait_until([&] { return fired.load(); }, 5s));
+        REQUIRE(wait_until([&] { return stopping.valid(); }, 5s));
+        stopping.get();
+    } else {
+        stop();
+    }
+    REQUIRE(fired.load());
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // AbortSlew's own stop check reads the position 250 ms in, on the clock that stands still here.
+    CHECK(st->command_count('e') == reads_before);
+    advance_for(clock, std::chrono::milliseconds(3500));
+    CHECK(wait_until([&] { return st->command_count('e') > reads_before; }, 5s));
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan PulseGuide - the end of an RA pulse does not turn tracking back on after a keypad change",
           "[synscan][telescope][pulseguiding][tracking]") {
     auto st = make_handset();
