@@ -6,9 +6,11 @@
 # branch can be proven clean *before* it is pushed and a PR is opened. The
 # /submit-pr skill calls this; it is also runnable by hand.
 #
-# The default run is the QUICK set: every gate that needs no build (clang-format,
-# the Python gates, the beta VERSION split, cppcheck, shellcheck, the web UI
-# JavaScript and zizmor), in about a minute. The build and test gates (both
+# The default QUICK run builds nothing. It runs the Python gates and unit
+# tests, the beta VERSION split and local analysis. ShellCheck, JavaScript
+# and zizmor depend on the diff. CI checks the PR's fragment requirement
+# and runs the shell self-tests (CI_ONLY_STATIC_GATES in check_docs_drift.py).
+# Set PR_BODY_FILE to check the PR body. The build and test gates (both
 # run_all_tests.sh passes, clang-tidy and the ASan+UBSan pass) run only with
 # PREFLIGHT_FULL=1 and are reported [SKIP] otherwise. CI runs every one of them on
 # each PR, and the review bot waits for those CI jobs before it reviews, so a red
@@ -394,8 +396,8 @@ self_test() {
     fi
   done
   for n in 'unicode scan' 'stress-test registration' 'falsified-by' 'pr-template' 'ConformU report validation' \
-    'docs drift check' 'connect-error hook' 'serial port ownership' 'layering gate' 'contract sweep registration' \
-    'beta VERSION split' 'duplication'; do
+    'script self-tests' 'script unit tests' 'docs drift check' 'connect-error hook' 'serial port ownership' \
+    'layering gate' 'contract sweep registration' 'vendor binaries' 'beta VERSION split' 'duplication'; do
     if ! printf '%s\n' "${summary}" | grep -qE "^  \[(PASS|SKIP|FAIL)\] ${n}"; then
       st_fail "summary does not list ${n}"
     fi
@@ -407,7 +409,7 @@ self_test() {
   done
   # The inner run must not inherit the caller's RUN_TSAN, RUN_SCAN_BUILD or
   # PR_BODY_FILE: with them the self-test would build or read files (issue #2089).
-  for n in 'falsified-by \(no PR body\)' 'pr-template \(no PR body\)'; do
+  for n in 'falsified-by \(no PR body\)' 'pr-template \(no PR body\)' 'decision-records \(no PR body\)'; do
     if ! printf '%s\n' "${summary}" | grep -qE "^  \[SKIP\] ${n}"; then
       st_fail "inner quick run read the caller's PR_BODY_FILE: ${n} not recorded as SKIP"
     fi
@@ -606,6 +608,45 @@ else
   record FAIL "stress-test registration"
 fi
 
+# --- script tests from static-checks ----------------------------------------
+
+section "Script self-tests"
+if python3 scripts/check_adr_authorization.py --self-test \
+   && python3 scripts/check_adr_scope.py --self-test \
+   && python3 -I scripts/ci_build_reach.py --self-test \
+   && python3 scripts/nightly_version.py --self-test \
+   && python3 scripts/prune_actions_caches.py --self-test \
+   && python3 scripts/close_linked_issues.py --self-test \
+   && python3 scripts/scheduled_run_issue.py --self-test \
+   && python3 -I scripts/mutation_survivors.py --self-test \
+   && python3 scripts/check_issue_labels.py --self-test \
+   && python3 scripts/stale_issues.py --self-test; then
+  record PASS "script self-tests"
+else
+  record FAIL "script self-tests"
+fi
+
+section "Script unit tests"
+if python3 -I -m unittest discover -s scripts/tests; then
+  record PASS "script unit tests"
+else
+  record FAIL "script unit tests"
+fi
+
+# --- PR body: decision records ---------------------------------------------
+
+section "Decision records (PR body)"
+if [ -z "${PR_BODY_FILE:-}" ]; then
+  record SKIP "decision-records (no PR body)"
+elif [ ! -f "${PR_BODY_FILE}" ]; then
+  echo "decision-records: PR_BODY_FILE is set but ${PR_BODY_FILE} does not exist"
+  record FAIL "decision-records"
+elif python3 scripts/check_adr_scope.py --base "${MERGE_BASE}" --body-file "${PR_BODY_FILE}"; then
+  record PASS "decision-records"
+else
+  record FAIL "decision-records"
+fi
+
 # --- gate 2b2: Falsified by: lines for new test cases -----------------------
 
 section "Falsified-by (PR body)"
@@ -671,7 +712,7 @@ if python3 scripts/check_docs_drift.py --self-test && python3 scripts/check_docs
    && python3 scripts/release_tag.py --self-test \
    && python3 scripts/release_prune.py --self-test \
    && python3 scripts/merge_down.py --self-test \
-   && python3 scripts/coverage_ratchet.py --self-test \
+   && python3 -I scripts/coverage_ratchet.py --self-test \
    && python3 scripts/dependency_snapshot.py --self-test \
    && python3 scripts/dependency_snapshot.py --check \
    && python3 scripts/dependency_updates.py --self-test; then
