@@ -2743,8 +2743,11 @@ public:
 
     void unpark() override {
         check_connected();
-        fence_goto();
         stop_axes(util::MotionOwner::kBothAxes);
+        // The pulses and jogs stop first, then the lock, then the fence: AbortSlew's order. The lock is held to the
+        // end, so a Park that comes meanwhile follows this Unpark on the wire and in the state (#3907).
+        std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
+        fence_goto();
         if (initiator_hook_) initiator_hook_("Unpark");
         bump_motion_epoch();  // open-astro#1925: before ":Spu"
         auto& protocol = protocol_;
@@ -4549,9 +4552,9 @@ private:
     // open-astro#2072: signalled when a ":Mg" send ends (PulseAxis::sends_in_flight); end_pulses() waits on it.
     std::condition_variable pulse_send_cv_;
     // Orders initiators (open-astro#2073): SlewAsync holds it across the claim and goto_slot_.start(); Park, FindHome,
-    // MoveAxis and AbortSlew from before fence_goto() until their own command is sent, so no GOTO claims in between.
-    // Lock order: first, then pulse_start_mutex_, target_write_mutex_, pulse_mutex_, the protocol mutex and mutex_
-    // last (the leaf). Not a state lock: no getter takes it, so it may be held across wire I/O, including the
+    // MoveAxis, Unpark and AbortSlew from before fence_goto() until their own command is sent, so no GOTO claims in
+    // between. Lock order: first, then pulse_start_mutex_, target_write_mutex_, pulse_mutex_, the protocol mutex and
+    // mutex_ last (the leaf). Not a state lock: no getter takes it, so it may be held across wire I/O, including the
     // pulse-send wait in end_pulses(). Never taken by a body, fence_goto(), a getter or set_connected(), except the
     // host clock re-sync body (run_clock_resync()) and the poll body's motion bounds (enforce_motion_bounds(),
     // #2408), which only try_lock it and so never wait for it.
