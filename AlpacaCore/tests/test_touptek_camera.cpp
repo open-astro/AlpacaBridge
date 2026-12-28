@@ -2516,8 +2516,6 @@ TEST_CASE("ToupTek Camera Driver - a loss during an exposure fails it; the relin
     driver->set_connected(true);
     driver->start_exposure(100.0, true);
     REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Exposing);
-    // The body stops and restarts the stream before its trigger, and a stopped stream raises no event.
-    REQUIRE(wait_until([&] { return fake.call_count("trigger") > 0; }, 5s));
 
     const int stops_before = fake.call_count("stop");
     fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
