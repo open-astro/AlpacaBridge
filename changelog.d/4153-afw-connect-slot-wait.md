@@ -1,2 +1,0 @@
-### Fixed
-- **ToupTek AFW filter wheel: Connect no longer waits for the wheel to stop turning** (AlpacaCore, issue #4153): the wheel can turn for almost 6 s after the driver opens it. Connect waited for that turn, so ConformU stopped at its 5 s limit, and a slightly slower wheel failed to connect. Connect now completes in about 1 s. `Position` reads -1 until the wheel has settled, and a move sent before that is held and then sent. If the wheel reads no slot within 15 s, `Position` raises an error; before, the connect failed after 6 s.
