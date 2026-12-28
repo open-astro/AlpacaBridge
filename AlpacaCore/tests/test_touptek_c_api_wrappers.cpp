@@ -158,6 +158,21 @@ TEST_CASE("Toupcam C API - filter wheel slot count, home and position use the wh
     cases::filter_wheel_slot_home_and_position<ToupcamBrand>();
 }
 
+// SDK 62 gave ToupTek's CAA its own flag (#4119). A CAA that EnumV2 lists first must not take camera index 0.
+TEST_CASE("Toupcam C API - a CAA is not listed as a camera, a focuser or a wheel", "[touptek][touptek-c-api]") {
+    fake::reset();
+    cases::add_unit("ToupTek CAA", "id-caa", TOUPCAM_FLAG_CAA);
+    cases::add_unit("ToupTek ATR2600M", "id-cam", TOUPCAM_FLAG_MONO);
+    ToupTekSDK& sdk = ToupTekSDKWrapper::instance();
+
+    const auto cameras = sdk.enumerate_cameras();
+    REQUIRE(cameras.size() == 1);
+    CHECK(cameras[0].index == 0);
+    CHECK(cameras[0].id == "id-cam");
+    CHECK(sdk.enumerate_focusers().empty());
+    CHECK(sdk.enumerate_filter_wheels().empty());
+}
+
 // attachedcameras?vendor=touptek (#2313): the lister reads Toupcam_EnumV2 only, so it lists a camera another holder
 // has open and exposing without a Toupcam_Open and without disturbing it. Name is the displayname; the serial needs
 // an open handle, so it stays empty. A unit with no model block is skipped and does not hide the camera after it.

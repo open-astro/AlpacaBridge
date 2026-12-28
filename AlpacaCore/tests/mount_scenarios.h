@@ -230,7 +230,10 @@ private:
     static void require_failed_stop_keeps_cap(MountSequence& m, const std::function<void()>& fn) {
         m.run(0, "MoveAxis axis=0");
         m.lose_stops(true);
-        REQUIRE(error_code_of([&] { m.call(fn); }) != 0);
+        // 0 from a driver that sends its stops blind (SynScan's AbortSlew, #4196): Slewing reports the motion instead.
+        const int code = error_code_of([&] { m.call(fn); });
+        INFO("The stop answered " << code);
+        REQUIRE((code != 0 || reports_motion(m)));
         REQUIRE_FALSE(m.until([&] { return !m.state().axis_moving[0]; }, std::chrono::seconds(10)));
         m.lose_stops(false);
         REQUIRE(reports_motion(m));
@@ -746,6 +749,7 @@ private:
                              m->miss_stops(false);
                              m->go_to(m->state());
                          }
+                         m->poll();  // the GOTO can wait for the restore of the AbortSlew before it (SynScan, #4196)
                      } else if (motion == "Park") {
                          m->start_park();
                          m->poll();  // a driver can stop the GOTO first
@@ -813,6 +817,7 @@ private:
                                  m->until([&] { return home ? m->driver().get_at_home() : m->driver().get_at_park(); },
                                           std::chrono::minutes(1)));
                          } else {
+                             m->poll();  // it can wait for the restore of the AbortSlew before it (SynScan, #4196)
                              REQUIRE(m->until([&] { return m->state().slewing; }));
                          }
                          m->call([&] { m->driver().set_connected(false); });

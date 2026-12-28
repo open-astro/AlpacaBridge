@@ -2704,6 +2704,92 @@ TEST_CASE("SynScan GOTO landing - an async GOTO ending 49 arcmin off is repeated
     driver->set_connected(false);
 }
 
+// The status poll is paused, as when its ticks wait behind a landing and are dropped: the frame then holds the position
+// the driver read at the end of the first GOTO, with the age of the last poll. That read is the second GOTO's start.
+TEST_CASE("SynScan GOTO landing - a GOTO sent right after a landing is repeated on a far miss",
+          "[synscan][telescope][goto-landing]") {
+    const bool start_is_fresh = GENERATE(true, false);
+    CAPTURE(start_is_fresh);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts.store(0);
+    st->ra_offset_script[1].store(kFarMissCounts);
+    st->ra_scripted.store(true);
+    st->goto_ms.store(4000);  // the first GOTO alone outlasts the 3 s a polled frame stays fresh
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    const auto idle = parked_threads(clock);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+    REQUIRE(wait_async_slew(clock, *driver, idle).empty());
+    REQUIRE(st->goto_count.load() == 1);
+
+    if (!start_is_fresh) {
+        clock.advance(std::chrono::seconds(4));  // no poll and no landing within 3 s: the start is not known (#2763)
+    }
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec - 20.0));
+    const std::string error = wait_async_slew(clock, *driver, idle);
+    if (start_is_fresh) {
+        CHECK(error.empty());
+        CHECK(st->goto_count.load() == 3);
+        CHECK(st->commanded_ra[2].load() == st->commanded_ra[1].load());
+    } else {
+        CHECK(error.find("the GOTO was not repeated") != std::string::npos);
+        CHECK(st->goto_count.load() == 2);
+    }
+    driver->set_connected(false);
+}
+
+// The position read at the last landing is no start once the mount was moved off it with no poll since: a jog, a guide
+// pulse or a GOTO that was aborted.
+TEST_CASE("SynScan GOTO landing - a motion after a landing leaves the start of the next GOTO unknown (#4192)",
+          "[synscan][telescope][goto-landing]") {
+    const std::string between = GENERATE(std::string("jog"), std::string("pulse"), std::string("aborted GOTO"));
+    CAPTURE(between);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    const int missed = between == "aborted GOTO" ? 2 : 1;
+    st->ra_offset_counts.store(0);
+    st->ra_offset_script[missed].store(kFarMissCounts);
+    st->ra_scripted.store(true);
+    st->goto_ms.store(4000);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    const auto idle = parked_threads(clock);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+    REQUIRE(wait_async_slew(clock, *driver, idle).empty());
+
+    if (between == "jog") {
+        driver->move_axis(1, 0.1);
+        driver->move_axis(1, 0.0);
+    } else if (between == "pulse") {
+        driver->pulse_guide(0, 100);
+        for (int i = 0; i < 30 && driver->get_is_pulse_guiding(); ++i) {
+            clock.advance(std::chrono::milliseconds(50));
+            clock.wait_for_woken_settled(std::chrono::seconds(5));
+        }
+        REQUIRE_FALSE(driver->get_is_pulse_guiding());
+    } else {
+        driver->slew_to_coordinates_async(kTargetRa, kTargetDec - 10.0);
+        REQUIRE(alpacacore::test::wait_until([&] { return st->goto_count.load() == 2; }, std::chrono::seconds(5)));
+        driver->abort_slew();
+    }
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec - 20.0));
+    const std::string error = wait_async_slew(clock, *driver, idle);
+    CHECK(error.find("the GOTO was not repeated") != std::string::npos);
+    CHECK(st->goto_count.load() == missed + 1);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan GOTO landing - an async GOTO that misses by 49 arcmin twice is reported through Slewing (#1105)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
@@ -3815,40 +3901,95 @@ TEST_CASE("SynScan GOTO landing - the RA landing move converges in either hemisp
     driver->set_connected(false);
 }
 
-// Rig, 2026-12-05 (#3203): a GOTO to Dec -90 failed its landing check with "546217 arcsec (RA)" although the mount
-// was at the pole, where RA has no extent on the sky.
-TEST_CASE("SynScan GOTO landing - a GOTO to the pole lands whatever RA the handset reads back (#3203)",
-          "[synscan][telescope][goto-landing]") {
+// #4185: rig, 2026-12-28 (EQM-35 Pro handset): GOTOs at Dec -89 to -89.75 landed; at -89.9 and -90 the handset drove
+// the Dec axis away from the pole.
+TEST_CASE("SynScan GOTO safety - a GOTO closer than 0.25 degrees to a pole is refused and nothing is sent (#4185)",
+          "[synscan][telescope][goto-safety]") {
+    const double dec = GENERATE(90.0, 89.76, -89.76, -89.9, -90.0);
+    CAPTURE(dec);
     alpacacore::test::FakeTaskClock clock;
     auto st = std::make_shared<LandingOffsetHandset>();
     st->attach(clock);
-    st->southern.store(true);
-    st->ra_offset_script[0].store(1U << 21U);  // 3 hours of RA: 162,000 axis arcsec
-    st->ra_scripted.store(true);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    // Not connected: the mount's geometry is unknown, so the connection check comes first.
+    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates(kTargetRa, dec); },
+                                           alpacacore::AlpacaError::NotConnected);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    const auto refused = [&](auto&& slew) {
+        alpacacore::test::require_alpaca_error(slew, alpacacore::AlpacaError::InvalidValue);
+        CHECK_FALSE(driver->get_slewing());
+        CHECK(st->goto_count.load() == 0);
+    };
+    // On the virtual clock, so a driver that sends the GOTO ends the case instead of waiting for it.
+    refused([&] { run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, dec); }); });
+    refused([&] { driver->slew_to_coordinates_async(kTargetRa, dec); });
+    driver->set_target_right_ascension(kTargetRa);
+    driver->set_target_declination(dec);
+    refused([&] { run_virtual(clock, [&] { driver->slew_to_target(); }); });
+    refused([&] { driver->slew_to_target_async(); });
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan GOTO safety - a GOTO refused at the pole leaves the slew in flight running (#4185)",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
     alpacacore::test::FakeMountServer server(responder(st));
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    use_fast_guide_rate(*driver);
-    LandingWarnCounter warns;
 
-    REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, -90.0); }));
-
-    CHECK(st->goto_count.load() == 1);  // no repeat and no re-GOTO
-    CHECK(st->nudge_count.load() == 0);
-    CHECK(warns.warns.load() == 0);
-    CHECK(dec_error_arcsec(*driver, -90.0) < 3.0);
-    CHECK_FALSE(driver->get_slewing());
+    auto idle = parked_threads(clock);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates_async(kTargetRa, -90.0); },
+                                           alpacacore::AlpacaError::InvalidValue);
+    CHECK(driver->get_slewing());
+    CHECK(wait_async_slew(clock, *driver, idle).empty());
+    CHECK(st->goto_count.load() == 1);
     driver->set_connected(false);
 }
 
-TEST_CASE("SynScan GOTO landing - a Dec residual at the pole is finished by a timed move, not a re-GOTO (#3203)",
+TEST_CASE("SynScan GOTO safety - the re-GOTO aim stops at Dec +/-89.75, and an Alt-Az mount may go to the pole (#4185)",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    const auto commanded = [&](std::size_t n) {
+        return static_cast<int32_t>(st->commanded_dec[n].load() << 8U) * 360.0 / 4294967296.0;
+    };
+    SECTION("equatorial: a landing 300 arcsec short of Dec -89.7 would aim at -89.78") {
+        st->southern.store(true);
+        st->dec_scripted.store(true);
+        st->dec_offset_script[0].store(3884);  // 300", past a timed move's reach
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+        REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, -89.7); }));
+        REQUIRE(st->goto_count.load() == 2);
+        CHECK(commanded(1) == Catch::Approx(-89.75).margin(0.0001));
+    }
+    SECTION("Alt-Az") {
+        st->model_id.store(128);
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+        REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, 90.0));
+        REQUIRE(alpacacore::test::wait_until([&] { return st->goto_count.load() == 1; }, std::chrono::seconds(5)));
+        CHECK(commanded(0) == Catch::Approx(90.0).margin(0.0001));
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan GOTO landing - a Dec residual near the pole is finished by a timed move, not a re-GOTO (#3203)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
     auto st = std::make_shared<LandingOffsetHandset>();
     st->attach(clock);
     st->southern.store(true);
-    st->ra_offset_script[0].store(1U << 21U);  // 3 hours of RA axis, nothing on the sky at the pole
+    st->ra_offset_script[0].store(6475);  // 500" of RA axis; times cos(89.75 degrees) it is 2.2" on the sky
     st->ra_scripted.store(true);
     st->dec_offset_script[0].store(129);  // 10" of Dec: inside a timed move's reach
     st->dec_scripted.store(true);
@@ -3859,12 +4000,12 @@ TEST_CASE("SynScan GOTO landing - a Dec residual at the pole is finished by a ti
     use_fast_guide_rate(*driver);
     LandingWarnCounter warns;
 
-    REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, -90.0); }));
+    REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, -89.75); }));
 
     CHECK(st->goto_count.load() == 1);  // the RA axis miss does not send a re-GOTO
     CHECK(st->nudge_count.load() >= 1);
     CHECK(warns.warns.load() == 0);
-    CHECK(dec_error_arcsec(*driver, -90.0) < 3.0);
+    CHECK(dec_error_arcsec(*driver, -89.75) < 3.0);
     driver->set_connected(false);
 }
 
@@ -3874,7 +4015,7 @@ TEST_CASE("SynScan GOTO landing - near the pole an RA axis miss inside the toler
     auto st = std::make_shared<LandingOffsetHandset>();
     st->attach(clock);
     st->southern.store(true);
-    st->ra_offset_counts.store(6475);  // 500" of RA axis; times cos(89.9 degrees) it is 0.87" on the sky
+    st->ra_offset_counts.store(6475);  // 500" of RA axis; times cos(89.75 degrees) it is 2.2" on the sky
     alpacacore::test::FakeMountServer server(responder(st));
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
@@ -3882,7 +4023,7 @@ TEST_CASE("SynScan GOTO landing - near the pole an RA axis miss inside the toler
     use_fast_guide_rate(*driver);
     LandingWarnCounter warns;
 
-    REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, -89.9); }));
+    REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, -89.75); }));
 
     CHECK(st->goto_count.load() == 1);
     CHECK(st->nudge_count.load() == 0);

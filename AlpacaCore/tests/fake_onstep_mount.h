@@ -466,7 +466,8 @@ private:
     }
 
     // :SGsHH[:MM]# stores the hours added to local time to give UT (OnStepX Site.command.cpp :SG, ~166); the clock
-    // itself does not move.
+    // itself does not move. The range is the firmware's: -13.75 to 12.0 hours (Site.command.cpp ~169, the same in
+    // 10.30e and 10.30h), and minutes of 00, 30 or 45 only (Convert.cpp tzToDouble(), ~79); anything else answers 0.
     std::string set_timezone_locked(const std::string& text) {
         int hours = 0, minutes = 0;
         const int n = std::sscanf(text.c_str(), "%d:%d", &hours, &minutes);

@@ -1536,14 +1536,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 781,
-    "mutator": "cxx_assign_const",
-    "line": "Impl() : connected_(false), connection_type_(ConnectionType::Serial) { socket_fd_ = -1; }",
-    "classification": "equivalent",
-    "reason": "socket_fd_ is only read after connect_network() sets it; disconnect_network() tests >= 0, which -1 and -2 both fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
     "at": 822,
     "mutator": "cxx_init_const",
     "line": "bool success = false;",
@@ -1733,22 +1725,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 556,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (connected_ && link_lost()) {",
-    "classification": "equivalent",
-    "reason": "relink_stop_.note_link_lost() ORs its flag in (motion_guards.h:414). With connected_ false the flags are the ones a disconnect cleared (:835-843, :860) or a Connect that failed at the open left after it already noted them while connected_ was still true, so the extra call adds nothing."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 562,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!connected || (connected_ && link_lost())) {",
-    "classification": "equivalent",
-    "reason": "Only adds the stops and reaps (:570-578) to a Connect with connected_ false and a lost link; every body they join was already joined by the teardown or the failed Connect, and each stop is idempotent on an idle slot."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 588,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_)) {",
@@ -1877,21 +1853,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 703,
-    "mutator": "cxx_assign_const",
-    "line": "last_ra_read_hours_ = 0.0;",
-    "classification": "equivalent",
-    "reason": "last_ra_read_hours_ is read only when last_ra_read_valid_ (:2138, :2184); :702 resets that flag and :1266-1267 set value and flag together.",
-    "identity": [
-      1,
-      33,
-      0,
-      34,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 704,
     "mutator": "cxx_assign_const",
     "line": "pulse_guiding_ra_baseline_hours_ = 0.0;",
@@ -1978,21 +1939,6 @@
       0,
       42,
       ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 710,
-    "mutator": "cxx_assign_const",
-    "line": "last_dec_read_degrees_ = 0.0;",
-    "classification": "equivalent",
-    "reason": "last_dec_read_degrees_ is read only when last_dec_read_valid_ (:2157, :2165); :709 resets that flag and :1117-1118 set value and flag together.",
-    "identity": [
-      1,
-      36,
-      0,
-      37,
-      "= 1;"
     ]
   },
   {
@@ -2313,21 +2259,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 837,
-    "mutator": "cxx_remove_void_call",
-    "line": "tracking_state_before_move_.reset();",
-    "classification": "equivalent",
-    "reason": "The next Connect resets tracking_state_before_move_ (:691) before any MoveAxis can read it.",
-    "identity": [
-      2,
-      9,
-      0,
-      44,
-      "(void)(tracking_state_before_move_)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 839,
     "mutator": "cxx_assign_const",
     "line": "park_finalize_pending_ = false;",
@@ -2383,36 +2314,6 @@
       38,
       0,
       39,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 847,
-    "mutator": "cxx_assign_const",
-    "line": "last_ra_read_valid_ = false;",
-    "classification": "equivalent",
-    "reason": "The next Connect resets last_ra_read_valid_ (:702); it is read only by PulseGuide (:2138, :2184), which checks the connection first.",
-    "identity": [
-      2,
-      29,
-      0,
-      30,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 848,
-    "mutator": "cxx_assign_const",
-    "line": "last_ra_read_hours_ = 0.0;",
-    "classification": "equivalent",
-    "reason": "The next Connect resets last_ra_read_hours_ (:703) too, and it is read only by members that check the connection first.",
-    "identity": [
-      2,
-      29,
-      0,
-      30,
       "= 1;"
     ]
   },
@@ -2494,21 +2395,6 @@
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 854,
-    "mutator": "cxx_assign_const",
-    "line": "last_dec_read_valid_ = false;",
-    "classification": "equivalent",
-    "reason": "The next Connect resets last_dec_read_valid_ (:709); it is read only by PulseGuide (:2157, :2165), which checks the connection first.",
-    "identity": [
-      2,
-      30,
-      0,
-      31,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 854,
     "mutator": "cxx_remove_void_call",
     "line": "reset_landing_sample_locked();",
     "classification": "equivalent",
@@ -2519,21 +2405,6 @@
       0,
       38,
       ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 855,
-    "mutator": "cxx_assign_const",
-    "line": "last_dec_read_degrees_ = 0.0;",
-    "classification": "equivalent",
-    "reason": "The next Connect resets last_dec_read_degrees_ (:710) too, and it is read only by members that check the connection first.",
-    "identity": [
-      2,
-      32,
-      0,
-      33,
-      "= 1;"
     ]
   },
   {
@@ -2659,14 +2530,6 @@
     "line": "++site_longitude_write_generation_;  // the background clock sync must not publish over this write",
     "classification": "equivalent",
     "reason": "site_longitude_write_generation_ is only compared for equality with a value captured earlier (:4438, :4544, :4611); a decrement changes it as an increment does."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 1490,
-    "mutator": "cxx_eq_to_ne",
-    "line": "util::check_move_axis_state(kCommandLimits, abs_rate == 0.0, GateChecks{*this, \"MoveAxis\"});",
-    "classification": "equivalent",
-    "reason": "The stop flag reaches only parked_and_fault() (telescope_command_gate.h:206-209), and iOptron's GateChecks ignores it: check_not_parked() discards it and check_no_fault() is empty (:2955-2958). A jog's own checks are at :1491-1494, outside the gate."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -2814,6 +2677,14 @@
       36,
       "(void)(landing_gate_claim_)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
+    "at": 1827,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (on_target || overdue || own_miss > util::kLandingFarMissArcsec) {",
+    "classification": "skipped-gap",
+    "reason": "Only a landing miss that rounds to exactly 600.0 arcsec changes the decision. The miss is a great-circle distance (sin, cos, asin) of positions in 0.01 arcsec steps, so no nominal input gives that value reliably."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -3774,14 +3645,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3395,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {",
-    "classification": "equivalent",
-    "reason": "settle_seconds >= 0 instead of > 0 also calls clock_.sleep_for(0 s), which returns at once on both clocks (FakeTaskClock::sleep_for returns for a non-positive duration; the real clock's std::this_thread::sleep_for(0) does not block)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 3483,
     "mutator": "cxx_remove_void_call",
     "line": "note_zero_search_motion_locked(status);",
@@ -3906,6 +3769,21 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
+    "at": 3732,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (miss_arcsec > util::kLandingFarMissArcsec) {",
+    "classification": "skipped-gap",
+    "reason": "In the landing check of a synchronous slew (the second of the two identical lines), only a miss that rounds to exactly 600.0 arcsec changes the decision. The miss is a great-circle distance (sin, cos, asin), so no nominal input gives that value reliably.",
+    "identity": [
+      2,
+      37,
+      0,
+      38,
+      ">="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 3738,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!stop_verify_pending_.load()) return;",
@@ -3964,44 +3842,6 @@
     "line": "if (connected_ && motion_owner_.stop_reason(claim) == util::StopReason::None &&",
     "classification": "equivalent",
     "reason": "run_stop_verify()'s catch guard connected_ term: the guard also needs ctx.stop_reason() == None and an unsuperseded claim; a Disconnect cancels the slot (stop reason set) before connected_ can read false here."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3853,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!stop_verify_restore_tracking_.has_value() || !connected_ || link_lost() ||",
-    "classification": "equivalent",
-    "reason": "restore_tracking_after_stop()'s !connected_ term: the same line returns when ctx.stop_reason() != None, and a Disconnect cancels the stop-check slot before it clears connected_, so the stop reason returns at the same point.",
-    "identity": [
-      1,
-      14,
-      0,
-      55,
-      "((void)(stop_verify_restore_tracking_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3853,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!stop_verify_restore_tracking_.has_value() || !connected_ || link_lost() ||",
-    "classification": "equivalent",
-    "reason": "restore_tracking_after_stop()'s !connected_ term: the same line returns when ctx.stop_reason() != None, and a Disconnect cancels the stop-check slot before it clears connected_, so the stop reason returns at the same point.",
-    "identity": [
-      1,
-      60,
-      0,
-      70,
-      "((void)(connected_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3858,
-    "mutator": "cxx_remove_void_call",
-    "line": "stop_verify_restore_tracking_.reset();",
-    "classification": "equivalent",
-    "reason": "stop_verify_restore_tracking_.reset() after the restore is read: request_stop_verify_locked() sets it afresh for every new check (:3693) and set_tracking() resets it (:1157), so a stale value is never read again."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -4765,21 +4605,6 @@
       0,
       28,
       ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3731,
-    "mutator": "cxx_remove_void_call",
-    "line": "tracking_state_before_move_.reset();",
-    "classification": "equivalent",
-    "reason": "A bounded motion starts only after every jog is ended, which drops the saved tracking state, and a later MoveAxis takes the motion over, so there is none left to drop.",
-    "identity": [
-      7,
-      9,
-      0,
-      44,
-      "(void)(tracking_state_before_move_)"
     ]
   },
   {
