@@ -888,15 +888,18 @@ TEST_CASE("Celestron CGX - an AbortSlew stop verifies through a one-count creep 
 // transition lock, (the mount gets the abort's whole stop sequence on top of the disconnect's).
 TEST_CASE("Celestron CGX - a stop body the destructor cancels before it runs sends no stop of its own",
           "[celestron][cgx][telescope][mutation]") {
+    std::atomic<bool> held{false};
     CbRig rig;
     rig.connect();
-    cel::cgx_seams_for_testing(*rig.driver).stop_start.set([](alpacacore::util::OperationContext& context) {
+    cel::cgx_seams_for_testing(*rig.driver).stop_start.set([&held](alpacacore::util::OperationContext& context) {
+        held = true;
         CHECK_FALSE(context.wait_for(1h));
     });
     const int ra_stops = rig.mount.count_command(kRa, 0x24);
     const int dec_stops = rig.mount.count_command(kDec, 0x24);
     rig.driver->abort_slew();
     rig.driver.reset();
+    CHECK(held);  // the body waited there, so the cancel came before its stop
     CHECK(rig.mount.count_command(kRa, 0x24) == ra_stops + 1);
     CHECK(rig.mount.count_command(kDec, 0x24) == dec_stops + 1);
 }

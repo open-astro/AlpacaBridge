@@ -1453,19 +1453,21 @@ TEST_CASE("Bisque FindHome - polls IsSlewComplete until TheSkyX has homed", "[bi
 // retired body polls IsSlewComplete once more, for a home the client ended).
 TEST_CASE("Bisque FindHome - an AbortSlew that lands on its reply ends it before the first IsSlewComplete",
           "[bisque][telescope][findhome][taskclock]") {
-    alpacacore::test::ClockReadHold hold;
+    alpacacore::test::Latch answered;
     ClockedBisque rig;
-    const alpacacore::test::ReleaseLatchOnExit release{hold.latch};
-    rig.mount.find_home_ms = 1000000;       // TheSkyX homes until the Abort
-    hold.arm(rig.clock, 1);                 // the body's first read, right after the FindHome reply
+    const alpacacore::test::ReleaseLatchOnExit release{answered};
+    rig.mount.find_home_ms = 1000000;  // TheSkyX homes until the Abort
+    // Not a hold at a clock read: the first ones after the reply are under the locks AbortSlew needs, so it would wait
+    // until the hold runs out and then race the body's first poll.
+    alpacacore::vendor::bisque::seams_for_testing(*rig.driver).home_answered.set([&] { answered.block(); });
     REQUIRE_NOTHROW(rig.driver->find_home());
-    REQUIRE(hold.latch.wait_entered());
+    REQUIRE(answered.wait_entered());
     REQUIRE(rig.mount.find_home_commands.load() == 1);
     REQUIRE_NOTHROW(rig.driver->abort_slew());
-    const int polls = rig.mount.slew_complete_queries.load();
-    hold.latch.release();
+    REQUIRE(rig.mount.slew_complete_queries.load() == 0);
+    answered.release();
     REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
-    CHECK(rig.mount.slew_complete_queries.load() == polls);
+    CHECK(rig.mount.slew_complete_queries.load() == 0);
     // the AbortSlew's stop check (#3921), which may start late on a busy host
     CHECK(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, 400, std::chrono::milliseconds(250)));
     CHECK_FALSE(rig.driver->get_at_home());

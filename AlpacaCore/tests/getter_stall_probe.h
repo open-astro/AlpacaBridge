@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <thread>
+#include <utility>
 
 #include "driver_rig.h"
 
@@ -30,6 +31,15 @@ inline constexpr std::chrono::milliseconds kGetterBudget{20};
 
 // How long a fake holds a device call open: well past kGetterBudget, well under the settle budgets.
 inline constexpr std::chrono::milliseconds kHoldOpen{300};
+
+/// Whether `getter`, which needs no device access, answers within kGetterBudget while a fake holds a device call open
+/// for `held` or longer. A busy host can stop this thread past the budget, so a slow try is repeated
+/// (returns_within()). A getter that waits for the held call takes about as long as it: a try of half that fails at
+/// once, so no later try passes only because the call has ended.
+template <typename Fn>
+bool answers_while_held(Fn&& getter, std::chrono::nanoseconds held = kHoldOpen) {
+    return returns_within(kGetterBudget, std::forward<Fn>(getter), {}, held / 2);
+}
 
 /// Polls `flag` until it is set or `budget` runs out; false means the fake call never started.
 inline bool wait_for_flag(const std::atomic<bool>& flag, std::chrono::milliseconds budget = std::chrono::seconds(2)) {

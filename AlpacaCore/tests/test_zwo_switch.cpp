@@ -468,8 +468,8 @@ TEST_CASE("ZWO Dew Heater Switch Driver - Name and UniqueID answer while a conne
     driver->connect();
     REQUIRE(wait_for_flag(sdk.open_entered));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { (void)driver->get_name(); }));
+    CHECK(answers_while_held([&] { (void)driver->get_unique_id(); }));
     CHECK(driver->get_connecting());  // the open is still in flight, so the timings above are not vacuous
 
     REQUIRE(wait_until_connected(*driver));
@@ -495,10 +495,10 @@ TEST_CASE("ZWO Dew Heater Switch Driver - Identity and names answer while a stat
     });
     REQUIRE(wait_for_flag(sdk.read_entered));
 
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
-    CHECK(timed([&] { CHECK(driver->get_switch_name(0) == "DewHeater"); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_switch_description(0); }) < kGetterBudget);
-    CHECK(timed([&] { CHECK(driver->get_max_switch_value(0) == 100.0); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { (void)driver->get_unique_id(); }));
+    CHECK(answers_while_held([&] { CHECK(driver->get_switch_name(0) == "DewHeater"); }));
+    CHECK(answers_while_held([&] { (void)driver->get_switch_description(0); }));
+    CHECK(answers_while_held([&] { CHECK(driver->get_max_switch_value(0) == 100.0); }));
     CHECK(sdk.busy.load() > 0);  // the refill is still in flight
 
     reader.join();

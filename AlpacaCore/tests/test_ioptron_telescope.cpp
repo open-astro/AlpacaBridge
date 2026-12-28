@@ -3588,7 +3588,8 @@ TEST_CASE("iOptron zero search - a :MSH# ignored at a false zero is not home",
     driver->set_connected(false);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    wait_for_ioptron_connect_parked(clock);
+    // This Connect repeats the stop that no check has verified (#4029), and the check of that stop waits too.
+    REQUIRE(clock.wait_for_waiters(alpacacore::test::kIoptronConnectWaiters + 1, std::chrono::seconds(20)));
     age_past_connect_grace(clock);
     CHECK_FALSE(driver->get_at_home());
     // Once the mount leaves the 7 the flag is gone, and a later 7 is the mount's own answer again.

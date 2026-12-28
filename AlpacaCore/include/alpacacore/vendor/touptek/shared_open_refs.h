@@ -77,6 +77,12 @@ public:
         return Release::Last;
     }
 
+    // The handle of a device already open, without taking a reference.
+    std::optional<Handle> find(const std::string& id) const {
+        const auto it = by_id_.find(id);
+        return it == by_id_.end() ? std::nullopt : std::optional<Handle>(it->second.handle);
+    }
+
     int count(const std::string& id) const {
         auto it = by_id_.find(id);
         return it == by_id_.end() ? 0 : it->second.count;

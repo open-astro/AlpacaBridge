@@ -210,7 +210,7 @@
     "mutator": "cxx_ge_to_gt",
     "line": "if (open >= object.size() || object[open] != '\"') {",
     "classification": "equivalent",
-    "reason": "open equals the size only for an object that ends right after the colon; the byte there is its closing brace, not a quote, so the second test returns the same"
+    "reason": "open equals the size only for an object that ends right after the colon; the view is a slice of the reply, so the byte after its end is still in that buffer: it is the closing brace, not a quote, and the second test returns the same"
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",

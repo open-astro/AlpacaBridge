@@ -72,6 +72,7 @@ namespace {
 
 using alpacacore::test::parse_timestamp;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::test::returns_within;
 using alpacacore::test::time_stamp_of;
 using alpacacore::test::timed;
 
@@ -1346,7 +1347,7 @@ TEST_CASE("Celestron snapshot - getters and DeviceState make no mount transactio
     for (const auto& [name, read] : reads) {
         CAPTURE(name);
         const int transactions = st->transactions.load();
-        CHECK(timed(read) < kSnapshotGetterBudget);
+        CHECK(returns_within(kSnapshotGetterBudget, read));
         CHECK(st->transactions.load() == transactions);
     }
     CHECK(st->transactions.load() == before);
@@ -1798,7 +1799,7 @@ TEST_CASE("Celestron PolledState - a getter returns from the frame while the mou
     };
     for (const auto& [name, read] : reads) {
         CAPTURE(name);
-        CHECK(timed(read) < std::chrono::milliseconds(20));
+        CHECK(returns_within(std::chrono::milliseconds(20), read));
     }
     CHECK(rig.fake().st->transactions.load() == before);
 }
@@ -2158,11 +2159,20 @@ bool snapshot_wait_for(const std::function<bool()>& done) {
     return true;
 }
 
+// Every case here holds its exchange for kSlowExchangeMs or longer.
+constexpr int kSlowExchangeMs = 150;
+
+// Whether `getter` answers within the budget while such an exchange is held. A busy host can stop this thread past the
+// budget, so a slow try is repeated; one that waited for the exchange is slower than half of it and fails at once.
+bool answers_during_slow_exchange(const std::function<void()>& getter) {
+    return returns_within(kSnapshotGetterBudget, getter, {}, std::chrono::milliseconds(kSlowExchangeMs) / 2);
+}
+
 // A no-device getter and a snapshot getter, each held to the budget a fake-mount exchange would overrun.
 void check_getters_do_not_wait(alpacacore::TelescopeDriver& driver) {
-    CHECK(timed([&] { (void)driver.get_name(); }) < kSnapshotGetterBudget);
-    CHECK(timed([&] { (void)driver.get_can_find_home(); }) < kSnapshotGetterBudget);
-    CHECK(timed([&] { (void)driver.get_right_ascension(); }) < kSnapshotGetterBudget);
+    CHECK(answers_during_slow_exchange([&] { (void)driver.get_name(); }));
+    CHECK(answers_during_slow_exchange([&] { (void)driver.get_can_find_home(); }));
+    CHECK(answers_during_slow_exchange([&] { (void)driver.get_right_ascension(); }));
 }
 
 }  // namespace
@@ -2248,10 +2258,10 @@ TEST_CASE("Celestron setters - a slow set_tracking exchange does not hold the ge
 
 namespace {
 
-// Runs `op` on its own thread with every mount exchange slowed to kSlowExchange (under the 300 ms exchange timeout, so
-// each succeeds), waits until its first exchange is on the wire and checks the getters meanwhile. A getter that waited
-// behind the exchange would pay the whole of kSlowExchange. Once they are checked the mount answers at full speed.
-constexpr int kSlowExchangeMs = 150;
+// Runs `op` on its own thread with every mount exchange slowed to kSlowExchangeMs (under the 300 ms exchange timeout,
+// so each succeeds), waits until its first exchange is on the wire and checks the getters meanwhile. A getter that
+// waited behind the exchange would pay the whole of kSlowExchangeMs. Once they are checked the mount answers at full
+// speed.
 
 // The driver runs on the fake task clock, so an op that waits on it (the blocking slew) gets virtual seconds from the
 // loop below once the getters have been checked.
@@ -2312,9 +2322,9 @@ TEST_CASE("Celestron connect - a slow handshake does not hold Connected or Name"
     st->latency_ms = kSlowExchangeMs;
     std::thread connecting([&] { driver->set_connected(true); });
     REQUIRE(snapshot_wait_for([&] { return st->transactions.load() > 0; }));
-    CHECK(timed([&] { CHECK_FALSE(driver->get_connected()); }) < kSnapshotGetterBudget);
-    CHECK(timed([&] { (void)driver->get_name(); }) < kSnapshotGetterBudget);
-    CHECK(timed([&] { (void)driver->get_can_find_home(); }) < kSnapshotGetterBudget);
+    CHECK(answers_during_slow_exchange([&] { CHECK_FALSE(driver->get_connected()); }));
+    CHECK(answers_during_slow_exchange([&] { (void)driver->get_name(); }));
+    CHECK(answers_during_slow_exchange([&] { (void)driver->get_can_find_home(); }));
     st->latency_ms = 0;  // the getters are checked: the rest of the handshake need not pay the latency (#3274)
     connecting.join();
     CHECK(driver->get_connected());
@@ -2340,8 +2350,8 @@ TEST_CASE("Celestron disconnect - a close behind an exchange in flight does not 
         mount.driver->set_connected(false);
     });
     REQUIRE(snapshot_wait_for([&] { return close_started.load(); }));
-    CHECK(timed([&] { (void)mount.driver->get_name(); }) < kSnapshotGetterBudget);
-    CHECK(timed([&] { (void)mount.driver->get_connected(); }) < kSnapshotGetterBudget);
+    CHECK(answers_during_slow_exchange([&] { (void)mount.driver->get_name(); }));
+    CHECK(answers_during_slow_exchange([&] { (void)mount.driver->get_connected(); }));
     setter.join();
     closing.join();
     mount.st->latency_ms = 0;

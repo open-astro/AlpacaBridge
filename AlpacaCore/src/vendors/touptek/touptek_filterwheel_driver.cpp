@@ -199,11 +199,13 @@ public:
                     // after the open; a home sent on top (FILTERWHEEL_POSITION = -1) jingles in place instead of
                     // turning, on Windows with ToupTek's own ASCOM driver too, and leaves the next move hanging at -1
                     // (rig, 2026-12-18). ToupTek's driver never homes at connect, only from its Calibrate button.
-                    // Poll until the wheel reads a slot: it reads -1 while it homes or centres itself after the
-                    // open. The poll holds the I/O lock but not mutex_, so a concurrent GetName/GetUniqueId (NINA
-                    // calls these eagerly at enumeration) doesn't block for up to 6 s; handle_/info_ are still
-                    // unpublished, so other readers see "not connected" and fast-fail. It reads the SDK directly,
-                    // never through status_cache_: a good read through the cache would clear the failure count.
+                    // A short poll for a slot: the wheel reads -1 while it homes or centres itself after the open.
+                    // A wheel still turning when it ends does not hold the connect (#4153): the turn is judged like a
+                    // move (Move::target empty). The poll holds the I/O lock but not mutex_, so a concurrent
+                    // GetName/GetUniqueId (NINA calls these eagerly at enumeration) doesn't block; handle_/info_ are
+                    // still unpublished, so other readers see "not connected" and fast-fail. It reads the SDK
+                    // directly, never through status_cache_: a good read through the cache would clear the failure
+                    // count.
                     const bool settled = wait_for_slot(sdk, handle);
                     {
                         // The consume and the flag clear are one mutex_ hold: a disconnect recorded
@@ -215,10 +217,13 @@ public:
                         std::lock_guard<std::mutex> lock(mutex_);
                         superseded = consume_pending_disconnect(link_.is_open());
                         waiting_for_slot_ = false;
-                        if (!superseded && settled) {
+                        if (!superseded) {
                             // A move of the previous session is not this one's (#3420). Cleared here, under the I/O
                             // lock the refill writes these under, so a read still in flight cannot set them after.
                             move_.reset();
+                            if (!settled) {
+                                move_ = Move{std::nullopt, opened_at + kMoveDeadline, std::nullopt};
+                            }
                             move_failure_.clear();
                             // The open settle runs from here without holding Connecting (#3420): ConformU allows a
                             // Connect 5 s. A move sent inside it is held and sent when it ends (see set_position()).
@@ -234,14 +239,6 @@ public:
                         // return cleanly (handle_/info_ were never published).
                         sdk.close_filter_wheel(handle);
                         return;
-                    }
-                    if (!settled) {
-                        // Neither a moving->settled nor a stable-slot signal in 6 s:
-                        // the wheel is obstructed or the firmware is stuck. Fail the
-                        // connect rather than report Connected on a wheel whose slot
-                        // reference is unknown (every move would then land wrong).
-                        throw AlpacaException("Filter wheel did not report a slot within 6 s of connecting",
-                                              AlpacaError::DriverException);
                     }
                 }
             } catch (...) {
@@ -322,8 +319,9 @@ public:
         }
         // The SDK returns -1 while the wheel is in motion, the ASCOM "moving" sentinel. A -1 read is never cached, so
         // the next poll reads the wheel again. The driver adds its own -1 on top: Position reads -1 for the whole open
-        // settle (#3913) and until a move held inside it is sent (#3420), and a move that has reached its slot reads -1
-        // for kMoveSettle while the wheel centres (judge_move_locked()).
+        // settle (#3913) and until a move held after the open is sent (#3420), and a wheel that has reached its slot,
+        // after a move or after the open's own turn (#4153), reads -1 for kMoveSettle while it centres
+        // (judge_move_locked()).
         if (status.position == kMovingPosition) {
             status_cache_.invalidate();
         }
@@ -371,11 +369,11 @@ public:
             }
             {
                 // Inside the open settle (#3420) the wheel drops a move, so the move is held: Position reads -1
-                // until the refill sends it at the settle's end and it lands. A later move replaces a held one.
+                // until the refill sends it at the settle's end and it lands. A later move replaces a held one. No
+                // move of ours can be in flight here: move_ is empty or the open's own turn, which must run on.
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (open_settle_until_ && clock_.now() < *open_settle_until_) {
+                if (busy_after_open_locked()) {
                     deferred_target_ = position;
-                    move_.reset();
                     move_failure_.clear();
                     held = true;
                 } else {
@@ -462,13 +460,15 @@ private:
             if (device_check_) {
                 sdk_.check_device_answers(handle);
             }
-            if (send_deferred_move_locked(handle)) {
-                fresh.position = kMovingPosition;  // read before the held move went out
-                return fresh;
-            }
+            // Judged before the send: this position ends the open's own turn, which a held move waits for (#4153),
+            // and it was read before the held move went out, so it never judges that one. Judged inside the open
+            // settle too, so the turn's end is timed from its first slot read.
             // TODO(touptek): the AFW-M reads slot 0 right after an open wherever it sits. Which slot it reads once the
             // settle has ended, from a slot other than 0, is not measured on a rig yet (issue #3913).
-            fresh.position = settling ? kMovingPosition : judge_move_locked(fresh.position);
+            fresh.position = judge_move_locked(fresh.position);
+            if (send_deferred_move_locked(handle) || settling) {
+                fresh.position = kMovingPosition;
+            }
             return fresh;
         });
     }
@@ -476,19 +476,25 @@ private:
     // True inside the settle that follows an open (kOpenSettle).
     bool open_settling() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        return open_settle_until_ && clock_.now() < *open_settle_until_;
+        return open_settling_locked();
     }
 
-    // Issue #3420: a move held during the open settle. Position reads -1 while the settle runs, held move or not
-    // (#3913); once it has ended, the held move is sent here and timed like set_position()'s.
+    // Caller holds mutex_.
+    bool open_settling_locked() const { return open_settle_until_ && clock_.now() < *open_settle_until_; }
+
+    // True while the wheel would drop a move after the open: inside the open settle (#3420), or while it still turns
+    // or centres on its own (#4153). Caller holds mutex_.
+    bool busy_after_open_locked() const { return (move_ && !move_->target) || open_settling_locked(); }
+
+    // Issue #3420: a move held after the open. While the wheel is busy, Position reads -1, held move or not (#3913,
+    // #4153); once it is ready, the held move is sent here and timed like set_position()'s.
     // Returns true while a move is held or when one was just sent. Caller holds io_mutex_; the SDK call runs
     // without mutex_ (decision 0016). A refused send is kept as a failed move for Position to raise.
     bool send_deferred_move_locked(HToupcam handle) const {
         int target = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!open_settle_until_) return false;
-            if (clock_.now() < *open_settle_until_) return deferred_target_.has_value();
+            if (busy_after_open_locked()) return deferred_target_.has_value();
             open_settle_until_.reset();
             if (!deferred_target_) return false;
             target = *deferred_target_;
@@ -512,8 +518,9 @@ private:
     // deadline has failed (the failed-async rule): the text is kept for Position to raise until the next accepted
     // move or a reconnect. The first slot read starts kMoveSettle, during which Position still reads -1 (moving):
     // the wheel reports the slot before its back-and-forth centring ends, and a move sent then loses its position
-    // (rig, 2026-12-18). Returns the position to report. Caller holds io_mutex_, so @p position was read after the
-    // latest move was sent.
+    // (rig, 2026-12-18). The open's own turn (#4153, no target) is judged the same way, timed from the open; when it
+    // fails, a move held for it is dropped with it. Returns the position to report. Caller holds io_mutex_, so @p
+    // position was read after the latest move was sent.
     int judge_move_locked(int position) const {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!move_) {
@@ -535,10 +542,17 @@ private:
         if (now < move_->deadline) {
             return position;
         }
-        // The SDK sends nothing for a second move to the same slot, so the text names what recovers the wheel.
-        move_failure_ = "Filter wheel move to position " + std::to_string(move_->target) + " did not finish within " +
-                        std::to_string(kMoveDeadline.count()) +
-                        " s; disconnect and connect the wheel, then move it again";
+        const std::string seconds = std::to_string(kMoveDeadline.count());
+        if (move_->target) {
+            // The SDK sends nothing for a second move to the same slot, so the text names what recovers the wheel.
+            move_failure_ = "Filter wheel move to position " + std::to_string(*move_->target) +
+                            " did not finish within " + seconds +
+                            " s; disconnect and connect the wheel, then move it again";
+        } else {
+            deferred_target_.reset();
+            move_failure_ = "Filter wheel did not report a slot within " + seconds +
+                            " s of connecting; check that the wheel turns freely, then disconnect and connect it";
+        }
         ALPACA_LOG_WARN(kLogTag, move_failure_);
         move_.reset();
         return position;
@@ -614,12 +628,16 @@ private:
         throw AlpacaException("Filter wheel identifier not specified", AlpacaError::InvalidValue);
     }
 
-    // Block until the wheel reads a slot, or a timeout elapses. The driver sends
+    // Block until the wheel reads a slot, or a short timeout elapses. The driver sends
     // no home (#3420): the SDK reports -1 while the wheel homes or centres itself
     // after the open, and a non-negative slot once settled. Sleeps first, so a
     // motion the open started has begun before the first read.
-    // Returns true once the wheel reads a settled slot, false on timeout (the
-    // caller fails the connect). Requires kStableReads CONSECUTIVE non-negative
+    // Returns true once the wheel reads a settled slot, false on timeout: the
+    // wheel still turns, and the caller connects and leaves the rest of the turn
+    // to judge_move_locked(). The turn can outlast a client's Connect timeout
+    // (ConformU: 5 s): the newer AFW (USB 0547:bf11) read its first slot 5.7 s
+    // after the open (#4119), the AFW-M held a connect for up to 5.4 s.
+    // Requires kStableReads CONSECUTIVE non-negative
     // reads before declaring the wheel settled — even after the -1 "moving"
     // state has cleared — so a brief valid-slot bounce during deceleration is
     // not mistaken for a settled slot (any -1 read resets the counter).
@@ -629,7 +647,7 @@ private:
     // kStableReads poll intervals over an on-first-slot return.
     bool wait_for_slot(ToupTekSDK& sdk, HToupcam handle) {
         constexpr int kPollMs = 100;
-        constexpr int kMaxPolls = 60;    // 60 polls x 100 ms = 6 s cap
+        constexpr int kMaxPolls = 10;    // 10 polls x 100 ms = 1 s cap
         constexpr int kStableReads = 3;  // consecutive real-slot reads = settled
         // The settle DECISION lives in the pure util::ConsecutiveSettle state
         // machine (deceleration-bounce reset, poll budget, final-poll settle),
@@ -668,7 +686,7 @@ private:
     static constexpr std::chrono::seconds kMoveSettle{2};
 
     struct Move {
-        int target{};
+        std::optional<int> target;  // empty: the wheel's own turn after the open (#4153), not a move of ours
         util::TaskClock::clock::time_point deadline;
         std::optional<util::TaskClock::clock::time_point> landed_at;  // the first slot read; kMoveSettle runs from it
     };

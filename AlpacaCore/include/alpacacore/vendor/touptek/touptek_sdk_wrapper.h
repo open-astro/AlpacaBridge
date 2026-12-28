@@ -239,6 +239,9 @@ public:
 
     // Camera metadata
     virtual std::string get_serial_number(HToupcam handle) = 0;
+    // The serial get_serial_number() read from the camera a driver has open under @p id; empty when none is open or
+    // its serial was not read. Opens nothing and makes no SDK call, so a listing may ask during an exposure (#4138).
+    virtual std::string get_open_camera_serial(const std::string& id) = 0;
     virtual std::string get_firmware_version(HToupcam handle) = 0;
     // The camera's hardware version ("3.12"), FPGA version ("1.13") and production
     // date as the SDK writes it ("YYYYMMDD"). Like get_firmware_version, a model

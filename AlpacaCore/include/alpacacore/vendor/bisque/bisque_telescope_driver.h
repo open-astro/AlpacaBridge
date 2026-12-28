@@ -62,6 +62,9 @@ struct BisqueTelescopeSeams {
     /// On the caller of a slew or a Park, once TheSkyX has answered the command (accepted or refused) and before the
     /// driver applies that answer, with only the initiator lock held (#4012).
     util::TestHook<void()> motion_answered;
+    /// On the FindHome body, once its FindHome is answered and before it checks that it still owns the home and first
+    /// asks IsSlewComplete, with no driver lock held.
+    util::TestHook<void()> home_answered;
     /// On the thread of a non-zero MoveAxis, with the driver locks released and the axis's cap body not yet started
     /// (#2651), so a case can land a second MoveAxis on the axis. Release anything the hook blocks on before clearing
     /// it.

@@ -160,8 +160,9 @@ inline std::unique_ptr<FilterWheelDriver> make_wandererastro_filterwheel(int dev
 #endif
 
 #ifdef FAKE_CONFORMU_TOUPTEK
-// One 5-slot AFW on the fake ToupTek SDK, behind the per-call lock. The connect's home reports -1 for one read, and
-// every move reports -1 for kWheelMovingReads reads, as the AFW does while it turns.
+// One 5-slot AFW on the fake ToupTek SDK, behind the per-call lock. The wheel turns for 5.7 s after each open, past
+// ConformU's 5 s Connect timeout (#4153, the time of the newer AFW in #4119), and every move reports -1 for
+// kWheelMovingReads reads, as the AFW does while it turns.
 struct ToupTekFilterWheelHost {
     FakeToupTekSDK fake;
     LockedToupTekSDK sdk{fake};
@@ -171,7 +172,8 @@ struct ToupTekFilterWheelHost {
         wheel.name = "AFW-M";
         wheel.model_name = "AFW-M";
         fake.wheels.push_back(wheel);
-        fake.wheel_position_script = {-1, 0};
+        fake.wheel_clock = [] { return std::chrono::steady_clock::now(); };
+        fake.wheel_turn_after_open = std::chrono::milliseconds(5715);
         fake.wheel_moving_reads = kWheelMovingReads;
     }
 };

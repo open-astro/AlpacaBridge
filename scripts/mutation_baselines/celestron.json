@@ -368,14 +368,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_protocol_wrapper.cpp",
-    "at": 554,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "throw_link_error(tcp_.load(), std::string(\"invalid AUX response: \") + error.what());",
-    "classification": "equivalent",
-    "reason": "Over TCP a buffered frame has passed its checksum and length checks, so decode_aux_frame() never throws invalid_argument there; only a USB link reaches this text."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_protocol_wrapper.cpp",
     "at": 666,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "return (before && remaining + kConfirmCounts < count_distance(*before, target)) ||",
@@ -1265,6 +1257,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
+    "at": 1670,
+    "mutator": "cxx_remove_void_call",
+    "line": "protocol_.goto_axis_slow(CgxAxis::Declination, target.second);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the case \"Celestron CGX - an RA error of exactly 3 arcsec has arrived and one of exactly 1 degree is corrected\" in each of 5 runs"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
     "at": 1720,
     "mutator": "cxx_remove_void_call",
     "line": "protocol_.goto_axis_slow(CgxAxis::RightAscension, target.first);",
@@ -1376,6 +1376,22 @@
       24,
       ""
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
+    "at": 2025,
+    "mutator": "cxx_remove_void_call",
+    "line": "not_implemented(\"SetPark\");",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the case \"Celestron CGX USB Telescope Driver - connects and homes both motor controllers\" in each of 5 runs; not_implemented() is [[noreturn]], so the removed call runs on into other code"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
+    "at": 2113,
+    "mutator": "cxx_remove_void_call",
+    "line": "protocol_.set_axis_position(CgxAxis::RightAscension, positions.first);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the case \"Celestron CGX - a flip whose home route never starts asks for FindHome, or for Sync after one\" in each of 5 runs"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
@@ -2059,14 +2075,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_dew_heater_switch_driver.cpp",
-    "at": 1077,
-    "mutator": "cxx_mul_to_div",
-    "line": "if (sanitize(heater * kSwitchesPerHeater + kHeaterRing,",
-    "classification": "equivalent",
-    "reason": "heater / 5 + 4 is switch 4 for both heaters, and switches 4 and 9 have the same -127..150 range, so the sanitized value is the same"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_dew_heater_switch_driver.cpp",
     "at": 1104,
     "mutator": "cxx_assign_const",
     "line": "regulation.fallback_pending = false;",
@@ -2392,7 +2400,7 @@
       13,
       3,
       54,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_aligned (J): response_byte=0x%02X ascii='%c' → %s\"), (void)(ch), (void)((ch >= 32 && ch < 127) ? ch : '?'), (void)(aligned ? \"true\" : \"false\"), 42)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_aligned (J): response_byte=0x%02X ascii='%c' \u2192 %s\"), (void)(ch), (void)((ch >= 32 && ch < 127) ? ch : '?'), (void)(aligned ? \"true\" : \"false\"), 42)"
     ]
   },
   {
@@ -2407,7 +2415,7 @@
       13,
       3,
       54,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_aligned (J): response_byte=0x%02X ascii='%c' → %s\"), (void)(ch), (void)((ch >= 32 && ch < 127) ? ch : '?'), (void)(aligned ? \"true\" : \"false\"), 0)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_aligned (J): response_byte=0x%02X ascii='%c' \u2192 %s\"), (void)(ch), (void)((ch >= 32 && ch < 127) ? ch : '?'), (void)(aligned ? \"true\" : \"false\"), 0)"
     ]
   },
   {
@@ -2454,7 +2462,7 @@
       13,
       4,
       58,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_goto_in_progress (L): response_byte=0x%02X ascii='%c' → %s\"), (void)(static_cast<unsigned char>(response[0])), (void)((response[0] >= 32 && response[0] < 127) ? response[0] : '?'), (void)(in_progress ? \"true\" : \"false\"), 42)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_goto_in_progress (L): response_byte=0x%02X ascii='%c' \u2192 %s\"), (void)(static_cast<unsigned char>(response[0])), (void)((response[0] >= 32 && response[0] < 127) ? response[0] : '?'), (void)(in_progress ? \"true\" : \"false\"), 42)"
     ]
   },
   {
@@ -2469,7 +2477,7 @@
       13,
       4,
       58,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_goto_in_progress (L): response_byte=0x%02X ascii='%c' → %s\"), (void)(static_cast<unsigned char>(response[0])), (void)((response[0] >= 32 && response[0] < 127) ? response[0] : '?'), (void)(in_progress ? \"true\" : \"false\"), 0)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"is_goto_in_progress (L): response_byte=0x%02X ascii='%c' \u2192 %s\"), (void)(static_cast<unsigned char>(response[0])), (void)((response[0] >= 32 && response[0] < 127) ? response[0] : '?'), (void)(in_progress ? \"true\" : \"false\"), 0)"
     ]
   },
   {
@@ -2670,7 +2678,7 @@
       13,
       3,
       32,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"get_tracking_mode (t): response_byte=0x%02X → mode=%d\"), (void)(response.empty() ? 0 : static_cast<unsigned char>(response[0])), (void)(mode), 42)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"get_tracking_mode (t): response_byte=0x%02X \u2192 mode=%d\"), (void)(response.empty() ? 0 : static_cast<unsigned char>(response[0])), (void)(mode), 42)"
     ]
   },
   {
@@ -2685,7 +2693,7 @@
       13,
       3,
       32,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"get_tracking_mode (t): response_byte=0x%02X → mode=%d\"), (void)(response.empty() ? 0 : static_cast<unsigned char>(response[0])), (void)(mode), 0)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"get_tracking_mode (t): response_byte=0x%02X \u2192 mode=%d\"), (void)(response.empty() ? 0 : static_cast<unsigned char>(response[0])), (void)(mode), 0)"
     ]
   },
   {
@@ -3072,6 +3080,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp",
+    "at": 954,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (link_lost_.load()) throw;",
+    "classification": "equivalent",
+    "reason": "without the rethrow the call ends in the timeout exception below; stop_jogs_before_close(), its only caller, catches either one and owes the stop, so only a log text differs"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp",
     "at": 1051,
     "mutator": "cxx_lt_to_ge",
     "line": "if (tz_byte < 0) {",
@@ -3128,6 +3144,38 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 249,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_) stop_jogs_before_close();",
+    "classification": "equivalent",
+    "reason": "while not connected clear_session_state() has cleared both jog flags, so stop_jogs_before_close() sends nothing; the stop that it may owe is lost with the object"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 250,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.exchange(false)) {",
+    "classification": "equivalent",
+    "reason": "wrapper_.disconnect() does nothing on a link that is already closed"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 250,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (connected_.exchange(false)) {",
+    "classification": "equivalent",
+    "reason": "the wrapper's own destructor closes the link right after this body, and nothing runs in between"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 251,
+    "mutator": "cxx_remove_void_call",
+    "line": "wrapper_.disconnect();  // noexcept",
+    "classification": "equivalent",
+    "reason": "the wrapper's own destructor closes the link right after this body, and nothing runs in between"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 318,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "const bool over_lost_link = connected_.load() && link_lost();",
@@ -3168,14 +3216,6 @@
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 346,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (connected && consume_pending_disconnect(connected_.load())) {",
-    "classification": "skipped-gap",
-    "reason": "needs a Connect task held before it takes transition_mutex_ while set_connected(false) records the pending disconnect (or the reverse); the driver has no seam before that lock (the resolver and the clock re-sync Gated hook both run after it), and the shared AsyncConnectable gate cases cover the base behaviour"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 346,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (connected && consume_pending_disconnect(connected_.load())) {",
     "classification": "skipped-gap",
@@ -3191,29 +3231,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 673,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "const auto owns = [this] { return connected_ && !parked_ && !(parking_ && park_stopped_tracking_); };",
-    "classification": "equivalent",
-    "reason": "transition_mutex_ is held for the whole call and connected_ changes only under it (connect, disconnect); a lost link leaves connected_ set, so connected_ is true here and the constant changes nothing"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 679,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (connected_) {",
-    "classification": "equivalent",
-    "reason": "transition_mutex_ is held for the whole call and connected_ changes only under it (connect, disconnect); a lost link leaves connected_ set, so connected_ is true here and the constant changes nothing",
-    "identity": [
-      1,
-      17,
-      0,
-      27,
-      "((void)(connected_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 690,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (connected_) {",
@@ -3221,6 +3238,29 @@
     "reason": "transition_mutex_ is held for the whole call and connected_ changes only under it (connect, disconnect); a lost link leaves connected_ set, so connected_ is true here and the constant changes nothing",
     "identity": [
       2,
+      13,
+      0,
+      23,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 703,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return connected_ && (!tracking || (!parked_ && !(parking_ && park_stopped_tracking_)));",
+    "classification": "equivalent",
+    "reason": "transition_mutex_ is held for the whole call and connected_ changes only under it (connect, disconnect); a lost link leaves connected_ set, so connected_ is true here and the constant changes nothing"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 709,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_) {",
+    "classification": "equivalent",
+    "reason": "transition_mutex_ is held for the whole call and connected_ changes only under it (connect, disconnect); a lost link leaves connected_ set, so connected_ is true here and the constant changes nothing",
+    "identity": [
+      1,
       13,
       0,
       23,
@@ -3310,21 +3350,6 @@
       0,
       35,
       "1"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 1111,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (connected_) {",
-    "classification": "equivalent",
-    "reason": "transition_mutex_ is held for the whole call and connected_ changes only under it (connect, disconnect); a lost link leaves connected_ set, so connected_ is true here and the constant changes nothing",
-    "identity": [
-      3,
-      13,
-      0,
-      23,
-      "((void)(connected_), true)"
     ]
   },
   {
@@ -3614,22 +3639,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 1465,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "lock, [&] { return still_mine(ctx); },",
-    "classification": "skipped-gap",
-    "reason": "needs a takeover between the body's last ownership test and its tracking write (the Park's T 0 after landing, the blocking slew's tracking restore); no seam stops a body in that window"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 1468,
-    "mutator": "cxx_remove_void_call",
-    "line": "set_tracking_mode_cached_locked(0);  // the mount was told, whoever owns the slot now",
-    "classification": "equivalent",
-    "reason": "complete() publishes a full landing measurement right after the T 0 write, and its `t` read gives the mount's tracking mode (0 once the mount took T 0), which overwrites the cached value either way."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 1478,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!still_mine(ctx)) {",
@@ -3638,11 +3647,34 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 1480,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (held && held->value.tracking_mode > 0) park_stopped_mode_ = held->value.tracking_mode;",
+    "classification": "equivalent",
+    "reason": "polled_ holds a frame from the connect until the disconnect, and this line runs only while connected, so the optional is never empty here"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 1483,
     "mutator": "cxx_le_to_lt",
     "line": "if (miss_arcsec <= util::kLandingFarMissArcsec) {",
     "classification": "equivalent",
     "reason": "Differs only for a park landing exactly 600 arcsec from the target, a value angular_separation_arcsec() of 24-bit positions does not produce reproducibly."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 1498,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!still_mine(ctx)) {",
+    "classification": "equivalent",
+    "reason": "run_park_slew() asks superseded() right after this hook, under the same lock, and abandons the park whatever text the hook returned; the hook writes only locals of the body",
+    "identity": [
+      2,
+      26,
+      0,
+      41,
+      "((void)(still_mine), (void)(ctx), true)"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -3754,44 +3786,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 1677,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (!error.empty()) throw AlpacaException(error, AlpacaError::DriverException);",
-    "classification": "equivalent",
-    "reason": "The both-axes stops are already on the wire when the error is (or is not) thrown, and the cap's verified stop then reads the mount stopped or still moving either way: a spurious throw after answered stops still verifies ('the driver stopped it'), and a swallowed failure still fails verification with the not-verified text."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 1686,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "return connected_ && ctx.stop_reason() == util::StopReason::None && !lost_locked(claim) &&",
-    "classification": "equivalent",
-    "reason": "The body runs on a slot (or the status poll) that set_connected(false), a relink and the destructor cancel and join (stop_status_poller(), cancel_async_tasks()) before clear_session_state() clears connected_, so connected_ is true whenever this line runs; the constant changes nothing.",
-    "identity": [
-      1,
-      16,
-      0,
-      26,
-      "((void)(connected_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 1686,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "return connected_ && ctx.stop_reason() == util::StopReason::None && !lost_locked(claim) &&",
-    "classification": "equivalent",
-    "reason": "Every command that takes the axis from this body also cancels its slot (a renewal re-arms the cap, a stop cancels it, the slews, Park, FindHome and AbortSlew cancel every cap and pulse slot, a newer PulseGuide or MoveAxis cancels the pulse slot) under the same mutex_ hold, so the context test beside it is already false; stop_refused_cap() runs under the MoveAxis's own initiator_mutex_, where its claim cannot be lost.",
-    "identity": [
-      1,
-      78,
-      0,
-      96,
-      "((void)(claim), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 1699,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "const auto owns = [&] { return move_axis_cap_owns_locked(axis, claim, ctx); };",
@@ -3827,14 +3821,6 @@
       32,
       "((void)(connected_), true)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 1709,
-    "mutator": "cxx_sub_to_add",
-    "line": "if (manual_axis_slewing_[1 - axis]) {",
-    "classification": "skipped-gap",
-    "reason": "for axis 0 the index is unchanged (1 - 0 == 1 + 0); for axis 1 the mutant reads manual_axis_slewing_[2], past the two-element array (undefined behaviour), so a case would test the neighbouring member's bytes"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -3922,17 +3908,62 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 1769,
-    "mutator": "cxx_remove_void_call",
-    "line": "last_home_error_.clear();",
+    "at": 1749,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return connected_ && ctx.stop_reason() == util::StopReason::None && same_claim(move_axis_claim_[axis], claim) &&",
     "classification": "equivalent",
-    "reason": "Every initiator that can reach this failure cleared both stored errors when it started (clear_motion_errors_locked() in MoveAxis, the slews, Park, FindHome), and nothing sets last_home_error_ in between, so it is already empty here.",
+    "reason": "the cap body runs on a slot that set_connected(false), a relink and the destructor cancel and join (cancel_async_tasks()) before clear_session_state() clears connected_, so connected_ is true whenever this line runs",
+    "identity": [
+      1,
+      16,
+      0,
+      26,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 1749,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return connected_ && ctx.stop_reason() == util::StopReason::None && same_claim(move_axis_claim_[axis], claim) &&",
+    "classification": "equivalent",
+    "reason": "only a moving MoveAxis on the axis replaces move_axis_claim_, and it arms the cap again under the same mutex_ hold, so the stop reason tested before it is already set",
+    "identity": [
+      1,
+      77,
+      0,
+      118,
+      "((void)(move_axis_claim_[axis]), (void)(claim), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 1770,
+    "mutator": "cxx_init_const",
+    "line": "bool both = false;",
+    "classification": "equivalent",
+    "reason": "the variable is written before every read (the step that writes it throws or returns when it cannot), so its first value is never used",
+    "identity": [
+      1,
+      25,
+      0,
+      30,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 1791,
+    "mutator": "cxx_init_const",
+    "line": "bool both = false;",
+    "classification": "equivalent",
+    "reason": "the variable is written before every read (the step that writes it throws or returns when it cannot), so its first value is never used",
     "identity": [
       2,
-      9,
+      25,
       0,
-      33,
-      "(void)(last_home_error_)"
+      30,
+      "1"
     ]
   },
   {
@@ -3980,6 +4011,21 @@
     "line": "if (!owns()) return;  // the superseding command owns the error as well as the axes",
     "classification": "skipped-gap",
     "reason": "needs a superseded body whose failure lands after the takeover published its state; the existing 'a superseded Park body's failure stops nothing and stores nothing' and slew-body cases pass this mutant, since their takeover's stops still go out after the body's"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 1843,
+    "mutator": "cxx_remove_void_call",
+    "line": "last_home_error_.clear();",
+    "classification": "equivalent",
+    "reason": "a FindHome that failed keeps its claim, so `replaced` is true until the next command; each command that ends or takes that claim clears the stored error itself, so it is already empty here",
+    "identity": [
+      2,
+      13,
+      0,
+      37,
+      "(void)(last_home_error_)"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -4082,14 +4128,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 1933,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "stop_park_slew(lock, [this, &claim] { return !lost_locked(claim); }));",
-    "classification": "equivalent",
-    "reason": "fail_home() runs under the FindHome's own initiator_mutex_ with the claim it just took, which nothing can cancel meanwhile; `!lost_locked(claim)` is true, and the mutant's `!false` is true as well."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 1951,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!stop_error.empty()) {",
@@ -4120,21 +4158,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 1959,
-    "mutator": "cxx_remove_void_call",
-    "line": "set_slewing_locked(false);",
-    "classification": "equivalent",
-    "reason": "The poll tick that finds the home failure then samples Slewing from the mount (homing_ is false by then, so plan.read_slewing is true) and publishes it in the same tick; the dispatch-failure path never set Slewing true.",
-    "identity": [
-      5,
-      13,
-      0,
-      38,
-      "(void)(false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 1973,
     "mutator": "cxx_init_const",
     "line": "int axis = -1;",
@@ -4156,6 +4179,14 @@
     "line": "bool read_pier = false;",
     "classification": "equivalent",
     "reason": "Every path that reads this local assigns it before the first read. No path uses the initializer."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2012,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const std::string stop_error = stop_park_slew(lock, [this, &claim] { return !lost_locked(claim); });",
+    "classification": "equivalent",
+    "reason": "fail_home() runs under the FindHome's own initiator_mutex_ with the claim it just took, which nothing can cancel meanwhile; `!lost_locked(claim)` is true, and the mutant's `!false` is true as well"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -4189,34 +4220,26 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 2075,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (connected_) {",
-    "classification": "equivalent",
-    "reason": "initiator_mutex_ is held for the whole call and every connected_ write (set_connected's connect and disconnect passes) takes it first, so connected_ cannot change under the call and the constant changes nothing",
-    "identity": [
-      4,
-      17,
-      0,
-      27,
-      "((void)(connected_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 2129,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (left > 0 && !ctx.wait_for(std::chrono::milliseconds(chunk * 10))) {",
-    "classification": "equivalent",
-    "reason": "After the last chunk (left == 0) the mutant waits that chunk's own length before the body ends; the wait ends at the pulse's end, inside the pulse_hold_ window (pulse + 1 s) that already reports the pulse, and a cancel ends it at once; no command, flag or reading changes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 2149,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "guard, [this] { return connected_.load(); }, [&] { protocol.move_axis_fixed_rate(axis, 0); });",
     "classification": "equivalent",
     "reason": "initiator_mutex_ is held for the whole call and every connected_ write (set_connected's connect and disconnect passes) takes it first, so connected_ cannot change under the call and the constant changes nothing"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2166,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_) {",
+    "classification": "equivalent",
+    "reason": "initiator_mutex_ is held for the whole call and every connected_ write (set_connected's connect and disconnect passes) takes it first, so connected_ cannot change under the call and the constant changes nothing",
+    "identity": [
+      3,
+      17,
+      0,
+      27,
+      "((void)(connected_), true)"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -4449,26 +4472,26 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2339,
+    "mutator": "cxx_init_const",
+    "line": "bool prev_homing = false;",
+    "classification": "equivalent",
+    "reason": "the variable is written before every read (the step that writes it throws or returns when it cannot), so its first value is never used",
+    "identity": [
+      2,
+      28,
+      0,
+      33,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 2355,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (connected_ && ctx.stop_reason() == util::StopReason::None) {",
     "classification": "equivalent",
     "reason": "The body runs on a slot (or the status poll) that set_connected(false), a relink and the destructor cancel and join (stop_status_poller(), cancel_async_tasks()) before clear_session_state() clears connected_, so connected_ is true whenever this line runs; the constant changes nothing."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 2380,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {",
-    "classification": "equivalent",
-    "reason": "A settle time of 0 makes the mutant wait 0 s, which returns at once (a cancelled context is seen by the next owns() test either way); any other value takes the same branch.",
-    "identity": [
-      1,
-      97,
-      0,
-      98,
-      ">="
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -4501,6 +4524,29 @@
     "line": "util::check_sync_bound(\"SyncToCoordinates\", {current_ra, current_dec}, {ra, dec},",
     "classification": "misreport",
     "reason": "Clang 18 with Mull 0.39.1 still emits an LLVM invoke of check_sync_bound in the mutant function. Enabling the reported ID leaves the call in place."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2531,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (const std::chrono::seconds settle{slew_settle_time_seconds_.load()}; settle.count() > 0) {",
+    "classification": "equivalent",
+    "reason": "a settle time of 0 makes the mutant wait 0 s, which returns at once (a cancelled context is seen by the next owns() test either way); any other value takes the same branch"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2531,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (const std::chrono::seconds settle{slew_settle_time_seconds_.load()}; settle.count() > 0) {",
+    "classification": "equivalent",
+    "reason": "a settle time of 0 makes the mutant wait 0 s, which returns at once (a cancelled context is seen by the next owns() test either way); any other value takes the same branch",
+    "identity": [
+      1,
+      94,
+      0,
+      108,
+      "((void)(settle), 42)"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -4566,21 +4612,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 2811,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "(last_slew_error_.empty() && driver_motion_active_locked());",
-    "classification": "skipped-gap",
-    "reason": "needs an AbortSlew while a failed GOTO's stored error coexists with driver motion (a body still inside its failure stop): the existing 'after a refused GOTO, an AbortSlew during its failure stop reads stopped at once' case races it and passes the mutant; no seam holds the failure stop",
-    "identity": [
-      1,
-      45,
-      0,
-      74,
-      "true"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 2845,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "const auto owns = [this, &ctx, &watch] { return body_owns_locked(ctx) && !lost_locked(watch); };",
@@ -4626,6 +4657,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2874,
+    "mutator": "cxx_init_const",
+    "line": "bool may_move = false;",
+    "classification": "equivalent",
+    "reason": "the variable is written before every read (the step that writes it throws or returns when it cannot), so its first value is never used"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 2878,
     "mutator": "cxx_assign_const",
     "line": "plan.read_slewing = false;",
@@ -4637,21 +4676,6 @@
       0,
       36,
       "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 2890,
-    "mutator": "cxx_remove_void_call",
-    "line": "last_home_error_.clear();",
-    "classification": "equivalent",
-    "reason": "AbortSlew (or the Unpark, MoveAxis or cap stop) cleared both stored errors once its stops were answered, right before it started this check, and the check itself is the only writer since; last_home_error_ is already empty when the check fails.",
-    "identity": [
-      8,
-      13,
-      0,
-      37,
-      "(void)(last_home_error_)"
     ]
   },
   {
@@ -4739,21 +4763,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 2947,
-    "mutator": "cxx_assign_const",
-    "line": "homing_ = false;",
-    "classification": "equivalent",
-    "reason": "connect_session() resets the same flag to false before it publishes Connected, and while disconnected every reader answers NotConnected, so the value clear_session_state() leaves is never seen.",
-    "identity": [
-      6,
-      17,
-      0,
-      18,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 2950,
     "mutator": "cxx_remove_void_call",
     "line": "slew_hold_.clear();",
@@ -4774,6 +4783,38 @@
     "line": "const std::string message = reason.empty() ? \"Failed to connect to Celestron mount\"",
     "classification": "skipped-gap",
     "reason": "needs a failed connect whose wrapper reports no reason (last_connect_error() empty); every failure path the TCP fake reaches sets a reason"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2991,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!stop_answered && link_lost()) return;",
+    "classification": "equivalent",
+    "reason": "the stop is already owed to the next Connect, every member answers NotConnected while the link is lost, and the check that starts can send nothing on the released link; the connect clears what it stores"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3000,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (stop_check_ && same_claim(*stop_check_, watch)) stop_check_.reset();",
+    "classification": "equivalent",
+    "reason": "stop_check_ is read only together with lost_locked(*stop_check_), and this line runs only after that claim was lost, so a record that stays (or a second reset of an empty one) changes no answer"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3000,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (stop_check_ && same_claim(*stop_check_, watch)) stop_check_.reset();",
+    "classification": "equivalent",
+    "reason": "stop_check_ is read only together with lost_locked(*stop_check_), and this line runs only after that claim was lost, so a record that stays (or a second reset of an empty one) changes no answer"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3000,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (stop_check_ && same_claim(*stop_check_, watch)) stop_check_.reset();",
+    "classification": "equivalent",
+    "reason": "stop_check_ is read only together with lost_locked(*stop_check_), and this line runs only after that claim was lost, so a record that stays (or a second reset of an empty one) changes no answer"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -4828,6 +4869,14 @@
     "line": "utc_offset_.clear();",
     "classification": "equivalent",
     "reason": "clear_session_state() already cleared it at the disconnect or relink that precedes every connect after the first (and a new driver starts clear), so the connect-time clear finds nothing to clear."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3025,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool tracking_off = frame && frame->value.tracking_mode == 0 && aborted_park_mode_ == 0;",
+    "classification": "equivalent",
+    "reason": "polled_ holds a frame from the connect until the disconnect, and this line runs only while connected, so the optional is never empty here"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -4926,6 +4975,37 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3165,
+    "mutator": "cxx_init_const",
+    "line": "bool ra = false;",
+    "classification": "equivalent",
+    "reason": "the variable is written before every read (the step that writes it throws or returns when it cannot), so its first value is never used"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3166,
+    "mutator": "cxx_init_const",
+    "line": "bool dec = false;",
+    "classification": "equivalent",
+    "reason": "the variable is written before every read (the step that writes it throws or returns when it cannot), so its first value is never used"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3174,
+    "mutator": "cxx_remove_void_call",
+    "line": "relink_stop_.owe();",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the case \"Celestron FindHome - the failure stops still go out when a sync held the initiator lock\" in each of 5 runs",
+    "identity": [
+      1,
+      17,
+      0,
+      35,
+      "(void)(relink_stop_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 3177,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (!time_write) {",
@@ -4941,6 +5021,21 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3183,
+    "mutator": "cxx_remove_void_call",
+    "line": "relink_stop_.owe();",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the case \"Celestron NexStar telescope - a Disconnect that cannot send the MoveAxis stop owes it to the next Connect (#3904)\" in each of 5 runs",
+    "identity": [
+      2,
+      13,
+      0,
+      31,
+      "(void)(relink_stop_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 3197,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (!time_write) {",
@@ -4952,6 +5047,36 @@
       0,
       24,
       "((void)(time_write), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3202,
+    "mutator": "cxx_assign_const",
+    "line": "homing_ = false;",
+    "classification": "equivalent",
+    "reason": "connect_session() resets the same flag to false before it publishes Connected, and while disconnected every reader answers NotConnected, so the value clear_session_state() leaves is never seen",
+    "identity": [
+      5,
+      17,
+      0,
+      18,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3203,
+    "mutator": "cxx_remove_void_call",
+    "line": "clear_pulse_guiding_locked();",
+    "classification": "equivalent",
+    "reason": "connect_session() clears the same windows before it publishes Connected, and while disconnected every reader answers NotConnected, so what clear_session_state() leaves is never seen",
+    "identity": [
+      2,
+      9,
+      0,
+      37,
+      ""
     ]
   },
   {
@@ -4996,14 +5121,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3268,
-    "mutator": "cxx_remove_void_call",
-    "line": "abort_verify_.cancel();  // an AbortSlew stop check in flight: the new owner has the mount",
-    "classification": "equivalent",
-    "reason": "Every caller of claim_slew_slot_locked() also takes or cancels the motion claim the stop check watches (claim_slew_locked(), cancel_keep_jogs, cancel, a MoveAxis claim) in the same mutex_ hold, so the check's owns() (body_owns && !lost(watch)) is false at its next test either way; the hand removal passes the NexStar cases."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 3269,
     "mutator": "cxx_remove_void_call",
     "line": "send_cv_.notify_all();",
@@ -5016,14 +5133,6 @@
       30,
       "(void)(send_cv_)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3290,
-    "mutator": "cxx_remove_void_call",
-    "line": "move_axis_cap_.cancel_all();  // the slew took both axes: no cap has a move left to stop",
-    "classification": "equivalent",
-    "reason": "A cap body left running finds move_axis_cap_owns_locked() false at every hook (the slew's claim took both axes, so its claim is lost) and sends nothing; the hand removal passes the NexStar cases."
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -5040,36 +5149,6 @@
     "line": "pulse_ops_[1].cancel();",
     "classification": "equivalent",
     "reason": "A pulse chain left running finds pulse_owns_locked() false before its next chunk (the slew's claim took both axes) and sends nothing; the hand removal passes the NexStar cases."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3315,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "return a.axes == b.axes && a.generation == b.generation && a.cancels == b.cancels;",
-    "classification": "skipped-gap",
-    "reason": "needs two motion claims on the same axes alive at once: a blocking slew superseded by a newer blocking slew or Park whose own marker the old EndBlockingSlew or set_slewing_flag_locked() then misreads, timed by holding the old slew's thread between its supersede and its destructor; no seam holds it there",
-    "identity": [
-      1,
-      36,
-      0,
-      64,
-      "((void)(a.generation), (void)(b.generation), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3315,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "return a.axes == b.axes && a.generation == b.generation && a.cancels == b.cancels;",
-    "classification": "skipped-gap",
-    "reason": "needs two motion claims on the same axes alive at once: a blocking slew superseded by a newer blocking slew or Park whose own marker the old EndBlockingSlew or set_slewing_flag_locked() then misreads, timed by holding the old slew's thread between its supersede and its destructor; no seam holds it there",
-    "identity": [
-      1,
-      68,
-      0,
-      90,
-      "((void)(a.cancels), (void)(b.cancels), true)"
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -5111,21 +5190,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3345,
-    "mutator": "cxx_remove_void_call",
-    "line": "lock.lock();",
-    "classification": "misreport",
-    "reason": "Clang 18 with Mull 0.39.1 still emits an LLVM invoke of lock in the mutant function. Enabling the reported ID leaves the call in place.",
-    "identity": [
-      2,
-      17,
-      0,
-      28,
-      "(void)(lock)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 3369,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (displaced && connected_) {",
@@ -5134,18 +5198,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3390,
+    "at": 3496,
     "mutator": "cxx_remove_void_call",
-    "line": "slew_hold_.clear();",
+    "line": "slew_.cancel();                        // before the joins, so it unwinds while they wait",
     "classification": "equivalent",
-    "reason": "start_slew_body() calls the rollback first, and every rollback (park(), slew_to_coordinates_async()) clears slew_hold_ itself before stop_after_refused_start() runs.",
-    "identity": [
-      16,
-      9,
-      0,
-      27,
-      "(void)(slew_hold_)"
-    ]
+    "reason": "slew_.cancel_all_and_join() cancels the same slot three lines below, and the two slots joined before it do not wait for the slew body; the early call only saves time"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -5165,17 +5222,17 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3576,
+    "at": 3603,
     "mutator": "cxx_remove_void_call",
-    "line": "check_connected();",
-    "classification": "equivalent",
-    "reason": "Every caller (the getters, pulse_guide()'s state check, the slew bodies through measure, tracking_mode_for_control) has already run check_connected() under the same mutex_ hold, so the repeated check never throws.",
+    "line": "lock.lock();",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the case \"Celestron Telescope Driver - a Dec pulse does not cut the chunk chain of a long RA pulse\" in each of 5 runs (Mull leaves the call in place)",
     "identity": [
-      45,
-      9,
+      3,
+      17,
       0,
-      26,
-      ""
+      28,
+      "(void)(lock)"
     ]
   },
   {
@@ -5192,6 +5249,14 @@
       41,
       ">"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3624,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (driver.starting_ && same_claim(*driver.starting_, mine)) driver.starting_.reset();",
+    "classification": "equivalent",
+    "reason": "a second reset of an empty optional: when starting_ is empty nothing is left to reset, whatever the comparison returns"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -5233,6 +5298,22 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3634,
+    "mutator": "cxx_remove_void_call",
+    "line": "jogs[axis].reset();",
+    "classification": "skipped-gap",
+    "reason": "needs a jog that its own cap ends while a slew waits at the send gate behind another write; the mutant then sends one more answered stop in front of the GOTO, to an axis that stands still"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3643,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!owns()) return;",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the case \"Celestron motion owner - the stop of a replaced MoveAxis does not end a newer one (#4014)\" in each of 5 runs"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 3652,
     "mutator": "cxx_eq_to_ne",
     "line": "if (held && held->value.slewing_known && held->value.slewing == slewing) {",
@@ -5254,21 +5335,6 @@
     "line": "if (held && held->value.slewing_known && held->value.slewing == slewing) {",
     "classification": "equivalent",
     "reason": "Only who writes the frame's slewing changes: set_slewing_locked() writes the same value the flag gets, and when the frame is left behind the status poll reads Slewing itself on its next tick during a blocking slew, and Park's completion writes it; no getter reads the frame between."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3653,
-    "mutator": "cxx_remove_void_call",
-    "line": "set_slewing_flag_locked(slewing);",
-    "classification": "equivalent",
-    "reason": "When the frame already holds the read value only slewing_cached_ and the owner's finished() lag; every caller then publishes its own end (Park's complete(), the blocking slew's set_slewing_locked(false) at landing) before a client can act on it. The hand removal passes the NexStar cases.",
-    "identity": [
-      2,
-      13,
-      0,
-      45,
-      "(void)(slewing)"
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -5341,37 +5407,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3833,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (leftover_axes_locked() == 0 || !leftover_) {",
-    "classification": "equivalent",
-    "reason": "leftover_ is reset only by this poll thread (probe_leftover_axis) and set by MoveAxis; leftover_axes_locked() != 0 already implies it is set, and it cannot become empty between the copy and the relock, so the replaced term is always true."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3834,
-    "mutator": "cxx_remove_void_call",
-    "line": "leftover_.reset();",
-    "classification": "equivalent",
-    "reason": "With leftover_axes_locked() == 0 a stale leftover_ is never used: every reader goes through leftover_axes_locked(), which tests the watch's claim, and the next MoveAxis that takes a slew overwrites it.",
-    "identity": [
-      1,
-      17,
-      0,
-      34,
-      "(void)(leftover_)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3847,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (done && leftover_ && same_claim(leftover_->watch, leftover.watch)) {",
-    "classification": "equivalent",
-    "reason": "leftover_ is reset only by this poll thread (probe_leftover_axis) and set by MoveAxis; leftover_axes_locked() != 0 already implies it is set, and it cannot become empty between the copy and the relock, so the replaced term is always true."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 3855,
     "mutator": "cxx_init_const",
     "line": "bool read_site = false;",
@@ -5396,21 +5431,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3906,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (connected_ && !lost_locked(home_claim) && last_slew_error_ == failure) {",
-    "classification": "equivalent",
-    "reason": "The body runs on a slot (or the status poll) that set_connected(false), a relink and the destructor cancel and join (stop_status_poller(), cancel_async_tasks()) before clear_session_state() clears connected_, so connected_ is true whenever this line runs; the constant changes nothing.",
-    "identity": [
-      1,
-      21,
-      0,
-      31,
-      "((void)(connected_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 3961,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "return decode_sample(sample, previous ? previous->value : PolledFrame{});",
@@ -5432,6 +5452,14 @@
     "line": "direct_tick_thread_.store(std::thread::id());",
     "classification": "equivalent",
     "reason": "Test seam: direct_tick_thread_ left at the test thread's id only lets that thread tick through a pause; the poll thread's own id still differs, so its paused ticks still return nothing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 4144,
+    "mutator": "cxx_init_const",
+    "line": "bool home = false;",
+    "classification": "equivalent",
+    "reason": "the variable is written before every read (the step that writes it throws or returns when it cannot), so its first value is never used"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -5580,17 +5608,17 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 4360,
-    "mutator": "cxx_remove_void_call",
-    "line": "check_connected();",
+    "at": 4337,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if ((blocking_slew_ && !lost_locked(*blocking_slew_)) || (starting_ && !lost_locked(*starting_))) {",
     "classification": "skipped-gap",
-    "reason": "needs the link lost during the unlocked site or pier read of a Park or slew start (initiator_mutex_ keeps connected_ itself fixed); the GOTO exchange that follows then fails on the released link instead of this NotConnected",
+    "reason": "needs a sender that lost its claim and is still inside its exchange; slewing_cached_ reads true meanwhile, except for a FindHome, whose initiator lock keeps every other claim out",
     "identity": [
-      46,
-      9,
+      1,
+      81,
       0,
-      26,
-      ""
+      104,
+      "((void)(*starting_), false)"
     ]
   },
   {
@@ -5606,21 +5634,6 @@
       0,
       75,
       "+"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 4378,
-    "mutator": "cxx_remove_void_call",
-    "line": "check_connected();",
-    "classification": "skipped-gap",
-    "reason": "needs the link lost during the unlocked site or pier read of a Park or slew start (initiator_mutex_ keeps connected_ itself fixed); the GOTO exchange that follows then fails on the released link instead of this NotConnected",
-    "identity": [
-      47,
-      9,
-      0,
-      26,
-      ""
     ]
   },
   {
@@ -5678,18 +5691,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 4494,
+    "at": 4491,
     "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!owns()) {",
+    "line": "if (const auto held = driver.polled_.read(); held && held->value.tracking_mode == 0) {",
     "classification": "equivalent",
-    "reason": "Every step after this test re-tests owns() before it writes or sends: fail_slew()'s stop_failed_slew(), the send gate of restore_tracking_after_slew(), learn_ra_offset()'s own checks and the final `if (!owns()) return`, so a superseded body still writes and sends nothing.",
-    "identity": [
-      8,
-      14,
-      0,
-      20,
-      "((void)(owns), true)"
-    ]
+    "reason": "polled_ holds a frame from the connect until the disconnect, and this line runs only while connected, so the optional is never empty here"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -5711,7 +5717,7 @@
       13,
       2,
       43,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"RA offset learning: outlier rejected residual=%.1f\\\" (limit ±30\\\")\"), (void)(error * 54000.0), 42)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"RA offset learning: outlier rejected residual=%.1f\\\" (limit \u00b130\\\")\"), (void)(error * 54000.0), 42)"
     ]
   },
   {
@@ -5726,7 +5732,7 @@
       13,
       2,
       43,
-      "((void)(buf), (void)(sizeof(buf)), (void)(\"RA offset learning: outlier rejected residual=%.1f\\\" (limit ±30\\\")\"), (void)(error * 54000.0), 0)"
+      "((void)(buf), (void)(sizeof(buf)), (void)(\"RA offset learning: outlier rejected residual=%.1f\\\" (limit \u00b130\\\")\"), (void)(error * 54000.0), 0)"
     ]
   },
   {
@@ -5853,11 +5859,18 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 4578,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!still_mine()) {",
-    "classification": "equivalent",
-    "reason": "roll_back_locked() runs only in the Park body after a failed pier read, right before fail_park(): when the body still owns the mount fail_park() overwrites everything it restores (the errors, Slewing and its frame value, the hold); when a takeover owns it, the takeover publishes its own state after its stops, which queue behind the pier exchange. The do_slew still_mine() test after the J read is followed by the same overwrite."
+    "at": 4582,
+    "mutator": "cxx_remove_void_call",
+    "line": "check_connected();",
+    "classification": "skipped-gap",
+    "reason": "needs the link lost during the unlocked site or pier read of a Park or slew start (initiator_mutex_ keeps connected_ itself fixed); the GOTO exchange that follows then fails on the released link instead of this NotConnected",
+    "identity": [
+      51,
+      9,
+      0,
+      26,
+      ""
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -6060,25 +6073,32 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 4657,
-    "mutator": "cxx_assign_const",
-    "line": "sent = send_motion_locked(lock, still_mine, [&] {",
+    "at": 4706,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return owns() && frame && frame->value.tracking_mode == mode;",
     "classification": "equivalent",
-    "reason": "send_motion_locked() returns false only when its owns (still_mine) is false, and the next test `if (!still_mine()) return;` returns just the same; the Park body hook in between only runs a test seam."
+    "reason": "polled_ holds a frame from the connect until the disconnect, and this line runs only while connected, so the optional is never empty here",
+    "identity": [
+      1,
+      30,
+      0,
+      35,
+      "((void)(frame), true)"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 4744,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (lost_locked(mine)) {",
-    "classification": "equivalent",
-    "reason": "poll_hardware_slewing() tests the claim itself first and the next loop pass or the landing wait tests it again before anything is written; a lost claim only costs one more status read.",
+    "at": 4716,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!owns()) {",
+    "classification": "skipped-gap",
+    "reason": "needs a takeover during the tracking write of a blocking slew; the async body tests the owner right before the call. The mutant then ends skip_next_ra_learn_ or reads the position once more, and the second test drops the reading",
     "identity": [
-      1,
-      17,
+      9,
+      14,
       0,
-      34,
-      "((void)(mine), false)"
+      20,
+      "((void)(owns), true)"
     ]
   },
   {
@@ -6098,17 +6118,32 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 4753,
-    "mutator": "cxx_assign_const",
-    "line": "saw_slewing = true;",
-    "classification": "equivalent",
-    "reason": "saw_slewing only lets the wait leave before the 2 s start grace; without it a GOTO that ends within 2 s is waited until the grace passes, then lands the same: timing only.",
+    "at": 4766,
+    "mutator": "cxx_remove_void_call",
+    "line": "check_connected();",
+    "classification": "skipped-gap",
+    "reason": "needs the link lost during the unlocked site or pier read of a Park or slew start (initiator_mutex_ keeps connected_ itself fixed); the GOTO exchange that follows then fails on the released link instead of this NotConnected",
     "identity": [
-      2,
-      29,
+      53,
+      9,
       0,
-      30,
-      "= 0;"
+      26,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 4769,
+    "mutator": "cxx_remove_void_call",
+    "line": "check_connected();",
+    "classification": "skipped-gap",
+    "reason": "needs the link lost during the unlocked site or pier read of a Park or slew start (initiator_mutex_ keeps connected_ itself fixed); the GOTO exchange that follows then fails on the released link instead of this NotConnected",
+    "identity": [
+      54,
+      9,
+      0,
+      26,
+      ""
     ]
   },
   {
@@ -6137,18 +6172,26 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 4804,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {",
+    "at": 4873,
+    "mutator": "cxx_init_const",
+    "line": "bool sent = false;",
     "classification": "equivalent",
-    "reason": "A settle time of 0 makes the mutant wait 0 s, which returns at once (a cancelled context is seen by the next owns() test either way); any other value takes the same branch.",
+    "reason": "send_over_jogs_locked() writes it or throws, and the handler rethrows, so its first value is never used",
     "identity": [
       2,
-      89,
+      21,
       0,
-      90,
-      ">="
+      26,
+      "1"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 4875,
+    "mutator": "cxx_assign_const",
+    "line": "sent = send_over_jogs_locked(lock, /*home=*/false, still_mine, [&] {",
+    "classification": "equivalent",
+    "reason": "send_over_jogs_locked() returns false only when its owner test (still_mine) is false, and the next test `if (!still_mine()) return;` returns just the same; the Park body hook in between only runs a test seam"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",

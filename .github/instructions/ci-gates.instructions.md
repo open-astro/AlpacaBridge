@@ -233,12 +233,13 @@ author must do. Read the docstring before changing a gate.
   `dessant/lock-threads` locks issues and PRs closed with no activity for 14 days; threads closed from
   2026-11-10 on get a comment pointing at a new issue, the older backlog is locked silently.
   `scheduled-failure.yml` watches it by workflow name.
-- **Stale issues and PRs, dry run** (`.github/workflows/stale.yml`, issue #1363): daily, `actions/stale`
-  marks an issue after 90 days without activity and closes it 30 days later, a PR after 30 and 14;
-  P1, P2, `on hold`, `testing` and `safe-to-review` are exempt, and a draft PR is marked but never
-  closed (a second step marks PRs with closing off). It runs with `debug-only: 'true'` until the
-  maintainer has read two weeks of logs; going live is a later PR that flips it in both steps.
-  `scheduled-failure.yml` watches it by workflow name.
+- **Stale issues, live, and stale PRs, dry run** (`.github/workflows/stale.yml`, issue #1363): daily, in
+  two jobs. `scripts/stale_issues.py` marks an issue after 30 days without activity and closes it 30 days
+  later; a mention in a PR or another issue is activity, which `actions/stale` cannot see. `actions/stale`
+  handles PRs only (30 and 14 days): a draft PR is marked but never closed (a second step marks PRs with
+  closing off), and it runs with `debug-only: 'true'` until a later PR flips it in both steps. P1, P2,
+  `on hold`, `testing` and `safe-to-review` are exempt in both. `scheduled-failure.yml` watches it by
+  workflow name.
 - **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`, issue #1364): weekly, on pushes to `main`
   and on dispatch from `main`, uploads the Scorecard SARIF to code scanning with
   `publish_results: false` (no public badge). It runs on `ubuntu-latest`, like CodeQL, because the
