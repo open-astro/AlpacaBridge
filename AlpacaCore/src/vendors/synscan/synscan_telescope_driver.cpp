@@ -4427,13 +4427,14 @@ private:
     }
 
     // The polled frame (decision 0010), on the poll thread (or the connect thread for the first call) with no driver
-    // lock held. The module publishes it, counts a throw as a failed probe and latches the fault and the loss.
+    // lock held. The module publishes it (a sample that waited out a stop has published it already, see
+    // sample_frame_once()), counts a throw as a failed probe and latches the fault and the loss.
     PolledFrame probe() {
         try {
             PolledFrame frame = sample_frame();
             // The slow fields and the site read swallow their own failures, so a hangup there returns normally. The
-            // wrapper has released the port: throw so the frame is not published and the catch below ends the poll in
-            // this tick, not on the next one.
+            // wrapper has released the port: throw so the module does not publish the frame and the catch below ends
+            // the poll in this tick, not on the next one.
             if (!SynScanProtocolWrapper::instance().link_alive()) {
                 throw AlpacaException("SynScan mount link lost during the poll", AlpacaError::NotConnected);
             }
@@ -4544,8 +4545,11 @@ private:
         if (frame.equatorial_known) {
             relink_stop_.note_poll(frame.slewing, {frame.ra_hours, frame.dec_degrees}, began);
         }
-        if (own_token) {
-            polled_.publish(*own_token, frame);  // the module's own publish of it is then dropped, or repeats it
+        // Not on a link the sample lost: probe() throws for that, and nothing is published. The frame is still
+        // returned, not std::nullopt: the returned frame is what tells the module that the handset answered. The
+        // module's own publish of it, under its older token, is then dropped or repeats this one.
+        if (own_token && SynScanProtocolWrapper::instance().link_alive()) {
+            polled_.publish(*own_token, frame);
         }
         return frame;
     }

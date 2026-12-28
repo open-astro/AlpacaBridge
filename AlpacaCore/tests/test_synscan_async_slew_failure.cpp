@@ -1682,11 +1682,13 @@ TEST_CASE("SynScan - a poll that meets the stop of a moving mount waits out the 
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    // A 5 s response timeout: the case holds the poll's `L`, and no sample may fail on a slow runner.
+    auto driver = make_driver(server.port(), clock, 5000);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     driver->set_tracking(false);
     advance_for(clock, std::chrono::milliseconds(3500));
     driver->move_axis(0, 4.0);
+    REQUIRE(server.wait_received());  // or the poll's `L` below reaches the fake in one read with the rate command
     advance_for(clock, std::chrono::milliseconds(200));
 
     std::atomic<bool> hold_next_poll{false};
@@ -1738,18 +1740,21 @@ TEST_CASE("SynScan - a poll that meets the stop of a moving mount waits out the 
     CHECK(window_in_time.load());
     std::this_thread::sleep_for(std::chrono::milliseconds(150));  // a poll that does not wait is on the line by now
     CHECK(polls_after_stop.load() == 0);
-    if (!abort) {  // AbortSlew's own stop check reads the mount in this time
-        advance_for(clock, std::chrono::milliseconds(1900));
-        CHECK(polls_after_stop.load() == 0);
-        st->set_position("12AB0500,10000500#");
-        advance_for(clock, std::chrono::milliseconds(300));
-        CHECK(wait_until([&] { return polls_after_stop.load() > 0; }, 5s));
-        // The sample that waited is the frame served: no later tick is due on this clock.
-        CHECK(wait_until([&] { return std::abs(driver->get_declination() - 22.5) < 0.01; }, 5s));
-    } else {
-        advance_for(clock, std::chrono::milliseconds(2400));
-        CHECK(wait_until([&] { return polls_after_stop.load() > 0; }, 5s));
+    const auto stopped_at = clock.now();
+    if (abort) {
+        // AbortSlew's stop check would read the mount through the window. A Dec stop supersedes it (and opens no
+        // window: the Dec axis never moved), so it ends at its first read, 250 ms in.
+        driver->move_axis(1, 0.0);
+        advance_for(clock, std::chrono::milliseconds(500));
+        polls_after_stop = 0;
     }
+    advance_for(clock, stopped_at + std::chrono::milliseconds(1900) - clock.now());
+    CHECK(polls_after_stop.load() == 0);
+    st->set_position("12AB0500,10000500#");
+    advance_for(clock, std::chrono::milliseconds(300));
+    CHECK(wait_until([&] { return polls_after_stop.load() > 0; }, 5s));
+    // The sample that waited is the frame served: no later tick is due on this clock.
+    CHECK(wait_until([&] { return std::abs(driver->get_declination() - 22.5) < 0.01; }, 5s));
     driver->set_connected(false);
 }
 
@@ -1786,7 +1791,8 @@ TEST_CASE("SynScan - an acknowledgement that comes late does not answer the next
         {
             std::lock_guard<std::mutex> lock(st->before_reply_mutex);
             st->before_reply = [&](const std::string& command) {
-                // The second stop command is acknowledged 20 ms late, well inside the time its send reads for.
+                // The second stop command is acknowledged 20 ms late, well inside the 240 ms its send reads for (a
+                // fake that stalls longer than that fails the count below, not the driver).
                 if (command[0] == 'P' && ++stops == 2) std::this_thread::sleep_for(20ms);
             };
         }
