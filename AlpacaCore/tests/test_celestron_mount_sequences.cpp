@@ -494,7 +494,12 @@ TEST_CASE("Celestron NexStar - a stop check that fails keeps the first failure (
     const auto check_failed = [&] {
         return failed() && message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
     };
-    REQUIRE(m.until(check_failed, std::chrono::minutes(1)));
+    // The polls cannot read the status either, so Slewing raises the link fault until they can (#4146).
+    REQUIRE(m.until([&] { return failed() && message.find("communications compromised") != std::string::npos; },
+                    std::chrono::minutes(1)));
+    static_cast<void>(m.until([] { return false; }, 8s));  // past the three rounds of the check
+    m.handset().malformed_slew_status.store(0);
+    REQUIRE(m.until(check_failed, 10s));
     CAPTURE(message);
     CHECK(message.find(reason) != std::string::npos);
     CHECK((message.find("the check of the stop failed (") != std::string::npos) == !reason.empty());

@@ -194,15 +194,15 @@ TEST_CASE("SkyWatcher async - a goto that times out with an axis still running s
 }
 
 // #2699: the 180 s GOTO deadline's stop is verified (the shared stop check, util::run_verified_stop()). A ":L" the
-// board answers while Dec runs on is sent again, util::kStopResendRounds stops in all, and Slewing then raises
-// util::kStopNotVerifiedText instead of the timeout of a mount reported stopped.
+// board answers while Dec runs on is sent again, util::kStopResendRounds stops in all, and Slewing then raises the
+// timeout and util::kStopNotVerifiedText, the first cause first (#4146).
 namespace {
 
 // Steps the clock while the poll and the stop check wait on it, until Slewing raises the not-verified text; with no
 // stop check on the clock it ends at once.
 void step_stop_check(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
                      std::string* message) {
-    for (int poll = 0; poll < 40 && *message != alpacacore::util::kStopNotVerifiedText; ++poll) {
+    for (int poll = 0; poll < 40 && !message->ends_with(alpacacore::util::kStopNotVerifiedText); ++poll) {
         if (!clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous)) break;
         clock.advance(std::chrono::milliseconds(250));
         clock.wait_for_woken_settled(kRendezvous);
@@ -231,8 +231,9 @@ TEST_CASE("SkyWatcher async - a goto deadline stop the board ignores raises the 
         clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
         std::chrono::milliseconds(200000)));
     CHECK(message.find("Slew timed out") != std::string::npos);
+    const std::string both = message + "; " + alpacacore::util::kStopNotVerifiedText;
     step_stop_check(clock, *driver, &message);
-    CHECK(message == alpacacore::util::kStopNotVerifiedText);
+    CHECK(message == both);
     CHECK(mount.stop_count(2) - stops_before == alpacacore::util::kStopResendRounds);
     mount.ignore_instant_stops(2, 0);
     driver->set_connected(false);

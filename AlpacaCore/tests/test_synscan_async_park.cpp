@@ -1326,11 +1326,13 @@ TEST_CASE("SynScan async - malformed Park status reply persists through Slewing"
 
     REQUIRE_NOTHROW(driver->park());
     bool surfaced = false;
+    bool at_park_refused = false;
     // 120 steps: the stop after the failed Park is verified on the task clock (#2412).
     for (int i = 0; i < 120 && !surfaced; ++i) {
         REQUIRE((park_ended->load() || clock.wait_for_waiter_thread(park_thread.load(), std::chrono::seconds(5))));
         clock.advance(std::chrono::milliseconds(250));
         REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+        if (park_ended->load()) st->invalid_slew_status.store(false);  // the link answers again
         if (i % 4 == 3) {
             alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
         }
@@ -1338,20 +1340,22 @@ TEST_CASE("SynScan async - malformed Park status reply persists through Slewing"
             (void)driver->get_slewing();
         } catch (const alpacacore::AlpacaException& ex) {
             CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-            // The poll's own fault latches first (three bad replies of its own); the stored Park error takes
-            // precedence over it once the Park has failed, and carries the reply the handset sent.
+            // The poll's own fault latches first (three bad replies of its own), and Slewing raises it while it
+            // stands (#4146). The stored Park error follows once the link answers, with the reply the handset sent.
             const std::string text = ex.what();
             if (text.find("communications compromised") == std::string::npos) {
                 CHECK(text.find("Invalid response to SynScan slew-status query") != std::string::npos);
                 surfaced = true;
+            } else {  // AtPark refuses with the link fault too (decision 0009 rule 1)
+                alpacacore::test::require_alpaca_error([&] { (void)driver->get_at_park(); },
+                                                       alpacacore::AlpacaError::DriverException);
+                at_park_refused = true;
             }
         }
     }
     REQUIRE(surfaced);
     CHECK(st->slew_status_polls.load() > 0);
-    // The three bad replies also latched the link fault (decision 0009 rule 1): AtPark refuses with its text.
-    alpacacore::test::require_alpaca_error([&] { (void)driver->get_at_park(); },
-                                           alpacacore::AlpacaError::DriverException);
+    CHECK(at_park_refused);
     driver->set_connected(false);
 }
 

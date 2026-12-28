@@ -4273,7 +4273,8 @@ private:
             if (connected_ && motion_owner_.stop_reason(claim) == util::StopReason::None &&
                 ctx.stop_reason() == util::StopReason::None) {
                 stop_check_failed_ = true;
-                last_slew_error_ = e.what();
+                // Behind the failure whose stop this was: Slewing reports both, the first cause first (#4146).
+                last_slew_error_ += std::string(last_slew_error_.empty() ? "" : "; ") + e.what();
                 ALPACA_LOG_WARN("iOptron", last_slew_error_);
             }
         }

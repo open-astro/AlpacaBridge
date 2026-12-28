@@ -1913,11 +1913,11 @@ public:
     bool get_slewing() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
+        // The link fault first (decision 0009 rule 1): the answers below ask the mount nothing. A kept failure is
+        // raised once the link answers again (#4146). AbortSlew and MoveAxis(axis, 0) still send their stops while
+        // faulted, only this read refuses.
+        throw_if_faulted_locked();
         if (park_home_request_) {
-            // This answer asks the mount nothing, so it refuses a latched fault
-            // itself (decision 0009 rule 1); AbortSlew and MoveAxis(axis, 0) still
-            // send their stops while faulted, only this read refuses.
-            throw_if_faulted_locked();
             return true;  // stopping, settling or retrying a Park or FindHome (#1430)
         }
         raise_motion_error_locked(std::nullopt);
@@ -5663,30 +5663,46 @@ private:
         abort_verify_.cancel();
     }
 
-    // Starts the stop check a locked stop asked for. Call with no driver lock held. A start the slot refuses is
-    // logged: the stops went out, and the check is the safety net on top of them.
+    // Under mutex_: keeps why a stop is not verified, behind the failure that is stored: Slewing reports both, the
+    // first cause first (#4146).
+    void add_stop_check_error_locked(const std::string& text) const {
+        bound_error_ = bound_error_.empty() ? text : bound_error_ + "; " + text;
+        ALPACA_LOG_ERROR("OnStep", bound_error_);
+    }
+
+    // #4146: a check that did not start verified nothing, so Slewing raises it until the next motion command or a
+    // reconnect, and the stop stays owed (relink_stop_). Nothing for a stop that a newer command or a disconnect
+    // replaced.
+    void fail_abort_verify_start(std::uint64_t epoch, const std::string& what) const noexcept {
+        StateLock lock(lock_gate_, StateLock::Mode::State);
+        if (!connected_ || abort_verify_epoch_ != epoch) return;
+        add_stop_check_error_locked("The stop is not verified, the stop check did not start: " + what);
+    }
+
+    // Starts the stop check a locked stop asked for. Call with no driver lock held.
     void start_pending_abort_verify() const noexcept {
         // Held across the pending read and abort_verify_.start() so a newer stop's start cannot run first and then
         // be replaced by this older one (issue #4057).
         const std::lock_guard<std::mutex> start_lock(abort_verify_start_mutex_);
         if (!abort_verify_pending_.load()) return;
+        std::uint64_t epoch = 0;
+        bool stops_went_out = true;
+        {
+            // No driver lock is held, so the StateLock cannot find this thread's lock table full (its only throw).
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            if (!abort_verify_pending_.exchange(false) || !connected_) return;
+            epoch = abort_verify_epoch_;
+            stops_went_out = abort_verify_stops_went_out_;
+        }
         try {
-            std::uint64_t epoch = 0;
-            bool stops_went_out = true;
-            {
-                StateLock lock(lock_gate_, StateLock::Mode::State);
-                if (!abort_verify_pending_.exchange(false) || !connected_) return;
-                epoch = abort_verify_epoch_;
-                stops_went_out = abort_verify_stops_went_out_;
-            }
             seams_.abort_verify("before_start");
             abort_verify_.start([this, epoch, stops_went_out](util::OperationContext& ctx) {
                 run_abort_verify(ctx, epoch, stops_went_out);
             });
         } catch (const std::exception& ex) {
-            ALPACA_LOG_WARN("OnStep", std::string("The AbortSlew stop check did not start: ") + ex.what());
+            fail_abort_verify_start(epoch, ex.what());
         } catch (...) {
-            ALPACA_LOG_WARN("OnStep", "The AbortSlew stop check did not start: unknown exception");
+            fail_abort_verify_start(epoch, "unknown exception");
         }
     }
 
@@ -5756,10 +5772,7 @@ private:
             }
         } catch (const AlpacaException& ex) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            if (owns_locked()) {
-                bound_error_ = bound_error_.empty() ? std::string(ex.what()) : bound_error_ + "; " + ex.what();
-                ALPACA_LOG_ERROR("OnStep", bound_error_);
-            }
+            if (owns_locked()) add_stop_check_error_locked(ex.what());
         }
     }
 

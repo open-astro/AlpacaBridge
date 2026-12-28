@@ -7435,9 +7435,15 @@ private:
             // Nothing confirms the stop, so Slewing must not read as a stopped mount; newer motion commands that took
             // every axis own Slewing instead.
             if (held_axes_locked(abort_generation) != 0) {
-                last_slew_error_ = why;
+                add_stop_check_error_locked(why);
             }
         }
+    }
+
+    // Under mutex_: keeps why a stop is not verified, behind the failure that is stored: Slewing reports both, the
+    // first cause first (#4146).
+    void add_stop_check_error_locked(const std::string& text) {
+        last_slew_error_ += (last_slew_error_.empty() ? "" : "; ") + text;
     }
 
     // open-astro#2407 (#2396 AB-4), #2966: an accepted ":L" is not an axis at rest. The AbortSlew stop check runs
@@ -7523,8 +7529,8 @@ private:
             }
             abort_braking_watch_.reset();
             if (!failure.empty()) {
-                last_slew_error_ = failure;
                 driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
+                add_stop_check_error_locked(failure);
                 ALPACA_LOG_ERROR("SkyWatcher", last_slew_error_);
             } else if (held == abort_generation.axes) {
                 // Every axis that should rest does: a stop that failed, or that a relink could not send, is made good

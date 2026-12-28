@@ -584,8 +584,8 @@ datagrams before each send so replies cannot get off-by-one.
     250 ms it reads their running bits and their axis angles (an axis it does not check reads as pinned). The stop is
     verified when `:f` reads them stopped and two angle reads 500 ms apart agree; a status that reads stopped while
     the angle still moves, or a failed read, is not. A 1 s round that ends unverified sends `:L` to them again, three
-    stops in all within 3 s. Not verified by then, Slewing raises `util::kStopNotVerifiedText` and the next connect
-    owes a stop. The check watches those axes with `motion_owner_.observe()` (a claim that takes nothing, #2263). A
+    stops in all within 3 s. Not verified by then, Slewing raises `util::kStopNotVerifiedText`, behind the failure of the
+    motion that was stopped (#4146), and the next connect owes a stop. The check watches those axes with `motion_owner_.observe()` (a claim that takes nothing, #2263). A
     newer motion command or stop takes its own axis from the check, which sends and reads nothing there and goes on
     for the other axis (#4018); when the check fails after that, it runs once more for the axis that is left. A check
     with no axis left ends, and it never cancels its slot. AbortSlew takes the watch before it turns Tracking on again

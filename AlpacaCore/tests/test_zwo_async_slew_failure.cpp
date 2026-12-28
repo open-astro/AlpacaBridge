@@ -2503,28 +2503,50 @@ TEST_CASE("ZWO goto-safety - an AbortSlew whose status reads stopped while the p
     rig.driver->abort_slew();
 }
 
-TEST_CASE("ZWO goto-safety - AbortSlew warns when its post-stop check cannot start",
+// #4146: a stop check that cannot start verified nothing. Slewing raises why until the next command or a reconnect, no
+// poll tries it again, and the next Connect sends the stop first.
+TEST_CASE("ZWO goto-safety - a stop check that cannot start is raised by Slewing and not tried again (#4146)",
           "[zwo][telescope][async][goto-safety]") {
     const bool untyped = GENERATE(false, true);
-    const std::string expected = untyped ? "unknown exception" : "thread allocation refused";
-    std::atomic<bool> warned{false};
-    alpacacore::test::CaseLogSink log(
-        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel level, std::string_view message) {
-            if (level == alpacacore::logging::LogLevel::Warn && message == "The stop check did not start: " + expected)
-                warned = true;
-        });
+    const bool overdue = GENERATE(false, true);  // the stop of a GOTO past its time limit, else AbortSlew's
+    CAPTURE(untyped, overdue);
     Rig rig;
     rig.connect();
     start_held_goto(rig);
+    std::atomic<int> tries{0};
     alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set([&](std::string_view where) {
         if (where != "before_start") return;
+        ++tries;
         if (untyped) throw 7;
-        throw std::runtime_error("thread allocation refused");
+        throw std::runtime_error("no thread");
     });
-    REQUIRE_NOTHROW(rig.driver->abort_slew());
-    CHECK(warned.load());
+    rig.mount.ignore_stops(1);  // the mount misses the stop
+    if (overdue) {
+        run_polls(rig, std::chrono::minutes(15) - 8s);
+        for (int step = 0; step < 64 && tries.load() == 0; ++step) run_polls(rig, 250ms);
+    } else {
+        REQUIRE_NOTHROW(rig.driver->abort_slew());
+    }
+    const std::string expected = std::string("The stop is not verified, the stop check did not start: ") +
+                                 (untyped ? "unknown exception" : "no thread");
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.ends_with(expected));
+    CHECK(message.starts_with(overdue ? "The slew did not end within" : expected));  // the first cause first
+    const std::string first = message;
+    run_polls(rig, 6s, 250ms);
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message == first);
+    CHECK(tries.load() == 1);
     CHECK(count_exact(rig.mount, ":Q") == 1);
-    CHECK(rig.driver->get_connected());
+    REQUIRE(rig.mount.slewing());
+
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set({});
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    const int before = count_exact(rig.mount, ":Q");
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == before + 1);
+    CHECK_FALSE(rig.mount.slewing());
 }
 
 // #2966 (the #2698 review of OnStep): a second AbortSlew lands while the first stop check waits to read. Its own check
@@ -2782,6 +2804,12 @@ TEST_CASE("ZWO goto-safety - a slew bound's :Q that is not verified is sent by t
     REQUIRE(count_exact(rig.mount, ":Q") >= 1);
     REQUIRE((count_exact(rig.mount, ":Q") > 1) == (ignored && resent));
     REQUIRE(rig.mount.slewing() == ignored);
+    if (ignored && resent) {  // Slewing reports both failures, the first cause first (#4146)
+        std::string message;
+        CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+        CHECK(message.starts_with("The slew did not end within"));
+        CHECK(message.ends_with(std::string("; ") + alpacacore::util::kStopNotVerifiedText));
+    }
     REQUIRE_NOTHROW(rig.driver->set_connected(false));
     rig.mount.ignore_stops(0);
     const int before = count_exact(rig.mount, ":Q");
@@ -3959,28 +3987,6 @@ TEST_CASE("ZWO goto-safety - a link lost while the stop check starts still owes 
     REQUIRE_FALSE(rig.driver->get_connected());
     REQUIRE(count_exact(rig.mount, ":Q") == 1);
     rig.connect();
-    CHECK(count_exact(rig.mount, ":Q") == 2);
-    CHECK_FALSE(rig.mount.slewing());
-}
-
-TEST_CASE("ZWO goto-safety - a stop check that cannot start is tried again and warns once",
-          "[zwo][telescope][async][goto-safety]") {
-    std::atomic<int> warnings{0};
-    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
-        if (message.starts_with("The stop check did not start: ")) ++warnings;
-    });
-    std::atomic<int> tries{0};
-    Rig rig;
-    rig.connect();
-    start_held_goto(rig);
-    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set([&](std::string_view where) {
-        if (where == "before_start" && ++tries <= 3) throw std::runtime_error("no thread");
-    });
-    rig.mount.ignore_stops(1);
-    REQUIRE_NOTHROW(rig.driver->abort_slew());
-    run_stop_check(rig, 6s);
-    CHECK(tries.load() == 4);
-    CHECK(warnings.load() == 1);
     CHECK(count_exact(rig.mount, ":Q") == 2);
     CHECK_FALSE(rig.mount.slewing());
 }
