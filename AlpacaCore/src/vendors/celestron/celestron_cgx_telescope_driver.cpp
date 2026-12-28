@@ -127,7 +127,7 @@ constexpr std::chrono::milliseconds kHomeStartConfirmWindow{500};
 constexpr double kHomeTravelBoundDegrees = 270.0;
 constexpr double kHomeRehomeTravelLimitDegrees = kHomeTravelBoundDegrees - 180.0;
 // Added to every stop verification budget over TCP (slice 3): one WiFi status poll of both axes with a recovered
-// re-send. USB keeps its 500 ms cleanup and 3 s AbortSlew budgets.
+// re-send. USB keeps its budgets: 500 ms for a cleanup, 3 s for AbortSlew, Unpark and a Connect's stop (#3908).
 constexpr std::chrono::milliseconds kTcpStopVerifyAllowance{600};
 
 // The raw encoder pair the poll or a control path measured, and the host time it was read at. Sky values are
@@ -1188,7 +1188,8 @@ void CelestronCgxTelescopeDriver::set_connected(bool connected) {
         // Over TCP the adapter may have served another client (the SkyPortal app) since this driver last saw the
         // mount, so every Connect takes it over with a verified stop; USB stops only after unverified motion, which a
         // new driver's first Connect always has (#3908). The mount may be in a full-speed GOTO, which needs more than
-        // the 500 ms cleanup budget to stop (failure 0014).
+        // the 500 ms cleanup budget to stop (failure 0014). The status is enough here (no still-encoder check): this
+        // stop runs only where no reference is kept, so nothing is computed from an axis that still slows down.
         if (motion_state_unverified || tcp_) stop_axes_checked(std::chrono::seconds(3));
         const std::string firmware =
             "RA " + motor_version(ra_version.payload) + ", Dec " + motor_version(dec_version.payload);

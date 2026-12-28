@@ -62,6 +62,8 @@ namespace alpacacore::test {
 // clock (use_virtual_time(), advance()), a hook before each request (set_before_request(), where a case adds its WiFi
 // round trip) and sidereal tracking (set_tracking_rate(): a non-zero 0x06/0x07 rate drifts the axis at that rate, a
 // zero rate stops it); a GOTO ends a drift, which is the fake's assumption, not established controller behaviour.
+// A stop (0x24 {0}) ends that tracking drift too; the real one does not (#3908), only a zero rate does, so a case for
+// that uses FakeCelestronCgxMount.
 // ConformU mode (use_motion_model(), #2692): the motor commands move a CgxMotionBridge on the shared
 // FakeMountMotionModel instead (cgx_motion_bridge.h), on the model's clock; the motor-model knobs above (GOTO and home
 // durations, drifts, runaways, the tracking rate, stop settle reads) do not apply, the transport faults do.
