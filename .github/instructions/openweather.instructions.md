@@ -32,8 +32,9 @@ and rain rate come from the reply; DewPoint is computed from temperature and hum
   unset.
 - **RainRate** is rain plus snow (issue #3916): `rain.1h` + `snow.1h`, which OpenWeather documents as precipitation in
   mm/h. A block with only a 3 h total (not in today's documentation) counts as that total divided by 3. OpenWeather
-  leaves a block out while there is none, so no block reads 0. A block with no number leaves the rate unset, unless
-  the other block is above 0. OpenWeather does not say whether a snow figure is melted water or depth, so while it
+  leaves a block out while there is none, so no block reads 0. A rain block with no number leaves the rate unset,
+  unless the snow block is above 0. On 7.0.x a snow block with no number counts as 0, so it does not unset a rate that
+  7.0.0 answered; `main` leaves the rate unset for it, and a merge down keeps `main`'s version. OpenWeather does not say whether a snow figure is melted water or depth, so while it
   snows the number shows that something falls, not how much water.
 - **CloudCover** is the model's `clouds.all`, not a measurement at the site.
 - OpenWeather omits a value it has none for (`wind.gust` on a calm day). A sensor is supported from its first value and

@@ -166,8 +166,8 @@ TEST_CASE("OpenWeather current parsing - blocks the reply leaves out", "[openwea
 }
 
 // #3916: RainRate is all precipitation in mm/h. Snow alone counts, sleet is rain plus snow, a 1 h figure is the rate
-// and a 3 h total is divided by 3. A block with no number leaves the rate unset, unless the other block has some
-// falling. Falsified by: parse_openweather_current() not adding the snow block (a snow-only reply reads 0).
+// and a 3 h total is divided by 3. A block with no number does not hide what falls in the other block.
+// Falsified by: parse_openweather_current() not adding the snow block (a snow-only reply reads 0).
 TEST_CASE("OpenWeather current parsing - RainRate is rain plus snow", "[openweather]") {
     const auto rate = [](const std::string& blocks) {
         const auto values = ow::parse_openweather_current(reply(blocks));
@@ -180,10 +180,27 @@ TEST_CASE("OpenWeather current parsing - RainRate is rain plus snow", "[openweat
     CHECK(near(rate(R"("rain":{"3h":1.5},)"), 0.5));
     CHECK(near(rate(R"("rain":{"1h":0.8,"3h":9.0},)"), 0.8));
     CHECK(rate(R"("snow":{"1h":0},)") == 0.0);
-    CHECK(std::isnan(rate(R"("snow":{},)")));
-    CHECK(std::isnan(rate(R"("rain":{"1h":0},"snow":{"1h":null},)")));
     CHECK(near(rate(R"("rain":{"1h":null},"snow":{"1h":0.6},)"), 0.6));
     CHECK(near(rate(R"("rain":{"1h":0.8},"snow":{},)"), 0.8));
+}
+
+// #3916, the 7.0.x rule: a snow block with no number does not unset RainRate. With nothing falling, the rain block
+// decides the answer as it did before the snow block was read: 0 for no rain block or a rain figure of 0, unset for a
+// rain block with no number.
+// Falsified by: parse_openweather_current() answering rain + snow when nothing falls (a dry reply with an empty snow
+// block reads ValueNotSet where it read 0).
+TEST_CASE("OpenWeather current parsing - a snow block with no number does not unset RainRate", "[openweather]") {
+    const auto rate = [](const std::string& blocks) {
+        const auto values = ow::parse_openweather_current(reply(blocks));
+        REQUIRE(values.has_value());
+        return values->rain_rate_mmh;
+    };
+    CHECK(rate(R"("snow":{},)") == 0.0);
+    CHECK(rate(R"("snow":{"1h":null},)") == 0.0);
+    CHECK(rate(R"("rain":{"1h":0},"snow":{"1h":null},)") == 0.0);
+    CHECK(std::isnan(rate(R"("rain":{},)")));
+    CHECK(std::isnan(rate(R"("rain":{"1h":null},"snow":{"1h":0},)")));
+    CHECK(std::isnan(rate(R"("rain":{},"snow":{},)")));
 }
 
 // The weather array's "main" is a string and comes before the main object, so the parser skips a key whose value is

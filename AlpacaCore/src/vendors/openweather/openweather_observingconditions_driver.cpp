@@ -622,12 +622,12 @@ std::optional<OpenWeatherCurrentValues> parse_openweather_current(std::string_vi
     if (const auto clouds = object_block(payload, "clouds")) {
         c.cloud_cover_pct = number_field(*clouds, "all");
     }
-    // Rain and snow together (#3916). When one block has no number the other still counts while it falls; with nothing
-    // falling in the other the rate is unset, never 0.
+    // Rain and snow together (#3916). When one block has no number the other still counts while it falls. With nothing
+    // falling, the rain block decides as before: on 7.0.x a snow block with no number does not unset the rate.
     const double rain = precipitation_rate(payload, "rain");
     const double snow = precipitation_rate(payload, "snow");
     const double known = (std::isfinite(rain) ? rain : 0.0) + (std::isfinite(snow) ? snow : 0.0);
-    c.rain_rate_mmh = known > 0.0 ? known : rain + snow;
+    c.rain_rate_mmh = known > 0.0 ? known : rain;
     c.observed_epoch_s = number_field(payload, "dt");
     return c;
 }
