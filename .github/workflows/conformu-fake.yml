@@ -77,6 +77,14 @@ on:
       - "AlpacaCore/include/alpacacore/vendor/primalucelab/**"
       - "AlpacaCore/src/vendors/rainbowastro/**"
       - "AlpacaCore/include/alpacacore/vendor/rainbowastro/**"
+      - "AlpacaCore/src/vendors/synscan/**"
+      - "AlpacaCore/include/alpacacore/vendor/synscan/**"
+      - "AlpacaCore/src/vendors/astroasis/**"
+      - "AlpacaCore/include/alpacacore/vendor/astroasis/**"
+      - "AlpacaCore/src/vendors/altair/**"
+      - "AlpacaCore/include/alpacacore/vendor/altair/**"
+      - "AlpacaCore/src/vendors/deepskydad/**"
+      - "AlpacaCore/include/alpacacore/vendor/deepskydad/**"
       # The fakes, clocks and ConformU factories that fake_conformu_server
       # includes.
       - "AlpacaCore/tests/fake_skywatcher_*.h"
@@ -109,6 +117,8 @@ on:
       - "AlpacaCore/tests/fake_primalucelab_giotto.h"
       - "AlpacaCore/tests/fake_primalucelab_unit.h"
       - "AlpacaCore/tests/fake_qhy_qfocuser.h"
+      - "AlpacaCore/tests/fake_astroasis_hid.h"
+      - "AlpacaCore/tests/fake_gemini_focuser.h"
       - "AlpacaCore/tests/conformu_filterwheel_factories.h"
       - "AlpacaCore/tests/fake_zwo_efw_sdk.h"
       - "AlpacaCore/tests/fake_qhy_cfw3.h"
@@ -127,6 +137,7 @@ on:
       - "AlpacaCore/tests/fake_gemini_flatpanel.h"
       - "AlpacaCore/tests/fake_gemini_flatpanel_lite.h"
       - "AlpacaCore/tests/fake_gemini_flatpanel_rev2.h"
+      - "AlpacaCore/tests/fake_deepskydad_flatpanel.h"
       - "AlpacaCore/tests/fake_serial_streamer.h"
       - "AlpacaCore/tests/fake_wandererastro_rotator.h"
       - "AlpacaCore/tests/conformu_switch_factories.h"
@@ -268,7 +279,8 @@ jobs:
                          "ifr": "iOptron", "celestron": "Celestron", "synscan": "SynScan", "qhy": "QHY",
                          "playerone": "Player One", "svbony": "SVBONY",
                          "iguider": "iOptron", "gphoto": "GPhoto", "gemini": "Gemini", "touptek": "ToupTek",
-                         "altair": "Altair", "remotealpaca": "Remote Alpaca", "deepskydad": "DeepSkyDad",
+                         "altair": "Altair", "astroasis": "Astroasis", "remotealpaca": "Remote Alpaca",
+                         "deepskydad": "DeepSkyDad",
                          "wandererastro": "WandererAstro", "weewx": "WeeWX", "openweather": "OpenWeather", "bisque": "Bisque",
                          "primalucelab": "PrimaLuceLab", "jackery": "Jackery", "rainbowastro": "RainbowAstro"}
           # Test files that serve one vendor's rows only, beside its fake_<vendor>_*.h headers, or a few vendors' (a
