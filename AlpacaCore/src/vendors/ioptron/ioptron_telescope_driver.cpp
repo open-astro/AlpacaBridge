@@ -69,6 +69,7 @@ namespace alpacacore::vendor::ioptron {
 // range is validate_guide_rate_value()'s check, which also runs before the connection check (#2257).
 constexpr util::TelescopeCommandLimits kCommandLimits = [] {
     util::TelescopeCommandLimits limits;
+    limits.clock_range = util::MountClockRange::SinceJ2000;
     limits.pulse_guide_max_ms = 99999;
     limits.move_axis_axes = 2;
     limits.guide_rate_ra_min = std::numeric_limits<double>::denorm_min();
@@ -2071,6 +2072,7 @@ public:
     }
     
     void set_utc_date(std::chrono::system_clock::time_point utc) override {
+        util::check_utc_date_arguments(kCommandLimits, utc);
         StateLock lock(lock_gate_);
         check_connected();
 

@@ -16,8 +16,10 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/pointing.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <ctime>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -27,7 +29,7 @@
 //
 // Families: PulseGuide, MoveAxis, the equatorial slews and the guide-rate setters (the members #2257 probes),
 // TrackingRate, DestinationSideOfPier, the target setters, the rate offsets, the Alt/Az slews with SyncToAltAz
-// and SyncToCoordinates (#2418).
+// and SyncToCoordinates (#2418), and client UTCDate writes (#4171).
 //
 // Arguments are data. Each family's `_arguments` check takes the arguments and the driver's TelescopeCommandLimits
 // only: the ranges and the InvalidValue texts are fields of the limits (each driver keeps its own words), so a driver
@@ -55,6 +57,9 @@
 // both are data in TelescopeCommandLimits, never a vendor name in here.
 
 namespace alpacacore::util {
+
+/// The date a client can write depends on the clock format on the wire (#4171).
+enum class MountClockRange : std::uint8_t { Unrestricted, Utc2000To2099, Local2000To2099, Utc2000To2079, SinceJ2000 };
 
 /// The axis of a guide-rate write.
 enum class GuideRateAxis : std::uint8_t { RightAscension, Declination };
@@ -100,6 +105,8 @@ static_assert(kMoveAxisStopBelow1e9 < 1e-9 && 1e-9 - kMoveAxisStopBelow1e9 == 0x
 /// A driver's protocol limits, orders and argument texts. Every range defaults to "no limit"; the PulseGuide
 /// direction range (0-3) and the lower bounds (duration 0, axis 0) are universal and not fields.
 struct TelescopeCommandLimits {
+    MountClockRange clock_range = MountClockRange::Unrestricted;
+
     int pulse_guide_max_ms = std::numeric_limits<int>::max();
     ParkedFaultOrder pulse_guide_order = ParkedFaultOrder::ParkedFirst;
 
@@ -157,6 +164,39 @@ void parked_and_fault(ParkedFaultOrder order, bool stop, bool check_fault, Check
 }
 
 }  // namespace telescope_gate_detail
+
+inline void check_utc_date_arguments(const TelescopeCommandLimits& limits, std::chrono::system_clock::time_point utc) {
+    using namespace std::chrono;
+    constexpr auto start = sys_days{year{2000} / January / 1};
+    switch (limits.clock_range) {
+        case MountClockRange::Unrestricted:
+            break;
+        case MountClockRange::Utc2000To2099:
+            if (utc < start || utc >= sys_days{year{2100} / January / 1}) {
+                telescope_gate_detail::refuse("UTCDate must be in the years 2000 to 2099");
+            }
+            break;
+        case MountClockRange::Local2000To2099: {
+            // The handset takes local time. At New Year the UTC date can be in a different year.
+            const auto instant = system_clock::to_time_t(utc);
+            std::tm local{};
+            if (!localtime_r(&instant, &local) || local.tm_year + 1900 < 2000 || local.tm_year + 1900 > 2099) {
+                telescope_gate_detail::refuse("UTCDate must give a local year from 2000 to 2099");
+            }
+            break;
+        }
+        case MountClockRange::Utc2000To2079:
+            if (utc < start || utc >= sys_days{year{2080} / January / 1}) {
+                telescope_gate_detail::refuse("UTCDate must be in the years 2000 to 2079");
+            }
+            break;
+        case MountClockRange::SinceJ2000:
+            if (utc < start + hours{12}) {
+                telescope_gate_detail::refuse("UTCDate must be at or after 2000-01-01T12:00:00Z (J2000)");
+            }
+            break;
+    }
+}
 
 // PulseGuide: direction, duration, then connected, parked and fault in the driver's order, then Tracking
 // (ITelescopeV4: InvalidOperation while it is off, #3909). A driver's PulseGuide check refuses on the Tracking value it

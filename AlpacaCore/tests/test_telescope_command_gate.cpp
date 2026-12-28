@@ -310,6 +310,7 @@ TEST_CASE("Telescope command gate - a passing call runs each check once, in orde
 
 TEST_CASE("Telescope command gate - the default limits refuse nothing a protocol limit would", "[util][command-gate]") {
     const TelescopeCommandLimits limits;
+    CHECK_NOTHROW(alpacacore::util::check_utc_date_arguments(limits, std::chrono::system_clock::time_point{}));
     RecordingChecks checks;
     CHECK(error_code_of(
               [&] { alpacacore::util::check_pulse_guide(limits, 0, std::numeric_limits<int>::max(), checks); }) == 0);

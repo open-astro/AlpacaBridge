@@ -582,3 +582,12 @@ TEST_CASE("OnStep host clock - the time sync sends :SG# before :SL# and :SC#", "
     CHECK(rig.index_of(":SG") < rig.index_of(":SL"));
     CHECK(rig.index_of(":SL") < rig.index_of(":SC"));
 }
+
+TEST_CASE("OnStep - UTCDate checks the UTC year before sending the time", "[onstep][telescope][unit][utcdate][4171]") {
+    using namespace std::chrono;
+    alpacacore::test::TimeZoneGuard zone("EST5");
+    const auto first = sys_days{year{2000} / January / 1};
+    const auto end = sys_days{year{2100} / January / 1};
+    Rig rig(false);
+    alpacacore::test::check_mount_clock_window(rig, first, end, [&] { return rig.mount->count(":SG"); });
+}

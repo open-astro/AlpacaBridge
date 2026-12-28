@@ -183,6 +183,26 @@ inline void require_alpaca_error(const std::function<void()>& fn, int expected_c
     }
 }
 
+// #4171: exercise both edges of the two-digit year window with and without a connection.
+// The caller supplies the instants that start the first valid and first invalid years on the wire.
+template <typename Rig, typename WriteCount>
+void check_mount_clock_window(Rig& rig, std::chrono::system_clock::time_point first,
+                              std::chrono::system_clock::time_point end, WriteCount writes) {
+    using namespace std::chrono_literals;
+    const auto check_refusals = [&] {
+        for (const auto bad : {first - 1ms, end}) {
+            require_alpaca_error([&] { rig.driver->set_utc_date(bad); }, AlpacaError::InvalidValue);
+        }
+    };
+    check_refusals();
+    rig.connect();
+    check_refusals();
+    CHECK(writes() == 0);
+    rig.driver->set_utc_date(first);
+    rig.driver->set_utc_date(end - 1s);
+    CHECK(writes() == 2);
+}
+
 // The Alpaca error code fn throws, or 0 when it returns (ASCOM "no error"). When message is not null it receives
 // the exception's text. A non-Alpaca exception is not caught: on a test thread it fails the case. A call on a
 // worker thread, where an escaping exception ends the whole run, is worker_code_of (or sits in a catch-all).

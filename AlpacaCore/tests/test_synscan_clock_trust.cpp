@@ -1080,3 +1080,13 @@ TEST_CASE("SynScan host clock - a re-sync waits for a pulse stop body that outli
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
     CHECK(rig.handset.count('H') == 2);
 }
+
+TEST_CASE("SynScan - UTCDate checks the local year before sending the time",
+          "[synscan][telescope][unit][utcdate][4171]") {
+    using namespace std::chrono;
+    alpacacore::test::TimeZoneGuard zone("EST5");
+    const auto first = sys_days{year{2000} / January / 1} + hours{5};
+    const auto end = sys_days{year{2100} / January / 1} + hours{5};
+    Rig rig(false);
+    alpacacore::test::check_mount_clock_window(rig, first, end, [&] { return rig.handset.count('H'); });
+}

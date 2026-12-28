@@ -756,7 +756,7 @@ TEST_CASE(
         std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
 
-    const std::chrono::system_clock::time_point written{std::chrono::seconds(4102444800)};
+    const auto written = std::chrono::sys_days{std::chrono::year{2099} / 1 / 1};
     driver->set_utc_date(written);
     CHECK(driver->get_utc_date() == written);
     clock.advance(std::chrono::milliseconds(900));
