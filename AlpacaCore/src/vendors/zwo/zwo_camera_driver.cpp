@@ -1150,18 +1150,24 @@ private:
     // StopExposure (#4188): ends the SDK exposure and returns the seconds it exposed, or nothing when an abort or a
     // disconnect has taken the exposure. Throws when the camera gives no frame. Rig, SDK 1.41, 2026-12-28 (ASI533MC Pro
     // and ASI120MM Mini): after ASIStopExposure the status reads ASI_EXP_SUCCESS and ASIGetDataAfterExp gives the
-    // frame. The call returns about kStopReadout after the sensor stopped, and on an exposure too short to be cut (3 s
-    // on the Mini, 1 s on the 533) after the exposure's own end, so its return, not its start, tells the length.
+    // frame. The call returns about kStopReadout after the sensor stopped, and on an exposure too short to be cut (1 s
+    // on the 533; on the Mini, most stops of a 3 s one) after the exposure's own end, so its return, not its start,
+    // tells the length.
     std::optional<double> stop_and_keep_frame(util::CaptureControl& c, const ExposureRequest& request,
                                               util::TaskClock::clock::time_point started) {
         const auto called = clock_.now();
-        {
+        const bool ended = [&] {
             std::lock_guard<std::mutex> sdk_lock(exposure_sdk_mutex_);
-            if (stop_token_ == c.token()) {
-                return std::nullopt;  // the driver's own stop was sent; no second one
-            }
+            if (stop_token_ == c.token()) return true;
             dev_.stop_exposure(request.camera_id);
             sdk_running_ = false;
+            return false;
+        }();
+        if (ended) {
+            // An abort or a disconnect came first. An abort leaves the SDK stop to this body; a disconnect sent its
+            // own.
+            stop_left_running(request.camera_id);
+            return std::nullopt;
         }
         const auto exposed = std::max(called, clock_.now() - kStopReadout) - started;
         if (c.stop_reason() != util::StopReason::None) {

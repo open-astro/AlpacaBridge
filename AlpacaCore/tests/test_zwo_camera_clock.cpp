@@ -895,6 +895,42 @@ TEST_CASE("ZWO camera clock - an AbortExposure after a StopExposure discards the
     CHECK(rig.sdk.call_count("get_data_after_exposure") == 0);
 }
 
+// The abort lands after the body read the exposure status and before it sends the stop the client asked for: the body
+// still owes the camera the abort's SDK stop.
+TEST_CASE("ZWO camera clock - an AbortExposure that overtakes a StopExposure still stops the camera (#4188)",
+          "[zwo][camera][unit][clock][capture-session]") {
+    ModelRig rig(FakeZWOSDK::asi533mc_pro());
+    alpacacore::test::Latch status_read;
+    std::atomic<bool> hold{false};
+    rig.sdk.before_call = [&](const std::string& call) {
+        if (call == "get_exposure_status" && hold.exchange(false)) status_read.block();
+    };
+    rig.camera->start_exposure(10.0, true);
+    rig.run(milliseconds(1000));
+    const int stops = rig.sdk.call_count("stop_exposure");
+    hold = true;
+    rig.clock.advance(milliseconds(50));
+    const bool held = status_read.wait_entered();
+    const int stop_error = error_code_of([&] { rig.camera->stop_exposure(); });
+    const int abort_error = error_code_of([&] { rig.camera->abort_exposure(); });
+    status_read.release();
+    REQUIRE(held);
+    CHECK(stop_error == 0);
+    CHECK(abort_error == 0);
+    CHECK(alpacacore::test::zwo_eventually([&] {
+        rig.clock.advance(milliseconds(50));
+        return rig.sdk.call_count("stop_exposure") == stops + 1;
+    }));
+    CHECK(rig.camera->get_camera_state() == alpacacore::CameraState::Idle);
+    auto disconnected = std::async(std::launch::async, [&] { rig.camera->set_connected(false); });
+    CHECK(alpacacore::test::zwo_eventually([&] {
+        rig.clock.advance(milliseconds(50));
+        return disconnected.wait_for(milliseconds(1)) == std::future_status::ready;
+    }));
+    disconnected.get();
+    CHECK(rig.sdk.call_count("get_data_after_exposure") == 0);
+}
+
 TEST_CASE("ZWO camera clock - a StopExposure the camera answers with no frame is an error (#4188)",
           "[zwo][camera][unit][clock][capture-session]") {
     WorkingRig rig;  // no model: after the stop the status reads Idle
