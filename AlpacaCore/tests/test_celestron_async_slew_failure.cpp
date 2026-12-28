@@ -1146,8 +1146,10 @@ TEST_CASE("Celestron NexStar - a motion whose stop was lost gets another stop wi
         driver.find_home();
         rig.st->reject_stop.store(true);
         rig.st->invalid_home_status.store(true);
+        // Slewing raises the link fault of the failed reads first (#4146), so the lost stop shows on the wire only.
         REQUIRE(advance_until(rig.clock, [&] { return read_slewing(driver) == SlewingRead::Threw; }));
-        rig.until_failed_stop_is_stored();
+        REQUIRE(wait_until([&] { return rig.lost_stops.load() >= 1; }, 5s));
+        rig.st->reject_stop.store(false);
         rig.st->invalid_home_status.store(false);
     }
     REQUIRE(rig.st->cancel_goto_count.load() == 0);

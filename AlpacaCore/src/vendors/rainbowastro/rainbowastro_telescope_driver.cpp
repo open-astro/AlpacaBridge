@@ -2128,8 +2128,9 @@ public:
     bool get_slewing() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
-        throw_kept_motion_error_locked();
+        // A link fault first (decision 0009 rule 1). A kept failure is raised once the link answers again (#4146).
         const PolledFrame frame = served_frame_locked();
+        throw_kept_motion_error_locked();
         const auto now = clock_.now();
         return slew_hold_.active(now) || stop_hold_.active(now) || motion_slot_.running() || stop_slot_.running() ||
                goto_watch_.has_value() || parking_ || jog_[0] || jog_[1] || frame.mount_slewing || settle_.active(now);
@@ -3935,7 +3936,8 @@ private:
     }
 
     // With no driver lock held, so the StateLock below cannot find this thread's lock table full (its only throw). A
-    // start the slot refuses is logged: the stop went out, the check is the safety net.
+    // check the slot refuses to start verified nothing: Slewing raises it until the next command or a reconnect, and
+    // the stop is owed (#4146).
     void start_stop_check(const StopCheck& check) noexcept {
         seams_.motion("abort_before_verify");
         // Held across the epoch check and stop_slot_.start(), so an older check never takes the place of a newer one
@@ -3949,14 +3951,24 @@ private:
         try {
             stop_slot_.start([this, check](util::OperationContext& ctx) { run_stop_check(ctx, check); });
         } catch (const std::exception& e) {
-            {
-                StateLock lock(lock_gate_, StateLock::Mode::State);
-                if (stop_epoch_ == check.epoch) {
-                    stop_hold_.clear();
-                }
-            }
-            ALPACA_LOG_WARN(kLogTag, check.who + ": the stop check did not start (" + e.what() + ")");
+            fail_stop_check_start(check, e.what());
+        } catch (...) {
+            fail_stop_check_start(check, "unknown exception");
         }
+    }
+
+    void fail_stop_check_start(const StopCheck& check, const std::string& what) noexcept {
+        StateLock lock(lock_gate_, StateLock::Mode::State);
+        if (stop_epoch_ != check.epoch || !connected_.load()) return;
+        stop_hold_.clear();
+        keep_unverified_stop_locked(check, "the stop is not verified, the stop check did not start (" + what + ")");
+    }
+
+    // Under mutex_. #4122: a stop that no check could verify is owed, also when it was sent for a guide pulse.
+    void keep_unverified_stop_locked(const StopCheck& check, const std::string& text) {
+        if (!relink_stop_.stop_owed()) relink_stop_.owe(clock_.now());
+        stop_error_ = text;
+        ALPACA_LOG_ERROR(kLogTag, check.who + ": " + text);
     }
 
     bool owns_stop_check_locked(const StopCheck& check, const util::OperationContext& ctx) const {
@@ -4011,10 +4023,7 @@ private:
             } catch (const AlpacaException& e) {
                 StateLock lock(lock_gate_, StateLock::Mode::State);
                 if (owns_stop_check_locked(check, ctx)) {
-                    // #4122: a stop that no check could verify is owed, also when it was sent for a guide pulse.
-                    if (!relink_stop_.stop_owed()) relink_stop_.owe(clock_.now());
-                    stop_error_ = e.what();
-                    ALPACA_LOG_ERROR(kLogTag, check.who + ": " + e.what());
+                    keep_unverified_stop_locked(check, e.what());
                 }
                 return;
             }

@@ -1480,6 +1480,36 @@ TEST_CASE("Celestron telescope - a stop check that cannot start is reported with
     CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_at_home(); }) == 0);
 }
 
+// #4146: a stored failure must not hide that the link is down (decision 0009 rule 1), and it outlives the fault.
+TEST_CASE("Celestron telescope - Slewing raises the link fault first, then the kept failure (#4146)",
+          "[celestron][telescope][mutation][link]") {
+    Rig rig;
+    rig.handset->model_id.store('0');
+    rig.handset->pier_side.store('0');
+    rig.handset->goto_never_ends.store(true);
+    rig.build(std::nullopt, std::nullopt, std::nullopt, 200);
+    rig.connect();
+    alpacacore::vendor::celestron::nexstar_seams_for_testing(*rig.driver)
+        .stop_verify_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    const std::string kept = slewing_text(*rig.driver);
+    REQUIRE(kept.find("the stop check did not start") != std::string::npos);
+
+    cel::set_status_poll_paused_for_testing(*rig.driver, true);
+    rig.handset->silent.store(true);
+    for (int i = 0; i < 3; ++i) cel::poll_status_now_for_testing(*rig.driver);
+    REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+    CHECK(slewing_text(*rig.driver).find("communications compromised") != std::string::npos);
+    rig.handset->silent.store(false);
+    cel::poll_status_now_for_testing(*rig.driver);
+    REQUIRE(rig.driver->get_link_fault().empty());
+    CHECK(slewing_text(*rig.driver) == kept);
+}
+
 TEST_CASE("Celestron telescope - a reconnect forgets the session's Sync and its skipped RA offset learning",
           "[celestron][telescope][mutation][ra-offset]") {
     SECTION("the slew gate") {

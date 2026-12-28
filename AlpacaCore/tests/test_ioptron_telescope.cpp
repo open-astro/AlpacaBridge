@@ -6284,7 +6284,10 @@ TEST_CASE("iOptron pre-motion guard - a Park in a meridian flip runs until it la
             REQUIRE(check.parked(clock));
             advance_verify_for(clock, std::chrono::seconds(4));  // the check's 3 s budget
             CHECK(mount.count(":Q#") == 3);
-            CHECK(contains(slewing_failure(*driver), alpacacore::util::kStopNotVerifiedText));
+            // Slewing reports both failures, the first cause first (#4146).
+            const std::string failure = slewing_failure(*driver);
+            CHECK(failure.find("The park did not end within") == 0);
+            CHECK(failure.ends_with(std::string("; ") + alpacacore::util::kStopNotVerifiedText));
         }
         driver->set_connected(false);
     }

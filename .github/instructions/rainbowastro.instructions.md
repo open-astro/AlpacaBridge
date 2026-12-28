@@ -194,8 +194,9 @@ stale means per getter:
   that site back and logs the WARN).
 - AbortSlew sends `:Q#` before any check that can fail, verifies the stop and restores tracking from `:AT#`; on an
   idle mount (no stop check) and for a MoveAxis stop of an idle axis, `:AT#` is read and `:CtA#` sent when the stop
-  dropped Tracking. A kept motion failure (a GOTO, Park or FindHome error, a MoveAxis cap, an unverified stop) is
-  raised by `Slewing` until the next motion command of any kind, or a reconnect.
+  dropped Tracking. A kept motion failure (a GOTO, Park or FindHome error, a MoveAxis cap, a stop that is not verified
+  or whose check did not start, #4146) is raised by `Slewing` until the next motion command of any kind, or a
+  reconnect. A latched link fault is raised before it.
   `TODO(rainbowastro-hw):` whether `:Q#` stops tracking and whether the per-axis stops stop only their axis (protocol
   section 9 item 10).
 - Park is host-side: the mount has no park command or park state. Park runs an Alt/Az GoTo (`:Sa`, `:Sz`, `:MA#`) to

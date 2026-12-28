@@ -1008,6 +1008,44 @@ TEST_CASE(
     CHECK(rig.mount.count(":Q#") == stops + (verified ? 0 : 1));
 }
 
+// #4146: nothing verified the stop, so Slewing raises it (after a link fault, which comes first) and the next Connect
+// sends the stop again.
+// Falsified by: rainbowastro_telescope_driver.cpp fail_stop_check_start() only logging, or get_slewing() raising the
+// kept failure before the link fault.
+TEST_CASE("Rainbow Astro Telescope Driver - a stop check that cannot start is raised after a link fault (#4146)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    REQUIRE(connect_paused_error(rig).empty());
+    start_motion(rig, Motion::Goto);
+    REQUIRE(step_parked(rig, [&] { return rig.mount.count(":MS#") == 1; }));
+    rig.mount.set_cl_override(true);  // the mount reads as moving
+    rainbow::seams_for_testing(d).stop_verify_spawn.set(
+        [](std::function<void()>) -> std::thread { throw std::runtime_error("no thread"); });
+    REQUIRE_NOTHROW(d.abort_slew());
+    const auto slewing_error = [&] {
+        return alpaca_error_message([&] { (void)d.get_slewing(); }, AlpacaError::DriverException);
+    };
+    const std::string kept = slewing_error();
+    CHECK(contains(kept, "the stop is not verified, the stop check did not start (no thread)"));
+
+    rig.mount.go_silent(":GR#", 3);
+    for (int tick = 1; tick <= 3; ++tick) (void)rainbow::poll_status_tick_for_testing(d, tick);
+    REQUIRE_FALSE(d.get_link_fault().empty());
+    CHECK(contains(slewing_error(), "communications compromised"));
+    (void)rainbow::poll_status_tick_for_testing(d, 4);
+    REQUIRE(d.get_link_fault().empty());
+    CHECK(slewing_error() == kept);
+
+    rig.call_stepping([&] { d.set_connected(false); });
+    rig.mount.set_cl_override(std::nullopt);
+    const int stops = rig.mount.count(":Q#");
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == stops + 1);
+}
+
 // Falsified by: rainbowastro_telescope_driver.cpp abort_slew() starting no stop check when only an earlier stop is
 // owed.
 TEST_CASE("Rainbow Astro Telescope Driver - a second AbortSlew checks the stop that the first could not verify (#4029)",
@@ -1933,10 +1971,10 @@ TEST_CASE("Rainbow Astro Telescope Driver - a GOTO whose second jog stop fails f
 
 // ── Stop checks ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-// Falsified by: rainbowastro_telescope_driver.cpp start_stop_check() letting a refused start out of AbortSlew,
-// run_stop_check() not resending :Q# while the mount still moves, not keeping a resend that failed for Slewing, not
-// putting back the Tracking the stop dropped, or going on after a lost link; refuse_while_moving_locked() letting
-// SetPark through during a GOTO.
+// Falsified by: rainbowastro_telescope_driver.cpp start_stop_check() letting a refused start out of AbortSlew or
+// not keeping it for Slewing, run_stop_check() not resending :Q# while the mount still moves, not keeping a resend that
+// failed for Slewing, not putting back the Tracking the stop dropped, or going on after a lost link;
+// refuse_while_moving_locked() letting SetPark through during a GOTO.
 TEST_CASE("Rainbow Astro Telescope Driver - the stop check after AbortSlew", "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     Rig rig;
@@ -1950,7 +1988,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - the stop check after AbortSlew", "[r
         rainbow::seams_for_testing(d).stop_verify_spawn.set(
             [](std::function<void()>) -> std::thread { throw std::runtime_error("x"); });
         CHECK_NOTHROW(d.abort_slew());
-        REQUIRE(rig.step_until([&] { return !d.get_slewing(); }, 250ms));
+        CHECK(contains(alpaca_error_message([&] { (void)d.get_slewing(); }, AlpacaError::DriverException),
+                       "the stop is not verified, the stop check did not start (x)"));
     }
     SECTION("the mount still moves: :Q# again, then verified with Tracking put back") {
         rig.mount.set_global_stop_drops_tracking(true);

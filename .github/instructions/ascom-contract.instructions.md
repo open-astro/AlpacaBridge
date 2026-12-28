@@ -263,6 +263,20 @@ the part that was not sent. A Park or FindHome whose mount stops without reporti
 exception: that mount may never report parked, so the driver takes a mount that moved after the Park and then stopped
 for parked ([ZWO](zwo.instructions.md), `kInfersParked` in `test_zwo_mount_sequences.cpp`).
 
+### How Slewing reports a stop that is not verified (all native mount drivers)
+
+The same three rules hold for each native mount (#4146):
+
+- **A stop check that cannot start is a failure.** When the slot refuses the check of a stop that was sent, `Slewing`
+  raises that the stop is not verified and why. Nothing tries the check again. The error stays until the next command
+  or a reconnect, and a stop that was owed stays owed, so the next Connect sends it first. The rule for the stop of a
+  mount at rest does not change (#4029, #4122).
+- **`Slewing` reports both failures, the first cause first.** When a motion failed and its stop is then not verified,
+  the driver appends the second text to the first (`add_stop_check_error_locked()` in most drivers) and never replaces
+  the first.
+- **The link fault comes first.** While a link fault is latched, `Slewing` raises it (decision 0009 rule 1). The motion
+  failure is kept, and `Slewing` raises it once the link answers again.
+
 ### A Move whose reply is lost (focuser and rotator drivers)
 
 When a Move went out and no usable reply came, the motor can be running (#3922). `IsMoving` reads true from that

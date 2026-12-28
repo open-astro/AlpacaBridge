@@ -5229,40 +5229,47 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew re-send that fails is logged a
     CHECK(errors.load() >= 1);
 }
 
-// A stop check that cannot start (its slot refused, or anything else thrown at its start) is logged, and the AbortSlew
-// that asked for it still returns: its stops went out.
-TEST_CASE("OnStep Telescope Driver - an AbortSlew whose stop check cannot start logs it",
+// #4146: a stop check that cannot start (its slot refused, or anything else thrown at its start) verified nothing. The
+// AbortSlew that asked for it returns, for its stops went out; Slewing raises why until the next command or a
+// reconnect, and the next Connect sends the stop first.
+TEST_CASE("OnStep Telescope Driver - an AbortSlew whose stop check cannot start leaves Slewing raising it (#4146)",
           "[onstep][telescope][unit][goto-safety]") {
     BoundedOnStep rig;
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(12.0, 45.0));
     rig.mount->set_status("pEW180#");
     observe_slewing(*rig.driver, *rig.mount, rig.clock);
-    std::string expected;
-    SECTION("a std::exception") {
-        rig.set_case_hook([](const char* where) {
-            if (std::string(where) == "before_start") throw std::runtime_error("no thread");
-        });
-        expected = "The AbortSlew stop check did not start: no thread";
-    }
-    SECTION("anything else") {
-        rig.set_case_hook([](const char* where) {
-            if (std::string(where) == "before_start") throw 7;
-        });
-        expected = "The AbortSlew stop check did not start: unknown exception";
-    }
-    std::atomic<int> logged{0};
-    {
-        const alpacacore::test::CaseLogSink sink(
-            alpacacore::logging::LogLevel::Warn,
-            [&logged, &expected](alpacacore::logging::LogLevel, std::string_view message) {
-                if (message == expected) logged.fetch_add(1);
-            });
-        REQUIRE_NOTHROW(rig.driver->abort_slew());
-    }
-    rig.set_case_hook({});
-    CHECK(logged.load() == 1);
+    const bool standard = GENERATE(true, false);
+    rig.set_case_hook([standard](const char* where) {
+        if (std::string(where) != "before_start") return;
+        if (standard) throw std::runtime_error("no thread");
+        throw 7;
+    });
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    const std::string expected = std::string("The stop is not verified, the stop check did not start: ") +
+                                 (standard ? "no thread" : "unknown exception");
+    const auto slewing_error = [&] {
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        return message;
+    };
+    CHECK(slewing_error() == expected);
+    rig.poll_after(std::chrono::seconds(1));
+    CHECK(slewing_error() == expected);
     CHECK(rig.mount->count(":Q#") == 1);
     CHECK(rig.checks_started() == 0);
+    SECTION("the next Connect sends the stop") {
+        rig.driver->set_connected(false);
+        rig.set_case_hook({});
+        REQUIRE(alpacacore::test::settle_connected(*rig.driver, true, std::chrono::seconds(5)));
+        CHECK(rig.mount->count(":Q#") == 2);
+    }
+    SECTION("the next AbortSlew clears it") {
+        rig.set_case_hook({});
+        rig.mount->set_status("NpEW180#");
+        REQUIRE_NOTHROW(rig.driver->abort_slew());
+        CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }) == 0);
+    }
 }
 
 // #2698: AbortSlew runs util::run_verified_stop(): a :GU# that reads "no motion" while the position still moves is not

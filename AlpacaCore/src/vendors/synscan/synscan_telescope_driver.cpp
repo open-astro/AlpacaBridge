@@ -1029,13 +1029,15 @@ public:
     bool get_slewing() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected();
+        // The link fault first (decision 0009 rule 1). A stored failure is kept and raised once the link answers
+        // (#4146).
+        throw_if_link_faulted();
         // open-astro#575: surface a stored async-slew failure as an error
         // instead of a silent false, until AbortSlew or a new slew initiator
-        // clears it (see last_slew_error_). It names the failed operation, so it precedes the link fault.
+        // clears it (see last_slew_error_).
         if (!last_slew_error_.empty()) {
             throw AlpacaException(last_slew_error_);
         }
-        throw_if_link_faulted();
         return get_slewing_locked();
     }
 

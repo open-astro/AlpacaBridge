@@ -2218,6 +2218,10 @@ TEST_CASE("Celestron FindHome - the third failed check still sends the stops and
     REQUIRE(snapshot_wait_for([&] { return st->m_count.load() > 0; }));  // the safety stop went out
     check_getters_do_not_wait(*driver);
     tick.join();
+    // The third failure latched the link fault, which Slewing raises first; then the failure that was kept (#4146).
+    CHECK_THROWS_WITH(driver->get_slewing(), Catch::Matchers::ContainsSubstring("communications compromised"));
+    st->level_mute = false;
+    CHECK(cel::poll_status_now_for_testing(*driver));
     CHECK_THROWS_WITH(driver->get_slewing(), Catch::Matchers::ContainsSubstring("FindHome completion polling failed"));
     driver->set_connected(false);
 }

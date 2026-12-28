@@ -1305,6 +1305,40 @@ TEST_CASE("OnStep link loss - Slewing within the slew grace throws the fault", "
     driver->set_connected(false);
 }
 
+// #4146: a kept failure must not hide that the link is down (decision 0009 rule 1), and it outlives the fault.
+TEST_CASE("OnStep link loss - Slewing raises the link fault first, then the kept failure (#4146)",
+          "[onstep][serial][connected]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeOnStepSerialMount mount;
+    mount.set_reply(":GU#", "NpEo190#");  // tracking, idle: the slew goes out
+    PortLink link(mount.slave_path());
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, quick_serial_info(link), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    pause_poll(*driver);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(2.0, 20.0));
+    alpacacore::vendor::onstep::seams_for_testing(*driver).abort_verify.set([](const char* where) {
+        if (std::string(where) == "before_start") throw std::runtime_error("no thread");
+    });
+    REQUIRE_NOTHROW(driver->abort_slew());
+    const auto slewing_error = [&] {
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_slewing(); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        return message;
+    };
+    const std::string kept = slewing_error();
+    REQUIRE(kept.find("the stop check did not start") != std::string::npos);
+
+    latch_fault(*driver, mount);
+    CHECK(slewing_error().find("communications compromised") != std::string::npos);
+    mount.mute(false);
+    CHECK(tick(*driver));
+    REQUIRE(driver->get_link_fault().empty());
+    CHECK(slewing_error() == kept);
+    driver->set_connected(false);
+}
+
 // #1414: a read that finds the link gone (NotConnected) is a loss (#1241),
 // not a silent mount: it does not count toward the fault.
 TEST_CASE("OnStep link loss - a lost link during the failed reads is not latched as a fault",

@@ -4100,15 +4100,11 @@ private:
     }
 
     // Starts the stop check a locked stop asked for. Call with no driver lock held. The request stands until the slot
-    // took the check, so a link lost meanwhile owes the stop, and a start the slot refuses is tried again after the
-    // next poll (#3921); it is logged once per request.
+    // took the check, so a link lost meanwhile owes the stop (#3921). A check the slot refuses to start verified
+    // nothing and is not tried again: Slewing raises it (#4146).
     void start_pending_stop_verify() noexcept {
         const std::lock_guard<std::mutex> start_lock(stop_verify_start_mutex_);
         std::uint64_t epoch = 0;
-        const auto refused = [&](const char* why) {
-            if (std::exchange(stop_verify_refused_epoch_, epoch) == epoch) return;
-            ALPACA_LOG_WARN("ZWO", std::string("The stop check did not start: ") + why);
-        };
         try {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -4120,10 +4116,26 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             if (stop_verify_epoch_ == epoch) stop_verify_pending_ = false;
         } catch (const std::exception& ex) {
-            refused(ex.what());
+            fail_stop_verify_start(epoch, ex.what());
         } catch (...) {
-            refused("unknown exception");
+            fail_stop_verify_start(epoch, "unknown exception");
         }
+    }
+
+    void fail_stop_verify_start(std::uint64_t epoch, const std::string& what) noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stop_verify_epoch_ != epoch || !connected_.load()) return;
+        stop_verify_pending_ = false;
+        add_stop_check_error_locked("The stop is not verified, the stop check did not start: " + what);
+    }
+
+    // Under mutex_: keeps why a stop is not verified, behind the failure that is stored: Slewing reports both, the
+    // first cause first (#4146).
+    void add_stop_check_error_locked(const std::string& text) {
+        last_slew_error_ += (last_slew_error_.empty() ? "" : "; ") + text;
+        if (goto_watch_) last_slew_error_claim_ = goto_watch_->claim;  // the GOTO that was to stop runs on
+        write_frame_locked();
+        ALPACA_LOG_ERROR("ZWO", last_slew_error_);
     }
 
     // Starts the pending stop check when a scope that held the driver locks has ended.
@@ -4206,10 +4218,7 @@ private:
         } catch (const AlpacaException& ex) {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!owns_locked()) return;
-            last_slew_error_ = ex.what();
-            if (goto_watch_) last_slew_error_claim_ = goto_watch_->claim;  // the GOTO that was to stop runs on
-            write_frame_locked();
-            ALPACA_LOG_ERROR("ZWO", last_slew_error_);
+            add_stop_check_error_locked(ex.what());
         }
     }
 
@@ -4726,7 +4735,6 @@ private:
     // start_pending_stop_verify() holds it from its epoch check across stop_verify_slot_.start(), so a start with an
     // older epoch never supersedes a newer check. Taken before mutex_; no body, getter or other lock holder takes it.
     std::mutex stop_verify_start_mutex_;
-    std::optional<std::uint64_t> stop_verify_refused_epoch_;  // stop_verify_start_mutex_: the refusal that was logged
     util::OperationGeneration stop_verify_generation_;
     // Declared last, so they are destroyed (and join) before any member their bodies touch; the teardown slot
     // first, because its body joins the pulse slot.

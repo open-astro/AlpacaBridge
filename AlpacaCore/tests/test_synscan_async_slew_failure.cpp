@@ -4633,6 +4633,37 @@ TEST_CASE("SynScan AbortSlew - a refused stop check throws after the stops and l
     driver->set_connected(false);
 }
 
+// #4146: a stored failure must not hide that the link is down (decision 0009 rule 1), and it outlives the fault.
+TEST_CASE("SynScan - Slewing raises the link fault first, then the kept failure (#4146)",
+          "[synscan][telescope][async][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(*st, server, clock);
+    alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set([](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK_THROWS(driver->abort_slew());
+    std::string kept;
+    REQUIRE(read_slewing(*driver, &kept) == SlewingRead::Threw);
+    REQUIRE(kept.find("the stop check did not start") != std::string::npos);
+
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    st->silent.store(true);
+    for (int i = 0; i < 3; ++i) alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    std::string message;
+    CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("communications compromised") != std::string::npos);
+    st->silent.store(false);
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    REQUIRE(driver->get_link_fault().empty());
+    CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
+    CHECK(message == kept);
+    driver->set_connected(false);
+}
+
 // A stop check that never started holds no stop under verification: past the GOTO's 8 s window nothing the driver
 // started still counts as motion, so a site write is accepted (#3202, #3274).
 TEST_CASE("SynScan AbortSlew - a refused stop check leaves no stop under verification for the site write",
