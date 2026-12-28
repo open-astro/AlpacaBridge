@@ -151,11 +151,11 @@ The table lists guard calls and types used in each telescope driver. A dash mean
 | Bisque | `run_verified_stop` | `run_motion_deadline`, `enforce_motion_deadline`, `slew_time_budget`, `park_time_budget` | `LandingGate` | `check_sync_bound` | `RelinkMotionStop` for Abort and MoveAxis separately |
 | Celestron NexStar | `run_verified_stop` | `run_motion_deadline`, `run_park_slew` | `LandingGate` and the Park arrival check | `check_sync_bound` | `RelinkMotionStop` |
 | Celestron CGX | `StillnessCheck` in its own AbortSlew and Unpark stop rounds (#2411) | — | — | `check_sync_bound` | — |
-| iOptron | `run_verified_stop` | `enforce_motion_deadline`, `slew_time_budget`, `park_time_budget` | `kLandingFarMissArcsec` with the driver's miss metric | `check_sync_bound` | `RelinkMotionStop` |
-| OnStep | `run_verified_stop` | `run_motion_deadline` | `kLandingFarMissArcsec` on one polled frame | `check_sync_bound` | — |
-| Sky-Watcher | `run_verified_stop` | `run_motion_deadline`, `park_time_budget` | `kLandingFarMissArcsec` with the driver's miss metric | `check_sync_bound` | `RelinkMotionStop` |
+| iOptron | `run_verified_stop` | `enforce_motion_deadline`, `slew_time_budget`, `park_time_budget` | `kLandingFarMissArcsec` with `landing_miss_arcsec` | `check_sync_bound` | `RelinkMotionStop` |
+| OnStep | `run_verified_stop` | `run_motion_deadline` | `kLandingFarMissArcsec` with `landing_miss_arcsec` on one polled frame | `check_sync_bound` | — |
+| Sky-Watcher | `run_verified_stop` | `run_motion_deadline`, `park_time_budget` | `kLandingFarMissArcsec` with `landing_miss_arcsec` | `check_sync_bound` | `RelinkMotionStop` |
 | SynScan | `StopVerifier` | `run_motion_deadline`, `run_park_slew` | `LandingGate` and the refine limit | `check_sync_bound` | `RelinkMotionStop` |
-| ZWO AM | `run_verified_stop` | `run_motion_deadline`, `park_time_budget` | `kLandingFarMissArcsec` with the great-circle miss metric | `check_sync_bound` | `RelinkMotionStop` |
+| ZWO AM | `run_verified_stop` | `run_motion_deadline`, `park_time_budget` | `kLandingFarMissArcsec` with `landing_miss_arcsec` | `check_sync_bound` | `RelinkMotionStop` |
 | Rainbow Astro | `run_verified_stop` | `enforce_motion_deadline`, `slew_time_budget`, `park_time_budget` | `LandingGate` | `check_sync_bound` | `RelinkMotionStop` |
 | remotealpaca telescope proxy | `run_verified_stop` | — | — | — | `RelinkMotionStop` |
 
