@@ -1785,6 +1785,22 @@ TEST_CASE("ZWO telescope clock - a Park of a parked mount clears an older GOTO f
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// #3907: a Park of a mount that is parked already sends nothing, so it ends only the stored failure. The record of a
+// FindHome that this driver started stays, and a site write is refused as it was before the Park.
+TEST_CASE("ZWO telescope clock - a Park of a parked mount keeps the FindHome record that refuses site writes (#3907)",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->find_home();
+    rig.mount.set_park_state(2);  // parked from the hand controller, in the 5 s window of the FindHome
+    rig.advance_until([&] { return rig.driver->get_at_park(); }, 250ms, 2s);
+    REQUIRE(rig.driver->get_at_park());
+    require_alpaca_error([&] { rig.driver->set_site_latitude(10.0); }, AlpacaError::InvalidOperation);
+    rig.driver->park();
+    CHECK(rig.mount.count(":hP") == 0);
+    require_alpaca_error([&] { rig.driver->set_site_latitude(10.0); }, AlpacaError::InvalidOperation);
+}
+
 // A ":Mg" that fails to send starts no pulse; with nothing queued behind it, IsPulseGuiding is false at once rather
 // than for the pulse plus 500 ms.
 // Falsified by: zwo_telescope_driver.cpp release_failed_pulse_window(): removing the pulse.hold.arm(...) statement,

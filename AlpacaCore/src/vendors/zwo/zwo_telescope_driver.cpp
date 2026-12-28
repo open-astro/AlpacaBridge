@@ -2055,8 +2055,11 @@ public:
         if (get_at_park()) {
             std::lock_guard<std::mutex> lock(mutex_);
             end_owed_stop_locked();
-            // #3907: this Park is done, so Slewing does not raise the failure of an older motion after it.
-            clear_last_slew_error_locked();
+            // #3907: this Park is done, so Slewing does not raise the failure of an older motion after it. Only the
+            // stored failure ends: not clear_last_slew_error_locked(), which also moves the Sync epoch and ends a
+            // FindHome's record, and a Park that sends nothing did neither in 7.0.0 (bump_motion_epoch() below).
+            last_slew_error_.clear();
+            park_failed_ = false;
             return;
         }
         auto& protocol = protocol_;
