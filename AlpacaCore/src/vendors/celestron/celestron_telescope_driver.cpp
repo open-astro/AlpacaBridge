@@ -2154,13 +2154,11 @@ public:
                                 return;  // superseded or cancelled: the newer command owns this axis
                             }
                         } catch (const std::exception& e) {
-                            // Each MC_AUX_GUIDE chunk is hardware-timed, so a
-                            // failed re-arm just ends the pulse early (no runaway).
-                            ALPACA_LOG_WARN("Celestron", std::string("Pulse-guide chunk chain aborted: ") + e.what());
-                            break;
+                            fail_pulse(ctx, claim, axis, std::string("Pulse-guide chunk chain aborted: ") + e.what());
+                            return;
                         } catch (...) {
-                            ALPACA_LOG_WARN("Celestron", "Pulse-guide chunk chain aborted");
-                            break;
+                            fail_pulse(ctx, claim, axis, "Pulse-guide chunk chain aborted");
+                            return;
                         }
                         left -= chunk;
                         if (left > 0 && !ctx.wait_for(std::chrono::milliseconds(chunk * 10))) {
@@ -3581,6 +3579,20 @@ private:
         for (auto& window : pg_correction_) {
             window.clear();
         }
+    }
+
+    // A later chunk of a pulse did not go out (#3907). Each MC_AUX_GUIDE chunk is hardware-timed, so the mount stops by
+    // itself, short of the pulse: the pulse ends here, and RA and Dec serve the measured position again, not the one
+    // the whole pulse would have reached. A newer command that took the axis owns that state. Call without mutex_.
+    void fail_pulse(const util::OperationContext& ctx, const util::MotionClaim& claim, int axis,
+                    const std::string& error) {
+        ALPACA_LOG_WARN("Celestron", error);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!pulse_owns_locked(ctx, claim)) return;
+        const std::size_t axis_index = axis == 1 ? 1 : 0;
+        pulse_hold_[axis_index].clear();
+        pg_correction_[axis_index].clear();
+        pg_hold_[1 - axis_index].clear();
     }
 
     // A park in flight (parking_) gates the same members as a completed park:
