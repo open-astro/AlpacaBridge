@@ -1734,6 +1734,37 @@ TEST_CASE("ZWO hold window - a rejected GOTO leaves no slew window behind (#1834
     CHECK(rig.driver->get_at_home());
 }
 
+// #3907: a failed ":Mg" is not a completed pulse: RA and Dec include only the steps that went out.
+TEST_CASE("ZWO telescope clock - a failed :Mg leaves its unsent part out of RA and Dec (#3907)",
+          "[zwo][telescope][unit][clock]") {
+    const int direction = GENERATE(0, 1, 2, 3);
+    const int failed_step = GENERATE(0, 1);  // of a 5000 ms pulse: 3000 ms, then 2000 ms
+    CAPTURE(direction, failed_step);
+    Rig rig;
+    std::atomic<int> sends{0};
+    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+        if (name == ":Mg" && sends.fetch_add(1) == failed_step) throw injected_send_failure();
+    });
+    rig.connect();
+    rig.advance(250ms);
+    const double ra = rig.driver->get_right_ascension();
+    const double dec = rig.driver->get_declination();
+    const auto [ra_rate, dec_rate] = rig.driver->get_guide_rate();
+    const double rate = direction < 2 ? dec_rate : ra_rate;
+    rig.driver->pulse_guide(direction, 5000);
+    if (failed_step == 1) {
+        REQUIRE(rig.mount.wait_for_count(":Mg", 1, kReal));
+        rig.wait_for_blocked_caller();
+        CHECK(rig.driver->get_is_pulse_guiding());
+        rig.advance(3s);
+    }
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the drain's hold after its last task
+    REQUIRE(sends.load() == failed_step + 1);
+    const double moved = failed_step * 3.0 * rate * (direction == 1 || direction == 3 ? -1 : 1);
+    CHECK(rig.driver->get_declination() == Catch::Approx(dec + (direction < 2 ? moved : 0.0)).margin(1e-6));
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra + (direction < 2 ? 0.0 : moved / 15)).margin(1e-7));
+}
+
 // A ":Mg" that fails to send starts no pulse; with nothing queued behind it, IsPulseGuiding is false at once rather
 // than for the pulse plus 500 ms.
 // Falsified by: zwo_telescope_driver.cpp release_failed_pulse_window(): removing the pulse.hold.arm(...) statement,
@@ -1855,6 +1886,23 @@ TEST_CASE("ZWO hold window - a refused pulse drain start leaves IsPulseGuiding f
     CHECK_THROWS(rig.driver->pulse_guide(0, 1000));
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
     CHECK(rig.mount.count(":Mg") == 0);
+}
+
+// #3907: a PulseGuide whose drain the slot refuses to start sends nothing, so RA and Dec do not include it.
+TEST_CASE("ZWO telescope clock - a refused pulse drain start leaves RA and Dec (#3907)",
+          "[zwo][telescope][unit][clock]") {
+    const int direction = GENERATE(0, 1, 2, 3);
+    CAPTURE(direction);
+    Rig rig;
+    alpacacore::vendor::zwo::set_pulse_spawn_for_testing(*rig.driver, refuse_pulse_thread);
+    rig.connect();
+    rig.advance(250ms);
+    const double ra = rig.driver->get_right_ascension();
+    const double dec = rig.driver->get_declination();
+    CHECK_THROWS(rig.driver->pulse_guide(direction, 5000));
+    CHECK(rig.mount.count(":Mg") == 0);
+    CHECK(rig.driver->get_declination() == Catch::Approx(dec).margin(1e-6));
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra).margin(1e-7));
 }
 
 namespace {

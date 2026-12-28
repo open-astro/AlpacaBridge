@@ -2270,7 +2270,13 @@ public:
                 // cleared, because its end is the link-staleness base after a guide pause (update_link_state()).
                 // Not when a connect or a disconnect has replaced the window since (pulse_start_mutex_ keeps out
                 // every other writer).
-                if (pulse.hold.until() == pulse_armed_until) pulse.hold = pulse_before;
+                if (pulse.hold.until() == pulse_armed_until) {
+                    pulse.hold = pulse_before;
+                    // #3907: the pulse never went out, so RA and Dec give back the offset that its queue section
+                    // added (a connect or a disconnect since has zeroed it already).
+                    ra_offset_hours_ -= expected_hours;
+                    dec_offset_deg_ = std::clamp(dec_offset_deg_ - expected_dec, -180.0, 180.0);
+                }
             }
             if (!connected_.load()) throw AlpacaException("Telescope is not connected", AlpacaError::NotConnected);
             throw;
@@ -3653,7 +3659,7 @@ private:
                 }
             }
             if (!sent) {
-                release_failed_pulse_window(ctx, axis, claim);
+                release_failed_pulse_window(ctx, axis, claim, task, remaining_ms);
                 break;
             }
             {
@@ -3722,7 +3728,10 @@ private:
     // rather than clear(), as end_pulses() does: its end is the link-staleness base after a guide pause. The queue end
     // and the task end move with it, so a PulseGuide or a redundant connect after this counts no time for the failed
     // pulse. A drain a command or a link loss stopped leaves the window to them.
-    void release_failed_pulse_window(util::OperationContext& ctx, int axis, const util::MotionClaim& claim) {
+    // #3907: the axis's offset gives back the `unsent_ms` of the task that never went out, before the caller rebases
+    // it on the mount's position, so RA and Dec do not include motion that the mount never got.
+    void release_failed_pulse_window(util::OperationContext& ctx, int axis, const util::MotionClaim& claim,
+                                     const PulseTask& task, int unsent_ms) {
         std::lock_guard<std::mutex> pulse_lock(pulse_mutex_);
         std::lock_guard<std::mutex> lock(mutex_);
         if (pulse_stopped(ctx, claim)) return;
@@ -3735,6 +3744,9 @@ private:
         const auto queue_until = pulse.queue.empty() ? now : now + queued + kPulseGuideHold;
         const auto sent_until = std::min(pulse.sent_end + kPulseGuideHold, pulse.hold.until());
         pulse.hold.arm(now, std::max(queue_until, sent_until) - now);
+        const double unsent = static_cast<double>(unsent_ms) / task.duration_ms;
+        ra_offset_hours_ -= task.expected_ra_hours * unsent;
+        dec_offset_deg_ = std::clamp(dec_offset_deg_ - task.expected_dec_degrees * unsent, -180.0, 180.0);
     }
 
     // Stops both axes' pulse drains and drops what they had queued. The pulse slots' reapers are the disconnect
