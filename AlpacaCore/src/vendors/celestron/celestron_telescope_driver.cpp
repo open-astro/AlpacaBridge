@@ -2714,8 +2714,13 @@ public:
                     lock, [] { return true; },
                     [axis] { CelestronProtocolWrapper::instance().move_axis_variable_rate(axis, 0.0); });
             } catch (const std::exception& ex) {
-                last_home_error_.clear();
-                last_slew_error_ = std::string("MoveAxis stop failed: ") + ex.what();
+                // Slewing raises the failure only for an axis that a MoveAxis moved: its cap replaces the text when it
+                // stops the axis. An axis with no jog has no cap to end the text, so MoveAxis alone throws there, as
+                // before this change.
+                if (manual_axis_slewing_[axis]) {
+                    last_home_error_.clear();
+                    last_slew_error_ = std::string("MoveAxis stop failed: ") + ex.what();
+                }
                 throw;
             }
             motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));

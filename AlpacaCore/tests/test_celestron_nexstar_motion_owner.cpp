@@ -911,6 +911,16 @@ TEST_CASE("Celestron motion owner - a MoveAxis at rate 0 that fails keeps Slewin
     CHECK(zero_rate_stops(*rig.st, 1) > stops);
 }
 
+// #3905: a rate 0 to an axis that no MoveAxis moves has no limit to end the stored text, so only the call throws.
+TEST_CASE("Celestron motion owner - a failed MoveAxis at rate 0 on an axis with no MoveAxis stores no error (#3905)",
+          "[celestron][telescope][motion-owner][goto-safety]") {
+    NexstarRig rig(300, kKnownModel);
+    rig.lose_rate_stops = 1;
+    require_alpaca_error([&] { rig.driver->move_axis(1, 0.0); }, alpacacore::AlpacaError::DriverException);
+    CHECK(slewing_error(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 // #3905: a MoveAxis takes a FindHome over, so nothing completes the home search. Once the other axis of the search is
 // done and the jog is stopped, nothing moves.
 TEST_CASE("Celestron motion owner - Slewing reads false after a MoveAxis over FindHome was stopped (#3905)",
