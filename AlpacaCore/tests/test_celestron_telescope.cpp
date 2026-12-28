@@ -629,7 +629,8 @@ TEST_CASE("Celestron Telescope Driver - a Dec pulse does not cut the chunk chain
 }
 
 // #3907: a long pulse whose later chunk fails ended short: the position does not include the part that the mount
-// never got. IsPulseGuiding keeps the end of the whole pulse, as in 7.0.0 (the failed chunk can still run on the mount).
+// never got. IsPulseGuiding keeps the end of the whole pulse, as in 7.0.0 (the failed chunk can still run on the
+// mount).
 TEST_CASE("Celestron Telescope Driver - a failed pulse chunk leaves the unsent part of the pulse out of RA and Dec",
           "[celestron][telescope][unit][pulseguide]") {
     const int direction = GENERATE(0, 2);  // North (Dec), East (RA)
