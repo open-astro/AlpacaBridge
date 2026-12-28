@@ -391,6 +391,8 @@ struct PolledFrame {
     double alt_degrees = 0.0;
     double az_degrees = 0.0;
     bool altaz_known = false;
+    // A control-path status write ended a motion this frame's Alt/Az were read during; the next poll tick reads them.
+    bool altaz_owed = false;
     util::TaskClock::clock::time_point sampled_at{};
     std::uint64_t sample_seq = 0;
 };
@@ -5074,6 +5076,11 @@ private:
             return;
         }
         polled_.write([&status](PolledFrame& frame) {
+            // The write may end a motion this frame's Alt/Az were read during: the poll's own end-of-motion read
+            // would no longer see it, so the next tick owes the read.
+            if (frame.status_known && moving_or_parking(frame.status) && !moving_or_parking(status)) {
+                frame.altaz_owed = true;
+            }
             frame.status = status;
             frame.status_known = true;
         });
@@ -5293,7 +5300,8 @@ private:
     std::optional<std::chrono::nanoseconds> device_state_age() const override { return polled_.age(); }
 
     // One mount sample: :GU# first, so a frame that says "not slewing" carries a position read after the stop,
-    // then :GRa#/:GDe#, and with `full`, or when this frame is the first to show a motion ended, :GA#/:GZ#: a
+    // then :GRa#/:GDe#, and with `full`, or when this frame is the first to show a motion ended (or a control path's
+    // :GU# showed it first: PolledFrame::altaz_owed), :GA#/:GZ#: a
     // non-full tick that copied Alt/Az from a mid-motion frame would serve "not slewing" beside it until the next full
     // tick (a motion ends while the previous frame showed it and this one does not: a GOTO, park, home, MoveAxis).
     // Throws at the first failed exchange of the mandatory part
@@ -5312,12 +5320,15 @@ private:
         frame.ra_hours = position.ra_hours;
         frame.dec_degrees = position.dec_degrees;
         frame.equatorial_known = true;
-        if (full || (moving_or_parking(previous.status) && !moving_or_parking(frame.status))) {
+        const bool altaz_due =
+            full || previous.altaz_owed || (moving_or_parking(previous.status) && !moving_or_parking(frame.status));
+        if (altaz_due) {
             try {
                 const AltAz altaz = protocol.get_alt_az();
                 frame.alt_degrees = altaz.altitude_degrees;
                 frame.az_degrees = altaz.azimuth_degrees;
                 frame.altaz_known = true;
+                frame.altaz_owed = false;
             } catch (const std::exception& ex) {
                 if (is_link_lost(ex)) {
                     throw;

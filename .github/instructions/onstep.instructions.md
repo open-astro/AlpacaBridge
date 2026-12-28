@@ -942,7 +942,7 @@ command channel. Nothing scans the network; the host is typed in.
   it lets go, ends the bodies and takes the lock again before the relink. Every `kStatusPollPeriod` (1 s, start to start on
   the task clock, missed ticks skipped) it reads `:GU#` then `:GRa#`/`:GDe#`, and every
   `kSlowPollEvery`-th (2nd) tick, and the tick that first shows a motion ended (the previous frame showed a GOTO, a park, a
-  home search or a MoveAxis/guide and this one does not), `:GA#`/`:GZ#` (so Alt/Az are never older than the end of a
+  home search or a MoveAxis/guide and this one does not, or a control path's `:GU#` showed the end first), `:GA#`/`:GZ#` (so Alt/Az are never older than the end of a
   slew), and, while the site is not known, `:Gt#`/`:Gg#` (every
   `kSiteInfoRetryDelay` at most). The tick is the module's probe: it takes its token with
   `PolledState::begin_poll()` before it samples, publishes the frame itself with `PolledState::publish()` and
