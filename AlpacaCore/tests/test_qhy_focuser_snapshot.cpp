@@ -789,7 +789,7 @@ TEST_CASE("QHY Q-Focuser Snapshot - a Halt behind a poll exchange in the duplica
         rig.clock().advance(1100ms);
         std::this_thread::sleep_for(100ms);  // real time: the poll's position request reaches the busy fake firmware
         const auto halt_took = alpacacore::test::timed([&] { rig.driver().halt(); });
-        CHECK(rig.fake().duplicate_frames() > frames);  // the Halt did land in the window
+        const bool in_window = rig.fake().duplicate_frames() > frames;  // a busy host can send the Halt too late
         CHECK(rig.fake().count("\"cmd_id\":3}") == 1);
 
         // The poll asks again once the Halt is done, and nothing counts as a failed poll.
@@ -799,7 +799,8 @@ TEST_CASE("QHY Q-Focuser Snapshot - a Halt behind a poll exchange in the duplica
         CHECK_FALSE(rig.driver().get_is_moving());
         CHECK(rig.driver().get_position() == 1000);
         CHECK(rig.driver().get_link_fault().empty());
-        return halt_took < 1s;  // was about 1.35 s: behind the position and telemetry exchanges, then a second window
+        // Was about 1.35 s: behind the position and telemetry exchanges, then a second window.
+        return in_window && halt_took < 1s;
     }));
 }
 
@@ -817,7 +818,7 @@ TEST_CASE("QHY Q-Focuser Snapshot - a reply held behind the corrupt duplicate te
         std::this_thread::sleep_for(100ms);
         rig.driver().move(1500);
         const auto returned = std::chrono::steady_clock::now();
-        REQUIRE(rig.fake().duplicate_frames() == frames + 1);
+        if (rig.fake().duplicate_frames() != frames + 1) return false;  // a busy host sent the Move too late
         CHECK(rig.fake().count("\"cmd_id\":6,\"tar\":1500}") == 1);
         CHECK(rig.driver().get_is_moving());
         // The wrapper skips the frame and kicks within kSkippedReplyKickMs (50 ms), not a whole 200 ms kick slice.
