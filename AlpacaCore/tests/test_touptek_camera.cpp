@@ -293,8 +293,8 @@ TEST_CASE("ToupTek Camera Driver - Disconnect during the stream restart is not u
     CHECK(fake.call_count("trigger") == 0);
 }
 
-// Decision 0020 rule 3. Falsified by: an idle AbortExposure or StopExposure that dismisses the kept failure, so
-// ImageReady reads false instead of raising it.
+// Decision 0020 rule 3. Falsified by: an idle AbortExposure, or a StopExposure on its way to its refusal (#4188), that
+// dismisses the kept failure, so ImageReady reads false instead of raising it.
 TEST_CASE("ToupTek Camera Driver - a failed exposure survives AbortExposure and StopExposure",
           "[touptek][camera][unit][capture-session]") {
     alpacacore::test::FakeToupTekSDK fake;
@@ -315,6 +315,10 @@ TEST_CASE("ToupTek Camera Driver - a failed exposure survives AbortExposure and 
     CHECK(image_ready_error() == static_cast<int>(alpacacore::AlpacaError::DriverException));
     require_alpaca_error([&] { (void)driver->get_image_array(); }, alpacacore::AlpacaError::DriverException);
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+
+    // StopExposure is refused (CanStopExposure is false, #4188), and the refusal leaves the failure in place.
+    require_alpaca_error([&] { driver->stop_exposure(); }, alpacacore::AlpacaError::MethodNotImplemented);
+    CHECK(image_ready_error() == static_cast<int>(alpacacore::AlpacaError::DriverException));
 
     fake.deliver_frame = true;
     driver->start_exposure(0.01, true);  // the next StartExposure clears it
