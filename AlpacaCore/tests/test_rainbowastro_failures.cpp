@@ -1022,14 +1022,18 @@ TEST_CASE("Rainbow Astro Telescope Driver - a stop check that cannot start is ra
     start_motion(rig, Motion::Goto);
     REQUIRE(step_parked(rig, [&] { return rig.mount.count(":MS#") == 1; }));
     rig.mount.set_cl_override(true);  // the mount reads as moving
-    rainbow::seams_for_testing(d).stop_verify_spawn.set(
-        [](std::function<void()>) -> std::thread { throw std::runtime_error("no thread"); });
+    const bool untyped = GENERATE(false, true);
+    rainbow::seams_for_testing(d).stop_verify_spawn.set([untyped](std::function<void()>) -> std::thread {
+        if (untyped) throw 7;
+        throw std::runtime_error("no thread");
+    });
     REQUIRE_NOTHROW(d.abort_slew());
     const auto slewing_error = [&] {
         return alpaca_error_message([&] { (void)d.get_slewing(); }, AlpacaError::DriverException);
     };
     const std::string kept = slewing_error();
-    CHECK(contains(kept, "the stop is not verified, the stop check did not start (no thread)"));
+    CHECK(contains(kept, std::string("the stop is not verified, the stop check did not start (") +
+                             (untyped ? "unknown exception)" : "no thread)")));
 
     rig.mount.go_silent(":GR#", 3);
     for (int tick = 1; tick <= 3; ++tick) (void)rainbow::poll_status_tick_for_testing(d, tick);
