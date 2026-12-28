@@ -86,6 +86,9 @@ struct FakeApi {
     ALPACACORE_TOUPCAM_FAMILY_CONSTANTS(FAKE_CONSTANT)
 #undef FAKE_CONSTANT
 
+    // As in the real traits, each brand names its own accessories.
+    static constexpr auto kAccessoryFlags = FLAG_FILTERWHEEL | FLAG_AUTOFOCUSER;
+
     // These calls return S_OK without writing any outputs.
 #define FAKE_NOOP(name)        \
     template <class... Args>   \

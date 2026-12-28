@@ -470,7 +470,8 @@ inline FakeMountMotionModel::Config wire_sequence_motion(FakeMountMotionModel::C
 /// sends it, with tracking off.
 inline MountSequence::State state_parked_at_pole(const FakeMountMotionModel& model) {
     auto state = model.state();
-    state.parked = !state.tracking && !MountSequence::moving(state) && std::abs(state.dec_degrees) > 89.9;
+    // A Park aims 0.5 degrees short of the pole (#4173, #4186).
+    state.parked = !state.tracking && !MountSequence::moving(state) && std::abs(state.dec_degrees) > 89.4;
     return state;
 }
 

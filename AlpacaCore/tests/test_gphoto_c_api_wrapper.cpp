@@ -282,6 +282,22 @@ TEST_CASE("GPhoto SDK wrapper bounds event timeouts and preserves the hold after
     CHECK(fixture::sleep_calls() == 1);
 }
 
+// #4174: the EOS 70D answered every event poll of a bulb hold with GP_ERROR_IO_USB_FIND after its cable was pulled.
+TEST_CASE("GPhoto SDK wrapper reports a camera gone from the USB bus from the event poll of a hold",
+          "[gphoto][c-api]") {
+    using namespace std::chrono_literals;
+    fixture::reset({{"Fake Nikon", "usb:001,002", "Nikon summary"}});
+    auto& device = fixture::device("usb:001,002");
+    auto& wrapper = GPhotoSDKWrapper::instance();
+    const int handle = wrapper.open_camera("Fake Nikon", "usb:001,002");
+    const CloseCamera close_at_exit{wrapper, handle};
+
+    fixture::intercept_sleep();
+    device.events.push_back({GP_EVENT_UNKNOWN, true, GP_ERROR_IO_USB_FIND});
+    CHECK_THROWS_AS(wrapper.drain_events(handle, 1h), alpacacore::vendor::gphoto::GPhotoDeviceGoneException);
+    CHECK(fixture::sleep_calls() == 0);
+}
+
 TEST_CASE("GPhoto SDK wrapper retries context creation and releases live cameras at process exit", "[gphoto][c-api]") {
     using Catch::Matchers::ContainsSubstring;
     constexpr const char* child_mode = "ALPACABRIDGE_TEST_GPHOTO_EXIT_CHILD";

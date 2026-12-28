@@ -395,8 +395,12 @@ public:
             (void)::tcflush(link_.fd(), TCIFLUSH);
             return;
         }
+        // Bounded: a peer that sends without pause must not hold the wrapper lock here (#4213). The exchange that
+        // follows fails on what is left.
+        constexpr int kMaxStaleReads = 16;
         char stale[256];
-        while (::recv(socket_fd_, stale, sizeof(stale), MSG_DONTWAIT) > 0) {
+        for (int reads = 0; reads < kMaxStaleReads && ::recv(socket_fd_, stale, sizeof(stale), MSG_DONTWAIT) > 0;
+             ++reads) {
         }
     }
 

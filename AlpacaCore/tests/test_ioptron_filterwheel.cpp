@@ -1214,6 +1214,59 @@ TEST_CASE("iEFW Link - a node gone during the connect handshake fails the Connec
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
 }
 
+// Issue #4177: a getter's node check latches the pull while an exchange holds the wrapper's I/O lock, and that exchange
+// then meets the dead port. The outage keeps the reason latched first (decision 0009 rule 5); the call that failed
+// throws its own errno text.
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp lose_link_locked() storing its own reason (`set_fault(reason)`: the
+// fault text changes to "iEFW serial link lost (errno 5)" inside the outage).
+TEST_CASE("iEFW Link - a command that meets a pull the node check latched keeps the unplugged text",
+          "[ioptron][filterwheel][unit][fake][link-lost][issue4177]") {
+    const bool move = GENERATE(false, true);
+    CAPTURE(move);
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    const std::string pts = fake.slave_path();
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = pts;
+    wrapper.connect(config);
+    REQUIRE(wrapper.link_alive());
+
+    // The exchange logs its command with the wrapper's I/O lock held and before any byte goes out: hold it there.
+    alpacacore::test::Latch exchange;
+    std::atomic<bool> armed{true};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view text) {
+        if (text.starts_with("iEFW command") && armed.exchange(false)) exchange.block();
+    });
+    std::string message;
+    auto call = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of(
+            [&] {
+                if (move) {
+                    wrapper.move_to(1);
+                } else {
+                    (void)wrapper.get_position();
+                }
+            },
+            &message);
+    });
+    REQUIRE(exchange.wait_entered());
+
+    fake.unplug();
+    REQUIRE(wait_until([&] { return !wrapper.link_alive(); }, milliseconds(2000)));
+    CHECK(wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));  // the exchange still holds the port
+    exchange.release();
+
+    CHECK(call.get() == kNotConnected);
+    CHECK(message == kLostReason);
+    CHECK_FALSE(wrapper.is_connected());  // the exchange released the port
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
+    wrapper.disconnect();
+    CHECK(wrapper.link_fault().empty());
+}
+
 // Issue #3481: a node check that finds the pull while an exchange holds the port must leave the port to it: closing
 // the fd under another thread's read could hand that fd number to another open. The next check releases it.
 // Falsified by: ioptron_iefw_protocol_wrapper.cpp:386 lose_unplugged_link() without its owns_lock() return (the check
