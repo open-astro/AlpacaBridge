@@ -77,7 +77,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/tool-dl/osv-scanner
-          key: osv-scanner-2.8.0-ec0fa80a543d7d932b9dbc2e8dab5ccf683a10ca236dde51070509bb04a43f63-${{ runner.os }}-${{ runner.arch }}
+          key: osv-scanner-2.8.1-883a9bd165b837e92a745ec87d7a307d663420009f553d1a78415a399a7d63fc-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install OSV-Scanner
         # Prebuilt arm64 release binary, checksum-verified before it runs. Bump
@@ -86,8 +86,8 @@ jobs:
         # workflow reports a newer release; keep the step name.
         run: |
           set -euo pipefail
-          ver=2.8.0
-          sha256=ec0fa80a543d7d932b9dbc2e8dab5ccf683a10ca236dde51070509bb04a43f63
+          ver=2.8.1
+          sha256=883a9bd165b837e92a745ec87d7a307d663420009f553d1a78415a399a7d63fc
           bin="${HOME}/tool-dl/osv-scanner/osv-scanner"
           mkdir -p "${HOME}/tool-dl/osv-scanner"
           if ! echo "${sha256}  ${bin}" | sha256sum --check --strict --status - 2>/dev/null; then

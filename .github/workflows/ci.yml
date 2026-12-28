@@ -1849,15 +1849,15 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/tool-dl/pmd
-          key: pmd-7.30.0-14fbf34dbcb51e895e27c33898cd6d7e9d028b1cc22ae23a5e8b100f7538446e-${{ runner.os }}-${{ runner.arch }}
+          key: pmd-7.31.0-bbffa3d79e76af8079b2c879ef47d1dff083f42b15384d08b54b15263c077925-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install PMD
         # Checksum-verified before it runs. scripts/ci_preflight.sh mirrors this
         # install (PMD_VER / PMD_SHA256); docs-drift check 2 keeps the pins equal.
         run: |
           set -euo pipefail
-          ver=7.30.0
-          sha256=14fbf34dbcb51e895e27c33898cd6d7e9d028b1cc22ae23a5e8b100f7538446e
+          ver=7.31.0
+          sha256=bbffa3d79e76af8079b2c879ef47d1dff083f42b15384d08b54b15263c077925
           zip="${HOME}/tool-dl/pmd/pmd.zip"
           mkdir -p "${HOME}/tool-dl/pmd"
           if ! echo "${sha256}  ${zip}" | sha256sum --check --strict --status - 2>/dev/null; then
@@ -1872,4 +1872,4 @@ jobs:
         run: python3 scripts/check_duplication.py --self-test
 
       - name: Check the duplicated-line share
-        run: python3 scripts/check_duplication.py --pmd /tmp/pmd-bin-7.30.0/bin/pmd
+        run: python3 scripts/check_duplication.py --pmd /tmp/pmd-bin-7.31.0/bin/pmd

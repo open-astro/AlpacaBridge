@@ -145,7 +145,7 @@ author must do. Read the docstring before changing a gate.
   Check locally first with `scripts/coverage.sh`
   (see [Testing](testing.instructions.md#measure-line-coverage-before-pushing)). Pre-flight runs only
   `--self-test`: a coverage build of the whole suite takes far longer than the quick set's minute.
-- **Duplication** (`scripts/check_duplication.py`, the `duplication` job): PMD CPD 7.30.0 over the
+- **Duplication** (`scripts/check_duplication.py`, the `duplication` job): PMD CPD 7.31.0 over the
   authored C++ trees fails when the duplicated-line share is above `MAX_DUPLICATED_LINE_SHARE`. A line
   covered by several duplications counts once. A PR that removes duplication lowers the constant;
   never raise it. The job runs PMD on the Java that the runner image ships, so it downloads no JDK.

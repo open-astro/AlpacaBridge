@@ -175,8 +175,8 @@ clang_format_pair() {
 
 # Pinned PMD release for the duplication gate (keep PMD_VER / PMD_SHA256 in sync
 # with the `duplication` job in .github/workflows/ci.yml; docs-drift check 2).
-PMD_VER="7.30.0"
-PMD_SHA256="14fbf34dbcb51e895e27c33898cd6d7e9d028b1cc22ae23a5e8b100f7538446e"
+PMD_VER="7.31.0"
+PMD_SHA256="bbffa3d79e76af8079b2c879ef47d1dff083f42b15384d08b54b15263c077925"
 
 # ensure_pmd: prints the path of the pinned PMD launcher, downloading the
 # checksum-verified release into the cache once. Never installs a JRE.
