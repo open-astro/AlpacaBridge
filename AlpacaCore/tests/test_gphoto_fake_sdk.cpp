@@ -2848,9 +2848,8 @@ TEST_CASE("GPhoto camera fake - Name and identity getters answer while a disconn
     CHECK(answers_while_held([&] { (void)driver->get_name(); }));
     CHECK(answers_while_held([&] { (void)driver->get_sensor_name(); }));
     CHECK(answers_while_held([&] { CHECK_FALSE(driver->get_connected()); }));
-    CHECK(answers_while_held([&] {
-              require_alpaca_error([&] { (void)driver->get_gain(); }, alpacacore::AlpacaError::NotConnected);
-          }));
+    CHECK(answers_while_held(
+        [&] { require_alpaca_error([&] { (void)driver->get_gain(); }, alpacacore::AlpacaError::NotConnected); }));
     CHECK(enumerations_while_held.load() == 0);
     CHECK_FALSE(release.load());  // the close is still held, so the timings above are not vacuous
 
