@@ -5561,6 +5561,71 @@ TEST_CASE("iOptron refuses to confirm an emergency MoveAxis stop that never reac
     driver->set_connected(false);
 }
 
+// #3905: a stop that is not sent, or is sent over a faulted link, says nothing about the axis: the jog keeps Slewing
+// and its cap, and the cap stops it.
+TEST_CASE("iOptron motion bound - a stop that fails leaves the MoveAxis its cap (#3905)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+    driver->move_axis(0, driver->get_axis_rate_range(0).second);
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    int stops = 0;
+    SECTION("AbortSlew whose :Q# is not sent") {
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) != 0);
+        CHECK(fault.failed() == 1);
+    }
+    SECTION("MoveAxis at rate 0 over a faulted link") {
+        mount.set_fail_reads(true);
+        for (int i = 0; i < 40 && driver->get_link_fault().empty(); ++i) poll_ticks(clock, 1);
+        REQUIRE_FALSE(driver->get_link_fault().empty());
+        CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(0, 0.0); }) != 0);
+        CHECK(wait_until([&] { return mount.count(":qR#") == 1; }));
+        stops = 1;
+        mount.set_fail_reads(false);
+        for (int i = 0; i < 40 && !driver->get_link_fault().empty(); ++i) poll_ticks(clock, 1);
+        REQUIRE(driver->get_link_fault().empty());
+    }
+    CHECK(driver->get_slewing());
+    CHECK(mount.count(":qR#") == stops);
+    advance_polling(clock, std::chrono::seconds(61));
+    CHECK(wait_until([&] { return mount.count(":qR#") > stops; }));
+    poll_ticks(clock, 4);  // the stop verifies after two still reads 500 ms apart
+    CHECK(contains(slewing_failure(*driver), "ran 60 s, the longest allowed"));
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
+// #3905: the parked check comes after the stop. A mount that parked during a MoveAxis gets the stop, the jog ends, and
+// the client still gets InvalidWhileParked; no tracking command follows.
+TEST_CASE("iOptron MoveAxis - rate 0 on a mount that parked stops the axis and starts no tracking (#3905)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    driver->move_axis(0, driver->get_axis_rate_range(0).second);
+    mount.set_system_status(6);  // parked
+    age_past_connect_grace(clock);
+    REQUIRE(driver->get_at_park());
+    const int tracking_writes = mount.count(":ST1#") + mount.count(":ST0#");
+    require_alpaca_error([&] { driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::InvalidWhileParked);
+    CHECK(mount.count(":qR#") == 1);
+    CHECK(mount.count(":ST1#") + mount.count(":ST0#") == tracking_writes);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
 // Issue #2769: the GOTO from RA 0 h, Dec 0 to RA 12 h, Dec 20 under the fake's south pole site gets 2 x 200 degrees
 // (the Dec axis over the pole) / 6 degree/s + 10 s = 76.7 s, not the flat 300 s.
 TEST_CASE("iOptron motion bound - an async GOTO still slewing at its deadline is stopped with no client polling",
