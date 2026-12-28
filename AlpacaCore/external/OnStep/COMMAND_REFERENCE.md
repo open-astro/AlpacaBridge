@@ -358,7 +358,7 @@ checks can reject them earlier). Use `:Q#` to explicitly abort homing.
 | `:GX0D#` | `sDD*MM:SS#` | Uploaded star mount Dec |
 | `:GX0E#` | `n#` | Uploaded star pier side, then advances star index |
 | `:SX00,n#` .. `:SX0d,n#` | `0/1` | Set alignment model coefficients listed above |
-| `:SX09,0#` | `0/1` | Reset alignment upload state |
+| `:SX09,0#` | `0/1` | Reset alignment upload state and clear the current model coefficients |
 | `:SX09,1#` | `0/1` | Build model from uploaded stars |
 | `:SX09,2#` | `0/1` | Force model active |
 | `:SX0A,HH:MM:SS#` | `0/1` | Upload actual HA for current star |
@@ -366,6 +366,13 @@ checks can reject them earlier). Use `:Q#` to explicitly abort homing.
 | `:SX0C,HH:MM:SS#` | `0/1` | Upload mount HA for current star |
 | `:SX0D,sDD*MM:SS#` | `0/1` | Upload mount Dec for current star |
 | `:SX0E,n#` | `0/1` | Upload pier side and advance to next star |
+
+`:SX09,0#` clears the current model in memory but does not erase the saved model.
+To persist the cleared coefficients, send `:AW#` afterward. With the default
+`PARK_ALIGN_MODEL_SAVE ON`, setting the park position and completing a park save
+the model only if it is active. Set it to `OFF` to use `:AW#` for explicit model
+writes instead. The saved model can be restored on unpark or at startup when
+`ALIGN_MODEL_MEMORY` is `ON`; disabling park saves does not disable those reads.
 
 ### Goto Extended Settings
 
@@ -557,7 +564,7 @@ If neither `u` nor `v` is present, the meridian flip home mode is direct slew.
 | `:LD#` | none | Clear current record |
 | `:LL#` | none | Clear current catalog |
 | `:L!#` | none | Clear all catalogs |
-| `:L?#` | `n#` | Free records across all catalogs |
+| `:L?#` | `n#` | Free records across all catalogs; OnStepX 10.31+ caches the count until a library record changes |
 | `:Lon#` | `0/1` | Select catalog `0..14` |
 
 Object type codes written/read by library commands are:
