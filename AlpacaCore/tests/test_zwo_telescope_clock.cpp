@@ -2773,6 +2773,32 @@ TEST_CASE("ZWO telescope clock - a stop that cannot be sent leaves the MoveAxis 
     CHECK_FALSE(rig.mount.jogging());
 }
 
+// The time limit comes due while the client's own stop waits for the wire. The client stopped the axis, so no text of
+// the time limit is kept for Slewing, and the saved Tracking state comes back.
+TEST_CASE("ZWO telescope clock - a MoveAxis stop that succeeds keeps no time limit text for Slewing (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.mount.set_tracking(true);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    REQUIRE(rig.mount.jogging());
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
+    bool fired = false;
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+        if (name != "MoveAxis" || std::exchange(fired, true)) return;
+        for (int n = 0; n < 70; ++n) rig.advance(1s);  // past the 60 s limit and a whole stop check
+    });
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, nullptr);
+    REQUIRE(fired);
+    CHECK_FALSE(rig.mount.jogging());
+    rig.await_poll_resumed();  // a poll reads the mount at rest
+    bool slewing = true;
+    CHECK(alpacacore::test::error_code_of([&] { slewing = rig.driver->get_slewing(); }) == 0);
+    CHECK_FALSE(slewing);
+    CHECK(rig.mount.tracking());
+}
+
 TEST_CASE("ZWO telescope clock - a MoveAxis renewal that fails leaves the jog its cap (#3905)",
           "[zwo][telescope][unit][clock][moveaxis]") {
     Rig rig;

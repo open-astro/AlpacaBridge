@@ -1502,7 +1502,13 @@ public:
         // open-astro#2094, #2263: a stop cancels and a jog claims this axis only, ending its queued and running guide
         // pulses, so no ":Mg" on this axis follows the command; a pulse on the other axis keeps running.
         if (stop) {
-            stop_axes(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
+            // The cap of the jog ends with the cancel, so a cap that comes due while the stop is on the wire keeps no
+            // outcome for a stop that succeeds. A stop that cannot be sent starts a new cap below (#3905).
+            const std::uint8_t axes = util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis);
+            end_pulses(axes, [&] {
+                motion_owner_.cancel(axes);
+                move_axis_cap_.cancel(axis);
+            });
         } else {
             claim_move_axis(axis, pending);
         }
@@ -1520,26 +1526,30 @@ public:
                 std::lock_guard<std::mutex> lock(mutex_);
                 other_axis_jogging = manual_axis_slewing_[1 - axis];
             }
-            if (axis == 0) {
-                protocol.stop_move_east();
-                protocol.stop_move_west();
-            } else {
-                protocol.stop_move_north();
-                protocol.stop_move_south();
-            }
-            if (!other_axis_jogging) {
-                // No rig evidence that the directional stops alone halt a jog on
-                // this firmware (the original driver also sent ":Q"). With the
-                // other axis idle, the generic stop affects nothing else.
-                protocol.abort_motion();
+            try {
+                if (axis == 0) {
+                    protocol.stop_move_east();
+                    protocol.stop_move_west();
+                } else {
+                    protocol.stop_move_north();
+                    protocol.stop_move_south();
+                }
+                if (!other_axis_jogging) {
+                    // No rig evidence that the directional stops alone halt a jog on
+                    // this firmware (the original driver also sent ":Q"). With the
+                    // other axis idle, the generic stop affects nothing else.
+                    protocol.abort_motion();
+                }
+            } catch (...) {
+                // #3905: the stop did not go out, so the jog keeps its flag and gets a cap again.
+                start_cap_of_kept_jog(axis);
+                throw;
             }
 
             std::optional<bool> restore_tracking;
             std::uint64_t client_tracking_writes = 0;
             {
-                std::unique_lock<std::mutex> lock(mutex_);
-                // #3905: a stop that threw never gets here, and leaves the jog and its cap.
-                end_caps(lock, util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
+                std::lock_guard<std::mutex> lock(mutex_);
                 client_tracking_writes = client_tracking_writes_;
                 manual_axis_slewing_[axis] = false;
                 restore_tracking = manual_axis_tracking_restore_[axis];
@@ -1622,15 +1632,7 @@ public:
             poll_pause_.store(false);
             restore_slew_hold(hold);
             // #3905: the claim ended the cap of the jog this call renews, which may still run.
-            util::MoveAxisCap::Ticket kept;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (manual_axis_slewing_[axis]) kept = move_axis_cap_.arm(axis, move_axis_time_limit());
-            }
-            try {
-                move_axis_cap_.start(kept, move_axis_cap_body(axis));  // a default ticket starts nothing
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the send's own error is thrown
-            }
+            start_cap_of_kept_jog(axis);
             throw;
         }
 
@@ -1674,8 +1676,9 @@ public:
     // body: the verified stop's hooks of that axis, the outcome it keeps for Slewing until the next motion command or a
     // reconnect, and the stop of a refused start (fail closed). The body owns the move only while it is neither
     // cancelled nor superseded, and it takes no initiator_mutex_ (decision 0006). A renewal, a slew, Park and FindHome
-    // end it at their claim (a slew, Park or FindHome whose jog stop fails starts a new one, #3904); a stop and
-    // AbortSlew once the jog's stop went out (end_caps(), #3905); so does a disconnect.
+    // end it at their claim (a slew, Park or FindHome whose jog stop fails starts a new one, #3904), and so does
+    // MoveAxis(axis, 0) (a renewal or a stop that cannot be sent starts a new one, #3905); AbortSlew and a Sync whose
+    // ":Q" stopped the jog end it once that stop went out (end_caps(), #3905); so does a disconnect.
     util::MoveAxisCap::Body move_axis_cap_body(int axis) {
         return {
             .hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); },
@@ -1710,6 +1713,22 @@ public:
         if (!other_axis_jogging) slew_hold_.clear();
         write_frame_locked();
         return true;
+    }
+
+    // #3905: a MoveAxis command that could not be sent ended the cap of the jog on `axis` at its claim or cancel. While
+    // that jog still has its flag it gets a new cap of the full time limit. A start that the slot refuses stops the
+    // axis; its error is not thrown, because the caller throws the error of its own send. The caller holds
+    // initiator_mutex_ and no mutex_.
+    void start_cap_of_kept_jog(int axis) {
+        util::MoveAxisCap::Ticket kept;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (manual_axis_slewing_[axis]) kept = move_axis_cap_.arm(axis, move_axis_time_limit());
+        }
+        try {
+            move_axis_cap_.start(kept, move_axis_cap_body(axis));  // a default ticket starts nothing
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the send's own error is thrown
+        }
     }
 
     // Tracking can be dropped by stop/abort commands after manual motion: puts back the state the jog saved.
@@ -3069,8 +3088,8 @@ private:
         }
     }
 
-    // Sync, SetPark and Unpark only end pulses: a jog and its cap run on (#3905). A stop keeps both until its wire
-    // commands succeed (end_caps()).
+    // Sync, SetPark and Unpark only end pulses: a jog and its cap run on (#3905). AbortSlew keeps both until its ":Q"
+    // returned (end_caps()). MoveAxis(axis, 0) does not use this: it cancels the cap of its axis with the cancel.
     uint64_t stop_axes(std::uint8_t axes) {
         return end_pulses(axes, [&] { motion_owner_.cancel(axes); });
     }
