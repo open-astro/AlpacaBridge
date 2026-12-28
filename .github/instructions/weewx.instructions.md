@@ -45,7 +45,7 @@ The feed is `lcd_datasheet.current`: one object per sensor, `{"value": n, "units
 weewx-json extension's template, which writes `units` beside every value: the label WeeWX prints for the unit the
 report is set to. A station can report in US, METRIC or METRICWX units, or mix them, so the label decides per sensor.
 
-- `outTemp`, `dewpoint`, `sqmTemp`: °F, °C, K. `wind_speed`: mph, km/h, m/s, knots. `pressure` and `barometer`: inHg,
+- `outTemp`, `dewpoint`, `sqmTemp`: °F, °C, K. `wind_speed`: mph, km/h, m/s, knots. `barometer`: inHg,
   mbar, hPa, kPa, mmHg. WeeWX's unit names (`degree_C`, `km_per_hour`) and the common short forms count too. The degree
   sign may be UTF-8, a JSON escape, an HTML entity or missing (WeeWX's `strict_ascii`). A new label goes in the unit
   tables of `weewx_observingconditions_driver.cpp`.
@@ -54,10 +54,11 @@ report is set to. A station can report in US, METRIC or METRICWX units, or mix t
   once per Connect; the label itself is not logged, it is text from the feed. `main` refuses such a value with
   `DriverException`; that is a breaking change and is not on 7.0.x. A merge down keeps `main`'s version.
 - `outHumidity` is a percentage in every WeeWX unit system and `sqm` is in mag/arcsec²: their labels are not read.
-- **Pressure** is `pressure`, the pressure at the station, when it gives a number. `barometer` is reduced to sea level
-  and ASCOM wants the pressure at the site. On 7.0.x the barometer is still served when `pressure` gives no number (no
-  such member, `null`, a string, an object with no `"value"`), so no feed loses its Pressure. `main` serves `pressure`
-  only (`PropertyNotImplemented` for a feed with only `barometer`); a merge down keeps `main`'s version.
+- **On 7.0.x Pressure is `barometer`**, WeeWX's sea-level value, as before; only its unit is now read. ASCOM wants
+  the pressure at the site, WeeWX's `pressure`, and `main` serves that only (`PropertyNotImplemented` for a feed with
+  only `barometer`). 7.0.x does not read `pressure`: with the barometer as the fallback, a feed that carries
+  `pressure` in some records only (WeeWX can leave a derived value empty after a restart) would step between the two
+  values, and without the fallback a feed loses its Pressure. A merge down keeps `main`'s version.
 
 #### Observation time (issue #3025)
 

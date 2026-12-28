@@ -740,7 +740,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingCondi
 
 - **Source**: WeeWX HTTP JSON feed (`lcd_datasheet.current`). A sensor the feed has never carried answers `PropertyNotImplemented`, as do CloudCover, RainRate, SkyBrightness, StarFWHM, WindDirection and WindGust, which the driver never maps; one that has reported and then has no value answers `ValueNotSet`.
 - **Units**: each sensor's `units` label in the feed decides the conversion (US, metric and metric-wx). A temperature, wind speed or pressure with no label, or one the driver does not know, is read as its US unit (°F, mph, inHg), and the log names the sensor (issue #3916).
-- **Pressure**: the feed's station `pressure` when the feed carries it. A feed without it serves the sea-level `barometer`, which reads too high at an elevated site; add `pressure` to the feed to get the pressure at the site.
+- **Pressure**: the feed's `barometer`, WeeWX's sea-level value, converted from the unit its label names. It reads too high at an elevated site.
 - **Connection**: HTTP(S) to WeeWX REST/JSON endpoint.
 - **Configuration**: `weewxUrl` (required), optional `pollIntervalSeconds`, `timeoutMs` (1-60000 ms). A response body over 1 MiB fails the fetch.
 - **ConformU**: 4.6.0-rc.1 (build 56430) on the ZWO AirPlus (RK3568) over localhost against a build of `stable/7.0` at `7520ba383` plus the #3483 parser fix, 2026-12-16, reading a public WeeWX station over https: 0 errors, 0 issues, 0 timing issues (interface version 2). That feed carries temperature, humidity, dew point, pressure and wind speed; the other sensors answer not implemented. It has no `dateTime` or `generation_time`, so `TimeSinceLastUpdate` counts from the last fetch.

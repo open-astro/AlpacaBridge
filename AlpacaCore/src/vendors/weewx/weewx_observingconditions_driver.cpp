@@ -330,13 +330,10 @@ SensorSnapshot parse_snapshot(std::string_view payload) {
     snapshot.humidity = parse_current_value(current, "outHumidity").value_or(std::numeric_limits<double>::quiet_NaN());
     snapshot.dewpoint_c = read_sensor(current, "dewpoint", kTemperatureUnits, assumed);
     snapshot.wind_speed_ms = read_sensor(current, "wind_speed", kSpeedUnits, assumed);
-    // WeeWX's `pressure` is the pressure at the station, which ASCOM asks for; its `barometer` is reduced to sea level
-    // (#3916). The barometer is served only when `pressure` gives no number: a feed with no `pressure`, or one that
-    // holds null, a string or an object with no "value", keeps the Pressure it had.
-    snapshot.pressure_hpa = read_sensor(current, "pressure", kPressureUnits, assumed);
-    if (!std::isfinite(snapshot.pressure_hpa)) {
-        snapshot.pressure_hpa = read_sensor(current, "barometer", kPressureUnits, assumed);
-    }
+    // On 7.0.x Pressure stays the `barometer`, WeeWX's sea-level value, as before; only its unit is read (#3916). The
+    // station `pressure` is not read: a feed can carry it in some records and not in others, and the Pressure would
+    // then step between the two values.
+    snapshot.pressure_hpa = read_sensor(current, "barometer", kPressureUnits, assumed);
     snapshot.sky_temperature_c = read_sensor(current, "sqmTemp", kTemperatureUnits, assumed);
     // A sky quality is in mag/arcsec2 in every unit system, and WeeWX has no unit for it: its label is not read.
     snapshot.sky_quality = parse_current_value(current, "sqm").value_or(std::numeric_limits<double>::quiet_NaN());
@@ -857,7 +854,7 @@ private:
         {"humidity", "Outdoor humidity (WeeWX outHumidity)"},
         {"dewpoint", "Dew point (WeeWX dewpoint)"},
         {"windspeed", "Wind speed (WeeWX wind_speed)"},
-        {"pressure", "Pressure (WeeWX pressure, else the sea-level barometer)"},
+        {"pressure", "Barometric pressure (WeeWX barometer)"},
         {"skyquality", "Sky quality (WeeWX sqm)"},
         {"skytemperature", "Sky sensor temperature (WeeWX sqmTemp)"}};
 
