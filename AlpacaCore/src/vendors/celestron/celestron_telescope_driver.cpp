@@ -1848,7 +1848,7 @@ public:
         const bool replaced = motion_owner_.slew_owns_axes();
         if (!replaced) {
             last_home_error_.clear();
-            last_slew_error_ = text;
+            last_slew_error_ = util::MoveAxisCap::report(outcome, last_slew_error_, text);
         }
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             ALPACA_LOG_WARN("Celestron", text);

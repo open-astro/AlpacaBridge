@@ -74,6 +74,7 @@ enum class Scenario {
     UnseenGoToStopIsOwed,
     LostRenewalKeepsCap,
     LostCapStopRaises,
+    BothCapStopsFail,
     JogOverHome,
     TrackingEndsHome,
     LostJogReply,
@@ -1009,6 +1010,30 @@ private:
                                  std::chrono::seconds(90)));
                  CHECK(MountSequence::moving(m.state()));
                  CHECK(kept.find(util::kStopNotVerifiedText) != std::string::npos);
+             }},
+            {Scenario::BothCapStopsFail, "Slewing reports both unverified MoveAxis stops in failure order (#4194)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 // Stagger the deadlines so the first verification ends before the other cap sends its stop.
+                 m.driver().set_move_axis_time_limit(std::chrono::seconds(10));
+                 m.jog(1);
+                 m.driver().set_move_axis_time_limit(std::chrono::seconds(20));
+                 m.jog(0);
+                 m.miss_stops(true);
+                 std::string message;
+                 const auto failed = [&] {
+                     return error_code_of([&] { (void)m.driver().get_slewing(); }, &message) ==
+                                AlpacaError::DriverException &&
+                            message.find(util::kStopNotVerifiedText) != std::string::npos;
+                 };
+                 REQUIRE(m.until(failed));
+                 const auto first = message;
+                 const std::string failure =
+                     " s, the longest allowed; the stop failed: " + std::string(util::kStopNotVerifiedText);
+                 REQUIRE(first == "MoveAxis on axis 1 ran 10" + failure);
+                 REQUIRE(m.until([&] { return failed() && message != first; }));
+                 CHECK(message == first + "; MoveAxis on axis 0 ran 20" + failure);
+                 m.miss_stops(false);
              }},
             {Scenario::JogOverHome, "Slewing reads false after a MoveAxis over FindHome was stopped (#3905)",
              [](MountSequence& m, const ScenarioTable&) {

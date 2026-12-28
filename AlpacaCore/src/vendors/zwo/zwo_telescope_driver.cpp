@@ -1852,7 +1852,7 @@ public:
                                     const std::string& text) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!move_axis_cap_owns_locked(axis, ctx)) return;  // a newer command, a stop or a disconnect owns the axis
-        last_slew_error_ = text;
+        last_slew_error_ = util::MoveAxisCap::report(outcome, last_slew_error_, text);
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             write_frame_locked();
             ALPACA_LOG_WARN("ZWO", last_slew_error_);

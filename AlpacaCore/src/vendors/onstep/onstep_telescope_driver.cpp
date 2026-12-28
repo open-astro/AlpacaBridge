@@ -3129,7 +3129,7 @@ private:
         if (!move_axis_cap_owns_locked(axis, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
         }
-        bound_error_ = text;
+        bound_error_ = util::MoveAxisCap::report(outcome, bound_error_, text);
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             ALPACA_LOG_WARN("OnStep", bound_error_);
             return;

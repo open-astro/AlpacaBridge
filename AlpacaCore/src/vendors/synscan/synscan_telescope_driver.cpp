@@ -3236,7 +3236,7 @@ private:
         // #4014: a slew or Park that waits to replace this jog owns Slewing by now.
         const bool replaced = parking_ || refining_locked();
         if (!replaced && !abort_verifying_locked() && (!stopped || last_slew_error_.empty())) {
-            last_slew_error_ = text;
+            last_slew_error_ = util::MoveAxisCap::report(outcome, last_slew_error_, text);
         }
         if (!stopped) {
             ALPACA_LOG_WARN("SynScan", text);
