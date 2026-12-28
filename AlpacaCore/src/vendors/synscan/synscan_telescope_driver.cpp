@@ -56,6 +56,7 @@
 #include <optional>
 #include <sstream>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::synscan {
 
@@ -1239,6 +1240,7 @@ public:
             at_home_ = false;
             parking_ = true;
             claim_motion_locked(util::MotionCommand::Slew);
+            motion_end_measured_at_.reset();  // the Park leaves the position the last landing read (#4192)
             clear_pulse_guiding_locked();
             // open-astro#575: a fresh initiator is a clean start -- a client
             // that calls Park after a failed GOTO must not be told the OLD
@@ -1551,6 +1553,7 @@ public:
             pulse_guide_start_[axis_index] = now;
             pulse_guide_motion_end_[axis_index] = now + std::chrono::milliseconds(duration);
             pulse_guide_applied_delta_[axis_index] = applied_delta;
+            motion_end_measured_at_.reset();  // the pulse leaves the position the last landing read (#4192)
             drop_poll_in_flight_locked();
         }
 
@@ -2116,6 +2119,7 @@ public:
         std::optional<util::MotionClaim> claim;
         if (moving) {
             claim = claim_motion_locked(util::MotionCommand::MoveAxis, axis);
+            motion_end_measured_at_.reset();  // the jog leaves the position the last landing read (#4192)
         } else {
             cancel_motion_locked(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         }
@@ -2725,6 +2729,7 @@ private:
         position_override_until_ = util::TaskClock::clock::time_point::min();
         invalidate_readback_tick_locked();
         guide_position_valid_ = false;
+        motion_end_measured_at_.reset();
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
         ra_stop_unconfirmed_ = false;
@@ -4231,8 +4236,9 @@ private:
         // read(), not served(): serving a frame past the staleness bound latches the link lost, and a GOTO's start
         // must not do that as a side effect.
         const auto frame = polled_.read();
-        const bool motion_end_fresh =
-            motion_end_measured_at_ && clock_.now() - *motion_end_measured_at_ <= kSnapshotMaxAge;
+        // Used up here: the GOTO about to be sent moves the mount away from that position, also when it is aborted.
+        const auto motion_end = std::exchange(motion_end_measured_at_, std::nullopt);
+        const bool motion_end_fresh = motion_end && clock_.now() - *motion_end <= kSnapshotMaxAge;
         if (!frame || (frame->stale && !motion_end_fresh)) {
             return;
         }
@@ -4352,6 +4358,7 @@ private:
             motion_end_measured_at_ = raw->read_at;
             drop_poll_in_flight_locked();  // a poll that sampled before this read must not replace it
         } else {
+            motion_end_measured_at_.reset();
             polled_.write([](PolledFrame& frame) {
                 frame.equatorial_known = false;
                 frame.altaz_known = false;
