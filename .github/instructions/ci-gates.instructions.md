@@ -71,6 +71,14 @@ author must do. Read the docstring before changing a gate.
   `$GITHUB_BASE_REF`, which a `merge_group` run does not set, so they stay `pull_request` only; a
   job skipped by its `if:` still satisfies a required check. Keep `cancel-in-progress` off for
   `merge_group`, so a run the queue waits on is never cancelled.
+- **Hold CI on one PR** (`ci-hold` label, PRs into `main` only): while the label is on, `.github/scripts/ci-hold.sh`
+  fails `build-reach`, so `build-test`, `build-vendors-shard`, `build-vendors` and `sanitizers` skip, and it stops
+  `codeql.yml`, `conformu-fake.yml`, `suite-install.yml` and `claude-review.yml` in their first job. The skipped jobs satisfy their required
+  checks, but the merge queue builds the PR before it merges. Every other `ci.yml` job still runs: `format`, `clang-tidy`
+  and cppcheck run on the PR only, so a hold on them would let a PR merge unchecked. Never hold a job that the queue does
+  not run and the ruleset requires. The label does not stop a CI run in flight; cancel that by hand (`gh run cancel`).
+  When the label comes off, `ci-resume.yml` (`.github/scripts/ci-resume.sh`) re-runs what the hold stopped, then the
+  review. A new held workflow calls `ci-hold.sh` and goes on the list in `ci-resume.sh`.
 - **PR body gates** (`.github/workflows/pr-body.yml`, required checks on `main`; every job skips on `merge_group`, because the body was judged on the PR): `falsified-by`
   (`scripts/check_falsified_by.py`, pre-flight gate 2b2) needs a `## Falsified by` line for
   every test case the PR adds or renames (see the [testing rules](testing.instructions.md#new-test-cases-name-their-falsifying-mutation));
