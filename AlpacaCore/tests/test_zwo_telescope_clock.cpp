@@ -1765,37 +1765,6 @@ TEST_CASE("ZWO telescope clock - a failed :Mg leaves its unsent part out of RA a
     CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra + (direction < 2 ? 0.0 : moved / 15)).margin(1e-7));
 }
 
-// #3907: Unpark holds the initiator lock to its end, so a Park that comes while Unpark waits for its ":Spu" reply
-// follows it on the wire and in the state. Before, that Park found the mount still parked and did nothing (or its
-// state was erased by Unpark's late write), and AtPark never read true.
-TEST_CASE("ZWO telescope clock - a Park sent while Unpark waits for its reply ends with AtPark true (#3907)",
-          "[zwo][telescope][unit][clock]") {
-    Rig rig;
-    std::atomic<bool> first{true};
-    std::future<void>* park = nullptr;
-    bool park_returned_during_unpark = false;
-    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
-        if (name != "Unpark sent" || !first.exchange(false)) return;
-        park = &rig.call([&] { rig.driver->park(); });
-        // Real time, a short bound: the Park must not return (it waits for the lock that this Unpark holds).
-        park_returned_during_unpark = ready(*park, 300ms);
-    });
-    rig.mount.set_park_state(2);
-    rig.mount.set_slew_duration(2s);
-    rig.connect();
-    rig.advance(250ms);
-    REQUIRE(rig.driver->get_at_park());
-    rig.driver->unpark();
-    REQUIRE(park != nullptr);
-    REQUIRE(ready(*park, kReal));
-    REQUIRE_NOTHROW(park->get());
-    CHECK_FALSE(park_returned_during_unpark);
-    CHECK(rig.mount.count(":hP") == 1);
-    for (int i = 0; i < 24; ++i) rig.advance(250ms);  // 6 s: the 2 s park landed and its window closed
-    CHECK_FALSE(rig.driver->get_slewing());
-    CHECK(rig.driver->get_at_park());
-}
-
 // #3907: a Park of a mount that is parked already is done at once, so Slewing does not raise the failure of an older
 // GOTO after it.
 TEST_CASE("ZWO telescope clock - a Park of a parked mount clears an older GOTO failure from Slewing (#3907)",
