@@ -1156,13 +1156,15 @@ private:
     std::optional<double> stop_and_keep_frame(util::CaptureControl& c, const ExposureRequest& request,
                                               util::TaskClock::clock::time_point started) {
         const auto called = clock_.now();
-        const bool ended = [&] {
+        bool ended = false;
+        {
             std::lock_guard<std::mutex> sdk_lock(exposure_sdk_mutex_);
-            if (stop_token_ == c.token()) return true;
-            dev_.stop_exposure(request.camera_id);
-            sdk_running_ = false;
-            return false;
-        }();
+            ended = stop_token_ == c.token();
+            if (!ended) {
+                dev_.stop_exposure(request.camera_id);
+                sdk_running_ = false;
+            }
+        }
         if (ended) {
             // An abort or a disconnect came first. An abort leaves the SDK stop to this body; a disconnect sent its
             // own.
