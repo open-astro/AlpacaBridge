@@ -850,14 +850,17 @@ The Debian package is built from the `debian/` directory. It installs:
 
 ## Stale issues and pull requests
 
-`.github/workflows/stale.yml` runs every day (04:37 UTC) and on dispatch, through `actions/stale` (issue #1363). The policy for contributors:
+`.github/workflows/stale.yml` runs every day (04:37 UTC) and on dispatch (issue #1363). The policy for contributors:
 
-- An issue with no activity for 90 days is labelled `stale` with a comment, and closed 30 days later.
+- An issue with no activity for 30 days gets the `stale` label and one comment. The comment names the reporter and gives the date the issue will be closed. If there is still no activity on that date, 30 days later, it is closed as not planned.
+- Activity on an issue is any event on it (a comment, an edit, a label change, an assignment, a reopen), and also a mention in a pull request or in another issue. An open pull request that mentions the issue keeps it active for as long as that pull request itself moves.
 - A pull request with no activity for 30 days is labelled `stale` with a comment, and closed 14 days later. A draft pull request is labelled but never closed.
-- Any comment, push or label change removes the `stale` label and starts the count again, so a comment saying the thread still matters is enough to keep it open.
+- Any activity after the mark removes the `stale` label and starts the count again, so a comment saying the thread still matters is enough to keep it open.
 - Issues and pull requests labelled `P1`, `P2`, `on hold`, `testing` or `safe-to-review` are never marked.
 
-It starts as a dry run (`debug-only: 'true'` in both steps): the run log lists what it would mark and close, and nothing is changed. The maintainer creates the `stale` label, reads two weeks of logs, and turns it on in a later PR. `scheduled-failure.yml` watches it by workflow name.
+Issues are handled by `scripts/stale_issues.py`, because `actions/stale` reads only an issue's `updated_at`, which GitHub does not change for a mention. It changes at most 30 issues in one run, and a failed read of GitHub fails the run before anything is changed. A run by hand is a dry run unless you clear its `dry-run` box. To see locally what it would do: `GH_REPO=open-astro/AlpacaBridge python3 scripts/stale_issues.py --dry-run`.
+
+Pull requests are handled by `actions/stale`, still as a dry run (`debug-only: 'true'` in both steps): the run log lists what it would mark and close, and nothing is changed. The maintainer reads the logs and turns it on in a later PR. `scheduled-failure.yml` watches the workflow by name.
 
 ## OpenSSF Scorecard
 

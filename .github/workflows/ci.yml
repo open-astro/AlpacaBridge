@@ -1463,6 +1463,12 @@ jobs:
         # labels count or when its comment is made or removed fails the PR.
         run: python3 scripts/check_issue_labels.py --self-test
 
+      - name: Docs drift - Self-test the stale issue rule
+        if: ${{ !cancelled() }}
+        # stale.yml runs it only once a day on main; here a change to which
+        # issues it marks or closes fails the PR that makes it.
+        run: python3 scripts/stale_issues.py --self-test
+
       - name: Connect-error hook - Every AsyncConnectable driver exposes its connect-failure reason
         if: ${{ !cancelled() }}
         # A driver that inherits AsyncConnectable but omits
