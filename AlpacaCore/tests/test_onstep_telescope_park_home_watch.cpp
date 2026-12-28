@@ -1114,3 +1114,35 @@ TEST_CASE("OnStep home watch - a limit-stopped switch home on OnStepX before 10.
         CHECK(rig.mount->count(":hC#") == 1);  // at home: nothing to send
     }
 }
+
+// #4108: OnStepX before upstream 76a6e0a8 (10.30e and earlier) shows nothing in :GU# while the axes move on to the
+// sense offset after the switches, and a limit switch that holds then shows code 3. note_motion_end_locked() reads the
+// frames of that move by the switch_limit rule: a frame with no 'h', no 'g' and no code is not an end (the home is left
+// to its bound), and the first one with code 3 fails the home at once, since the watch saw the switches. 10.30h shows
+// 'h' while the axes move (Home.cpp guideDone() keeps HS_HOMING for the finishing move) and drops it when the move
+// stops (Home::poll() sets HS_NONE), so in both versions the end frame with code 3 and no 'h' fails the home at once.
+// Falsified by: note_motion_end_locked() dropping
+// "kGeneralErrorLimitSense" from "switch_limit" (the code 3 frame fails no home), or ending a home that saw the
+// switches on a frame with no code (": switch_limit" in the failure condition made true: the frame before the code
+// reads a failure).
+TEST_CASE("OnStep home watch - a code 3 frame in the sense-offset move after the switches fails the home",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    for (const char* version : {"10.30e", "10.30h"}) {
+        CAPTURE(version);
+        rig.driver->set_connected(false);
+        connect_rates(rig, version);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");  // the switches
+        // the sense-offset move, no code: not an end, left to the bound (10.30h still shows 'h' while the axes move)
+        show(rig, std::string(version) == "10.30h" ? "nNphEW180#" : "nNpEW180#");
+        CHECK_NOTHROW(rig.driver->get_at_home());
+        show(rig, "nNpEW183#");  // the switch holds: the home failed
+        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_at_home(); });
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message,
+                       "FindHome failed: the mount ended the home without reaching home "
+                       "(:GU# general error 3, at a limit switch)"));
+    }
+}

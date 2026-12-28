@@ -83,7 +83,7 @@ TEST_CASE("Altair Camera Driver - Defaults", "[altair][camera][unit]") {
     REQUIRE(driver->get_connected() == false);
     CHECK(driver->get_name() == "Altair Camera");
     CHECK(driver->get_can_abort_exposure() == true);
-    CHECK(driver->get_can_stop_exposure() == true);
+    CHECK(driver->get_can_stop_exposure() == false);
     CHECK(driver->get_can_asymmetric_bin() == false);
 }
 

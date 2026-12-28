@@ -43,11 +43,12 @@ struct ZwoTelescopeSeams {
     /// "AbortSlew" come after the initiator's GOTO fence and before its first wire command, "MoveAxis fenced" right
     /// after that fence and before the axis claim, and "Park sent", "FindHome sent" and "MoveAxis sent" (a jog) right
     /// after the command, all with initiator_mutex_ held. "MoveAxis stopped" is that point of a MoveAxis(axis, 0).
-    /// "Sync stopped" and "Sync sent" come right after the ":Q" of a Sync and after its sync command was accepted, with
-    /// target_write_mutex_ held. "Unpark" and "Unpark sent" are the same points, with
-    /// initiator_mutex_ held too. "Slew start" comes once a slew has its target and before its checks, with no driver
-    /// lock held. "SlewToTargetAsync" comes after the slew claimed the axes and before it waits for initiator_mutex_,
-    /// and "PulseGuideQueue" after a PulseGuide's checks and before it queues its pulse, both with no driver lock held.
+    /// "MoveAxis restoring" comes once that stop is recorded and before it puts Tracking back, with no driver lock
+    /// held. "Sync stopped" and "Sync sent" come right after the ":Q" of a Sync and after its sync command was
+    /// accepted, with target_write_mutex_ held. "Unpark" and "Unpark sent" are the same points, with initiator_mutex_
+    /// held too. "Slew start" comes once a slew has its target and before its checks, with no driver lock held.
+    /// "SlewToTargetAsync" comes after the slew claimed the axes and before it waits for initiator_mutex_, and
+    /// "PulseGuideQueue" after a PulseGuide's checks and before it queues its pulse, both with no driver lock held.
     /// "fence waits" comes from any command, connect, disconnect or destructor whose GOTO fence took the claim and is
     /// to wait for a GOTO wire call in flight, with that caller's locks held. "PulseGuide" comes between the decision
     /// to start the pulse drain and its start, with pulse_start_mutex_ held.

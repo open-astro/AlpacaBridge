@@ -2057,7 +2057,7 @@ TEST_CASE("Celestron Park without SetPark - a northern GEM parks at the pole at 
         REQUIRE_NOTHROW(driver->park());
         REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
         CHECK(st->goto_count.load() == 1);
-        check_park_goto(*driver, st->goto_text(), pier_side == 'W' ? 6.0 : -6.0, 90.0);
+        check_park_goto(*driver, st->goto_text(), pier_side == 'W' ? 6.0 : -6.0, 89.5);
         driver->set_connected(false);
     }
 }
@@ -2073,7 +2073,7 @@ TEST_CASE("Celestron Park without SetPark - a southern GEM parks at the south po
 
     REQUIRE_NOTHROW(driver->park());
     REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
-    check_park_goto(*driver, st->goto_text(), 6.0, -90.0);
+    check_park_goto(*driver, st->goto_text(), 6.0, -89.5);
     driver->set_connected(false);
 }
 
@@ -2136,7 +2136,7 @@ TEST_CASE("Celestron Park without SetPark - a second Park after a slew elsewhere
     st->set_position("10000500,08000500#");  // the mount now reads RA 1.5 h, Dec 11.25
     REQUIRE_NOTHROW(driver->park());
     REQUIRE(wait_until([&] { return st->goto_count.load() == 2; }, 5s));
-    check_park_goto(*driver, st->goto_text(), 6.0, 90.0);
+    check_park_goto(*driver, st->goto_text(), 6.0, 89.5);
     driver->set_connected(false);
 }
 

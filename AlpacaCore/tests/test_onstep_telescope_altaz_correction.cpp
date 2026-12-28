@@ -621,3 +621,47 @@ TEST_CASE("OnStep Alt/Az correction - a stop code the first GOTO showed is not n
     CHECK(contains(message, "arcsec from its target"));
     CHECK_FALSE(contains(message, "general error"));
 }
+
+// A correction whose Alt/Az read failed has no distance to report: the failure text of a refused or silent correction
+// says "an unknown distance" in place of the arcsec.
+// Falsified by: send_alt_az_correction_locked() building `miss` from the arcsec text when the read failed (the text
+// then names "arcsec" and a distance from the unread, zero-filled Alt/Az).
+TEST_CASE("OnStep Alt/Az correction - a refused correction after a failed Alt/Az read names an unknown distance",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.mount->garble_altaz = true;
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->ms_reply = "1";
+    }
+    land_first_goto(rig);
+    CHECK(rig.mount->count(":MS#") == 2);
+    const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "Alt/Az GOTO correction refused"));
+    CHECK(contains(message, "the mount is an unknown distance from the requested Alt/Az"));
+    CHECK_FALSE(contains(message, "arcsec from the requested Alt/Az"));
+}
+
+// A plain :MS# (an RA/Dec slew, or the first GOTO of an Alt/Az slew) that gets no reply is stopped (:Q#) and is a
+// refusal for the client: InvalidOperation, the mount's "unknown reason" with the empty reply. Only the correction's
+// silent :MS# is a "failed" DriverException (above), since a timeout is not a refusal.
+// Falsified by: send_goto_locked() taking the `correction` branch for a plain :MS# (the code is DriverException and
+// the text "no :MS# reply before the timeout").
+TEST_CASE("OnStep Alt/Az correction - a plain :MS# with no reply is stopped and refused, not failed",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->ms_reply = "";
+    }
+    const auto [code, message] = thrown_by([&] { rig.driver->slew_to_alt_az_async(40.0, 0.0); });
+    CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(contains(message, "the mount refused the GOTO: an unknown reason"));
+    CHECK_FALSE(contains(message, "no :MS# reply before the timeout"));
+    CHECK(rig.mount->count(":Q#") == 1);
+    CHECK(rig.mount->count(":MS#") == 1);
+}

@@ -958,7 +958,23 @@ public:
         throw AlpacaException("Sub-exposure duration not supported", AlpacaError::NotImplemented);
     }
 
-    void abort_exposure() override { stop_exposure(); }
+    // libgphoto2 has no capture-cancel primitive, so there is no SDK stop, and the body's own stop can outlast one poll
+    // step: cancel() ends the exposure and returns without joining the body (decision 0020 rule 5, the ZWO pattern).
+    // The body ends on its own thread. A bulb or mirror lock-up body sees the stop at its next event pump slice,
+    // closes the shutter early (a mirror lock-up stop cuts the settle short and still fires the second press/release
+    // pair, the mirror being up), then waits up to kAbortedBulbFileWait for the frame and discards it. A native
+    // gp_camera_capture() returns after its shutter and download. StartExposure and a refused setting wait up to
+    // kBodyStopWait for that body; a disconnect joins it. With nothing exposing it stops nothing: a Ready frame,
+    // LastExposure* and a kept failure stay (rule 3).
+    void abort_exposure() override {
+        ensure_connected();
+        // A StartExposure between its reservation and Exposing: the session records the abort and that start applies
+        // it as it publishes, so no body runs (rule 9).
+        if (session_.record_abort()) {
+            return;
+        }
+        session_.cancel();
+    }
 
     void pulse_guide(int, int) override {
         ensure_connected();
@@ -991,6 +1007,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             validate_exposure_locked(duration);
             reservation = session_.reserve();
+            stop_requested_.store(false);  // a StopExposure from here on is meant for this exposure
         }
         // An aborted body still in libgphoto2 (rule 5), waited for without mutex_ (rule 6), the reservation held.
         const bool idle = session_.wait_until_idle();
@@ -1079,22 +1096,18 @@ public:
         }
     }
 
-    // AbortExposure and StopExposure are one call. libgphoto2 has no capture-cancel primitive, so there is no SDK
-    // stop, and the body's own stop can outlast one poll step: cancel() ends the exposure and returns without joining
-    // the body (decision 0020 rule 5, the ZWO pattern). The body ends on its own thread. A bulb or mirror lock-up body
-    // sees the stop at its next event pump slice, closes the shutter early (a mirror lock-up stop cuts the settle
-    // short and still fires the second press/release pair, the mirror being up), then waits up to
-    // kAbortedBulbFileWait for the frame and discards it. A native gp_camera_capture() returns after its shutter and
-    // download. StartExposure and a refused setting wait up to kBodyStopWait for that body; a disconnect joins it.
-    // With nothing exposing it stops nothing: a Ready frame, LastExposure* and a kept failure stay (rule 3).
+    // ASCOM: ends the exposure early and reads the frame out (#4175). A bulb hold, mirror lock-up included, closes the
+    // shutter at its next event pump slice, and its frame is downloaded and published with the time held as
+    // LastExposureDuration. libgphoto2 cannot end a native gp_camera_capture() early, so an exposure at a native
+    // shutter speed (30 s at most) runs to its end and publishes its frame. Ignored when nothing is exposing, and once
+    // the shutter has closed.
     void stop_exposure() override {
+        std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        // A StartExposure between its reservation and Exposing: the session records the abort and that start applies
-        // it as it publishes, so no body runs (rule 9).
-        if (session_.record_abort()) {
-            return;
+        // starting() first: a start leaves its reservation and publishes Exposing in one step.
+        if (session_.starting() || session_.camera_state() != CameraState::Idle) {
+            stop_requested_.store(true);
         }
-        session_.cancel();
     }
 
 private:
@@ -1108,6 +1121,9 @@ private:
     const GPhotoOptions options_;
 
     mutable std::mutex mutex_;
+    // A StopExposure arrived for the exposure that is starting or running (#4175). Written under mutex_, cleared as a
+    // start is reserved, read by the body's hold.
+    std::atomic<bool> stop_requested_{false};
     // Connected, the loss reason and the loss stamp as one value (decision 0009, issue #3254).
     util::LostLinkLatch link_;
     // Serialises sync set_connected() calls; taken first, never by a getter (driver-lifecycle #528).
@@ -1607,14 +1623,16 @@ private:
     // SDK, so unlike the sleep it replaced it can throw. A throw that skipped the close would leave the shutter open,
     // the exact wedge issue #569 is about, so `close` runs on every way out of the hold and the original failure is
     // rethrown afterwards.
+    // `stoppable` holds, those with the shutter open, also end at a StopExposure, which keeps the frame (#4175).
     void hold_with_events(util::CaptureControl& c, int handle, std::chrono::steady_clock::duration duration,
-                          const std::function<void()>& close) {
+                          bool stoppable, const std::function<void()>& close) {
         constexpr auto kHoldSlice = std::chrono::milliseconds(100);
         const auto hold_deadline = clock_.now() + duration;
         try {
             while (true) {
                 const auto now = clock_.now();
                 if (now >= hold_deadline || !c.wait_for(std::chrono::nanoseconds::zero())) break;
+                if (stoppable && stop_requested_.load()) break;
                 const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(hold_deadline - now);
                 sdk_.drain_events(handle, std::min(remaining, std::chrono::milliseconds(kHoldSlice)));
             }
@@ -1679,8 +1697,8 @@ private:
             AlpacaError::DriverException);
     }
 
-    // Bulb capture with early-abort support: open the shutter, hold_with_events() for the exposure, close it,
-    // then wait_for_bulb_file().
+    // Bulb capture that an abort or a StopExposure ends early: open the shutter, hold_with_events() for the exposure,
+    // close it, then wait_for_bulb_file().
     GPhotoCaptureResult bulb_capture_with_abort(util::CaptureControl& c, int handle, double duration_s,
                                                 double& held_s) {
         auto& sdk = sdk_;
@@ -1715,9 +1733,10 @@ private:
         // The open command's own round trip (about 80 ms on a Canon EOS 70D, #3201) is not counted as exposure.
         held_from = clock_.now();
         hold_with_events(c, handle,
-                         std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)),
+                         std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)), true,
                          shutter_close);
-        return wait_for_bulb_file(c, handle, duration_s);
+        // A StopExposure shortens the exposure, and with it the dark frame of a body that takes one.
+        return wait_for_bulb_file(c, handle, std::min(duration_s, held_s));
     }
 
     // The eosremoterelease sequence for a body with mirror lock-up on (never gp_camera_capture, which times out
@@ -1727,7 +1746,8 @@ private:
     //
     // The settle runs on the TaskClock and pumps events like the hold. An abort cuts it short but does not skip
     // the second pair: the mirror is up, and a body left there would fire on the NEXT exposure's first press.
-    // The frame it takes is discarded by run_exposure().
+    // The frame it takes is discarded by run_exposure(). A StopExposure leaves the settle alone, since its frame is
+    // kept, and ends only the bulb hold (#4175).
     GPhotoCaptureResult mlu_capture_with_abort(util::CaptureControl& c, int handle, double duration_s, bool hold,
                                                double& held_s) {
         using clock = util::TaskClock::clock;
@@ -1737,20 +1757,22 @@ private:
 
         open_or_close(press, release);
         release();  // the mirror is up
-        hold_with_events(c, handle, options_.mirror_lockup_settle, [] {});
+        hold_with_events(c, handle, options_.mirror_lockup_settle, false, [] {});
         c.exposure_started();
         open_or_close(press, release);
         const auto held_from = clock_.now();  // the press's round trip is not exposure (#3201)
         if (hold) {
-            hold_with_events(
-                c, handle, std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)), [&] {
-                    held_s = std::chrono::duration<double>(clock_.now() - held_from).count();
-                    release();
-                });
+            hold_with_events(c, handle,
+                             std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)),
+                             true, [&] {
+                                 held_s = std::chrono::duration<double>(clock_.now() - held_from).count();
+                                 release();
+                             });
         } else {
             release();
         }
-        return wait_for_bulb_file(c, handle, duration_s, "Mirror lock-up capture");
+        return wait_for_bulb_file(c, handle, hold ? std::min(duration_s, held_s) : duration_s,
+                                  "Mirror lock-up capture");
     }
 
     // Reads only the SDK: start_exposure calls it under mutex_, the connect with mutex_ released (the handle is not

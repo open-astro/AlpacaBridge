@@ -49,14 +49,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
-    "at": 207,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_ok_command_internal(body, 0);",
-    "classification": "misreport",
-    "reason": "The real call is covered by 'Bisque Telescope Driver - all four equatorial slews are refused while Tracking is false' (slew_commands 0->1->2). The char[] argument builds a std::string temporary, and the executed mutant most likely drops that temporary's destructor (a leak only). Every inner call with a temporary argument survived, while the temporary-free forwarder at :517 was killed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
     "at": 223,
     "mutator": "cxx_init_const",
     "line": "int completion = 0;",
@@ -73,14 +65,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
-    "at": 236,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_ok_command_internal(body, 0);",
-    "classification": "misreport",
-    "reason": "Covered by 'Bisque SyncToCoordinates - a sync more than 5 degrees from the mount's position is InvalidValue' (CHECK dec_degrees==24.9). Same std::string temporary-destructor artifact as :207, and :519 was killed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
     "at": 240,
     "mutator": "cxx_remove_void_call",
     "line": "send_ok_command_internal(\"sky6RASCOMTele.Abort();\", 0);",
@@ -94,30 +78,6 @@
     "line": "send_ok_command_internal(",
     "classification": "misreport",
     "reason": "Covered by 'Bisque Telescope Driver - State machine' (park_commands==1). Temporary-destructor artifact, and :521 was killed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
-    "at": 250,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_ok_command_internal(\"sky6RASCOMTele.Unpark();\", 0);",
-    "classification": "misreport",
-    "reason": "Covered by 'Bisque Telescope Driver - State machine' (unpark_commands==1). Temporary-destructor artifact, and :522 was killed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
-    "at": 273,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_ok_command_internal(\"sky6RASCOMTele.SetParkPosition();\", 0);",
-    "classification": "misreport",
-    "reason": "Covered by 'Bisque snapshot - Connected and Slewing answer while the SetPark command is slow' (transactions >= before+1). Temporary-destructor artifact, and :524 was killed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
-    "at": 281,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_ok_command_internal(body, 0);",
-    "classification": "misreport",
-    "reason": "Covered by 'Bisque Tracking - true is refused while parked and false is still sent (#2807)' (set_tracking_commands). Temporary-destructor artifact, and :525 was killed."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
@@ -145,27 +105,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
-    "at": 340,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_ok_command_internal(body, 0);",
-    "classification": "misreport",
-    "reason": "Covered by 'Bisque MoveAxis - 1e-9 is a move and a smaller rate is a stop (#2582)' (move_starts==1). Temporary-destructor artifact, and :529 was killed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
     "at": 344,
     "mutator": "cxx_remove_void_call",
     "line": "send_ok_command_internal(\"sky6RASCOMTele.DoCommand(10,'');\", 0);",
     "classification": "misreport",
     "reason": "Covered by the same test (move_stops==1) and by 'Bisque disconnect - a running MoveAxis is stopped before the socket closes'. Temporary-destructor artifact, and :530 was killed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
-    "at": 356,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_ok_command_internal(body, timeout_ms);",
-    "classification": "misreport",
-    "reason": "Covered by 'Bisque motion owner - PulseGuide during a slew, a Park or a FindHome is refused and sends nothing (#2263)' (guide_commands). Temporary-destructor artifact, and :531 was killed."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
@@ -246,54 +190,6 @@
     "line": "socket_fd_ = -1;",
     "classification": "equivalent",
     "reason": "Every use tests the descriptor with < 0 or >= 0, so another negative value reads the same as -1."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 154,
-    "mutator": "cxx_init_const",
-    "line": "for (int i = 1; i < kNumSlewSpeeds; ++i) {",
-    "classification": "equivalent",
-    "reason": "At i=0 the test diff0 < diff0 is false, so starting at 0 changes nothing."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 154,
-    "mutator": "cxx_lt_to_le",
-    "line": "for (int i = 1; i < kNumSlewSpeeds; ++i) {",
-    "classification": "misreport",
-    "reason": "The only change is an out-of-bounds read of kSlewSpeeds[9]. Every non-zero MoveAxis test (e.g. 'Bisque MoveAxis - 1e-9 is a move and a smaller rate is a stop (#2582)') already executes it. It survives only because the UB is invisible; a -fsanitize=bounds build would kill it with existing tests. No functional test can: exact-preset rates have diff 0."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 190,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "site_info_valid_(site_latitude_deg.has_value() && site_longitude_deg.has_value()) {",
-    "classification": "equivalent",
-    "reason": "site_info_valid_ is written (190, 736, 746) but never read. Dead state."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 190,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "site_info_valid_(site_latitude_deg.has_value() && site_longitude_deg.has_value()) {",
-    "classification": "equivalent",
-    "reason": "Dead state, as above."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 190,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "site_info_valid_(site_latitude_deg.has_value() && site_longitude_deg.has_value()) {",
-    "classification": "equivalent",
-    "reason": "Dead state, as above."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 190,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "site_info_valid_(site_latitude_deg.has_value() && site_longitude_deg.has_value()) {",
-    "classification": "equivalent",
-    "reason": "Dead state, as above."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -529,67 +425,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 730,
-    "mutator": "cxx_assign_const",
-    "line": "site_info_valid_ = true;",
-    "classification": "equivalent",
-    "reason": "site_info_valid_ is never read (dead store)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 740,
-    "mutator": "cxx_assign_const",
-    "line": "site_info_valid_ = true;",
-    "classification": "equivalent",
-    "reason": "Dead store, as above."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 832,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_motion_body([this, claim](util::OperationContext& ctx) { run_home_poll(ctx, claim); },",
-    "classification": "misreport",
-    "reason": "Deleting the whole start_motion_body(...) statement in find_home() (cpp:832-835) applied by hand fails 'Bisque FindHome - polls IsSlewComplete until TheSkyX has homed' (test_bisque_telescope.cpp:1330 CHECK(wait_real([&] { return driver->get_at_home(); })): no poll body runs, so AtHome never reads true). Mull 0.39.1 kept it alive in three of four reruns of the line (-a once of two, plain twice) and killed it once, while the 832:72 mutant on the same line was killed, the same shape as the Park entry at :863."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 863,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_motion_body([this, claim](util::OperationContext& ctx) { run_park_poll(ctx, claim); },",
-    "classification": "misreport",
-    "reason": "A real removal fails 'Bisque Park - returns at once and Slewing reads true until AtPark (#2809)'. Same std::function-temporary artifact. 869:72 timed out (killed)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 1097,
     "mutator": "cxx_remove_void_call",
     "line": "util::check_sync_bound(\"SyncToCoordinates\", {current_ra, current_dec}, {ra, dec},",
     "classification": "misreport",
     "reason": "A real removal fails 'Bisque SyncToCoordinates - a sync more than 5 degrees from the mount's position is InvalidValue' (sync(5.5,26.0) from 20 deg must throw and leave dec 20). Mull's survivor is unexplained: the arguments are string_view and trivial structs. Recheck this one mutant in isolation."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1192,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));",
-    "classification": "equivalent",
-    "reason": "Mask 42 still holds the secondary bit. Every body that reads stop_reason holds a both-axes claim, and MoveAxis claims are discarded."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1221,
-    "mutator": "cxx_gt_to_ge",
-    "line": "direction = rate > 0 ? 2 : 3; // East or West",
-    "classification": "equivalent",
-    "reason": "A rate of 0 is a stop and returns before this line."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1223,
-    "mutator": "cxx_gt_to_ge",
-    "line": "direction = rate > 0 ? 0 : 1; // North or South",
-    "classification": "equivalent",
-    "reason": "A rate of 0 never reaches here."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -673,14 +513,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1581,
-    "mutator": "cxx_le_to_lt",
-    "line": "util::axis_miss_arcsec(at, *slew_start_) <= util::kStillToleranceArcsec;",
-    "classification": "equivalent",
-    "reason": "Exact 30.0 arcsec boundary. Not constructible."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 1620,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!owns_slewing_locked(start.claim) || !slewing_cached_) {",
@@ -694,14 +526,6 @@
     "line": "frame.utc_error.clear();",
     "classification": "equivalent",
     "reason": "utc_error is read in one place, remote_utc_locked() (cpp:1499), and only after utc.current() has returned nothing. UtcOffset::current() answers nullopt only after clear() or before the first set(), and the sole utc.clear() (cpp:1647) sits in the same catch that assigns utc_error, as does the other catch (cpp:1652). A successful sample sets the anchor, so the stale text of an earlier failure can never be read, and every later failure overwrites it first. The same edit applied by hand passes the whole alpacacore_tests binary built with only Bisque on (1246 passed, 8 failed as expected). Mull 0.39.1 kept the mutant alive in three of four reruns of the line (-a twice, plain once of two) and killed it once."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1705,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "return sample_frame(previous ? previous->value : PolledFrame{});",
-    "classification": "equivalent",
-    "reason": "measure_frame runs only on a connected, seeded driver. The empty case needs a disconnect race."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -734,6 +558,14 @@
     "line": "int slew_error_code = AlpacaError::DriverException;",
     "classification": "equivalent",
     "reason": "Unreachable: Only a non-AlpacaException failure would leave the initial code, and the wrapper never throws one."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1859,
+    "mutator": "cxx_le_to_lt",
+    "line": "util::axis_movement_arcsec(at, *slew_start_) <= util::kStillToleranceArcsec;",
+    "classification": "skipped-gap",
+    "reason": "Only a movement of exactly 30.0 arcsec from the slew's start changes the result. The fake sends positions with six decimals, and no such pair is 30 arcsec apart. The cases cover 0 and 360 arcsec."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -782,14 +614,6 @@
     "line": "return held && held->value.tracking_known && held->value.tracking;",
     "classification": "equivalent",
     "reason": "held is engaged while connected."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2019,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {",
-    "classification": "equivalent",
-    "reason": "A settle time of 0 s adds only a zero-length sleep and a lock round trip."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -849,43 +673,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2281,
-    "mutator": "cxx_remove_void_call",
-    "line": "arm_slew_stop_locked(std::chrono::nanoseconds::zero(), unconfirmed);",
-    "classification": "misreport",
-    "reason": "Covered by 'Bisque slew - an unconfirmed slew's stop whose position still moves is not verified'. The by-value std::string copy gives a temporary-destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2296,
-    "mutator": "cxx_remove_void_call",
-    "line": "arm_slew_stop_locked(std::chrono::nanoseconds::zero(), timed_out);",
-    "classification": "misreport",
-    "reason": "Covered by 'Bisque sync slew - a slew that never completes times out after 120 virtual seconds' (abort_commands==1). Temporary-destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2307,
-    "mutator": "cxx_remove_void_call",
-    "line": "arm_slew_stop_locked(kFailedStopRetry, reason, of);",
-    "classification": "misreport",
-    "reason": "Covered by 'Bisque async slew - a bound stop that is not verified is retried 10 s later, not on every tick' (3 then 6 Aborts). Temporary-destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 2337,
     "mutator": "cxx_init_const",
     "line": "uint64_t session = 0;",
     "classification": "equivalent",
     "reason": "Dead store."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2341,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "slew_stop_window_.until() == util::HoldWindow::mono::min() || slew_stop_window_.active(clock_.now())) {",
-    "classification": "misreport",
-    "reason": "A guard that always returns fails 'Bisque async slew - a slew still in flight 300 s after its start is stopped'. Mull most likely replaced the until()/min() sub-call (42 ns never equals min()), which leaves behaviour unchanged."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -902,14 +694,6 @@
     "line": "stop_at_deadline(ctx, of, owns_locked, reason, [this] { slewing_cached_ = false; }, window, true);",
     "classification": "misreport",
     "reason": "Covered by 'Bisque async slew - a slew still in flight 300 s after its start is stopped'. The lambda becomes a std::function temporary, so the mutant is a destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2446,
-    "mutator": "cxx_remove_void_call",
-    "line": "~ParkingGuard() { self.end_parking(claim); }",
-    "classification": "misreport",
-    "reason": "The same edit by hand fails 'a slew is accepted after a Park timed out and was stopped' (#2959); Mull's mutant is a destructor edit that its IR form does not reproduce."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -958,13 +742,5 @@
     "line": "uint64_t session = 0;",
     "classification": "equivalent",
     "reason": "Dead store."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2681,
-    "mutator": "cxx_remove_void_call",
-    "line": "util::run_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, ctx), expired);",
-    "classification": "misreport",
-    "reason": "Covered by 'Bisque MoveAxis - a move not renewed within 60 s is stopped, and Slewing raises it'. The hooks temporary gives a destructor artifact."
   }
 ]
