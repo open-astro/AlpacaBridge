@@ -294,6 +294,7 @@ public:
         const auto drop_frame = status_cache_.invalidate_on_exit();  // also when the call throws (#3922)
         std::lock_guard<std::mutex> io(io_mutex_);
         ensure_connected();  // a disconnect that won the I/O lock has closed the handle
+        status_cache_.throw_if_faulted();
         sdk_.aaf_set(handle_, ToupAAF::SetPosition, position, "Toupcam_AAF(SETPOSITION)");
     }
 
@@ -312,6 +313,7 @@ private:
         {
             std::lock_guard<std::mutex> io(io_mutex_);
             ensure_connected();  // a disconnect that won the I/O lock has closed the handle
+            status_cache_.throw_if_faulted();
             if (sdk_.aaf_get(handle_, ToupAAF::IsMoving, "Toupcam_AAF(ISMOVING)") != 0) {
                 throw AlpacaException("Cannot set zero while the focuser is moving; Halt or wait for the move",
                                       AlpacaError::InvalidOperation);

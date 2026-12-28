@@ -402,6 +402,7 @@ public:
             const auto captured = link_.load();
             // Read under the I/O lock: a disconnect that closed the camera first leaves -1 and throws.
             const int camera_id = camera_id_copy();
+            status_cache_.throw_if_faulted();
             try {
                 if (element.kind == ThermalElementKind::DewHeater) {
                     sdk_.set_heater_power_percent(camera_id, static_cast<int>(value_long));

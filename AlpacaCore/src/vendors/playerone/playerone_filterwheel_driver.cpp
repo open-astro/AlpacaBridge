@@ -239,6 +239,7 @@ public:
             // Race (invariant B4 i): mutex_ was released after validation, so a disconnect can win the I/O
             // lock first and close the wheel; moving a closed handle would be a use-after-close. Re-check here.
             ensure_connected();
+            status_cache_.throw_if_faulted();
             sdk_.goto_position(handle, position);
         } catch (const AlpacaException& e) {
             // A refused or half-done move leaves the cached frame untrusted.
