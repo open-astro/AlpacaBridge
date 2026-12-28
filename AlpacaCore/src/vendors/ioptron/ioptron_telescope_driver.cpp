@@ -4439,7 +4439,7 @@ private:
             !axis_move_active_locked(axis)) {
             return;
         }
-        last_slew_error_ = text;
+        last_slew_error_ = util::MoveAxisCap::report(outcome, last_slew_error_, text);
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             ALPACA_LOG_WARN("iOptron", last_slew_error_);
             return;

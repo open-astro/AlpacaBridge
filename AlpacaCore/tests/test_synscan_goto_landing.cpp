@@ -1732,6 +1732,27 @@ TEST_CASE("SynScan GOTO landing - a landing move whose stop never goes out is tr
     n.driver->set_connected(false);
 }
 
+// #4194: the same failed Dec stop leaves the landing move running through the time limit and all three retries.
+TEST_CASE("SynScan GOTO landing - Slewing keeps the landing failure before the unverified MoveAxis stop",
+          "[synscan][goto-landing][send-fault][4194]") {
+    LongDecNudge n;
+    SynScanSendFault fault(EHOSTUNREACH, is_dec_rate_stop);
+    fault.arm();
+    const auto first = slew_failure(n.clock, *n.driver);
+    REQUIRE(first.find("Landing move stop failed on axis 1") != std::string::npos);
+    std::string message;
+    const auto stop_failed = [&] {
+        return alpacacore::test::error_code_of([&] { (void)n.driver->get_slewing(); }, &message) ==
+                   alpacacore::AlpacaError::DriverException &&
+               message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
+    };
+    REQUIRE(alpacacore::test::step_until(n.clock, stop_failed, {.limit = std::chrono::seconds(70)}));
+    CHECK(message == first + "; MoveAxis on axis 1 ran 60 s, the longest allowed; the stop failed: " +
+                         alpacacore::util::kStopNotVerifiedText);
+    fault.disarm();
+    n.driver->set_connected(false);
+}
+
 // A start that failed may still have reached the handset (only its reply lost), so the axis is capped too (#3921).
 TEST_CASE("SynScan GOTO landing - a landing move whose start fails is stopped by the cap",
           "[synscan][goto-landing][send-fault]") {
