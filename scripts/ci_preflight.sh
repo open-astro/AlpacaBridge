@@ -394,7 +394,7 @@ self_test() {
     fi
   done
   for n in 'unicode scan' 'stress-test registration' 'falsified-by' 'pr-template' 'ConformU report validation' \
-    'docs drift check' 'connect-error hook' 'serial port ownership' 'layering gate' 'contract sweep registration' \
+    'Fake ConformU row reach' 'docs drift check' 'connect-error hook' 'serial port ownership' 'layering gate' 'contract sweep registration' \
     'beta VERSION split' 'duplication'; do
     if ! printf '%s\n' "${summary}" | grep -qE "^  \[(PASS|SKIP|FAIL)\] ${n}"; then
       st_fail "summary does not list ${n}"
