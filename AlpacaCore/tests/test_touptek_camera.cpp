@@ -85,7 +85,7 @@ TEST_CASE("ToupTek Camera Driver - Disconnected state", "[touptek][camera][unit]
     require_alpaca_error([&]() { driver->get_image_ready(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
     CHECK(driver->get_can_abort_exposure() == true);
-    CHECK(driver->get_can_stop_exposure() == true);
+    CHECK(driver->get_can_stop_exposure() == false);
     CHECK(driver->get_can_asymmetric_bin() == false);
     CHECK(driver->get_has_shutter() == false);
 }
@@ -144,7 +144,7 @@ TEST_CASE("ToupTek Camera Driver - State Machine Contracts", "[touptek][camera][
     require_alpaca_error([&]() { driver->get_image_ready(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
     REQUIRE(driver->get_can_abort_exposure() == true);
-    REQUIRE(driver->get_can_stop_exposure() == true);
+    REQUIRE(driver->get_can_stop_exposure() == false);
 }
 
 TEST_CASE("ToupTek Camera Driver - Readout modes (conversion gain + High Full Well)", "[touptek][camera][unit]") {
@@ -293,8 +293,8 @@ TEST_CASE("ToupTek Camera Driver - Disconnect during the stream restart is not u
     CHECK(fake.call_count("trigger") == 0);
 }
 
-// Decision 0020 rule 3. Falsified by: an idle AbortExposure or StopExposure that dismisses the kept failure, so
-// ImageReady reads false instead of raising it.
+// Decision 0020 rule 3. Falsified by: an idle AbortExposure, or a StopExposure on its way to its refusal (#4188), that
+// dismisses the kept failure, so ImageReady reads false instead of raising it.
 TEST_CASE("ToupTek Camera Driver - a failed exposure survives AbortExposure and StopExposure",
           "[touptek][camera][unit][capture-session]") {
     alpacacore::test::FakeToupTekSDK fake;
@@ -313,10 +313,12 @@ TEST_CASE("ToupTek Camera Driver - a failed exposure survives AbortExposure and 
 
     driver->abort_exposure();
     CHECK(image_ready_error() == static_cast<int>(alpacacore::AlpacaError::DriverException));
-    driver->stop_exposure();
-    CHECK(image_ready_error() == static_cast<int>(alpacacore::AlpacaError::DriverException));
     require_alpaca_error([&] { (void)driver->get_image_array(); }, alpacacore::AlpacaError::DriverException);
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+
+    // StopExposure is refused (CanStopExposure is false, #4188), and the refusal leaves the failure in place.
+    require_alpaca_error([&] { driver->stop_exposure(); }, alpacacore::AlpacaError::MethodNotImplemented);
+    CHECK(image_ready_error() == static_cast<int>(alpacacore::AlpacaError::DriverException));
 
     fake.deliver_frame = true;
     driver->start_exposure(0.01, true);  // the next StartExposure clears it
@@ -1307,7 +1309,7 @@ TEST_CASE("ToupTek Camera Driver - a StartExposure during the destructor's disco
 
 // Issue #1996. An AbortExposure that arrives while a StartExposure waits in session_.start() (behind a body the
 // watchdog left running) was a no-op that reported success, and the new exposure then ran to its end. Falsified by:
-// touptek_camera_driver.cpp stop_exposure() returning without its session_.record_abort() call.
+// touptek_camera_driver.cpp abort_exposure() returning without its session_.record_abort() call.
 TEST_CASE("ToupTek Camera Driver - an AbortExposure during a StartExposure still in flight is not dropped",
           "[touptek][camera][unit][capture-session][taskclock]") {
     alpacacore::test::FakeTaskClock clock;

@@ -762,8 +762,6 @@ public:
         throw AlpacaException("Sub-exposure duration not supported", AlpacaError::NotImplemented);
     }
 
-    void abort_exposure() override { stop_exposure_impl(true); }
-
     void pulse_guide(int direction, int duration) override {
         if (direction < 0 || direction > 3) {
             throw AlpacaException("Invalid pulse guide direction", AlpacaError::InvalidValue);
@@ -844,6 +842,7 @@ public:
                 throw AlpacaException("ROI is not valid for exposure", AlpacaError::InvalidValue);
             }
             reservation = session_.reserve();
+            stop_requested_.store(false);  // a StopExposure from here on is meant for this exposure
             request.camera_id = camera_id_.value();
             request.frame = ExposureFrame{num_x_,
                                           num_y_,
@@ -873,7 +872,49 @@ public:
         }
     }
 
-    void stop_exposure() override { stop_exposure_impl(false); }
+    // Decision 0020 rule 5: nothing (and no SDK call) while Idle or Ready; refused in Download (ASIGetDataAfterExp
+    // cannot be cancelled); while Exposing, the session's cancel without a join, and the body sends the SDK stop
+    // (stop_left_running) on its own thread. ASIStopExposure blocks for the rest of a short exposure plus ~0.4 s, up to
+    // 3.18 s measured on an ASI120MM Mini (#2721), so the client call returns within one status poll step instead. A
+    // failed SDK stop is logged by the body. The next StartExposure, and a BinX/BinY, NumX/NumY or StartX/StartY write,
+    // waits for that body (kStopWait, 5 s) and is refused only if the stop outlasts it (#2831).
+    void abort_exposure() override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ensure_connected();
+        }
+        // An AbortExposure inside a StartExposure's start window is recorded; the session applies it as that start
+        // publishes the exposure (decision 0020 rule 9). It used to return and the exposure ran. Recorded before the
+        // state is read: a start that publishes Exposing in between makes record_abort() false and the read below
+        // sees that exposure, where a read first saw Idle and the abort was dropped.
+        if (session_.record_abort()) {
+            return;
+        }
+        const CameraState state = session_.camera_state();
+        if (state == CameraState::Download) {
+            throw AlpacaException("Cannot abort while image download is in progress", AlpacaError::InvalidOperation);
+        }
+        if (state != CameraState::Exposing) {
+            return;  // nothing running and no start reserved (an abort in a start window was recorded above)
+        }
+        // The exposure that owns the session is the one stopped, and its stopping mark (a body failure the stop
+        // causes is dropped, not kept, #1745) is set in the same session hold as its token is read (#2043), so a
+        // body that has not triggered yet never does. Not under exposure_sdk_mutex_: a body in an SDK stop holds it.
+        stop_token_ = session_.begin_stop();
+        session_.cancel();
+    }
+
+    // ASCOM: ends the exposure early and reads the frame out (#4188). The body sends the SDK stop at its next status
+    // poll step, no earlier than kStopKeepsFrameAfter into the exposure, and publishes the frame; this call returns at
+    // once. Ignored when nothing is exposing, and in Download, where the exposure is over.
+    void stop_exposure() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
+        // starting() first: a start leaves its reservation and publishes Exposing in one step.
+        if (session_.starting() || session_.camera_state() == CameraState::Exposing) {
+            stop_requested_.store(true);
+        }
+    }
 
 private:
     struct ExposureFrame {
@@ -922,6 +963,7 @@ private:
             auto attempt_started = first_trigger;
             int retries_left = kExposureRetries;
             std::optional<util::TaskClock::clock::time_point> last_retry;
+            std::optional<double> stopped_after_s;  // set once a StopExposure ended the exposure
             for (;;) {
                 ZWOExposureStatus status = ZWOExposureStatus::Idle;
                 try {
@@ -996,6 +1038,11 @@ private:
                     }
                     continue;
                 }
+                if (stop_requested_.load() && clock_.now() - attempt_started >= kStopKeepsFrameAfter) {
+                    stopped_after_s = stop_and_keep_frame(c, request, attempt_started);
+                    if (!stopped_after_s.has_value()) return;  // an abort or a disconnect ended the exposure
+                    break;
+                }
                 if (!c.wait_for(kStatusPollInterval)) {
                     stop_left_running(id);
                     return;
@@ -1016,7 +1063,7 @@ private:
             }
             last_download_ns_.store(clock_.now().time_since_epoch().count());
             ImageArray image = frame_image(buffer, request.frame);
-            static_cast<void>(c.image_ready(std::make_shared<const ImageArray>(std::move(image))));
+            static_cast<void>(c.image_ready(std::make_shared<const ImageArray>(std::move(image)), stopped_after_s));
         } catch (const std::exception& e) {
             stop_left_running(id);
             if (c.stop_reason() != util::StopReason::None) {
@@ -1100,6 +1147,41 @@ private:
         return true;
     }
 
+    // StopExposure (#4188): ends the SDK exposure and returns the seconds it exposed, or nothing when an abort or a
+    // disconnect has taken the exposure. Throws when the camera gives no frame. Rig, SDK 1.41, 2026-12-28 (ASI533MC Pro
+    // and ASI120MM Mini): after ASIStopExposure the status reads ASI_EXP_SUCCESS and ASIGetDataAfterExp gives the
+    // frame. The call returns about kStopReadout after the sensor stopped, and on an exposure too short to be cut (1 s
+    // on the 533; on the Mini, most stops of a 3 s one) after the exposure's own end, so its return, not its start,
+    // tells the length.
+    std::optional<double> stop_and_keep_frame(util::CaptureControl& c, const ExposureRequest& request,
+                                              util::TaskClock::clock::time_point started) {
+        const auto called = clock_.now();
+        bool ended = false;
+        {
+            std::lock_guard<std::mutex> sdk_lock(exposure_sdk_mutex_);
+            ended = stop_token_ == c.token();
+            if (!ended) {
+                dev_.stop_exposure(request.camera_id);
+                sdk_running_ = false;
+            }
+        }
+        if (ended) {
+            // An abort or a disconnect came first. An abort leaves the SDK stop to this body; a disconnect sent its
+            // own.
+            stop_left_running(request.camera_id);
+            return std::nullopt;
+        }
+        const auto exposed = std::max(called, clock_.now() - kStopReadout) - started;
+        if (c.stop_reason() != util::StopReason::None) {
+            return std::nullopt;
+        }
+        if (dev_.get_exposure_status(request.camera_id) != ZWOExposureStatus::Success) {
+            throw AlpacaException("the camera gave no frame after StopExposure", AlpacaError::DriverException);
+        }
+        return std::min(std::chrono::duration<double>(exposed).count(),
+                        static_cast<double>(request.exposure_us) / 1'000'000.0);
+    }
+
     // A body that ends early (a cancel, the watchdog, a throw) stops the SDK exposure it started, unless the driver
     // stopped it already or the camera is gone.
     void stop_left_running(int camera_id) {
@@ -1132,43 +1214,6 @@ private:
     std::optional<int> current_camera_id() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return camera_id_;
-    }
-
-    // Decision 0020 rule 5. AbortExposure and StopExposure do the same: nothing (and no SDK call) while Idle or Ready;
-    // in Download, AbortExposure is refused and StopExposure ignored (ASIGetDataAfterExp cannot be cancelled); while
-    // Exposing, the session's cancel without a join, and the body sends the SDK stop (stop_left_running) on its own
-    // thread. ASIStopExposure blocks for the rest of a short exposure plus ~0.4 s, up to 3.18 s measured on an
-    // ASI120MM Mini (#2721), so the client call returns within one status poll step instead. A failed SDK stop is
-    // logged by the body. The next StartExposure, and a BinX/BinY, NumX/NumY or StartX/StartY write, waits for that
-    // body (kStopWait, 5 s) and is refused only if the stop outlasts it (#2831).
-    void stop_exposure_impl(bool abort) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ensure_connected();
-        }
-        // An AbortExposure inside a StartExposure's start window is recorded; the session applies it as that start
-        // publishes the exposure (decision 0020 rule 9). It used to return and the exposure ran. Recorded before the
-        // state is read: a start that publishes Exposing in between makes record_abort() false and the read below
-        // sees that exposure, where a read first saw Idle and the abort was dropped.
-        if (abort && session_.record_abort()) {
-            return;
-        }
-        const CameraState state = session_.camera_state();
-        if (state == CameraState::Download) {
-            if (abort) {
-                throw AlpacaException("Cannot abort while image download is in progress",
-                                      AlpacaError::InvalidOperation);
-            }
-            return;  // StopExposure is ignored once readout is in progress.
-        }
-        if (state != CameraState::Exposing) {
-            return;  // nothing running and no start reserved (an abort in a start window was recorded above)
-        }
-        // The exposure that owns the session is the one stopped, and its stopping mark (a body failure the stop
-        // causes is dropped, not kept, #1745) is set in the same session hold as its token is read (#2043), so a
-        // body that has not triggered yet never does. Not under exposure_sdk_mutex_: a body in an SDK stop holds it.
-        stop_token_ = session_.begin_stop();
-        session_.cancel();
     }
 
     int device_number_;
@@ -1243,6 +1288,11 @@ private:
     // The status poll's step (Player One's readiness step) and the session's default margin (Player One's grace,
     // the SVBONY margin); each start passes kExposureRetries x duration + this (decision 0020 rule 4).
     static constexpr std::chrono::milliseconds kStatusPollInterval{50};
+    // A StopExposure is sent to the SDK no earlier than this into the exposure (#4188). Rig, SDK 1.41 (ASI533MC Pro,
+    // ASI120MM Mini): a stop at 5, 50 or 150 ms ended in ASI_EXP_FAILED with no frame, one at 300 ms gave the frame.
+    static constexpr std::chrono::milliseconds kStopKeepsFrameAfter{500};
+    // ASIStopExposure returns this long after the sensor stopped (rig: 389 to 400 ms on the ASI533MC Pro).
+    static constexpr std::chrono::milliseconds kStopReadout{400};
     static constexpr long kSlowClockAboveUs = 100'000;  // SDK 1.41: a longer exposure register runs the slowest clock
     static constexpr long kFormatWriteExposureUs = 10'000;  // under kSlowClockAboveUs
     // Issue #2414: how much earlier than its trigger plus the exposure a frame may be reported ready and still count
@@ -1268,6 +1318,9 @@ private:
     // the stop found no exposure. A body compares it with its own CaptureControl::token().
     // Atomic: AbortExposure writes it without exposure_sdk_mutex_ (#2721).
     std::atomic<std::uint64_t> stop_token_{0};
+    // A StopExposure arrived for the exposure that is starting or running (#4188). Written under mutex_, cleared as a
+    // start is reserved, read by the body's status poll.
+    std::atomic<bool> stop_requested_{false};
     // Whether the last frame-format write ran at the slow clock (#2850): the setters' writes are fast (#2417), the
     // exposure body's rewrite follows its exposure.
     std::atomic<bool> format_clock_slow_{false};

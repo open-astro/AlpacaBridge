@@ -587,7 +587,7 @@ TEST_CASE("ZWO camera clock - AbortExposure wakes the status poll without a cloc
     rig.camera->set_connected(false);
 }
 
-// Falsified by: zwo_camera_driver.cpp stop_exposure_impl() calling dev_.stop_exposure() on the client's thread, or
+// Falsified by: zwo_camera_driver.cpp abort_exposure() calling dev_.stop_exposure() on the client's thread, or
 // joining the body (session_.abort()) while the body's ASIStopExposure runs: the AbortExposure blocks for the whole SDK
 // stop, up to 3.18 s on the rig (issue #2721).
 TEST_CASE("ZWO camera clock - AbortExposure returns while the SDK stop is still running",
@@ -797,7 +797,153 @@ TEST_CASE("ZWO camera clock - BinX during an exposure is refused at once",
     rig.camera->set_connected(false);
 }
 
-// Falsified by: zwo_camera_driver.cpp stop_exposure_impl() raising the SDK stop's failure to the client, or the body
+namespace {
+
+// A camera timed as the rig's (the fake's CameraModel), connected on the fake clock (#4188).
+struct ModelRig {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    std::unique_ptr<alpacacore::CameraDriver> camera;
+
+    explicit ModelRig(const FakeZWOSDK::CameraModel& model, bool usb3 = true) {
+        sdk.frame_bytes = std::vector<std::uint8_t>(16 * 8 * 2, 1);
+        sdk.camera.is_usb3 = usb3;
+        sdk.apply_model(model, clock);
+        camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+        camera->set_connected(true);
+        clock.advance(std::chrono::seconds(1));
+    }
+
+    // Steps the clock by the status poll's step until `elapsed` of the task clock has passed.
+    void run(milliseconds elapsed) {
+        for (milliseconds t{0}; t < elapsed; t += milliseconds(50)) {
+            REQUIRE(clock.wait_for_waiters(1, kRendezvous));
+            clock.advance(milliseconds(50));
+            REQUIRE(clock.wait_for_woken_settled(kRendezvous));
+        }
+    }
+};
+
+}  // namespace
+
+// Rig, SDK 1.41, 2026-12-28: after ASIStopExposure both cameras hold the frame, except in the first 150 ms.
+TEST_CASE("ZWO camera clock - StopExposure ends the exposure early and publishes the frame (#4188)",
+          "[zwo][camera][unit][clock][capture-session]") {
+    struct Case {
+        bool mini;
+        double requested_s;
+        milliseconds stop_at;
+        double exposed_s;
+    };
+    // The Mini runs a 3 s exposure to its end whatever the stop; a stop at 100 ms is held to 500 ms.
+    const auto c = GENERATE(Case{false, 10.0, milliseconds(2000), 2.0}, Case{false, 10.0, milliseconds(100), 0.5},
+                            Case{true, 3.0, milliseconds(1000), 3.0});
+    CAPTURE(c.mini, c.requested_s, c.stop_at.count());
+    ModelRig rig(c.mini ? FakeZWOSDK::asi120mm_mini() : FakeZWOSDK::asi533mc_pro(), !c.mini);
+    REQUIRE(rig.camera->get_can_stop_exposure());
+    rig.camera->start_exposure(c.requested_s, true);
+    rig.run(c.stop_at);
+    REQUIRE(rig.sdk.call_count("stop_exposure") == 0);
+
+    CHECK(alpacacore::test::zwo_returns_without_advance(rig.clock, [&] { rig.camera->stop_exposure(); }));
+    CHECK(rig.camera->get_camera_state() == alpacacore::CameraState::Exposing);
+    REQUIRE(alpacacore::test::wait_exposure_end(*rig.camera, rig.clock));
+    CHECK(rig.camera->get_image_ready());
+    CHECK(rig.camera->get_image_array().data.front() == 0x0101);
+    CHECK(rig.camera->get_last_exposure_duration() == Catch::Approx(c.exposed_s).margin(0.12));
+    CHECK(rig.sdk.call_count("stop_exposure") == 1);
+    CHECK(rig.sdk.call_count("get_data_after_exposure") == 1);
+
+    // The stop was for that exposure only: the next one runs its length.
+    if (!c.mini) {  // the Mini's model gives an early frame after each format write, so a long start there never ends
+        rig.camera->start_exposure(2.0, true);
+        REQUIRE(alpacacore::test::wait_exposure_end(*rig.camera, rig.clock));
+        CHECK(rig.camera->get_image_ready());
+        CHECK(rig.camera->get_last_exposure_duration() == Catch::Approx(2.0));
+    }
+    rig.camera->set_connected(false);
+}
+
+TEST_CASE("ZWO camera clock - an AbortExposure after a StopExposure discards the frame (#4188)",
+          "[zwo][camera][unit][clock][capture-session]") {
+    const bool during_sdk_stop = GENERATE(false, true);
+    CAPTURE(during_sdk_stop);
+    StopGate gate;
+    ModelRig rig(FakeZWOSDK::asi533mc_pro());
+    gate.attach(rig.sdk);
+    rig.camera->start_exposure(10.0, true);
+    if (during_sdk_stop) {
+        rig.run(milliseconds(1000));
+        rig.camera->stop_exposure();
+        rig.clock.advance(milliseconds(50));
+        REQUIRE(gate.wait_entered(1));
+    } else {
+        rig.run(milliseconds(100));  // held: too early for the SDK to keep the frame
+        rig.camera->stop_exposure();
+    }
+    CHECK(error_code_of([&] { rig.camera->abort_exposure(); }) == 0);
+    gate.open();
+    CHECK(rig.camera->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK(error_code_of([&] { CHECK_FALSE(rig.camera->get_image_ready()); }) == 0);
+    // The SDK stop blocks on the model's clock, and the disconnect waits for it: step the clock until both have ended.
+    auto disconnected = std::async(std::launch::async, [&] { rig.camera->set_connected(false); });
+    CHECK(alpacacore::test::zwo_eventually([&] {
+        rig.clock.advance(milliseconds(50));
+        return disconnected.wait_for(milliseconds(1)) == std::future_status::ready;
+    }));
+    disconnected.get();
+    CHECK(rig.sdk.call_count("get_data_after_exposure") == 0);
+}
+
+// The abort lands after the body read the exposure status and before it sends the stop the client asked for: the body
+// still owes the camera the abort's SDK stop.
+TEST_CASE("ZWO camera clock - an AbortExposure that overtakes a StopExposure still stops the camera (#4188)",
+          "[zwo][camera][unit][clock][capture-session]") {
+    ModelRig rig(FakeZWOSDK::asi533mc_pro());
+    alpacacore::test::Latch status_read;
+    std::atomic<bool> hold{false};
+    rig.sdk.before_call = [&](const std::string& call) {
+        if (call == "get_exposure_status" && hold.exchange(false)) status_read.block();
+    };
+    rig.camera->start_exposure(10.0, true);
+    rig.run(milliseconds(1000));
+    const int stops = rig.sdk.call_count("stop_exposure");
+    hold = true;
+    rig.clock.advance(milliseconds(50));
+    const bool held = status_read.wait_entered();
+    const int stop_error = error_code_of([&] { rig.camera->stop_exposure(); });
+    const int abort_error = error_code_of([&] { rig.camera->abort_exposure(); });
+    status_read.release();
+    REQUIRE(held);
+    CHECK(stop_error == 0);
+    CHECK(abort_error == 0);
+    CHECK(alpacacore::test::zwo_eventually([&] {
+        rig.clock.advance(milliseconds(50));
+        return rig.sdk.call_count("stop_exposure") == stops + 1;
+    }));
+    CHECK(rig.camera->get_camera_state() == alpacacore::CameraState::Idle);
+    auto disconnected = std::async(std::launch::async, [&] { rig.camera->set_connected(false); });
+    CHECK(alpacacore::test::zwo_eventually([&] {
+        rig.clock.advance(milliseconds(50));
+        return disconnected.wait_for(milliseconds(1)) == std::future_status::ready;
+    }));
+    disconnected.get();
+    CHECK(rig.sdk.call_count("get_data_after_exposure") == 0);
+}
+
+TEST_CASE("ZWO camera clock - a StopExposure the camera answers with no frame is an error (#4188)",
+          "[zwo][camera][unit][clock][capture-session]") {
+    WorkingRig rig;  // no model: after the stop the status reads Idle
+    rig.camera->start_exposure(10.0, true);
+    REQUIRE(rig.clock.wait_for_wait_count(1, kRendezvous));
+    rig.camera->stop_exposure();
+    REQUIRE(alpacacore::test::wait_exposure_end(*rig.camera, rig.clock));
+    CHECK(error_code_of([&] { static_cast<void>(rig.camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(rig.sdk.call_count("get_data_after_exposure") == 0);
+    rig.camera->set_connected(false);
+}
+
+// Falsified by: zwo_camera_driver.cpp abort_exposure() raising the SDK stop's failure to the client, or the body
 // keeping it as the session's failure after the abort ended the exposure (ImageReady would raise DriverException).
 TEST_CASE("ZWO camera clock - a failed SDK stop after AbortExposure is logged, not raised",
           "[zwo][camera][unit][clock][capture-session]") {
@@ -898,7 +1044,7 @@ TEST_CASE("ZWO camera clock - StartExposure returns before the USB 2.0 settle en
 
 // Issue #2260 (decision 0020 rule 9): an AbortExposure that arrives while a StartExposure is reserved, waiting in
 // session_.start() behind a body the watchdog left in its download, is recorded and ends that start as it publishes:
-// no second exposure is triggered and no frame is served. ZWO dropped it: stop_exposure_impl returned when the state
+// no second exposure is triggered and no frame is served. ZWO dropped it: abort_exposure() returned when the state
 // was not Exposing, and the new exposure ran to its end.
 TEST_CASE("ZWO camera clock - an AbortExposure during a StartExposure still in flight is not dropped",
           "[zwo][camera][unit][clock][capture-session]") {
@@ -921,12 +1067,16 @@ TEST_CASE("ZWO camera clock - an AbortExposure during a StartExposure still in f
     std::thread starter([&] { start_error = worker_code_of([&] { camera->start_exposure(0.001, true); }); });
     const bool start_waiting = clock.wait_for_waiter_thread(starter.get_id(), kRendezvous);
     int abort_error = -2;
+    int image_error = -2;
     if (start_waiting) {
-        abort_error = error_code_of([&] { camera->abort_exposure(); });  // the start window: nothing is Exposing
+        // The start window: nothing is Exposing. ImageArray is asked too early: the new start discards the old frame.
+        image_error = error_code_of([&] { static_cast<void>(camera->get_image_array()); });
+        abort_error = error_code_of([&] { camera->abort_exposure(); });
     }
     sdk.release_download();  // the first body returns; the waiting start goes on
     starter.join();
     REQUIRE(start_waiting);
+    CHECK(image_error == AlpacaError::InvalidOperation);
     CHECK(abort_error == 0);
     CHECK(start_error.load() == 0);
     // The recorded abort ended the start as it published: Idle at once, no frame, no second trigger.
