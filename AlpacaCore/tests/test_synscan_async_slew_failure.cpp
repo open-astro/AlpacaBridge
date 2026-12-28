@@ -1670,28 +1670,9 @@ TEST_CASE("SynScan AbortSlew - the status poll stays off the line just after a s
     driver->set_connected(false);
 }
 
-// The handset acknowledges the stop commands late, after the blind send stopped reading: the '#' of one of them ended
-// the next `L` at once, with no answer, and every reply after it was one behind (EQM-35 Pro, 2026-12-28).
-TEST_CASE("SynScan - an acknowledgement that comes late does not answer the next query (#4213)",
-          "[synscan][telescope][protocol]") {
-    alpacacore::test::FakeTaskClock clock;
-    auto st = make_handset(clock);
-    alpacacore::test::FakeMountServer server(st->responder());
-    REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
-
-    server.push("##0#");
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the bytes are in the client's buffer
-    const int reads_before = st->command_count('e');
-    CHECK_NOTHROW(wrapper.get_ra_dec_raw(true));
-    CHECK(st->command_count('e') == reads_before + 1);  // a reply that is not the pair is asked for again
-    driver->set_connected(false);
-}
-
 // The handset answers nothing for 1.55 s after a stop of a moving axis (EQM-35 Pro, 2026-12-28). A poll that came due
 // while the stop commands went out sent its `L` right behind them, and the next command waited for its timeout.
+// The stop commands take 1 s here: the window that counts is the one the stop opens after them.
 TEST_CASE("SynScan - a poll that meets the stop of a moving mount waits out the quiet window (#4213)",
           "[synscan][telescope][moveaxis][abort][timing]") {
     const bool abort = GENERATE(false, true);
@@ -1708,33 +1689,115 @@ TEST_CASE("SynScan - a poll that meets the stop of a moving mount waits out the 
     driver->move_axis(0, 4.0);
     advance_for(clock, std::chrono::milliseconds(200));
 
-    const auto stop = [&] { abort ? driver->abort_slew() : driver->move_axis(0, 0.0); };
-    std::atomic<bool> fired{false};
-    std::future<void> stopping;
-    st->before_reply = [&](const std::string& command) {
-        if (command[0] != (sampling ? 'L' : (abort ? 'M' : 'P')) || fired.exchange(true)) return;
-        if (sampling) {
-            stopping = std::async(std::launch::async, stop);
-        } else {
-            clock.advance(std::chrono::seconds(1));
+    std::atomic<bool> hold_next_poll{false};
+    std::atomic<bool> stopping{false};
+    std::atomic<bool> stop_seen{false};
+    std::atomic<bool> window_signalled{false};
+    std::atomic<bool> window_in_time{true};
+    std::atomic<int> polls_after_stop{0};
+    std::promise<void> poll_held;
+    std::promise<void> window_open;
+    struct Cleanup {
+        alpacacore::TelescopeDriver& driver;
+        alpacacore::test::FakeSynScanHandset& handset;
+        ~Cleanup() {
+            {
+                std::lock_guard<std::mutex> lock(handset.before_reply_mutex);
+                handset.before_reply = nullptr;
+            }
+            alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(driver, {});
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the other thread reaches the line
-    };
-    const int reads_before = st->command_count('e');
-    if (sampling) {
-        clock.advance(std::chrono::seconds(1));
-        REQUIRE(wait_until([&] { return fired.load(); }, 5s));
-        REQUIRE(wait_until([&] { return stopping.valid(); }, 5s));
-        stopping.get();
-    } else {
-        stop();
+    } cleanup{*driver, *st};
+    // The stop queues for its wire turn after it has opened the quiet window.
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (stopping.load() && !window_signalled.exchange(true)) window_open.set_value();
+    });
+    {
+        std::lock_guard<std::mutex> lock(st->before_reply_mutex);
+        st->before_reply = [&](const std::string& command) {
+            if (stopping.load() && std::string_view("Lezp").find(command[0]) != std::string_view::npos) {
+                ++polls_after_stop;  // an exchange of the poll: the stop sends none of these
+            } else if (command[0] == 'L' && hold_next_poll.exchange(false)) {
+                // The poll's `L` is not answered until the stop has opened the window.
+                poll_held.set_value();
+                window_in_time.store(window_open.get_future().wait_for(std::chrono::seconds(5)) ==
+                                     std::future_status::ready);
+            } else if (command[0] == (abort ? 'M' : 'P') && stopping.load() && !stop_seen.exchange(true)) {
+                clock.advance(std::chrono::seconds(1));  // a poll comes due while the stop commands go out
+            }
+        };
     }
-    REQUIRE(fired.load());
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    // AbortSlew's own stop check reads the position 250 ms in, on the clock that stands still here.
-    CHECK(st->command_count('e') == reads_before);
-    advance_for(clock, std::chrono::milliseconds(3500));
-    CHECK(wait_until([&] { return st->command_count('e') > reads_before; }, 5s));
+    if (sampling) {
+        hold_next_poll = true;
+        clock.advance(std::chrono::seconds(1));
+        REQUIRE(poll_held.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    }
+    stopping = true;
+    abort ? driver->abort_slew() : driver->move_axis(0, 0.0);
+    REQUIRE(stop_seen.load());
+    CHECK(window_in_time.load());
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));  // a poll that does not wait is on the line by now
+    CHECK(polls_after_stop.load() == 0);
+    if (!abort) {  // AbortSlew's own stop check reads the mount in this time
+        advance_for(clock, std::chrono::milliseconds(1900));
+        CHECK(polls_after_stop.load() == 0);
+        st->set_position("12AB0500,10000500#");
+        advance_for(clock, std::chrono::milliseconds(300));
+        CHECK(wait_until([&] { return polls_after_stop.load() > 0; }, 5s));
+        // The sample that waited is the frame served: no later tick is due on this clock.
+        CHECK(wait_until([&] { return std::abs(driver->get_declination() - 22.5) < 0.01; }, 5s));
+    } else {
+        advance_for(clock, std::chrono::milliseconds(2400));
+        CHECK(wait_until([&] { return polls_after_stop.load() > 0; }, 5s));
+    }
+    driver->set_connected(false);
+}
+
+// The handset acknowledges the stop commands late, after the blind send stopped reading: the '#' of one of them ended
+// the next `L` at once, with no answer, and every reply after it was one behind (EQM-35 Pro, 2026-12-28).
+TEST_CASE("SynScan - an acknowledgement that comes late does not answer the next query (#4213)",
+          "[synscan][telescope][protocol]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+
+    SECTION("before a query") {
+        server.push("##0#");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the bytes are in the client's buffer
+        const int reads_before = st->command_count('e');
+        CHECK_NOTHROW(wrapper.get_ra_dec_raw(true));
+        CHECK(st->command_count('e') == reads_before + 1);  // a reply that is not the pair is asked for again
+    }
+    SECTION("before a blind command") {
+        // A blind send reads for its acknowledgement and ends at a '#'. A late '#' ended the first read at once, so
+        // each read took the acknowledgement of the command before it, and the last one was left for the next query.
+        std::atomic<int> stops{0};
+        struct Cleanup {
+            alpacacore::test::FakeSynScanHandset& handset;
+            ~Cleanup() {
+                std::lock_guard<std::mutex> lock(handset.before_reply_mutex);
+                handset.before_reply = nullptr;
+            }
+        } cleanup{*st};
+        {
+            std::lock_guard<std::mutex> lock(st->before_reply_mutex);
+            st->before_reply = [&](const std::string& command) {
+                // The second stop command is acknowledged 20 ms late, well inside the time its send reads for.
+                if (command[0] == 'P' && ++stops == 2) std::this_thread::sleep_for(20ms);
+            };
+        }
+        server.push("#");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the byte is in the client's buffer
+        wrapper.move_axis_fixed_rate(1, 0);                          // two blind commands
+        REQUIRE(stops.load() == 2);
+        const int reads_before = st->command_count('e');
+        CHECK_NOTHROW(wrapper.get_ra_dec_raw(true));
+        CHECK(st->command_count('e') == reads_before + 1);
+    }
     driver->set_connected(false);
 }
 

@@ -450,6 +450,7 @@ public:
         if (!connected_) {
             throw AlpacaException("Not connected to mount");
         }
+        discard_stale_input_locked();  // or the drain below takes the reply before this one's
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to mount");
@@ -947,8 +948,12 @@ private:
             tcflush(serial_fd_, TCIFLUSH);
             return;
         }
-        char stale[64];
-        while (::recv(socket_fd_, stale, sizeof stale, MSG_DONTWAIT) > 0) {
+        // Bounded: a peer that sends without pause must not hold the wrapper lock here. The exchange that follows
+        // fails on what is left.
+        constexpr int kMaxStaleReads = 16;
+        char stale[256];
+        for (int reads = 0; reads < kMaxStaleReads && ::recv(socket_fd_, stale, sizeof stale, MSG_DONTWAIT) > 0;
+             ++reads) {
         }
     }
 

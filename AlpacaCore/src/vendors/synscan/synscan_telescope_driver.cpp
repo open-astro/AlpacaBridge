@@ -4456,13 +4456,15 @@ private:
         // A sample a stop interrupted starts over after the quiet window, once: a client that stops an axis again and
         // again must not keep the poll off the line for good.
         try {
-            return sample_frame_once(seeding, true);
-        } catch (const SampleInterrupted&) {
             return sample_frame_once(seeding, false);
+        } catch (const SampleInterrupted&) {
+            return sample_frame_once(seeding, true);
         }
     }
 
-    PolledFrame sample_frame_once(bool seeding, bool yields_to_stop) {
+    // `restarted`: a stop interrupted the first try. This one does not yield to a stop again.
+    PolledFrame sample_frame_once(bool seeding, bool restarted) {
+        bool waited_quiet = false;
         {
             // Waits out the readback-tick hunt, which owns the line while it runs. The hunt takes its hold under
             // mutex_ and this check and the set below are one critical section on hold_mutex_ (which the hunt's
@@ -4470,10 +4472,16 @@ private:
             // hold and waits; never both go ahead. Past the bound, or on a disconnect, the probe fails: the frame is
             // not renewed and no old frame is returned.
             std::unique_lock<std::mutex> hold_lock(hold_mutex_);
-            // A stop of a moving axis keeps the poll off the line for kStopQuietWindow (one wait, so a run of stops
-            // delays a probe by at most that).
-            const auto quiet_until = poll_quiet_until_;
-            if (const auto now = clock_.now(); now < quiet_until) {
+            // A stop of a moving axis keeps the poll off the line for kStopQuietWindow. A stop opens the window before
+            // its commands go out and again after them (#4213), so the end is read a second time after the first
+            // wait. Two waits for each try and two tries: a run of stops delays a probe by four windows at most.
+            for (int waits = 0; waits < 2 && !closing_.load(); ++waits) {
+                const auto quiet_until = poll_quiet_until_;
+                const auto now = clock_.now();
+                if (now >= quiet_until) {
+                    break;
+                }
+                waited_quiet = true;
                 clock_.wait_for(hold_lock, hold_cv_, quiet_until - now, [this] { return closing_.load(); });
             }
             clock_.wait_for(hold_lock, hold_cv_, kProbeHoldWaitBound,
@@ -4490,11 +4498,18 @@ private:
         const bool full = tick % kSlowPollEvery == 0;
         const bool precise = use_precise_commands_;
         bool read_site = false;
+        // The module took its publish token before the wait, and the stop wrote the frame since (Slewing false), so
+        // the module drops this frame. The sample starts only now, after that write: it publishes for itself, under
+        // a token from here. A write from here on still drops it (decision 0010 rule 3).
+        std::optional<decltype(polled_.begin_poll())> own_token;
         {
             // The unread site (a connect that could not reach `w`) is retried here, not in a getter, and like the
             // sample below its exchange runs without mutex_, so a getter never waits on a handset that ignores `w`.
             std::lock_guard<std::mutex> lock(mutex_);
             read_site = !site_info_valid_ && full && site_read_due_locked();
+            if (waited_quiet || restarted) {
+                own_token = polled_.begin_poll();
+            }
         }
         if (read_site) {
             std::optional<LocationInfo> site;
@@ -4512,7 +4527,7 @@ private:
         const auto began = clock_.now();
         RawSample raw;
         try {
-            raw = sample_raw(precise, full, yields_to_stop);
+            raw = sample_raw(precise, full, !restarted);
         } catch (const SampleInterrupted&) {
             --probe_tick_;  // the sample that starts over takes this turn, a full one included
             throw;
@@ -4528,6 +4543,9 @@ private:
         const PolledFrame frame = decode_sample_locked(raw, precise, previous ? previous->value : PolledFrame{});
         if (frame.equatorial_known) {
             relink_stop_.note_poll(frame.slewing, {frame.ra_hours, frame.dec_degrees}, began);
+        }
+        if (own_token) {
+            polled_.publish(*own_token, frame);  // the module's own publish of it is then dropped, or repeats it
         }
         return frame;
     }
