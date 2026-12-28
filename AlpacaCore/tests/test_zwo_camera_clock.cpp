@@ -1067,12 +1067,16 @@ TEST_CASE("ZWO camera clock - an AbortExposure during a StartExposure still in f
     std::thread starter([&] { start_error = worker_code_of([&] { camera->start_exposure(0.001, true); }); });
     const bool start_waiting = clock.wait_for_waiter_thread(starter.get_id(), kRendezvous);
     int abort_error = -2;
+    int image_error = -2;
     if (start_waiting) {
-        abort_error = error_code_of([&] { camera->abort_exposure(); });  // the start window: nothing is Exposing
+        // The start window: nothing is Exposing. ImageArray is asked too early: the new start discards the old frame.
+        image_error = error_code_of([&] { static_cast<void>(camera->get_image_array()); });
+        abort_error = error_code_of([&] { camera->abort_exposure(); });
     }
     sdk.release_download();  // the first body returns; the waiting start goes on
     starter.join();
     REQUIRE(start_waiting);
+    CHECK(image_error == AlpacaError::InvalidOperation);
     CHECK(abort_error == 0);
     CHECK(start_error.load() == 0);
     // The recorded abort ended the start as it published: Idle at once, no frame, no second trigger.
