@@ -3554,9 +3554,9 @@ TEST_CASE("SynScan - a UTCDate write whose link is lost during the H exchange re
 }
 
 // #2586 (the maintainer ruled on 2026-11-22): AbortSlew cancels the GOTO or Park body and does not join it. Once
-// AbortSlew has returned, Slewing reads false and nothing moves, so the site, time and Sync writes are accepted while
-// that body is still winding down; the body sends nothing more. The exit seam holds the cancelled body just before the
-// slot counts it as returned, so the writes land inside that window every run.
+// AbortSlew's stop check has ended (#3202), Slewing reads false and nothing moves, so the site, time and Sync writes
+// are accepted while that body is still winding down; the body sends nothing more. The exit seam holds the cancelled
+// body just before the slot counts it as returned, so the writes land inside that window every run.
 TEST_CASE("SynScan - site, time and Sync writes are accepted after AbortSlew while the cancelled body winds down",
           "[synscan][telescope][goto-safety]") {
     const bool park = GENERATE(false, true);
