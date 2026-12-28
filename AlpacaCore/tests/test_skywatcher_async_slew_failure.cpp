@@ -807,6 +807,37 @@ TEST_CASE("SkyWatcher async - a goto that times out after a rate-0 MoveAxis stop
     driver->set_connected(false);
 }
 
+// #4147: the miss is the whole distance on the sky, not the larger of the two axes: 500 arcsec in RA and in Dec is a
+// far miss, and 500 arcsec in one axis is a landing.
+// Falsified by: skywatcher_telescope_driver.cpp refine_goto_landing() comparing the larger axis with the limit.
+TEST_CASE("SkyWatcher async - a slew that ends 500 arcsec off in both axes is a far miss (#4147)",
+          "[skywatcher][async][slewfailure][goto-safety]") {
+    const bool both = GENERATE(true, false);
+    CAPTURE(both);
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    mount.land_short_by(2, 10, 500.0 / 3600.0, 3600000);
+    if (both) mount.land_short_by(1, 10, 500.0 / 3600.0, 3600000);
+    const double target_ra = std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(target_ra, 5.0));
+    std::string message;
+    SlewingRead last = SlewingRead::True;
+    REQUIRE(run_clock_until(
+        clock,
+        [&] {
+            last = read_slewing(*driver, &message);
+            return last != SlewingRead::True;
+        },
+        std::chrono::milliseconds(60000)));
+    CAPTURE(message);
+    CHECK(last == (both ? SlewingRead::Threw : SlewingRead::False));
+    CHECK((message.find("did not converge") != std::string::npos) == both);
+    driver->set_connected(false);
+}
+
 // open-astro#2407 (#2396 AB-7): a goto whose landing stays far off after three re-gotos is a failed slew. It used
 // to break out of the refinement and report success. Every landing here stops 1 degree short in Dec and creeps in
 // far slower than the refinement looks again.

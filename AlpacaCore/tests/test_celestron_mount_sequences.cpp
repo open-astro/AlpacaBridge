@@ -122,7 +122,7 @@ public:
 
     double miss_arcsec() {
         const auto at = state();
-        return alpacacore::util::axis_miss_arcsec({at.ra_hours, at.dec_degrees}, {ra_, kDec});
+        return alpacacore::util::axis_movement_arcsec({at.ra_hours, at.dec_degrees}, {ra_, kDec});
     }
 
     static constexpr double kDec = -75.0;

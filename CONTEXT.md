@@ -50,6 +50,16 @@ device identity. See [decision 0029](docs/decisions/0029-shared-auto-detect-scan
 - Avoid: "aborted" or "stopped" for both. Treating a superseded body as cancelled
   would send a stop to axes the newer operation owns.
 
+## Landing miss vs axis movement
+
+- **Landing miss**: how far a mount came to rest from its target, as the distance on
+  the sky (`util::landing_miss_arcsec`). Near the pole a large difference in RA is a
+  short distance.
+- **Axis movement**: how far an axis turned between two reads, as the angle of the axis
+  itself (`util::axis_movement_arcsec`). It tells whether a mount is at rest. Near the
+  pole it can be large while the pointing hardly changes.
+- Avoid: "miss" or "offset" without saying which, and either one for the other.
+
 ## Connected vs link health
 
 - **Connected**: the ASCOM `Connected` state, set by the client. It stays true while a

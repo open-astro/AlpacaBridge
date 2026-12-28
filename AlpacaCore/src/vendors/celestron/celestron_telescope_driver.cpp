@@ -1802,7 +1802,7 @@ public:
             }
             auto& protocol = wrapper_;
             const int bits = precise ? 24 : 16;
-            // The axis's coordinate: axis 0 reports it as hours (the field axis_miss_arcsec scales back by 15).
+            // The axis's coordinate: axis 0 reports it as hours (the field axis_movement_arcsec scales back by 15).
             double first = 0.0;
             double second = 0.0;
             if (!hc) {
@@ -4906,7 +4906,7 @@ private:
 
     // #2409, the shared landing gate (util::LandingGate): after the mount reports a GOTO done, its position is read
     // every `wait` (util::kStopVerifyPollInterval, mutex_ released by `wait`, false to give up) until two reads show it
-    // still; one that came to rest more than util::kLandingFarMissArcsec from the target on either axis did not land
+    // still; one that came to rest more than util::kLandingFarMissArcsec from the target did not land
     // (refused, stopped at a limit, never run). Returns the failure, empty when it landed, nullopt when `wait` gave up.
     // A mount still moving at `give_up_at` fails too. A failed read throws, as the caller's other completion reads do.
     std::optional<std::string> await_landing(std::unique_lock<std::mutex>& lock, double target_ra, double target_dec,
@@ -4922,7 +4922,7 @@ private:
                     return std::string();
                 case util::Landing::FarMiss:
                     return "Slew ended " +
-                           std::to_string(static_cast<long>(util::axis_miss_arcsec(reading.position, target))) +
+                           std::to_string(static_cast<long>(util::landing_miss_arcsec(reading.position, target))) +
                            " arcsec from the target (limit " +
                            std::to_string(static_cast<long>(util::kLandingFarMissArcsec)) +
                            " arcsec): the mount did not reach it";

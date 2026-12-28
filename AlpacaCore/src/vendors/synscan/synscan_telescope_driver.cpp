@@ -3163,7 +3163,7 @@ private:
                 alt_az = alignment_mode_locked() == AlignmentMode::AltAz;
             } catch (const AlpacaException&) {  // NOLINT(bugprone-empty-catch): an unknown AZ-EQ geometry reads RA/Dec
             }
-            // The axis's coordinate: axis 0 reports it as hours (the field axis_miss_arcsec scales back by 15).
+            // The axis's coordinate: axis 0 reports it as hours (the field axis_movement_arcsec scales back by 15).
             double first = 0.0;
             double second = 0.0;
             if (alt_az) {
@@ -5233,14 +5233,14 @@ private:
     // Caller holds mutex_.
     bool abort_verifying_locked() const { return abort_verify_claim_ && !claim_lost_locked(*abort_verify_claim_); }
 
-    // True when the mount reads within kLandingFarMissArcsec of the GOTO target on both axes: a GOTO to where the
+    // True when the mount reads within kLandingFarMissArcsec of the GOTO target: a GOTO to where the
     // mount already points may never report itself in progress (#2412). A failed read, or a newer owner, is false.
     bool at_target_locked(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim,
                           const util::OperationContext* ctx) const {
         try {
             const auto [ra, dec] = measure_equatorial(lock);
             return !lost_ownership_locked(claim, ctx) &&
-                   util::axis_miss_arcsec({ra, dec}, {target_ra_hours_, target_dec_degrees_}) <=
+                   util::landing_miss_arcsec({ra, dec}, {target_ra_hours_, target_dec_degrees_}) <=
                        util::kLandingFarMissArcsec;
         } catch (const std::exception&) {
             return false;
@@ -5270,7 +5270,7 @@ private:
                 case util::Landing::Landed:
                     return true;
                 case util::Landing::FarMiss: {
-                    const double miss = util::axis_miss_arcsec(reading->position, {ra, dec});
+                    const double miss = util::landing_miss_arcsec(reading->position, {ra, dec});
                     throw AlpacaException("GOTO ended " + std::to_string(miss) + " arcsec from the target",
                                           AlpacaError::DriverException);
                 }
@@ -5363,16 +5363,19 @@ private:
             if (ra_sky_arcsec <= kLandingToleranceArcsec && dec_error_arcsec <= kLandingToleranceArcsec) {
                 return true;
             }
-            if (ra_sky_arcsec > util::kLandingFarMissArcsec || dec_error_arcsec > util::kLandingFarMissArcsec) {
-                const std::string miss = "GOTO ended " + std::to_string(ra_sky_arcsec) +
-                                         " arcsec (RA, on the sky) and " + std::to_string(dec_error_arcsec) +
-                                         " arcsec (Dec) from the target";
+            // The far miss is the whole distance on the sky (#4147), as on the V3 path.
+            const double miss_arcsec =
+                util::landing_miss_arcsec({landed_ra_hours, decode_angle(hunt.raw.second, 24)}, {ra, dec});
+            if (miss_arcsec > util::kLandingFarMissArcsec) {
+                const std::string miss = "GOTO ended " + std::to_string(miss_arcsec) + " arcsec from the target, " +
+                                         std::to_string(ra_sky_arcsec) + " arcsec (RA, on the sky) and " +
+                                         std::to_string(dec_error_arcsec) + " arcsec (Dec)";
                 if (far_miss_repeated) {
                     throw AlpacaException(miss + " after a repeat GOTO", AlpacaError::DriverException);
                 }
                 if (!goto_repeat_allowed_locked(
                         std::max(ra_error_arcsec, dec_error_arcsec), ra_error_arcsec, dec_error_arcsec,
-                        [&](double a, double b) { return util::axis_miss_arcsec({a, b}, {ra, dec}); })) {
+                        [&](double a, double b) { return util::axis_movement_arcsec({a, b}, {ra, dec}); })) {
                     // Not the #1105 miss (no known start, too little travel, or not its shape): it may be a refusal
                     // or a limit stop, and the same GOTO would be refused or stopped again.
                     throw AlpacaException(miss + "; the GOTO was not repeated: the landing is not the #1105 miss (a " +

@@ -6197,12 +6197,11 @@ private:
                 // Three re-gotos did not converge. A residual near the deadband keeps the old bound; one past
                 // util::kLandingFarMissArcsec is a failed slew, not a landing (open-astro#2407, #2396 AB-7): the throw
                 // reaches the slew's failure path, which stops both axes before Slewing raises it.
-                const double axis_deg_per_second = kHoursToDegrees * kLstHoursPerSecond;
-                // On the sky: an RA-axis angle shrinks by cos(dec), so a good landing near the pole is not a miss.
-                const double ra_miss_arcsec = std::abs(landing_lead_seconds_locked(ra, dec)) * axis_deg_per_second *
-                                              3600.0 * std::cos(dec * std::numbers::pi / 180.0);
-                const double dec_miss_arcsec = std::abs(dec_target - cached_dec_axis_deg_) * 3600.0;
-                const double miss_arcsec = std::max(ra_miss_arcsec, dec_miss_arcsec);
+                // On the sky, in the axis frame: the Dec axis reads the angle from the pole.
+                const double ra_target = ra_dec_to_axis_degrees_locked(ra, dec, 0.0, pointing_branch_).first;
+                const double miss_arcsec =
+                    util::landing_miss_arcsec({cached_ra_axis_deg_ / kHoursToDegrees, 90.0 - cached_dec_axis_deg_},
+                                              {ra_target / kHoursToDegrees, 90.0 - dec_target});
                 if (miss_arcsec > util::kLandingFarMissArcsec) {
                     throw AlpacaException("Slew did not converge: " + std::to_string(std::lround(miss_arcsec)) +
                                           " arcsec from the target after three re-gotos");
@@ -7370,7 +7369,7 @@ private:
                 cpr = axis_params_[axis].counts_per_revolution;
             }
             const double degrees = counts_to_degrees(wire().inquire_position(channel), cpr);
-            // The axis's angle: axis 0 reports it as hours (the field axis_miss_arcsec scales back by 15).
+            // The axis's angle: axis 0 reports it as hours (the field axis_movement_arcsec scales back by 15).
             const util::MountPosition position{axis == 0 ? degrees / 15.0 : 0.0, axis == 0 ? 0.0 : degrees};
             return util::PositionReading{position, clock_.now()};
         };
@@ -7496,7 +7495,7 @@ private:
                 dec_cpr = axis_params_[1].counts_per_revolution;
             }
             if (held == 0) return std::nullopt;
-            // The board's axis frame: axis 0 as hours (the field axis_miss_arcsec scales back by 15).
+            // The board's axis frame: axis 0 as hours (the field axis_movement_arcsec scales back by 15).
             const double ra_hours = (held & axis_bit(kAxisRa)) != 0
                                         ? counts_to_degrees(wire().inquire_position(kAxisRa), ra_cpr) / 15.0
                                         : 0.0;
@@ -7881,7 +7880,7 @@ private:
                 ra_cpr = axis_params_[0].counts_per_revolution;
                 dec_cpr = axis_params_[1].counts_per_revolution;
             }
-            // The board's axis frame: axis 0 as hours (the field axis_miss_arcsec scales back by 15).
+            // The board's axis frame: axis 0 as hours (the field axis_movement_arcsec scales back by 15).
             const double ra_degrees = counts_to_degrees(wire().inquire_position(kAxisRa), ra_cpr);
             const double dec_degrees = counts_to_degrees(wire().inquire_position(kAxisDec), dec_cpr);
             return util::PositionReading{{ra_degrees / 15.0, dec_degrees}, clock_.now()};

@@ -573,8 +573,8 @@ datagrams before each send so replies cannot get off-by-one.
     `SkyWatcherTelescopeSeams::move_axis_cap_spawn`.
   - *Non-convergence.* A landing still more than `util::kLandingFarMissArcsec` (600") off after the three re-gotos is a
     failed slew (the failure path stops both axes and Slewing raises "did not converge"); a smaller residual
-    keeps the old bound. The RA part is measured on the sky (times cos(dec)), so a good landing near the pole is
-    not a miss. Every re-goto runs `check_target_altitude_locked()` like the first leg.
+    keeps the old bound. The miss is the distance on the sky (`util::landing_miss_arcsec`, #4147), so a good landing near the
+    pole is not a miss. Every re-goto runs `check_target_altitude_locked()` like the first leg.
   - *Time base.* SiteLongitude is refused with InvalidOperation while a GoTo, Park, FindHome or MoveAxis runs
     (`refuse_time_base_write_while_moving_locked()`): it sets the LST the slew aims by. Pulses and tracking do
     not block it. UTCDate is not refused: [decision 0001](../../docs/decisions/0001-skywatcher-pointing-clock.md)

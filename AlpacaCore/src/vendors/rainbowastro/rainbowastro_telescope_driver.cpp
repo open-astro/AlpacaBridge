@@ -2959,9 +2959,8 @@ private:
     static bool same_rate(double a, double b) { return std::abs(a - b) < 1e-6; }
 
     // The Alt/Az of a horizontal GOTO as the landing gate's position: azimuth / 15 in the hours field and altitude in
-    // the degrees field. util::LandingGate compares the hours field x 15 and the degrees field directly
-    // (util::axis_miss_arcsec), so the 600" far miss stays 600" of azimuth and of altitude, and azimuth wraps at 360
-    // as RA wraps at 24 h.
+    // the degrees field. util::LandingGate takes the distance on the sky (util::landing_miss_arcsec), so a large
+    // azimuth difference near the zenith is a short miss (#4147), and azimuth wraps at 360 as RA wraps at 24 h.
     static util::MountPosition alt_az_position(double altitude, double azimuth) {
         return util::MountPosition{util::wrap_degrees(azimuth) / util::kPointingHoursToDegrees, altitude};
     }
@@ -3699,7 +3698,8 @@ private:
                 case util::Landing::FarMiss: {
                     std::array<char, 32> arcmin{};
                     // A far miss is only ever judged on a reading, so the position is always there.
-                    const double miss_arcsec = position ? util::axis_miss_arcsec(position->position, plan.target) : 0.0;
+                    const double miss_arcsec =
+                        position ? util::landing_miss_arcsec(position->position, plan.target) : 0.0;
                     std::snprintf(arcmin.data(), arcmin.size(), "%.1f", miss_arcsec / 60.0);
                     return {TickAction::Fail,
                             plan.who + " failed: the mount landed " + arcmin.data() + " arcmin from the target"};
@@ -3715,7 +3715,7 @@ private:
         const auto stationary =
             plan.tracking_at_dispatch ? read_equatorial_locked(plan.who) : read_horizontal_locked(plan.who);
         if (stationary && plan.start &&
-            util::axis_miss_arcsec(stationary->position, *plan.start) > kStartMoveToleranceArcsec) {
+            util::axis_movement_arcsec(stationary->position, *plan.start) > kStartMoveToleranceArcsec) {
             progress.started = true;
             if (goto_watch_) goto_watch_->moved = true;  // the read above dropped mutex_
             return {};
@@ -3789,7 +3789,7 @@ private:
             progress.homing_seen = true;
         }
         const bool moved = position && plan.start &&
-                           util::axis_miss_arcsec(position->position, *plan.start) > kStartMoveToleranceArcsec;
+                           util::axis_movement_arcsec(position->position, *plan.start) > kStartMoveToleranceArcsec;
         const bool result_changed = result.ok() && plan.home_before && result.value != *plan.home_before;
         progress.started = progress.started || progress.homing_seen || goto_watch_->cl_seen || moved || result_changed;
         goto_watch_->moved = goto_watch_->moved || progress.started;
@@ -4671,7 +4671,7 @@ private:
             require_locked(w.call([](RainbowAstroProtocolWrapper& protocol) { return protocol.read_declination(); }),
                            std::string(who) + " read back (:GD#)");
         const util::MountPosition now_reads{ra_read, dec_read};
-        if (util::axis_miss_arcsec(now_reads, util::MountPosition{ra, dec}) > kSyncConfirmToleranceArcsec) {
+        if (util::landing_miss_arcsec(now_reads, util::MountPosition{ra, dec}) > kSyncConfirmToleranceArcsec) {
             throw AlpacaException(
                 std::string(who) + " was not confirmed: the mount now reads " + format_position(ra_read, dec_read),
                 AlpacaError::DriverException);

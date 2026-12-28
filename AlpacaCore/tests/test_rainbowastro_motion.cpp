@@ -34,6 +34,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -591,6 +592,56 @@ TEST_CASE("Rainbow Astro Telescope Driver - an MM0 short of the target is a kept
     const std::string text = alpaca_error_message([&] { (void)d.get_slewing(); }, AlpacaError::DriverException);
     CHECK(text.find("SlewToCoordinatesAsync failed: the mount landed ") == 0);
     CHECK(text.find(" arcmin from the target") != std::string::npos);
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// #4147: a landing is judged by its distance on the sky. 60 arcsec of it at Dec -89 is 3438 arcsec of RA angle, and
+// near the zenith a large azimuth difference is a short distance.
+// Falsified by: util::landing_miss_arcsec() returning axis_movement_arcsec().
+TEST_CASE("Rainbow Astro Telescope Driver - a landing near the pole or the zenith is judged on the sky (#4147)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 22.0, 24.0), 0.0);  // far from each target
+    // Ends the GOTO, with the mount at this position.
+    const auto end_at = [&](double ra, double dec) {
+        REQUIRE(rig.step_until([&] { return rig.clock.now().time_since_epoch() >= 1s; }));
+        REQUIRE(rig.mount.goto_active());
+        rig.mount.end_goto_with('0');
+        rig.mount.set_position(ra, dec);
+    };
+    bool lands = true;
+    SECTION("a GOTO") {
+        const double dec = GENERATE(-45.0, -89.0);
+        const double miss_arcsec = GENERATE(60.0, 700.0);
+        CAPTURE(dec, miss_arcsec);
+        lands = miss_arcsec < 600.0;
+        rig.mount.set_tracking(true);
+        rig.connect();
+        const auto target = rig.meridian_target(dec);
+        d.slew_to_coordinates_async(target.first, target.second);
+        const double offset_hours = miss_arcsec / 3600.0 / 15.0 / std::cos(dec * std::numbers::pi / 180.0);
+        end_at(std::fmod(target.first + offset_hours, 24.0), dec);
+    }
+    SECTION("an Alt/Az GOTO 0.1 degree from the zenith that ends 509 arcsec away, at another azimuth") {
+        rig.mount.set_tracking(false);
+        rig.connect();
+        d.slew_to_alt_az_async(89.9, 90.0);
+        end_at(rig.mount.motion().lst_hours(), d.get_site_latitude() - 0.1);
+    }
+    std::string failure;
+    REQUIRE(rig.step_until([&] {
+        try {
+            return !d.get_slewing();
+        } catch (const alpacacore::AlpacaException& ex) {
+            failure = ex.what();
+            return true;
+        }
+    }));
+    CAPTURE(failure);
+    CHECK(failure.empty() == lands);
+    if (!lands) CHECK(failure.find("the mount landed 11.") != std::string::npos);
     CHECK(rig.mount.protocol_violations().empty());
 }
 

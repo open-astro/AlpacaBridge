@@ -28,6 +28,7 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
@@ -3015,6 +3016,16 @@ double dec_aim_missing_by(double limit) {
     return exactly_at(limit / 3600.0, limit, [](double dec) { return std::abs(dec - 0.0) * 3600.0; });
 }
 
+// The aims whose distance on the sky from RA 0.0, Dec 0.0 is exactly kLandingFarMissArcsec (#4147).
+double far_aim_ra() {
+    return exactly_at(600.0 / 54000.0, 600.0,
+                      [](double ra) { return alpacacore::util::landing_miss_arcsec({0.0, 0.0}, {ra, 0.0}); });
+}
+double far_aim_dec() {
+    return exactly_at(600.0 / 3600.0, 600.0,
+                      [](double dec) { return alpacacore::util::landing_miss_arcsec({0.0, 0.0}, {0.0, dec}); });
+}
+
 // A timed move's reach as the driver computes it, at use_fast_guide_rate()'s rate.
 double fast_nudge_reach_arcsec() { return 8.0 * (15.0 / 3600.0) * 3600.0; }
 
@@ -3089,14 +3100,16 @@ TEST_CASE(
     SECTION("RA, on the sky") {
         ra_axis = true;
         dec = 0.0;
-        ra = ra_aim_missing_by(600.0, dec);
+        ra = far_aim_ra();
         land_ra_at_zero(*rig.st, 0, ra);
         // The re-GOTO is aimed 600" past the target; it lands on the target.
         rig.st->ra_offset_script[1].store((counts_of_hours(ra) + kCountsMask + 1 - counts_of_hours(2.0 * ra)) &
                                           kCountsMask);
     }
     SECTION("Dec") {
-        dec = dec_aim_missing_by(600.0);
+        dec = far_aim_dec();
+        ra = 0.0;  // read back with no rounding, so the miss is the Dec miss alone
+        land_ra_at_zero(*rig.st, 0, ra);
         rig.st->dec_scripted.store(true);
         rig.st->dec_offset_script[0].store(-counts_of_degrees(dec));
         rig.st->dec_offset_script[1].store(counts_of_degrees(dec) - counts_of_degrees(2.0 * dec));
