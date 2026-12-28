@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <future>
@@ -295,8 +296,8 @@ TEST_CASE("Celestron motion owner - a failed pulse rearm sends no later guide ch
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
 }
 
-// #3907: a chunk that fails after a newer pulse took its axis ends nothing: the windows are the newer pulse's.
-TEST_CASE("Celestron motion owner - a failed chunk of a replaced pulse keeps the newer pulse's IsPulseGuiding",
+// #3907: a chunk that fails after a newer pulse took its axis ends nothing: the correction is the newer pulse's.
+TEST_CASE("Celestron motion owner - a failed chunk of a replaced pulse keeps the newer pulse's RA correction",
           "[celestron][telescope][pulseguiding][motion-owner]") {
     std::atomic<bool> chain_done{false};
     std::atomic<int> newer_code{-2};
@@ -314,12 +315,14 @@ TEST_CASE("Celestron motion owner - a failed chunk of a replaced pulse keeps the
     });
     REQUIRE(rig.clock.wait_for_waiters(1, 5s));
     const auto idle = rig.clock.waiter_count();
+    const double measured = rig.driver->get_right_ascension();
     rig.driver->pulse_guide(3, 5000);
     REQUIRE(rig.clock.wait_for_waiters(idle + 1, 5s));
     step_virtual(rig.clock, 2750ms);
     REQUIRE(wait_until([&] { return chain_done.load(); }, 5s));
     REQUIRE(newer_code.load() == 0);
-    // The newer pulse started at 2.75 s at the latest and holds IsPulseGuiding for its 1 s and the 1 s after it.
+    // The fake mount does not move for a guide command, so only the newer pulse's correction moves the served RA.
+    CHECK(std::abs(rig.driver->get_right_ascension() - measured) > 1e-5);
     CHECK(rig.driver->get_is_pulse_guiding());
 }
 

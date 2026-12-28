@@ -3581,18 +3581,18 @@ private:
         }
     }
 
-    // A later chunk of a pulse did not go out (#3907). Each MC_AUX_GUIDE chunk is hardware-timed, so the mount stops by
-    // itself, short of the pulse: the pulse ends here, and RA and Dec serve the measured position again, not the one
-    // the whole pulse would have reached. A newer command that took the axis owns that state. Call without mutex_.
+    // A later chunk of a pulse failed (#3907). The mount did not get the whole pulse, so RA and Dec serve the measured
+    // position again, not the one the whole pulse would have reached. The IsPulseGuiding window and the other axis's
+    // position hold keep their ends, as in 7.0.0: a chunk whose reply was lost can still run on the mount (each
+    // MC_AUX_GUIDE chunk is hardware-timed, so it stops by itself). main also ends those two windows here; 7.0.1 does
+    // not change when IsPulseGuiding reads false. A newer command that took the axis owns that state. Call without
+    // mutex_.
     void fail_pulse(const util::OperationContext& ctx, const util::MotionClaim& claim, int axis,
                     const std::string& error) {
         ALPACA_LOG_WARN("Celestron", error);
         std::lock_guard<std::mutex> lock(mutex_);
         if (!pulse_owns_locked(ctx, claim)) return;
-        const std::size_t axis_index = axis == 1 ? 1 : 0;
-        pulse_hold_[axis_index].clear();
-        pg_correction_[axis_index].clear();
-        pg_hold_[1 - axis_index].clear();
+        pg_correction_[axis == 1 ? 1 : 0].clear();
     }
 
     // A park in flight (parking_) gates the same members as a completed park:

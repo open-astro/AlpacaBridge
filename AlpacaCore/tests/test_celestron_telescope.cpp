@@ -628,9 +628,9 @@ TEST_CASE("Celestron Telescope Driver - a Dec pulse does not cut the chunk chain
     driver->set_connected(false);
 }
 
-// #3907: a long pulse whose later chunk fails ended short. The pulse is over, and the position does not include the
-// part that the mount never got.
-TEST_CASE("Celestron Telescope Driver - a failed pulse chunk ends the pulse and RA and Dec leave out its unsent part",
+// #3907: a long pulse whose later chunk fails ended short: the position does not include the part that the mount
+// never got. IsPulseGuiding keeps the end of the whole pulse, as in 7.0.0 (the failed chunk can still run on the mount).
+TEST_CASE("Celestron Telescope Driver - a failed pulse chunk leaves the unsent part of the pulse out of RA and Dec",
           "[celestron][telescope][unit][pulseguide]") {
     const int direction = GENERATE(0, 2);  // North (Dec), East (RA)
     CAPTURE(direction);
@@ -642,12 +642,16 @@ TEST_CASE("Celestron Telescope Driver - a failed pulse chunk ends the pulse and 
     alpacacore::test::FakeTaskClock clock;
     auto driver = connect_pulse_guide_mount(server, clock);
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
-    // The chain's second chunk fails before its write, as a write that the link refuses does.
-    std::atomic<int> failed_chunks{0};
-    alpacacore::vendor::celestron::set_pulse_chunk_hook_for_testing(*driver, [&failed_chunks] {
-        ++failed_chunks;
-        throw std::runtime_error("failed rearm");
+    std::atomic<bool> chain_done{false};
+    alpacacore::vendor::celestron::set_pulse_spawn_for_testing(*driver, [&chain_done](std::function<void()> body) {
+        return std::thread([body = std::move(body), &chain_done] {
+            body();
+            chain_done.store(true);  // the chain kept its failure and returned
+        });
     });
+    // The chain's second chunk fails before its write, as a write that the link refuses does.
+    alpacacore::vendor::celestron::set_pulse_chunk_hook_for_testing(*driver,
+                                                                    [] { throw std::runtime_error("failed rearm"); });
     REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
     const std::size_t idle_waiters = clock.waiter_count();
     // The canned mount stays at RA 0 h, Dec 0 degrees.
@@ -658,12 +662,14 @@ TEST_CASE("Celestron Telescope Driver - a failed pulse chunk ends the pulse and 
     CHECK(driver->get_is_pulse_guiding());
     REQUIRE(clock.wait_for_waiters(idle_waiters + 1, std::chrono::seconds(5)));
     clock.advance(std::chrono::milliseconds(2550));
-    REQUIRE(alpacacore::test::wait_until([&] { return failed_chunks.load() == 1; }, std::chrono::seconds(5)));
-    // The clock stays at 2.55 s, where the windows of the whole pulse (6 s and more) are still open unless the failure
-    // closes them. Real time: the chain's thread closes them after the hook returns.
-    CHECK(alpacacore::test::wait_until([&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(2)));
+    REQUIRE(alpacacore::test::wait_until([&] { return chain_done.load(); }, std::chrono::seconds(5)));
+    // The clock stays at 2.55 s, where the correction of the whole pulse (6 s and more) is still open unless the
+    // failure closes it.
     CHECK(driver->get_right_ascension() == 0.0);
     CHECK(driver->get_declination() == 0.0);
+    CHECK(driver->get_is_pulse_guiding());  // to the end of the whole pulse and its 1 s, as before
+    clock.advance(std::chrono::milliseconds(3500));
+    CHECK_FALSE(driver->get_is_pulse_guiding());
     driver->set_connected(false);
 }
 
