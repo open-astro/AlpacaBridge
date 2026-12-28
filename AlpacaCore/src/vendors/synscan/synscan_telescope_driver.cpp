@@ -2276,7 +2276,6 @@ public:
             // A stop claims nothing (#2263). The cancel also ends a synchronous slew's landing nudge at once, so the
             // stops below wait for its stop only.
             cancel_motion_locked(util::MotionOwner::kBothAxes);
-            move_axis_cap_.cancel_all();
         }
         join_pulse_bodies();
         {
@@ -2340,6 +2339,9 @@ public:
                 // The mount may still be moving: leave Slewing and the rest of the slew state as they were.
                 throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
             }
+            // #3905: only answered stops end the caps. mutex_ has been held since the turn ended, so a cap stop queued
+            // behind it finds its body cancelled.
+            move_axis_cap_.cancel_all();
             hold_tracking_reads_locked();  // the stops went out: the handset reads a moving mode while the axes settle
             if (was_moving) {
                 quiet_polls_after_stop_locked();

@@ -674,6 +674,20 @@ TEST_CASE("SynScan slot - a refused start over a waiting slew ends the MoveAxis 
     }
 }
 
+// The axis may still turn after an AbortSlew whose stops were not sent, so the jog keeps its limit.
+TEST_CASE("SynScan slot - an AbortSlew that cannot be sent leaves the MoveAxis its limit (#3905)",
+          "[synscan][telescope][slot][goto-safety][send-fault]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    SendFault fault(EHOSTUNREACH, [](const std::string&) { return true; });
+    Rig rig;
+    const auto cap = jog_capped(rig, 1);
+    fault.arm();
+    require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    fault.disarm();
+    REQUIRE(axis_stops(rig, 1) == 0);
+    CHECK(step_cap_until(rig, cap, [&] { return axis_stops(rig, 1) > 0; }));
+}
+
 // The stops in front of the GOTO are on the wire when the client starts a new jog. A GOTO sent now would end it.
 TEST_CASE("SynScan slot - a slew that loses the mount during its MoveAxis stops sends no GOTO (#4014)",
           "[synscan][telescope][async][slot][goto-safety]") {
