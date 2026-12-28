@@ -4043,6 +4043,24 @@ TEST_CASE("SynScan AbortSlew - a refused stop check still restores tracking (#41
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan AbortSlew - with nothing moving a failed tracking restore raises (#4196)",
+          "[synscan][telescope][abort][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->set_tracking(true));
+    st->reject_tracking.store(true);
+    require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_tracking());
+    st->reject_tracking.store(false);
+    REQUIRE_NOTHROW(driver->abort_slew());
+    CHECK(driver->get_tracking());
+    driver->set_connected(false);
+}
+
 // The resend's `T` is read at its own turn and its failure is published (#1722, decision 0016 rule 6).
 TEST_CASE("SynScan AbortSlew - a resend whose tracking restore fails leaves Tracking false (#3202)",
           "[synscan][telescope][goto-safety]") {
