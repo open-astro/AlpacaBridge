@@ -189,6 +189,10 @@ constexpr auto kProbeHoldWaitBound = kPollSampleWaitBound + kReadbackTickHuntBud
 constexpr int kReadbackTickHuntJumps = 3;
 constexpr auto kReadbackTickHuntInterval = std::chrono::milliseconds(50);
 // A rise of at least half a second of RA between consecutive reads is the tick; tracking only lowers RA between.
+// #4173: the closest to a celestial pole that Park aims, in degrees of Dec. A handset can drive the Dec axis away from
+// the pole when a GOTO goes to it: on the EQM-35 Pro (`V` reply 042800) GOTOs at hour angle +6 h landed at Dec -89,
+// -89.5 and -89.75, and ran away at -89.9 and -90.
+constexpr double kMaxParkDecDegrees = 89.5;
 constexpr double kReadbackTickJumpHours = 0.5 / 3600.0;
 constexpr auto kReadbackTickValidity = std::chrono::seconds(120);
 // A corrected read can be one second of RA off when it falls inside the tick's uncertainty; the last known RA
@@ -1205,6 +1209,11 @@ public:
                 park_target_first = park_ra_from_hour_angle(lst, park_hour_angle_hours_);
                 park_target_second = park_dec_degrees_;
                 util::validate_ra_dec(park_target_first, park_target_second, "Park");
+            }
+            // #4173: a SetPark made at the home position saves the pole too, so the bound is on the GOTO's target. A
+            // Dec beyond the pole is not a position; it stays as it is, and the GOTO refuses it.
+            if (!park_altaz && std::abs(park_target_second) <= 90.0) {
+                park_target_second = std::clamp(park_target_second, -kMaxParkDecDegrees, kMaxParkDecDegrees);
             }
             // Nothing below refuses: supersede and claim only now, so a refused Park leaves the body and the pulses
             // in flight alone.
@@ -4783,7 +4792,7 @@ private:
     // hour angle +6 h: at the pole the dec axis lies in the meridian plane at HA +/-6 h, which is the
     // counterweight-down home (kHomeHourAngleOffsetHours in the Sky-Watcher direct driver). HA +6 h is a quarter turn
     // west of the meridian, so the handset's counterweight-never-above-horizontal rule picks the side with the bar
-    // straight down.
+    // straight down. Park aims 0.5 degrees short of the pole (kMaxParkDecDegrees, #4173).
     void store_default_park_position(std::unique_lock<std::mutex>& lock) {
         std::optional<AlignmentMode> alignment;
         try {
