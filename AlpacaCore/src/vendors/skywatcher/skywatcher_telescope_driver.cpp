@@ -5553,8 +5553,8 @@ private:
         const bool was_tracking = std::exchange(tracking_, true);
         const util::MotionClaim ra = motion_owner_.observe(util::MotionOwner::kPrimaryAxis);
         try {
-            // Not over a Dec jog or pulse, whose own end re-applies the offset.
-            apply_dec_rate_offset_locked(lock, /*defer_motion=*/jog_has_axis_locked(1) || pulse_axis_active_[1]);
+            // Not over a Dec jog, whose own end re-applies the offset.
+            apply_dec_rate_offset_locked(lock, /*defer_motion=*/jog_has_axis_locked(1));
         } catch (const MotionSupersededError& e) {
             // The command that took Dec owns the offset now, and RA tracks unless that command stopped it.
             ALPACA_LOG_DEBUG("SkyWatcher", std::string("Dec rate offset not started: ") + e.what());

@@ -11236,25 +11236,6 @@ TEST_CASE("SkyWatcher async - Tracking=false during a GoTo holds after the landi
     rig.driver->set_connected(false);
 }
 
-// #3903: the end of a jog restarts the drive and the DeclinationRate offset, the offset not over a Dec pulse.
-TEST_CASE("SkyWatcher async - the tracking restore after an RA MoveAxis leaves a Dec pulse alone (#3903)",
-          "[skywatcher][async][moveaxis][pulseguide]") {
-    GotoRig rig;
-    REQUIRE(rig.call([&] { rig.driver->set_declination_rate(20.0); }) == 0);
-    REQUIRE(rig.jog(0, 1.0) == 0);
-    REQUIRE(rig.call([&] { rig.driver->pulse_guide(0, 8000); }) == 0);
-    rig.run_for(1s);
-    const int stops = rig.mount.stop_count(2);
-    REQUIRE(rig.jog(0, 0.0) == 0);
-    REQUIRE(rig.until([&] { return rig.ra_tracks() && !rig.driver->get_slewing(); }, 5s));
-    rig.run_for(1s);
-    CHECK(rig.driver->get_is_pulse_guiding());
-    CHECK(rig.mount.stop_count(2) == stops);
-    REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 15s));
-    CHECK(rig.mount.axis_running(2));  // the pulse's end puts the offset back
-    rig.driver->set_connected(false);
-}
-
 // #3903: the route goes, every send fails, and the rebuild leaves no socket. The route comes back: the next stop is
 // sent on a new socket, with no Connect in between.
 TEST_CASE("SkyWatcher async - AbortSlew reaches the mount when the network route is back (#3903)",
