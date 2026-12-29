@@ -3447,10 +3447,42 @@ std::vector<std::string> drop_unreadable_selectors(nlohmann::json& config,
 
 }  // namespace
 
+// One configuredevice, removedevice or updatedevice call at work on `devices` (issue #4021): a second call that names
+// one of them waits for the first to end, so the registry and the stored list change together. It is no mutex over all
+// edits, because a call can wait here for a Connect of its device, up to connect_wait_limit(): an edit of another
+// device goes on. Taken before the op mutex and every store lock, all devices in one step, so two calls cannot wait for
+// each other. Nothing that a driver destructor, a bind hook or a Connect waits for may take it. configuredevice
+// destroys the driver it replaces while it holds this and before it stores the new entry, so what a Connect in progress
+// learned about the old unit is not written into the entry of the new one. removedevice has no new entry and destroys
+// its driver after this has ended: a destructor that is slow, or hangs in a vendor library, holds up no other call.
+class Router::DeviceEdit {
+public:
+    DeviceEdit(Router& router, std::set<EditedDevice> devices) : router_(router), devices_(std::move(devices)) {
+        std::unique_lock<std::mutex> lock(router_.device_edits_mutex_);
+        router_.device_edit_ended_.wait(lock, [this] {
+            return std::none_of(devices_.begin(), devices_.end(), [this](const EditedDevice& device) {
+                return router_.device_edits_.count(device) != 0;
+            });
+        });
+        router_.device_edits_.insert(devices_.begin(), devices_.end());
+    }
+    ~DeviceEdit() {
+        std::lock_guard<std::mutex> lock(router_.device_edits_mutex_);
+        for (const EditedDevice& device : devices_) router_.device_edits_.erase(device);
+        router_.device_edit_ended_.notify_all();
+    }
+    DeviceEdit(const DeviceEdit&) = delete;
+    DeviceEdit& operator=(const DeviceEdit&) = delete;
+
+private:
+    Router& router_;
+    const std::set<EditedDevice> devices_;
+};
+
 // The device a configuredevice call replaces, out of the registry while the new
 // one registers. Unless replaced() ran, it goes back as it was, connection
-// included, so a refused edit changes nothing. Its stored entry is left alone
-// until the new one is stored.
+// included, so a refused edit changes nothing: the caller's DeviceEdit keeps its
+// number free. Its stored entry is left alone until the new one is stored.
 class Router::DeviceBeingReplaced {
 public:
     DeviceBeingReplaced(Router& router, const PersistedKey& key) : router_(router), key_(key) {
@@ -3540,6 +3572,13 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
             }
         }
         config.erase("replaces");
+
+        // Held from the choice of the uniqueId until the new entry is stored (issue #4021).
+        std::set<EditedDevice> edited;
+        for (const auto& key : {persisted_key(config), replaces}) {
+            if (key) edited.emplace(key->device_type, key->device_number);
+        }
+        const DeviceEdit edit(*this, std::move(edited));
 
         // Decision 0018 and open-astro#2292: the uniqueId this call keeps or mints,
         // and its slot under the entry cap, held until this call returns.
@@ -3644,13 +3683,20 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
         
         auto& registry = alpacacore::management::DeviceRegistry::instance();
 
+        // No other edit of this device runs until its driver and its stored entry are both out (issue #4021). The
+        // driver is declared first: its destructor can take long, so it runs when the stored entry is gone too
+        // (issue #3922) and `edit` has ended.
+        std::shared_ptr<alpacacore::AlpacaDriver> device;
+        const DeviceEdit edit(*this, {{device_type_str, device_number}});
+        device = registry.get_device(device_type, device_number);
+
         // Drop any per-client Connected registrations before the driver goes
         // away; a re-registered device at the same address must start clean.
         // The op mutex is held across clear + registry removal so an
         // in-flight connection op on this device can't re-register between
         // the clear and the removal (PR #161 review).
         bool was_registered = false;
-        if (auto device = registry.get_device(device_type, device_number)) {
+        if (device) {
             {
                 const auto op_mutex =
                     client_ledger_->op_mutex(device.get(), [&device] { return device_is_current(device); });
@@ -3668,8 +3714,6 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
             // the registering handlers refuse a device the registry no
             // longer resolves (PR #164 review).
             client_ledger_->purge(device.get());
-        } else {
-            was_registered = registry.unregister_device(device_type, device_number);
         }
 
         // The removed entry's unique ID names its secrets (decision 0004 rule 5), so it is read before the removal.
@@ -3751,6 +3795,7 @@ Response Router::handle_update_device(const Request& request, std::uint32_t serv
             return refuse("Nothing to update: send apertureDiameter and/or focalLength (metres)");
         }
 
+        const DeviceEdit hold(*this, {{"telescope", device_number}});  // issue #4021
         auto device = alpacacore::management::DeviceRegistry::instance().get_device(alpacacore::DeviceType::Telescope,
                                                                                     device_number);
         auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());

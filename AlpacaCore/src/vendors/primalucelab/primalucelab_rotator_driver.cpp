@@ -26,9 +26,11 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "primalucelab_session.h"
 
@@ -88,6 +90,7 @@ public:
     }
 
     int get_device_number() const override { return device_number_; }
+    void set_hooks_for_testing(PrimaLuceMotionHooks hooks) { hooks_ = std::move(hooks); }
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return session_.consume_link_lost_at();
     }
@@ -189,18 +192,16 @@ public:
         ensure_link_healthy(*link);
         std::lock_guard<std::mutex> lock(mutex_);
         reverse_ = reverse;
-        move_hold_.clear();
-        settle_hold_.clear();
-        saw_moving_ = false;
     }
 
     bool get_is_moving() const override {
         const PrimaLuceRotatorStatus status = read_status();
         const auto now = clock_.now();
         std::lock_guard<std::mutex> lock(mutex_);
-        const double position = wrap(mechanical_of(status.device_degrees, reverse_) + sync_offset_);
-        const bool at_target =
-            has_target_position_ && std::fabs(angle_between(position, target_position_)) <= kArrivalToleranceDegrees;
+        // Judged in the ARCO's own frame, against the angle sent: a Sync, a Reverse change or a TargetPosition write
+        // during a move turns nothing, so it does not change the answer (#3913).
+        const double off = angle_between(status.device_degrees, move_target_device_);
+        const bool at_target = settle_on_target_ && std::fabs(off) <= kArrivalToleranceDegrees;
         if (status.moving) {
             move_hold_.clear();
             settle_hold_.clear();
@@ -215,8 +216,8 @@ public:
             // Stopped off the target: INDI gives the ARCO up to 3 s to settle.
             if (settle_hold_.until() == util::HoldWindow::mono::min()) settle_hold_.arm(now, kSettleHold);
             if (settle_hold_.active(now)) return true;
-            ALPACA_LOG_WARN(kLog, "ARCO stopped " + std::to_string(angle_between(position, target_position_)) +
-                                      " deg from the target " + std::to_string(target_position_));
+            ALPACA_LOG_WARN(kLog, "ARCO stopped " + std::to_string(off) + " deg from the angle it was sent to (" +
+                                      std::to_string(move_target_device_) + " deg in its own frame)");
         }
         saw_moving_ = false;
         settle_hold_.clear();
@@ -257,14 +258,14 @@ public:
     void halt() override {
         const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
-        lose_link_if_fault_stale(*link);
+        // Before the calls below wait for the wire, which a move may get first (#3922).
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            move_hold_.clear();
-            settle_hold_.clear();
-            saw_moving_ = false;
-            settle_on_target_ = false;  // a halted move does not settle; TargetPosition stays the last target
+            ++motion_generation_;
+            end_move_locked();  // a halted move does not settle; TargetPosition stays the last target
         }
+        if (hooks_.halt_before_stop) hooks_.halt_before_stop();
+        lose_link_if_fault_stale(*link);
         // Sent even while a fault stands: a stop is never withheld. A latched fault still fails the call below.
         try {
             if (link->rotator_stop() == PrimaLuceAck::Refused) ALPACA_LOG_WARN(kLog, "ARCO refused MOT_STOP (Halt)");
@@ -279,21 +280,24 @@ public:
     void move(double position) override {
         // IRotator.Move: relative to the current Position.
         validate_angle(position);
+        const std::uint64_t generation = motion_generation();
         const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         status_cache_.invalidate();  // relative to the live angle, not a frame up to one TTL old
         const double current = get_position();
-        start_move(link, wrap(current + position));
+        start_move(link, wrap(current + position), generation);
     }
 
     void move_absolute(double position) override {
         validate_angle(position);
+        const std::uint64_t generation = motion_generation();
         const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
-        start_move(connected_link(), wrap(position));
+        start_move(connected_link(), wrap(position), generation);
     }
 
     void move_mechanical(double position) override {
         validate_angle(position);
+        const std::uint64_t generation = motion_generation();
         const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         double target = 0.0;
@@ -301,7 +305,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             target = wrap(wrap(position) + sync_offset_);
         }
-        start_move(link, target);
+        start_move(link, target, generation);
     }
 
     void sync(double position) override {
@@ -384,38 +388,66 @@ private:
 
     // @p target is a Position (synced, in the current direction). The ARCO is sent the angle in its own frame,
     // inside its travel, so it never turns through its +-180 stop.
-    void start_move(const std::shared_ptr<PrimaLuceLink>& link, double target) {
+    // @p generation is motion_generation() at the start of the client's call.
+    void start_move(const std::shared_ptr<PrimaLuceLink>& link, double target, std::uint64_t generation) {
         ensure_link_healthy(*link);
         double device_target = 0.0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             device_target = device_for_mechanical(wrap(target - sync_offset_), reverse_);
-            target_position_ = target;
-            has_target_position_ = true;
-            settle_on_target_ = true;
-            saw_moving_ = false;
-            settle_hold_.clear();
-            move_hold_.arm(clock_.now(), kMoveHold);
         }
+        if (hooks_.move_before_send) hooks_.move_before_send();
         PrimaLuceAck ack = PrimaLuceAck::Silent;
         try {
-            ack = link->rotator_move(device_target);
+            ack = link->rotator_move(device_target, [&] {
+                std::lock_guard<std::mutex> lock(mutex_);
+                throw_if_cancelled_locked(generation);
+                target_position_ = target;
+                has_target_position_ = true;
+                move_target_device_ = device_target;
+                settle_on_target_ = true;
+                saw_moving_ = false;
+                settle_hold_.clear();
+                move_hold_.arm(clock_.now(), kMoveHold);
+            });
         } catch (...) {
-            clear_holds();
+            clear_holds(generation);
             status_cache_.invalidate();
             throw;
         }
         status_cache_.invalidate();
         if (ack == PrimaLuceAck::Refused) {
-            clear_holds();
+            clear_holds(generation);
             throw AlpacaException("The ARCO refused the move to " + std::to_string(target) + " deg",
                                   AlpacaError::DriverException);
         }
         // Silent: the answer had no "done" (logged by the link); the move is watched through the status frame.
     }
 
-    void clear_holds() {
+    // Caller holds mutex_. Issue #3922: a Halt or a Disconnect since @p generation cancels the move, which is then
+    // never sent. Called under the session's I/O lock, right before the command, so no stop can go out in between.
+    void throw_if_cancelled_locked(std::uint64_t generation) const {
+        if (generation == motion_generation_) return;
+        if (!connected_.load()) throw AlpacaException("Rotator not connected", AlpacaError::NotConnected);
+        throw AlpacaException("The move was cancelled by a Halt or a Disconnect before it was sent",
+                              AlpacaError::InvalidOperation);
+    }
+
+    // The Halts and Disconnects so far. A move reads it before anything else.
+    std::uint64_t motion_generation() const {
         std::lock_guard<std::mutex> lock(mutex_);
+        return motion_generation_;
+    }
+
+    // A move that failed or was refused. After a Halt or a Disconnect there is nothing of it left, and the state may
+    // be a newer move's.
+    void clear_holds(std::uint64_t generation) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (generation == motion_generation_) end_move_locked();
+    }
+
+    // Caller holds mutex_. No move is under way any more (halted, failed, refused, torn down).
+    void end_move_locked() {
         move_hold_.clear();
         settle_hold_.clear();
         saw_moving_ = false;
@@ -426,10 +458,8 @@ private:
         connected_.store(false);
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            move_hold_.clear();
-            settle_hold_.clear();
-            saw_moving_ = false;
-            settle_on_target_ = false;
+            ++motion_generation_;
+            end_move_locked();
             has_target_position_ = false;
             target_position_ = 0.0;
         }
@@ -446,16 +476,20 @@ private:
     std::string host_;
     std::string port_;
     std::string serial_;
-    // Leaf state lock: target, holds, Reverse and the Sync offset. Never held across an exchange.
+    PrimaLuceMotionHooks hooks_;  // test seam, set before any other thread uses the driver
+    // Leaf state lock: target, holds, Reverse and the Sync offset. Never held across an exchange; taken under the
+    // session's I/O lock right before a move goes out.
     mutable std::mutex mutex_;
     mutable util::HoldWindow move_hold_;
     mutable util::HoldWindow settle_hold_;
     mutable bool saw_moving_ = false;
     double target_position_ = 0.0;
     bool has_target_position_ = false;
-    bool settle_on_target_ = false;  // a move is under way to target_position_; Halt and a failed move clear it
-    bool reverse_ = false;           // the client's Reverse; kept across a reconnect, not across a restart
-    double sync_offset_ = 0.0;       // Position - MechanicalPosition; persisted by RotatorSyncOffsetStore
+    double move_target_device_ = 0.0;      // the angle last sent, in the ARCO's own frame
+    bool settle_on_target_ = false;        // a move went out to move_target_device_; Halt and a failed move clear it
+    bool reverse_ = false;                 // the client's Reverse; kept across a reconnect, not across a restart
+    double sync_offset_ = 0.0;             // Position - MechanicalPosition; persisted by RotatorSyncOffsetStore
+    std::uint64_t motion_generation_ = 0;  // Halts and Disconnects so far; a move that sees it change is not sent
     mutable util::TtlStatusCache<PrimaLuceRotatorStatus> status_cache_;
 };
 
@@ -485,6 +519,10 @@ std::unique_ptr<RotatorDriver> create_primalucelab_rotator_by_index(int device_n
 std::optional<util::TaskClock::clock::time_point> consume_primalucelab_rotator_link_lost_at_for_testing(
     RotatorDriver& driver) {
     return dynamic_cast<PrimaLuceRotatorDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_primalucelab_rotator_hooks_for_testing(RotatorDriver& driver, PrimaLuceMotionHooks hooks) {
+    dynamic_cast<PrimaLuceRotatorDriver&>(driver).set_hooks_for_testing(std::move(hooks));
 }
 
 }  // namespace alpacacore::vendor::primalucelab

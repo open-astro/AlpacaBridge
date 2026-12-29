@@ -1,0 +1,2 @@
+### Fixed
+- **OnStep: `Tracking=true` during a park is refused** (AlpacaCore, issue #4255): the driver sent it, and OnStepX accepts it while the mount parks. A mount with servo motors, or with `MOUNT_ENABLE_IN_STANDBY ON`, could then report parked and keep tracking away from the park position. The write now fails with `InvalidOperation` until the park ends, and the park runs on. `Tracking=false` is still sent. Found in the OnStepX source; not tested on a mount.

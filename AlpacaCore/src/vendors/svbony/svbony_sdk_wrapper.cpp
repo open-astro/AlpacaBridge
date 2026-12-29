@@ -250,6 +250,14 @@ void throw_on_error(SVB_ERROR_CODE code, const std::string& context) {
     throw AlpacaException(context + ": " + error_code_to_string(code), map_error_code(code));
 }
 
+// For a read whose other failures the caller gets as "no value": a camera that is gone is an error, so the driver drops
+// the link (#3910).
+void throw_if_camera_gone(SVB_ERROR_CODE code, const std::string& context) {
+    if (code == SVB_ERROR_CAMERA_CLOSED || code == SVB_ERROR_CAMERA_REMOVED) {
+        throw_on_error(code, context);
+    }
+}
+
 // `out` is a by-value parameter, not a local: gcov charges a returned local's exception cleanup to the closing
 // brace, a line no case can reach (#2878, #2900).
 SVBCameraInfo convert_camera_info(const SVB_CAMERA_INFO& info, const SVB_CAMERA_PROPERTY& prop,
@@ -431,6 +439,7 @@ bool SVBSDKWrapper::get_control_value(int camera_id, SVBControlType type, long& 
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
     SVB_BOOL auto_flag = SVB_FALSE;
     SVB_ERROR_CODE code = SVBGetControlValue(camera_id, to_svb_control_type(type), &value, &auto_flag);
+    throw_if_camera_gone(code, "SVBGetControlValue");
     if (code != SVB_SUCCESS) {
         return false;
     }
@@ -536,6 +545,7 @@ std::string SVBSDKWrapper::get_serial_number(int camera_id) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
     SVB_SN sn{};
     SVB_ERROR_CODE code = SVBGetSerialNumber(camera_id, &sn);
+    throw_if_camera_gone(code, "SVBGetSerialNumber");
     if (code != SVB_SUCCESS) {
         return "";
     }

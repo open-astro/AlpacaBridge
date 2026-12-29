@@ -29,10 +29,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <thread>
 
+#include "../src/vendors/wandererastro/wandererastro_stream_session.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_pty_write.h"
@@ -486,6 +489,30 @@ TEMPLATE_TEST_CASE("WandererAstro stream link - EBADF on the device's fd loses t
     CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, milliseconds(2000)));
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK(driver->get_link_fault().empty());  // decision 0009 rule 5: a Disconnect clears the reason
+}
+
+// Issue #3912: the system can refuse a new thread. The Connect that meets it must give the port back, or every later
+// Connect is refused as already connected until the driver is replaced.
+TEMPLATE_TEST_CASE("WandererAstro stream link - a refused reader thread fails the Connect and frees the port",
+                   "[wandererastro][unit][fake][issue3912]", CoverLink, WheelLink, BoxLink) {
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(20));
+    auto driver = TestType::make(fake.slave_path());
+    wanderer::detail::set_reader_spawn_for_testing([](const std::function<void()>&) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    std::string message;
+    const int code = alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message);
+    wanderer::detail::set_reader_spawn_for_testing({});
+    CHECK(code == AlpacaError::DriverException);
+    CHECK(message.find("could not start its reader thread") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    TestType::require_live(*driver);
+    driver->set_connected(false);
 }
 
 // ---------------------------------------------------------------------------

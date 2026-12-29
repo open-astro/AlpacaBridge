@@ -114,6 +114,9 @@ public:
     /// Every exchange without a timeout gets the transport's: 500 ms over USB, 1000 ms over TCP (room for the re-send).
     using Timeout = std::optional<std::chrono::milliseconds>;
     AuxFrame exchange(const AuxFrame& request, Timeout timeout = std::nullopt);
+    /// resync() and exchange() in one hold of the link: an exchange of another thread that times out while this one
+    /// waits for the link cannot refuse it. For a command that must reach the device, a stop above all (#3922).
+    AuxFrame resync_and_exchange(const AuxFrame& request, Timeout timeout = std::nullopt);
     std::uint32_t get_axis_position(CgxAxis axis, Timeout timeout = std::nullopt);
     void set_axis_position(CgxAxis axis, std::uint32_t position, Timeout timeout = std::nullopt);
     void goto_axis_fast(CgxAxis axis, std::uint32_t position, Timeout timeout = std::nullopt);
@@ -127,6 +130,9 @@ public:
 
 private:
     void goto_axis(CgxAxis axis, std::uint32_t position, std::uint8_t command, const char* operation, Timeout timeout);
+    std::chrono::milliseconds checked_timeout(Timeout requested) const;
+    void resync_locked();
+    AuxFrame exchange_locked(const AuxFrame& request, std::chrono::milliseconds timeout);
     AuxFrame await_reply_locked(const AuxFrame& wire, const std::vector<std::uint8_t>& bytes,
                                 std::chrono::steady_clock::time_point sent,
                                 std::chrono::steady_clock::time_point deadline);

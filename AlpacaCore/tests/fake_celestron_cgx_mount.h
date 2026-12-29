@@ -739,8 +739,9 @@ private:
             case 0x25:
                 if (request.payload.size() != 1) return std::nullopt;
                 axis.home_searching_reads = 0;
-                axis.tracking = false;
                 axis.motion_remainder = 0;
+                // Rate 0 ends a slew, home or jog, not tracking: only a zero 0x06 rate does (#3908, rig 2026-12-28).
+                if (request.payload[0] != 0) axis.tracking = false;
                 if (request.payload[0] == 0) {
                     axis.stop_reads_remaining = stop_completion_reads_.load();
                     std::tie(axis.post_stop_motion_remaining, axis.post_stop_motion_step) =

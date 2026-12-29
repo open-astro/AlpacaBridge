@@ -42,7 +42,7 @@ What the rig showed (ESATTO 2" LP with an ARCO 2", ESATTO 2", SESTO SENSO 3 and 
   A get of a key the firmware does not know answers `{"res":{"get":{"MOT1":{"ERROR":"..."}}}}` (INDI).
 - `set` and `cmd` answer the string `done` when accepted. The driver accepts a `done` anywhere under
   `res.<verb>.<node>` (for `GOTO`, the vendor driver's path puts it at `res.cmd.MOT1.GOTO`) and treats an
-  `ERROR` there as a refusal.
+  `ERROR` there, above it or in a line that is no `res` as a refusal.
 - Some readings arrive as JSON strings (`NTC_T`, `EXT_T`, `VIN_12V`). The driver reads a number or a
   numeric string alike.
 

@@ -34,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -1430,4 +1431,39 @@ TEST_CASE("iOptron iEAF - Halt during teardown cannot stamp the old loss",
     clock.refill.release();
     CHECK(read.get() == kNotConnected);
     disconnect.get();
+}
+
+// Issue #3922: a Halt could stop the focuser ahead of a move that was still waiting for the wire, and it then moved.
+// Falsified by: ioptron_ieaf_focuser_driver.cpp move() passing no check to move_to() or reading the generation after
+// the hook, or halt() or teardown_locked() not counting it up (:FM goes out).
+TEST_CASE("iOptron iEAF Focuser Driver - a Halt or a Disconnect cancels a move that was not sent yet",
+          "[ioptron][focuser][unit][halt-race]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
+    driver->set_connected(true);
+    const auto during_move = [&](std::function<void()> hook) {
+        alpacacore::vendor::ioptron::set_ieaf_move_hook_for_testing(*driver, std::move(hook));
+    };
+    SECTION("Halt") {
+        during_move([&] { driver->halt(); });
+        require_alpaca_error([&] { driver->move(5000); }, alpacacore::AlpacaError::InvalidOperation);
+        CHECK(fake.count(":FQ#") == 1);
+    }
+    SECTION("Disconnect") {
+        during_move([&] { driver->set_connected(false); });
+        require_alpaca_error([&] { driver->move(5000); }, alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("Disconnect and Connect") {
+        during_move([&] {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        });
+        require_alpaca_error([&] { driver->move(5000); }, alpacacore::AlpacaError::InvalidOperation);
+    }
+    CHECK(fake.count(":FM") == 0);
+
+    during_move({});
+    if (!driver->get_connected()) driver->set_connected(true);
+    driver->move(5000);  // the next move is not affected
+    CHECK(fake.count(":FM") == 1);
 }

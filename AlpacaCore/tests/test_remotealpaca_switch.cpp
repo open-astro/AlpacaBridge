@@ -1055,102 +1055,44 @@ TEST_CASE(
     CHECK(s.get_switch_value(0) == 0.5);  // the poll's frame was published
 }
 
-namespace {
-
-struct RaceOutcome {
-    bool inside = false;  // the write's body ran inside the Connect
-    std::string name;
-    int value_reads = 0;  // GetSwitchValue calls the reconnect made
-};
-
-// A write checked while connected, queued behind another command, whose body runs during the next Connect: after the
-// Connect read the switches' limits (its last CanAsync read) and before its first frame is published. The body wins the
-// client's call lock only between two of the Connect's calls, so `inside` says whether this attempt got there.
-RaceOutcome write_during_a_connect(bool rename) {
-    alpacacore::test::Latch first_held;
-    alpacacore::test::Latch waiting;
-    std::atomic<bool> a_held{false};
-    std::atomic<bool> armed{false};
-    std::atomic<bool> b_put{false};
-    std::atomic<bool> b_done{false};
-    std::atomic<bool> frame_seen{false};
-    std::atomic<bool> b_inside{false};
-    Rig rig;
-    const char* put = rename ? "/setswitchname" : "/setswitchvalue";
-    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
-        if (armed.load()) {
-            const bool get = request.method == "GET";
-            if (get && request.url.find("/canasync?") != std::string::npos &&
-                request.url.find("Id=2") != std::string::npos) {
-                waiting.release();  // the Connect's last read of the limits: the write queues its body
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            } else if (!get && request.url.find(put) != std::string::npos) {
-                b_put = true;
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the Connect stores its limits
-            } else if (get && request.url.find("/getswitchvalue?") != std::string::npos && b_put.load() &&
-                       !frame_seen.exchange(true)) {
-                // The first frame's first call: the write ends before the Connect publishes and reads Connected.
-                b_inside = alpacacore::test::wait_until([&] { return b_done.load(); }, kRendezvous);
-            }
-        }
-        return rig.upstream.answer(request);
-    });
-    rig.connect();
-    auto& s = *rig.driver;
-    remote::set_command_hook_for_testing(s, [&] {
-        if (!a_held.exchange(true)) first_held.block();
-    });
-    remote::set_command_waiting_hook_for_testing(s, [&] { waiting.block(); });
-    std::thread a([&] { s.set_switch(0, false); });  // holds the command order
-    REQUIRE(first_held.wait_entered());
-    std::thread b([&] {
-        try {
-            if (rename) {
-                s.set_switch_name(0, "New");
-            } else {
-                s.set_switch_value(0, 0.5);
-            }
-        } catch (const std::exception&) {  // the attempt is judged on what the Connect serves
-        }
-        b_done = true;
-    });
-    CHECK(waiting.wait_entered());  // checked while connected, waits for the order
-    first_held.release();
-    a.join();
-    s.set_connected(false);
-    const int reads = rig.upstream.calls("getswitchvalue");
-    armed = true;
-    s.set_connected(true);
-    b.join();
-    armed = false;
-    RaceOutcome outcome;
-    outcome.inside = b_inside.load();
-    outcome.name = s.get_switch_name(0);
-    outcome.value_reads = rig.upstream.calls("getswitchvalue") - reads;
-    return outcome;
-}
-
-}  // namespace
-
-// Falsified by: remotealpaca_switch_driver.cpp:340 set_switch_name's `get_connected()` replaced with true (a rename
-// whose caller passed its checks before a Disconnect overwrites the name the next Connect read) and :435
-// write_through's `get_connected()` replaced with true (such a write bumps the snapshot's epoch, drops the Connect's
-// first frame, and the Connect samples again).
+// A write checked while connected, queued behind another, and released after the next Connect.
 TEST_CASE("Remote Alpaca Switch Driver - a write checked before a Disconnect changes nothing of the next Connect",
           "[remotealpaca][switch][unit]") {
     for (const bool rename : {true, false}) {
         INFO("write: " << (rename ? "a rename" : "a SetSwitchValue"));
-        bool inside = false;
-        for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
-            const RaceOutcome outcome = write_during_a_connect(rename);
-            if (!outcome.inside) continue;
-            inside = true;
-            if (rename) {
-                CHECK(outcome.name == "Power");  // the name the Connect read
-            } else {
-                CHECK(outcome.value_reads == 3);  // one frame of three switches
-            }
-        }
-        CHECK(inside);
+        alpacacore::test::Latch first_held;
+        alpacacore::test::Latch waiting;
+        std::atomic<bool> a_held{false};
+        std::atomic<int> code{0};
+        Rig rig;
+        rig.connect();
+        auto& s = *rig.driver;
+        remote::set_command_hook_for_testing(s, [&] {
+            if (!a_held.exchange(true)) first_held.block();
+        });
+        remote::set_command_waiting_hook_for_testing(s, [&] { waiting.block(); });
+        std::thread a([&] { s.set_switch(0, false); });  // holds the command order
+        CHECK(first_held.wait_entered());
+        std::thread b([&] {
+            code = alpacacore::test::worker_code_of([&] {
+                if (rename) {
+                    s.set_switch_name(0, "Renamed");
+                } else {
+                    s.set_switch_value(1, 75.0);
+                }
+            });
+        });
+        CHECK(waiting.wait_entered());  // checked while connected, waits for the order
+        first_held.release();
+        a.join();
+        s.set_connected(false);
+        rig.connect();
+        const double value = s.get_switch_value(1);
+        waiting.release();
+        b.join();
+        CHECK(code.load() == AlpacaError::NotConnected);
+        CHECK(s.get_switch_name(0) == "Power");  // the name the Connect read
+        CHECK(s.get_switch_value(1) == value);
+        CHECK(value != 75.0);
     }
 }

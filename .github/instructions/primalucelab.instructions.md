@@ -34,9 +34,11 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   link does all three. AlpacaCore carries no JSON library: `primalucelab_json.{h,cpp}` is a small private reader for
   the replies, never used outside the vendor. Some readings are JSON strings (`NTC_T`, `EXT_T`): read them with
   `Value::as_number()`, which takes a number or a numeric string.
-- **Answers to `set`/`cmd`**: a `done` anywhere under `res.<verb>.<node>` is accepted, an `ERROR` there or an
-  `Error:` reply refused, anything else `Silent`. A Silent `GOTO` or `MOVE_ABS` is not an error: the move is watched
-  through the status frame (where the `done` of a nested command sits is unconfirmed on the rig).
+- **Answers to `set`/`cmd`**: a `done` anywhere under `res.<verb>.<node>` is accepted, an `ERROR` there or above, or an
+  `Error:` reply refused, any other reply line `Unclear`, and no reply within 1 s, or a request the port did not take,
+  `Silent`. A line of the same verb that names another key is skipped as a late answer (#3598); when nothing better
+  comes within the 1 s, it makes the result `Unclear`. A Silent or Unclear `GOTO` or `MOVE_ABS` is not an error: the
+  move is watched through the status frame (where the `done` of a nested command sits is unconfirmed on the rig).
 - **Connect checks, the vendor driver's**: `MODNAME` names the family (`ESATTO*`, `*SENSO3`; anything else, a SESTO
   SENSO 2 or a GIOTTO included, is refused); `SWVERS.SWAPP` below 3.05.21 (ESATTO) or 1.00.00 (SESTO SENSO 3) is
   refused, packed `a*10000+b*100+c`, with 10901..10998 accepted as prototypes; `LEDBLINKSTATUS` containing
@@ -63,7 +65,14 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   request; the transport's late-reply filter takes a reply that leaves out a level as this request's (#3598). IsMoving is held for 2 s after `MOVE_ABS` until a frame shows the motor running or at the target
   (INDI's start grace), and a move that stops more than 0.01 deg off target reads moving for up to 3 s more while it
   settles (INDI's settle window); past that the driver logs how far off it stopped and reports it stopped.
+  The arrival is judged in the ARCO's own frame, against the angle that was sent, so a Sync, a Reverse change or a
+  `TargetPosition` write during a move does not change IsMoving (#3913).
   Halt keeps `TargetPosition` (the halted move's target) and opens no settle window.
+- **A move that a Halt overtakes** (focuser and ARCO, #3922) is never sent. `Halt` and Disconnect count
+  `motion_generation_` up before they ask for the wire; a move reads it at its entry and checks it again in the
+  `before_send` of `focuser_goto()` / `rotator_move()`, under the session's I/O lock right before each command, where it
+  also publishes its target and holds. A changed count sends nothing and throws `InvalidOperation`, or `NotConnected`
+  after a Disconnect. `set_primalucelab_{focuser,rotator}_hooks_for_testing()` place the overtaking call in a test.
 - **Auto-detect**: the ESATTO's USB-UART bridge is a Silicon Labs CP210x (the vendor package ships its driver); the
   scan takes CP210x and PrimaLuceLab-named by-id links and raw `ttyUSB*`/`ttyACM*` nodes and probes each with
   `MODNAME` under the owner name `PrimaLuceLab`. A CP210x is common, so only the `MODNAME` decides. The second
@@ -120,6 +129,13 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   - `CoverState` (and `CoverMoving`, which is `CoverState == Moving`): a stale frame is served as the last motor
     reading. During a commanded move only a frame measured after the command can end it, so a stale frame keeps
     `Moving` (the 120 s bound still applies). A latched fault reads `Unknown`; a lost link throws `NotConnected`.
+  - `HaltCover` (#3914): sent while the status poll is faulted too. A `Silent` `MOT_STOP` is sent up to three times,
+    under `command_mutex_` only, then throws `DriverException` with the move still reported: about 3 s when no answer
+    comes, about 6 s when the port does not take the bytes, 9 s at most. A refusal throws at once. An `Unclear` answer
+    counts as taken: the rig's ALTO-1 and ALTO-2 answer `HaltCover` within 20 ms and stop, but no record shows the words
+    they answer with.
+  - A Disconnect waits for a command that holds `command_mutex_` (the same bound), and an `OpenCover` or `CloseCover`
+    that a Disconnect overtakes sends nothing and throws `NotConnected`.
   - `CalibratorState`, `CalibratorChanging`, `Brightness` and `MaxBrightness` are static (no calibrator) and read no
     frame.
 - **GIOTTO** (`primalucelab_giotto_{link,driver}.cpp`): protocol summary, sources and what is unconfirmed in

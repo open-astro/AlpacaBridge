@@ -457,6 +457,32 @@ void run_link_loss_hook(detail::LinkLossHookPoint point) {
     }
 }
 
+// The hook of detail::set_send_fault_for_testing(), with the same shape as the link-loss one: empty in production,
+// never destroyed, and the flag spares each production write the mutex.
+struct SendFault {
+    std::atomic<bool> set{false};
+    std::mutex mutex;
+    std::function<int(const std::string&)> hook;
+};
+
+SendFault& send_fault() {
+    static auto* fault = new SendFault;  // NOLINT(cppcoreguidelines-owning-memory): never destroyed (exit order)
+    return *fault;
+}
+
+int send_fault_for(const std::string& data) {
+    SendFault& fault = send_fault();
+    if (!fault.set.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    std::function<int(const std::string&)> hook;
+    {
+        std::lock_guard<std::mutex> lock(fault.mutex);
+        hook = fault.hook;
+    }
+    return hook ? hook(data) : 0;
+}
+
 // One link per controller (#2223): the live links by key, held weakly, so a link closes when its last holder lets
 // go. Never destroyed (exit order, as above).
 std::mutex& link_registry_mutex() {
@@ -1667,6 +1693,10 @@ private:
     }
 
     bool write_data(const std::string& data) {
+        if (const int err = send_fault_for(data)) {
+            errno = err;  // as a failed write leaves it, for fail_write_locked()
+            return false;
+        }
         if (connection_type_ == ConnectionType::Serial) {
             return link_.write_all(data);  // the util::SerialLink verdict judges a failure (#2262); errno is kept
         }
@@ -2188,6 +2218,13 @@ void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook) {
     std::lock_guard<std::mutex> lock(link_loss_hook_mutex());
     link_loss_hook_set().store(static_cast<bool>(hook), std::memory_order_release);
     link_loss_hook() = std::move(hook);
+}
+
+void set_send_fault_for_testing(std::function<int(const std::string&)> hook) {
+    SendFault& fault = send_fault();
+    std::lock_guard<std::mutex> lock(fault.mutex);
+    fault.set.store(static_cast<bool>(hook), std::memory_order_release);
+    fault.hook = std::move(hook);
 }
 
 void run_connection_check_hook() { run_link_loss_hook(LinkLossHookPoint::AfterConnectionCheck); }

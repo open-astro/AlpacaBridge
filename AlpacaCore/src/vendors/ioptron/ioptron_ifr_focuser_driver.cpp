@@ -24,9 +24,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "ioptron_ifr_session.h"
 
@@ -70,6 +72,7 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return session_.consume_link_lost_at();
     }
+    void set_hooks_for_testing(IfrFocuserHooks hooks) { hooks_ = std::move(hooks); }
     std::string get_name() const override {
         return unlisted_model_.load() ? "iOptron Focuser" : std::string("iOptron ") + model_.label + " Focuser";
     }
@@ -191,10 +194,12 @@ public:
     void halt() override {
         const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
-        lose_link_if_fault_stale(*link);
+        // Only for a stale fault: losing the link takes the I/O lock, and the stop below must be the next turn on it.
+        if (status_cache_.fault_stale()) lose_link_if_fault_stale(*link);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             move_hold_.clear();
+            ++motion_generation_;  // a move that was not sent yet is not sent after this stop
         }
         // Sent even while a fault stands: a stop is never withheld. A latched fault still fails the call below.
         try {
@@ -211,22 +216,39 @@ public:
 
     void move(int position) override {
         const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
+        std::uint64_t generation = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            generation = motion_generation_;
+        }
+        ensure_connected();
+        if (hooks_.move_before_lock) hooks_.move_before_lock();
+        // One move at a time, so a move that was sent and fails clears its own hold only. Halt does not take it.
+        std::lock_guard<std::mutex> initiator(initiator_mutex_);
         const auto link = connected_link();
         ensure_link_healthy(*link);
         // A target outside 0..MaxStep goes to that limit: ConformU moves below 0 and above MaxStep and expects the
         // focuser to stop there, not an InvalidValue (ascom-contract.instructions.md, issue #2028).
         position = std::clamp(position, 0, std::max(model_.max_step, 0));
-        {
-            // Armed before the command goes out (decision 0022 rule 2's shape).
-            std::lock_guard<std::mutex> lock(mutex_);
-            target_ = position;
-            move_hold_.arm(clock_.now(), kMoveHold);
-        }
+        if (hooks_.move_before_send) hooks_.move_before_send();
+        bool armed = false;  // the hold is this move's own only from the send on
         IfrAck ack = IfrAck::Silent;
         try {
-            ack = link->focuser_move(position);
+            // Under the session's I/O lock: a Halt or Disconnect that came before this turn cancels the move, and a
+            // Halt that comes after it sends its stop after the move.
+            ack = link->focuser_move(position, [&] {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (motion_generation_ != generation) {
+                    if (!connected_.load()) throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
+                    throw AlpacaException("The move was cancelled by a Halt or a Disconnect before it was sent",
+                                          AlpacaError::InvalidOperation);
+                }
+                target_ = position;
+                move_hold_.arm(clock_.now(), kMoveHold);
+                armed = true;
+            });
         } catch (...) {
-            clear_hold();
+            if (armed) clear_hold();  // a cancelled move leaves the hold of a newer move alone
             status_cache_.invalidate();
             throw;
         }
@@ -318,7 +340,11 @@ private:
     // before the close, so a throwing close cannot trap the driver half-connected).
     void teardown_locked() {
         connected_.store(false);
-        clear_hold();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            move_hold_.clear();
+            ++motion_generation_;  // a move from this session is never sent in the next one
+        }
         status_cache_.reset();
         session_.close();
     }
@@ -329,9 +355,15 @@ private:
     const IfrModel model_;
     detail::IfrSessionHolder session_;
     std::atomic<bool> connected_{false};
+    IfrFocuserHooks hooks_;  // test hooks; empty in production, set only with no call in flight
+    // Lock order: transition_mutex_, initiator_mutex_, the status cache's mutex, the session's I/O lock, mutex_.
     std::mutex transition_mutex_;  // set_connected() against set_connected() only (#528)
-    // Leaf state lock: the move target and hold. Never held across an exchange; taken after a refill returns.
+    // Held over a whole move(). Never taken by Halt, a getter or set_connected().
+    std::mutex initiator_mutex_;
+    // Leaf state lock: the move target and hold. Never held across an exchange; taken after a refill returns, or in a
+    // before-send check under the session's I/O lock.
     mutable std::mutex mutex_;
+    std::uint64_t motion_generation_ = 0;  // under mutex_; a Halt or a teardown cancels every move not sent yet
     mutable util::HoldWindow move_hold_;
     int target_ = 0;
     // Its lock is held across the :FI# refill and then the session's I/O lock: cache -> I/O -> nothing else.
@@ -374,6 +406,10 @@ IfrConnectionConfig resolve_ifr_by_index(int index, const catalog::AttachedDevic
 std::unique_ptr<FocuserDriver> create_ifr_focuser_by_index(int device_number, int index, const std::string& model,
                                                            util::TaskClock& clock) {
     return create_ifr_focuser_deferred(device_number, [index] { return resolve_ifr_by_index(index); }, model, clock);
+}
+
+void set_ifr_focuser_hooks_for_testing(FocuserDriver& driver, IfrFocuserHooks hooks) {
+    dynamic_cast<IfrFocuserDriver&>(driver).set_hooks_for_testing(std::move(hooks));
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_ifr_focuser_link_lost_at_for_testing(FocuserDriver& driver) {

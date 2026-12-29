@@ -355,6 +355,43 @@ TEST_CASE("run_verified_stop - reads and stops that throw count as not verified"
     CHECK(stops == 3);
 }
 
+// A jog slower than the still tolerance reads as stopped, so the reads prove nothing while no stop went out.
+TEST_CASE("run_verified_stop - a still mount is not verified while no stop went out", "[motion-guards]") {
+    FakeTaskClock clock;
+    ScriptedMount mount{clock};
+    int failing = 0;
+    StopVerifyHooks hooks = mount.hooks();
+    hooks.send_stop = [&] {
+        if (++mount.stops <= failing) throw std::runtime_error("send failed");
+    };
+    std::optional<bool> verified;
+    const auto run = [&] {
+        return run_in_slot(clock, [&](OperationContext& ctx) { verified = run_verified_stop(ctx, clock, hooks); });
+    };
+    SECTION("the resend goes out: verified by the reads after it") {
+        failing = 1;
+        CHECK_FALSE(run().has_value());
+        CHECK(verified == true);
+        CHECK(mount.stops == 2);
+    }
+    SECTION("no stop goes out: it fails after three") {
+        failing = 3;
+        CHECK(run() == std::string(kStopNotVerifiedText));
+        CHECK(mount.stops == 3);
+    }
+    SECTION("the caller sent the first stop itself") {
+        const bool went_out = GENERATE(true, false);
+        bool first_call = true;
+        hooks.send_stop = [&] {
+            if (caller_sent_first_stop(first_call, went_out)) return;
+            ++mount.stops;
+        };
+        CHECK_FALSE(run().has_value());
+        CHECK(verified == true);
+        CHECK(mount.stops == (went_out ? 0 : 1));
+    }
+}
+
 TEST_CASE("run_verified_stop - a body superseded before a resend sends nothing more", "[motion-guards]") {
     FakeTaskClock clock;
     OperationGeneration generation;

@@ -25,10 +25,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::gemini {
 
@@ -144,6 +146,8 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_lost_at_.consume();
     }
+
+    void set_halt_sent_hook(std::function<void()> hook) { halt_sent_hook_ = std::move(hook); }
 
     void set_connected(bool connected) override {
         // open-astro#333: the idempotency check below and the protocol_ call
@@ -371,7 +375,10 @@ public:
         ensure_connected();
         // Never refused for a link fault: Halt is the safety stop and the
         // blind command costs nothing if the link is down.
+        // Held over the send and the write, as in move(): the state then shows the command that went out last (#3922).
+        std::lock_guard<std::mutex> command(command_mutex_);
         protocol_.halt();
+        if (halt_sent_hook_) halt_sent_hook_();
         state_.write([](StateFrame& frame) { frame.moving = false; });
     }
 
@@ -384,6 +391,7 @@ public:
         } else if (position > max_step) {
             position = max_step;
         }
+        std::lock_guard<std::mutex> command(command_mutex_);  // see halt()
         protocol_.move_to(position);
         // Write-through: IsMoving must read true right after a successful
         // Move, not after the next poll (decision 0010, point 3).
@@ -522,6 +530,9 @@ private:
     mutable std::mutex firmware_mutex_;
     std::string firmware_;  // captured at connect; web-UI only (guarded by firmware_mutex_)
 
+    std::mutex command_mutex_;  // halt() and move(): the command and its state write; taken before the wrapper's
+    std::function<void()> halt_sent_hook_;  // test seam; empty in production
+
     std::mutex transition_mutex_;  // serializes set_connected() transitions (open-astro#333)
 };
 
@@ -588,6 +599,10 @@ std::unique_ptr<FocuserDriver> create_gemini_focuser_by_index(int device_number,
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
     return dynamic_cast<GeminiFocuserDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_focuser_halt_sent_hook_for_testing(FocuserDriver& driver, std::function<void()> hook) {
+    dynamic_cast<GeminiFocuserDriver&>(driver).set_halt_sent_hook(std::move(hook));
 }
 
 } // namespace alpacacore::vendor::gemini

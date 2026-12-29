@@ -17,6 +17,7 @@
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -50,6 +51,20 @@ IfrConnectionConfig resolve_ifr_by_index(int index, const catalog::AttachedDevic
 std::unique_ptr<FocuserDriver> create_ifr_focuser_by_index(int device_number, int index = 0,
                                                            const std::string& model = "ifr3",
                                                            util::TaskClock& clock = util::default_task_clock());
+
+/// Test hooks of the iFR focuser (issue #3922). Empty in production. None runs with the I/O lock or the state lock
+/// held.
+struct IfrFocuserHooks {
+    /// On a move's thread before it waits for the initiator lock, once a Halt or a Disconnect can cancel it.
+    std::function<void()> move_before_lock{};
+    /// On a move's thread before its :FM asks for the wire, with the initiator lock held: a hook may call Halt but not
+    /// a move.
+    std::function<void()> move_before_send{};
+};
+
+/// Test seam: replaces the focuser's hooks. Set them with no call in flight. `driver` must come from the factories
+/// above (anything else throws std::bad_cast).
+void set_ifr_focuser_hooks_for_testing(FocuserDriver& driver, IfrFocuserHooks hooks);
 
 /// Test seam: reads and clears the focuser's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
 /// `driver` must come from the factories above (anything else throws std::bad_cast).

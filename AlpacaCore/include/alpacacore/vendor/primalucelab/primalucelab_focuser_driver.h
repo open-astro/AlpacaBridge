@@ -53,4 +53,8 @@ std::unique_ptr<FocuserDriver> create_primalucelab_focuser_by_index(
 std::optional<util::TaskClock::clock::time_point> consume_primalucelab_focuser_link_lost_at_for_testing(
     FocuserDriver& driver);
 
+/// Test seam: the hooks of @p driver's Move and Halt. Set them while no other thread uses the driver, which must come
+/// from the factories above (anything else throws std::bad_cast).
+void set_primalucelab_focuser_hooks_for_testing(FocuserDriver& driver, PrimaLuceMotionHooks hooks);
+
 }  // namespace alpacacore::vendor::primalucelab
