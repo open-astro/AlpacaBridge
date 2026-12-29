@@ -1630,8 +1630,11 @@ public:
         ra_duty_rate_deg_s_ = 0.0;
         dec_duty_rate_deg_s_ = 0.0;
         if (tracking_) {
-            apply_ra_tracking_rate_locked(lock, previous);
-            apply_dec_rate_offset_locked(lock);
+            // An operation that owns an axis applies the new rate when it releases it (#3903), as for the offsets.
+            if (!axis_busy_locked(kAxisRa)) {
+                apply_ra_tracking_rate_locked(lock, previous);
+            }
+            apply_dec_rate_offset_locked(lock, /*defer_motion=*/axis_busy_locked(kAxisDec));
         }
     }
 
@@ -1988,7 +1991,10 @@ public:
                 // not (comfortably) in the tracking direction -- guide rate
                 // near 1x sidereal under Lunar/Solar drive -- needs a full
                 // stop-and-reverse, and a full restart to resume.
-                ra_pulse_restart = axis_sign * ra_pulse_rate_deg_per_sec <= kMinInPlacePulseRateDegPerSec;
+                // Nor can it start an RA that stands still or still ends a goto: that takes the stop-wait and a full
+                // start, or the ":J" drives on to the target of the goto a Dec MoveAxis ended (#3903).
+                ra_pulse_restart = axis_sign * ra_pulse_rate_deg_per_sec <= kMinInPlacePulseRateDegPerSec ||
+                                   (cmd_axis_rate_deg_s_[0] == 0.0 && ra_restore_rate_deg_per_sec != 0.0);
             }
 
             // No read freeze during the pulse: ConformU 4.5 measures the
@@ -3041,7 +3047,9 @@ public:
             const bool moving = !is_stop;
             if (moving) {
                 // #3306: a jog takes only its own axis from a goto, Park or FindHome; the board drives the other on.
-                const bool takes_slew = motion_owner_.slew_running() || goto_in_progress_ || homing_;
+                // The driver's own record too: a Tracking write before the goto's body ran took RA from its claim
+                // (#3903).
+                const bool takes_slew = motion_owner_.slew_running() || own_slew_in_flight_locked(clock_.now());
                 const util::MotionClaim other_axis =
                     motion_owner_.observe(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, 1 - axis));
                 supersede_pulse_locked(axis);
@@ -3219,8 +3227,7 @@ public:
                     try {
                         set_tracking_locked(lock, true);
                     } catch (const std::exception& e) {
-                        ALPACA_LOG_WARN("SkyWatcher",
-                                        std::string("MoveAxis stop: failed to restore tracking: ") + e.what());
+                        fail_tracking_restore_locked("MoveAxis stop: failed to restore tracking: ", e);
                     }
                 } else if (channel == kAxisDec && tracking_effectively_on_locked() && dec_rate_arcsec_per_sec_ != 0.0 &&
                            generation_ok) {
@@ -5548,6 +5555,16 @@ private:
         }
     }
 
+    // The restart of the drive after a MoveAxis or a goto failed. Tracking reads false when RA was left stopped, or the
+    // next Tracking=true is a no-op and RA never starts (#3903). Not when a newer command took RA: it owns the state.
+    void fail_tracking_restore_locked(const char* what, const std::exception& e) {
+        ALPACA_LOG_WARN("SkyWatcher", std::string(what) + e.what());
+        if (connected_ && dynamic_cast<const MotionSupersededError*>(&e) == nullptr && !axis_busy_locked(kAxisRa) &&
+            cmd_axis_rate_deg_s_[0] == 0.0) {
+            tracking_ = false;
+        }
+    }
+
     // Counts a Tracking write in `writes` for the life of the object, under mutex_, on every exit.
     struct PendingWrite {
         explicit PendingWrite(int& writes) : count(writes) { ++count; }
@@ -6028,9 +6045,10 @@ private:
     // Some controllers stop tracking during a GOTO and do not resume; always
     // re-issue tracking after a completed slew when it was on (project lesson).
     // No start_limit_guard() here: restore_tracking_after_slew_ is set only
-    // from tracking_ == true, and every path that clears tracking_ during the
-    // slew clears it too, so tracking_ stayed true and the guard body started
-    // by Tracking=true is still running (exempt while the slew owns the axes).
+    // from tracking_ == true, so the guard body started by Tracking=true runs,
+    // and it does not end before the landing, also when a Tracking=false in
+    // between failed and was rolled back (#3903; exempt while the slew owns
+    // the axes).
     void restore_tracking_after_slew_locked(StateLock& lock) {
         if (restore_tracking_after_slew_) {
             restore_tracking_after_slew_ = false;
@@ -6045,7 +6063,7 @@ private:
                     }
                 }
             } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("SkyWatcher", std::string("Failed to restore tracking after slew: ") + e.what());
+                fail_tracking_restore_locked("Failed to restore tracking after slew: ", e);
                 return;
             }
             // Separate catch on purpose: tracking IS running by this point, so
@@ -6774,7 +6792,9 @@ private:
                     return;
                 }
                 const bool manual = manual_axis_slewing_[0] || manual_axis_slewing_[1];
-                if (!connected_ || (!manual && !tracking_)) {
+                // Not while a goto is still to land: a Tracking=false that fails on Dec reads Tracking true again,
+                // and the landing restarts the drive with no guard start of its own (#3903).
+                if (!connected_ || (!manual && !tracking_ && !goto_awaits_landing_locked())) {
                     limit_guard_baseline_.reset();
                     return;
                 }
@@ -8157,9 +8177,9 @@ private:
     // #3903: a Dec MoveAxis ended a goto, and none of these has come since, each of which clears it: a MoveAxis on
     // RA, a Tracking write or restore that reaches set_tracking_locked(), a rate write that starts the missing drive,
     // AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that turns Tracking off (its time
-    // limit), the next slot claim and a reconnect. A PulseGuide or a duty burst on RA leaves it set. Set whether or
-    // not the goto had stopped the RA drive: ra_drive_missing_locked() requires it and also a commanded RA rate of
-    // zero.
+    // limit), the next slot claim and a reconnect. A PulseGuide on RA leaves it set, but starts the drive itself, and
+    // a duty burst leaves it set too. Set whether or not the goto had stopped the RA drive: ra_drive_missing_locked()
+    // requires it and also a commanded RA rate of zero.
     bool ended_goto_left_ra_stopped_ = false;
     util::AsyncOperation slew_{"SkyWatcher slew", slew_generation_, clock_};
     // Pulse guide, one slot per axis (open-astro#620) with a generation of its

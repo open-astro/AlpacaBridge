@@ -199,16 +199,17 @@ datagrams before each send so replies cannot get off-by-one.
   board refuses stops RA again: RA never runs on with Tracking off. During a Park or FindHome that has both axes, `Tracking=false` sends nothing: both end with Tracking off.
   On a faulted link the stop still goes out (#2068).
 - **A `Tracking=false` during a goto holds after the landing (#3903).** The false branch of `set_tracking_locked()` clears
-  `restore_tracking_after_slew_`, so the landing starts no drive (the motion-limit guard ended with the write). A
+  `restore_tracking_after_slew_`, so the landing starts no drive. A
   `Tracking=true` later in the same goto sets it again (`goto_awaits_landing_locked()`): the goto's next leg stops the
   drive that the write started, and the landing owes the restart. So does the rollback of a `Tracking=false` whose
-  Dec stop fails, which reads Tracking true again (#4048). The write still stops or starts RA at once, and the
+  Dec stop fails, which reads Tracking true again (#4048); the landing starts no motion-limit guard, so
+  `run_limit_guard()` does not end while a goto is still to land. The write still stops or starts RA at once, and the
   goto re-gotos to its target. Tests: `Tracking=false during a GoTo holds after the landing (#3903)`,
   `a Tracking write during a GoTo does not end it (#3903)` and
   `a Tracking=false that fails on Dec during a GoTo leaves the landing its restart (#3903)`.
 - **A Tracking write or restore leaves Dec to a MoveAxis, from the MoveAxis's claim on (#4048).** It asks
   `jog_has_axis_locked()` after its wait for RA, and so do a duty burst that would start and the exit stop of a duty
-  worker. The end of the MoveAxis re-applies the offset. A `DeclinationRate` or `TrackingRate` write and the end of a
+  worker. The end of the MoveAxis re-applies the offset. A `DeclinationRate` write and the end of a
   running burst do not ask yet: they can still end a MoveAxis that waits for Dec.
 - **A live `:I` on a running axis is not always applied** (EQM-35 Pro, MC firmware 3.39,
   2026-09-06): the board stores the preset (`:i` reads it back) but the motor keeps its old
@@ -446,7 +447,8 @@ datagrams before each send so replies cannot get off-by-one.
   Tracking off. That predicate requires `ended_goto_left_ra_stopped_`, which only a Dec jog that ends a goto sets. A
   MoveAxis on RA, a Tracking write or restore that reaches `set_tracking_locked()`, a rate write that starts the
   missing drive, AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that turns Tracking
-  off, the next slot claim and a reconnect clear it; a PulseGuide or a duty burst on RA leaves it set. The predicate
+  off, the next slot claim and a reconnect clear it; a duty burst leaves it set, and so does a PulseGuide on RA, which
+  starts the drive itself (below), so the predicate then fails on the commanded rate. The predicate
   also requires a commanded RA rate of zero. `stop_leftover_axis_locked()` sets it to zero, because a goto that the
   jog ended before its first dispatch had not stopped the drive. With no goto, tracking on and an RA rate of zero
   mean only that a MoveAxis start, a rate write or a duty burst waits for RA to stop. A FindHome is not ended
@@ -454,6 +456,15 @@ datagrams before each send so replies cannot get off-by-one.
   `the time limit of a Dec MoveAxis leaves Tracking on under an RA MoveAxis start (#3903)`,
   `[motion-owner]`, and `SkyWatcher async - a pulse on the other axis does not supersede a MoveAxis
   stop-wait (#2067)`.
+- **RA with a commanded rate of zero has no rate to change in place (#3903).** After a Dec jog ended a goto, RA stands
+  still or ramps down in GOTO mode, and the `:J` of an in-place RA pulse drove it on to the target of the ended goto.
+  `pulse_guide()` therefore takes the stop-wait and the full start (`ra_pulse_restart`) when Tracking is on and the
+  commanded RA rate is zero, and the end of the pulse restarts the drive. `set_tracking_rate()` leaves an axis that is
+  busy alone, as the offset setters do: the landing, the end of the jog or the end of the pulse applies the stored rate.
+  A MoveAxis reads the driver's own record of a goto too (`own_slew_in_flight_locked()`), because a Tracking write
+  before the goto's body ran takes RA from its claim. A drive restart that fails at the end of a jog or at a landing
+  reads Tracking false (`fail_tracking_restore_locked()`), or the next `Tracking=true` is a no-op over RA at rest; it is
+  logged and raises nothing on Slewing. Tests: `[goto-safety]`.
 - **AbortSlew must cancel the async slew body** (`slew_.cancel()`; the slot joins
   it when the next body starts or on disconnect) or the landing refinement
   re-slews after the abort. A cancelled body (AbortSlew, Unpark, disconnect)
