@@ -1,0 +1,2 @@
+### Fixed
+- **Celestron focuser: Halt, Move and AbortCalibration are no longer lost behind a status read that times out** (AlpacaCore, issue #3922): when the focus motor did not answer a status read in time, and a Halt was waiting for the link at that moment, the driver refused the Halt with an error and sent nothing, so the motor kept running. A Move and the abort of a calibration were refused the same way. The driver now clears the link and sends the command in one step. A move that timed out is still never sent again. Tested with a simulated motor only, not on hardware.

@@ -444,6 +444,10 @@ void CelestronCgxProtocol::fail_serial_locked(const char* operation, int code) {
 
 void CelestronCgxProtocol::resync() {
     std::lock_guard<std::mutex> lock(mutex_);
+    resync_locked();
+}
+
+void CelestronCgxProtocol::resync_locked() {
     if (serial_fd_ < 0) {
         throw AlpacaException("Celestron AUX link is not connected", AlpacaError::NotConnected);
     }
@@ -477,13 +481,28 @@ bool CelestronCgxProtocol::is_connected() const {
     return serial_fd_ >= 0;
 }
 
-AuxFrame CelestronCgxProtocol::exchange(const AuxFrame& request, Timeout requested) {
+std::chrono::milliseconds CelestronCgxProtocol::checked_timeout(Timeout requested) const {
     const auto timeout = requested.value_or(tcp_.load() ? kTcpDefaultTimeout : kUsbDefaultTimeout);
     if (timeout <= std::chrono::milliseconds::zero() || timeout > kMaximumExchangeTimeout) {
         throw AlpacaException("Celestron CGX AUX timeout must be between 1 and 5000 ms", AlpacaError::InvalidValue);
     }
+    return timeout;
+}
 
+AuxFrame CelestronCgxProtocol::exchange(const AuxFrame& request, Timeout requested) {
+    const auto timeout = checked_timeout(requested);
     std::lock_guard<std::mutex> lock(mutex_);
+    return exchange_locked(request, timeout);
+}
+
+AuxFrame CelestronCgxProtocol::resync_and_exchange(const AuxFrame& request, Timeout requested) {
+    const auto timeout = checked_timeout(requested);
+    std::lock_guard<std::mutex> lock(mutex_);
+    resync_locked();
+    return exchange_locked(request, timeout);
+}
+
+AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chrono::milliseconds timeout) {
     if (serial_fd_ < 0) {
         throw AlpacaException(tcp_.load() ? "Celestron CGX TCP is not connected" : "Celestron CGX USB is not connected",
                               AlpacaError::NotConnected);
