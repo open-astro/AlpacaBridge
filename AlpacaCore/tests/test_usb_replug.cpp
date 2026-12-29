@@ -110,7 +110,13 @@ TEST_CASE("UsbDevnumSnapshot: a devnum that cannot be looked up is no evidence (
     const auto snapshot = UsbDevnumSnapshot::take(sysfs.root, "1618");
     REQUIRE_FALSE(snapshot.empty());
 
-    fs::remove(sysfs.dir("8-1") / "devnum");
-    fs::create_symlink("devnum", sysfs.dir("8-1") / "devnum");  // points at itself
+    SECTION("the device directory cannot be resolved") {
+        sysfs.unplug("8-1");
+        fs::create_directory_symlink("8-1", sysfs.dir("8-1"));
+    }
+    SECTION("the directory exists but the attribute cannot be read") {
+        fs::remove(sysfs.dir("8-1") / "devnum");
+        fs::create_symlink("devnum", sysfs.dir("8-1") / "devnum");
+    }
     CHECK_FALSE(snapshot.changed());
 }
