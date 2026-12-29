@@ -3451,9 +3451,10 @@ std::vector<std::string> drop_unreadable_selectors(nlohmann::json& config,
 // one of them waits for the first to end, so the registry and the stored list change together. It is no mutex over all
 // edits, because a call can wait here for a Connect of its device, up to connect_wait_limit(): an edit of another
 // device goes on. Taken before the op mutex and every store lock, all devices in one step, so two calls cannot wait for
-// each other. Nothing that a driver destructor, a bind hook or a Connect waits for may take it: a call releases the
-// driver it takes out while it holds this. So the next edit does not meet a driver that still closes its port or
-// camera, and what a Connect in progress learned about the old unit is not written into the entry of the new one.
+// each other. Nothing that a driver destructor, a bind hook or a Connect waits for may take it. configuredevice
+// destroys the driver it replaces while it holds this and before it stores the new entry, so what a Connect in progress
+// learned about the old unit is not written into the entry of the new one. removedevice has no new entry and destroys
+// its driver after this has ended: a destructor that is slow, or hangs in a vendor library, holds up no other call.
 class Router::DeviceEdit {
 public:
     DeviceEdit(Router& router, std::set<EditedDevice> devices) : router_(router), devices_(std::move(devices)) {
@@ -3682,11 +3683,12 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
         
         auto& registry = alpacacore::management::DeviceRegistry::instance();
 
-        // No other edit of this device runs until its driver and its stored entry are both out (issue #4021).
+        // No other edit of this device runs until its driver and its stored entry are both out (issue #4021). The
+        // driver is declared first: its destructor can take long, so it runs when the stored entry is gone too
+        // (issue #3922) and `edit` has ended.
+        std::shared_ptr<alpacacore::AlpacaDriver> device;
         const DeviceEdit edit(*this, {{device_type_str, device_number}});
-        // Kept until this call returns: the driver's destructor can take long, so it runs when the stored entry is gone
-        // too (issue #3922), and before `edit` ends.
-        const auto device = registry.get_device(device_type, device_number);
+        device = registry.get_device(device_type, device_number);
 
         // Drop any per-client Connected registrations before the driver goes
         // away; a re-registered device at the same address must start clean.

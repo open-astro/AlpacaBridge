@@ -117,10 +117,11 @@ vendor that ignores either ships a silently broken form:
 - **A call that changes a configured device holds a `Router::DeviceEdit` for each device it names** (issue #4021):
   `configuredevice` (the new and the replaced one), `removedevice` and `updatedevice`. Calls for one device run one
   after the other, so the registry and the stored list change together; calls for other devices do not wait, because
-  a call can wait for a slow Connect while it holds one. The driver that leaves the registry is destroyed while the
-  call holds the `DeviceEdit`, and in `configuredevice` before the new entry is stored: a Connect that ends in the
-  destructor still stores what it learned about the old unit. No driver destructor, bind hook or Connect may wait
-  for a `DeviceEdit`. Tests: the #4021 cases in `test_router_management.cpp` and `test_server_socket.cpp`.
+  a call can wait for a slow Connect while it holds one. `configuredevice` destroys the driver it replaces while it
+  holds the `DeviceEdit` and before it stores the new entry: a Connect that ends in the destructor still stores what
+  it learned about the old unit. `removedevice` declares its driver before the `DeviceEdit`, so a destructor that is
+  slow or hangs runs after the hold ends and holds up no other call. No driver destructor, bind hook or Connect may
+  wait for a `DeviceEdit`. Tests: the #3922 and #4021 cases in `test_router_management.cpp` and `test_server_socket.cpp`.
 
 ## Logging, Threading, and Errors
 

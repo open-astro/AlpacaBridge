@@ -1349,7 +1349,7 @@ int main() {
 
     {
         // case: a device added at the number while removedevice destroys the old driver keeps its stored entry (#3922)
-        // The add comes from another client while the old driver's destructor runs.
+        // The add comes from another client while the old driver's destructor runs, and does not wait for its end.
         EditRig rig("add_during_teardown");
         EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750, {{"token", "old-key"}})) == 0);
         const std::string id = EditRig::agreed_id("focuser", 9750);
@@ -1357,7 +1357,7 @@ int main() {
         rig.hooks->on_destroyed = [&](const EditRig::Learn&) {
             add.emplace(rig, "configuredevice",
                         EditRig::config("focuser", 9750, {{"token", "new-key"}, {"uniqueId", id}}));
-            add->answered(EditRig::kMeanwhile);
+            EXPECT(add->answered(EditRig::kLong));
         };
         EXPECT(rig.post("removedevice", EditRig::device("focuser", 9750)) == 0);
         EXPECT(add->answer() == 0);
