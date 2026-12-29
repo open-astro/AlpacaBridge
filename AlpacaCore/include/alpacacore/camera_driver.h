@@ -170,10 +170,9 @@ public:
 
     virtual ImageArray get_image_array() const = 0;
 
-    // False ends an image download that runs inside get_image_array() and refuses the next ones, until true; the HTTP
-    // server calls it when the device is removed and when the server stops and starts, so a request that waits for a
-    // stalled download does not hold either up. Never blocks. Only a camera whose get_image_array() waits for another
-    // computer needs it: the default does nothing.
+    // False ends an image download inside get_image_array() and refuses new ones until true. The HTTP server
+    // disables downloads when it removes or replaces a camera and before it stops. It enables them at startup.
+    // Never blocks. Only a camera that waits for another computer needs to override this.
     virtual void set_image_downloads_allowed(bool allowed) { (void)allowed; }
 
     virtual std::string get_image_array_variant() const = 0;

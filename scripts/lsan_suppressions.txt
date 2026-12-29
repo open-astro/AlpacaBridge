@@ -1,7 +1,10 @@
 # LeakSanitizer suppressions for the nightly all-vendors ASan job and the
 # sanitizer run in scripts/ci_preflight.sh (issue #1796).
 #
-# ONLY libgphoto2 frames belong here. gp_camera_autodetect() (called from
+# ONLY frames of third-party libraries that we cannot fix belong here, each
+# with the evidence.
+#
+# libgphoto2: gp_camera_autodetect() (called from
 # GPhotoSDKWrapper::enumerate_cameras(), which frees its own CameraList)
 # leaks the array libusb_get_device_list() allocates, even when it lists no
 # device, on two paths in libgphoto2 2.5.34 (the tarball
@@ -19,10 +22,18 @@
 #    libusb_get_device_list <- (unmapped iolib) <- libgphoto2_port <- libltdl
 #    <- lt_dlforeachfile <- gp_port_info_list_load <- gp_camera_autodetect.
 #
-# We cannot fix libgphoto2 here; a leak reached from our own code must never
-# be suppressed -- fix the code instead. `leak:` matches any frame of the
+# libtoupcam: SDK 62.33366.20261205 (#4119) leaks blocks of 8 bytes in
+# Toupcam_EnumV2(), also with no camera on the bus; 60.31488 did not (#4235).
+# Stack: calloc <- (unnamed libtoupcam.so frames) <- Toupcam_EnumV2.
+# The call returns a count into the caller's array, so there is nothing for us
+# to free. Check at each ToupTek SDK update whether the line is still needed.
+#
+# We cannot fix these libraries here; a leak reached from our own code must
+# never be suppressed -- fix the code instead. `leak:` matches any frame of the
 # allocation stack, so each line hides only leaks allocated inside that
-# libgphoto2 function. Our own gp_port_info_list_new() list stays checked: a
+# library function (the wrapper's own ToupcamApi::EnumV2 frame does not match
+# `Toupcam_EnumV2`). Our own gp_port_info_list_new() list stays checked: a
 # list the wrapper failed to free is still a direct leak from that call.
 leak:gp_port_usb_find_device
 leak:gp_port_info_list_load
+leak:Toupcam_EnumV2

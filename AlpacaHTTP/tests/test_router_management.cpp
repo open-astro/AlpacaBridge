@@ -351,7 +351,7 @@ catalog::Schema uuu_schema(DeviceType type) {
     return schema;
 }
 
-// The server of the device edit cases (issues #4021, #4033): a "uuu" focuser and telescope catalog in a directory of
+// The server of the device edit cases (issues #4021, #4033): a "uuu" catalog in a directory of
 // its own, with a hook in the next registration and one in the destructor of every focuser.
 struct EditRig {
     struct Hooks {
@@ -376,7 +376,7 @@ struct EditRig {
     // `saved` is the stored device list that the server starts with.
     explicit EditRig(const std::string& name, const nlohmann::json& saved = nlohmann::json::array())
         : cwd(name, saved), router([hooks = hooks](catalog::DeviceCatalog& c) {
-              for (const DeviceType type : {DeviceType::Focuser, DeviceType::Telescope}) {
+              for (const DeviceType type : {DeviceType::Focuser, DeviceType::Telescope, DeviceType::Camera}) {
                   c.add(uuu_schema(type));
                   catalog::Factory factory;
                   factory.key = {"uuu", type};
@@ -388,6 +388,8 @@ struct EditRig {
                       catalog::BindResult result;
                       if (type == DeviceType::Focuser) {
                           result.driver = std::make_unique<Focuser>(n, hooks);
+                      } else if (type == DeviceType::Camera) {
+                          result.driver = std::make_unique<route_table_stubs::StalledCameraStub>(n);
                       } else {
                           result.driver = std::make_unique<ProbeTelescope>(n);
                       }
@@ -493,6 +495,28 @@ struct EditRig {
     CaseSink sink;
     alpacahttp::Router router;
 };
+
+// The registry and the ImageArray request must be the only owners when the edit starts.
+void expect_download_ended(alpacahttp::Router& router, const std::string& call, const std::string& body) {
+    auto camera = std::make_shared<route_table_stubs::StalledCameraStub>(9712);
+    const std::weak_ptr<route_table_stubs::StalledCameraStub> alive = camera;
+    EXPECT(alpacacore::management::DeviceRegistry::instance().register_device(camera));
+    auto reader =
+        std::async(std::launch::async, [&router] { return route(router, "GET", "/api/v1/camera/9712/imagearray"); });
+    for (int i = 0; i < 500 && camera->readers.load() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT(camera->readers.load() == 1);
+    camera.reset();
+    const auto began = std::chrono::steady_clock::now();
+    EXPECT(error_number(route(router, "POST", "/management/v1/" + call, body)) == 0);
+    const auto answer = reader.get();  // bounded by StalledCameraStub::kStallLimit
+    EXPECT(std::chrono::steady_clock::now() - began < std::chrono::seconds(4));
+    EXPECT(answer.status_code() == 200);
+    EXPECT(error_number(answer) == alpacacore::AlpacaError::InvalidOperation);
+    EXPECT(error_message(answer) == "ended");
+    EXPECT(alive.expired());
+}
 
 std::string today_log_name() { return alpacahttp::util::current_log_filename(); }
 
@@ -738,25 +762,29 @@ int main() {
 
     {
         // case: removing a camera ends its stalled image download, so the request lets the driver go (#3924)
-        auto camera = std::make_shared<route_table_stubs::StalledCameraStub>(9712);
-        const std::weak_ptr<route_table_stubs::StalledCameraStub> alive = camera;
-        EXPECT(alpacacore::management::DeviceRegistry::instance().register_device(camera));
         alpacahttp::Router router;
-        std::string answer;
-        std::thread reader([&] { answer = error_message(route(router, "GET", "/api/v1/camera/9712/imagearray")); });
-        for (int i = 0; i < 500 && camera->readers.load() == 0; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        EXPECT(camera->readers.load() == 1);
-        camera.reset();
-        const auto began = std::chrono::steady_clock::now();
-        const auto removed =
-            route(router, "POST", "/management/v1/removedevice", R"({"deviceType":"camera","deviceNumber":9712})");
-        EXPECT(error_number(removed) == 0);
-        reader.join();
-        EXPECT(std::chrono::steady_clock::now() - began < std::chrono::seconds(4));
-        EXPECT(answer == "ended");
-        EXPECT(alive.expired());
+        expect_download_ended(router, "removedevice", EditRig::device("camera", 9712));
+    }
+
+    {
+        // case: replacing a camera ends its stalled image download and releases the old driver (#4170)
+        EditRig rig("replace-camera");
+        expect_download_ended(rig.router, "configuredevice", EditRig::config("camera", 9712, 9712));
+        const auto replacement = std::dynamic_pointer_cast<route_table_stubs::StalledCameraStub>(
+            alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712));
+        EXPECT(replacement && replacement->downloads_allowed());
+    }
+
+    {
+        // case: a refused edit leaves downloads enabled on the restored camera (#4170)
+        EditRig rig("refused-camera-edit");
+        auto camera = std::make_shared<route_table_stubs::StalledCameraStub>(9712);
+        const Registered registered(camera);
+        rig.hooks->on_bind = [] { throw std::runtime_error("factory refused"); };
+        EXPECT(rig.post("configuredevice", EditRig::config("camera", 9712, 9712)) != 0);
+        EXPECT(!rig.hooks->on_bind);  // registration reached the refusing factory
+        EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712) == camera);
+        EXPECT(camera->downloads_allowed());
     }
 
     {
@@ -1375,9 +1403,46 @@ int main() {
                    "NOT be saved");
             EXPECT(seen->back() == kSecret);
             EXPECT(!sink.any_contains(kSecret));
+            fs::permissions("config", fs::perms::owner_read | fs::perms::owner_exec);
+            const auto both =
+                route(router, "POST", "/management/v1/configuredevice",
+                      R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9735,"token":")" + kSecret + R"("})");
+            fs::permissions("config", fs::perms::owner_all);
+            EXPECT(error_number(both) == 0);
+            EXPECT(json_of(both).value("Value", "") ==
+                   "Device registered successfully. Warning: its secret settings are in use for this session but could "
+                   "NOT be saved. This change applies to this session but could NOT be written to "
+                   "config/registered_devices.json (see the server log)");
+            unregister(DeviceType::Focuser, 9735);
             unregister(DeviceType::Focuser, 9734);
             fs::remove_all("config/secrets.json", ec);
         }
+    }
+
+    {
+        // case: configuredevice and removedevice warn when the device list cannot be saved
+        EditRig rig("device-save-warning");
+        const auto post = [&](const std::string& call, const std::string& body) {
+            const auto response = route(rig.router, "POST", "/management/v1/" + call, body);
+            EXPECT(error_number(response) == 0);
+            return json_of(response).value("Value", "");
+        };
+        const auto add = EditRig::config("telescope", 9750);
+        const auto remove = EditRig::device("telescope", 9750);
+        EXPECT(post("configuredevice", add) == "Device registered successfully");
+        EXPECT(post("removedevice", remove) == "Device removed successfully");
+
+        fs::permissions("config", fs::perms::owner_read | fs::perms::owner_exec);
+        const auto registered = post("configuredevice", add);
+        EXPECT(EditRig::telescope(9750) != nullptr);
+        const auto removed = post("removedevice", remove);
+        EXPECT(EditRig::telescope(9750) == nullptr);
+        fs::permissions("config", fs::perms::owner_all);
+        const std::string warning =
+            ". Warning: This change applies to this session but could NOT be written to "
+            "config/registered_devices.json (see the server log)";
+        EXPECT(registered == "Device registered successfully" + warning);
+        EXPECT(removed == "Device removed successfully" + warning);
     }
 
     {
@@ -1962,6 +2027,9 @@ int main() {
         const auto unsaved = route(router, "POST", "/management/v1/updatedevice",
                                    R"({"deviceType":"telescope","deviceNumber":9718,"focalLength":0.5})");
         EXPECT(error_number(unsaved) == 0);
+        EXPECT(json_of(unsaved).value("Value", "") ==
+               "Device updated successfully. Warning: This change applies to this session but could NOT be written to "
+               "config/registered_devices.json (see the server log)");
         EXPECT(sink.level_of("Telescope 9718 optics are in use for this session but") == LogLevel::Warn);
         made->set_connected(true);
         const auto site = route(router, "PUT", "/api/v1/telescope/9718/sitelatitude", "SiteLatitude=12.5");

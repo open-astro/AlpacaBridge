@@ -5272,6 +5272,32 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew whose stop check cannot start 
     }
 }
 
+// #4146: a Disconnect ends the check of an older stop, so a check that then cannot start reports nothing.
+// Falsified by: onstep_telescope_driver.cpp fail_abort_verify_start() without the `!connected_` test (Mull, #4190).
+TEST_CASE("OnStep Telescope Driver - a stop check that cannot start after a Disconnect reports nothing (#4190)",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(12.0, 45.0));
+    rig.mount->set_status("pEW180#");
+    observe_slewing(*rig.driver, *rig.mount, rig.clock);
+    bool disconnected = false;
+    rig.set_case_hook([&](const char* where) {
+        if (std::string(where) != "before_start") return;
+        rig.driver->set_connected(false);
+        disconnected = true;
+        throw std::runtime_error("no thread");
+    });
+    std::atomic<int> errors{0};
+    const alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&errors](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.find("the stop check did not start") != std::string_view::npos) errors.fetch_add(1);
+        });
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    REQUIRE(disconnected);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(errors.load() == 0);
+}
+
 // #2698: AbortSlew runs util::run_verified_stop(): a :GU# that reads "no motion" while the position still moves is not
 // a verified stop. The stops go out again, and after the third Slewing raises util::kStopNotVerifiedText.
 TEST_CASE("OnStep Telescope Driver - an AbortSlew whose status reads stopped while the position moves is not verified",

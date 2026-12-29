@@ -465,10 +465,13 @@ jobs:
       - name: Fuzz the parser for five minutes
         env:
           TARGET: ${{ matrix.target }}
+          # Seconds for one input. The allsky driver accepts frames up to 25 MP and 16 scans of that size, and the
+          # sanitizer build needs 10 to 25 s for the largest ones (#4235); a normal build needs under 2 s.
+          INPUT_TIMEOUT: ${{ matrix.target == 'allsky_image' && 60 || 10 }}
         run: |
           cp -a Alpaca*/fuzz/corpus/"${TARGET}" "${RUNNER_TEMP}/fuzz-corpus"
           mkdir -p "${RUNNER_TEMP}/fuzz-findings"
-          "AlpacaHTTP/build-fuzz/fuzz_${TARGET}" -max_total_time=300 -timeout=10 \
+          "AlpacaHTTP/build-fuzz/fuzz_${TARGET}" -max_total_time=300 -timeout="$INPUT_TIMEOUT" \
             -artifact_prefix="${RUNNER_TEMP}/fuzz-findings/" "${RUNNER_TEMP}/fuzz-corpus"
 
       - name: Upload failing inputs

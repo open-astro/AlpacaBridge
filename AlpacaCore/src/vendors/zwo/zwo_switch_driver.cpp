@@ -401,7 +401,7 @@ public:
         ensure_connected();
         const auto caps = dew_caps_or_throw();
         if (!caps.is_writable) {
-            throw AlpacaException("Dew heater is read-only", AlpacaError::InvalidOperation);
+            throw AlpacaException("Dew heater is read-only", AlpacaError::NotImplemented);
         }
         long value_long = static_cast<long>(std::lround(value));
         if (value_long < caps.min_value || value_long > caps.max_value) {

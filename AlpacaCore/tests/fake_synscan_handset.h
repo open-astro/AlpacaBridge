@@ -264,13 +264,18 @@ public:
     std::function<void(const std::string&)> before_reply;
     std::vector<std::string> commands;
 
+    /// The log readers below first wait until the fake has taken every command the driver sent: a driver call that
+    /// ends on a command it does not wait for (a `T` cut short by a Disconnect, a blind stop) returns while the bytes
+    /// are still on their way, and a count read then missed that command.
     int command_count(char prefix) {
+        source_.wait_received();
         std::lock_guard<std::mutex> lock(command_mutex);
         return static_cast<int>(std::count_if(commands.begin(), commands.end(), [prefix](const std::string& command) {
             return !command.empty() && command[0] == prefix;
         }));
     }
     std::vector<std::string> command_snapshot() {
+        source_.wait_received();
         std::lock_guard<std::mutex> lock(command_mutex);
         return commands;
     }
@@ -375,6 +380,7 @@ private:
     }
 
     std::string answer(const std::string& chunk) {
+        source_.note();
         requests.fetch_add(1);
         received(chunk[0]).fetch_add(1);
         {
@@ -383,10 +389,15 @@ private:
                 std::lock_guard<std::mutex> lock(before_reply_mutex);
                 hook = before_reply;
             }
-            if (hook) hook(chunk);
+            // A hook may hold the reply on purpose: a reader of the log does not wait for it.
+            if (hook) {
+                FakeMountServer::note_taken();
+                hook(chunk);
+            }
         }
         if (silent.load() || chunk.empty()) return "";
         record(chunk);
+        FakeMountServer::note_taken();  // logged: a gate below that holds the reply does not hold a reader of the log
         // Before the reply is chosen, so both modes hold.
         if (chunk[0] == 'w' && w_hold.load()) w_latch.block();
         if (chunk[0] == 'p' && p_hold.exchange(false)) p_latch.block();
@@ -637,6 +648,7 @@ private:
     std::atomic<std::int64_t> clock_offset_s_{0};   // handset clock less the model's, set by H
     std::atomic<bool> ra_variable_move_{false};     // ConformU mode: the RA motor runs a variable-rate move
     std::atomic<Clock::rep> goto_started_{0};
+    FakeMountServer::Source source_;  // the server of the last command, for the log readers
     std::array<std::atomic<int>, 256> received_{};
     std::mutex mutex_;  // position_, gotos_
     std::string position_;

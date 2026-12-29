@@ -631,7 +631,8 @@ TEST_CASE("Celestron CGX - AtPark raises a stop whose tracking restore failed",
           "[celestron][cgx][telescope][mutation]") {
     CbRig rig;
     rig.connect_home_track();
-    rig.mount.ack_next_with_payload(kRa, 0x06, {0x01});
+    rig.mount.ack_next_with_payload(kRa, 0x06, {});      // the stop's zero rate (#3908), as usual
+    rig.mount.ack_next_with_payload(kRa, 0x06, {0x01});  // the restore
     rig.driver->abort_slew();
     REQUIRE(wait_until([&] { return rig.slewing_raises(); }));
     require_alpaca_error([&] { static_cast<void>(rig.driver->get_at_park()); }, AlpacaError::DriverException);

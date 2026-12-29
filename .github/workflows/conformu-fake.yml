@@ -204,6 +204,7 @@ on:
       # report and this workflow.
       - "scripts/run_fake_conformu.sh"
       - "scripts/conformu_fake_runs.tsv"
+      - "scripts/conformu_fake_reach.py"
       - "AlpacaCore/tests/contract_sweep.h"
       - "scripts/check_conformu_reports.py"
       - "AlpacaCore/conformu/*/Fake/**"
@@ -227,6 +228,9 @@ jobs:
     name: List the fake ConformU run rows
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read  # the ci-hold label
     outputs:
       rows: ${{ steps.list.outputs.rows }}
     steps:
@@ -236,6 +240,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 2  # the PR merge commit and its base parent, for the changed files
 
+      - name: Stop while the pull request carries ci-hold
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/ci-hold.sh
+
       - name: Changed files (pull requests only)
         # A pull_request run checks out the merge commit, whose first parent is the base.
         if: github.event_name == 'pull_request'
@@ -243,171 +252,7 @@ jobs:
 
       - name: List the run rows
         id: list
-        # vendor/deviceType/fakeHeader keys the row for the run script; the CMake options build its vendor (a catalog
-        # vendor that another option builds, such as ifr under iOptron, is mapped); the slug names its artifact (the
-        # Sky-Watcher UDP row keeps conformu-fake-skywatcher). On a pull request a row runs when the PR changes a
-        # shared file (a file the paths filter above lists that is not one vendor's: the core, the HTTP layer, the
-        # server, the run list, this workflow) or that row's own vendor sources, fakes or reports. A file the paths
-        # filter does not list (a changelog fragment, docs, a test case), or a C/C++ file whose change is only
-        # comments (scripts/check_contract_sweep.py comment_only_change), selects nothing. The nightly and dispatched
-        # runs run every row. Each telescope row is ~21 minutes, so a focuser-only PR does not pay for the mounts.
-        run: |
-          set -euo pipefail
-          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          import os
-          import re
-          import subprocess
-          import sys
-          sys.path.insert(0, "scripts")
-          from check_contract_sweep import comment_only_change
-          BUILT_BY = {"ifr": ["IOPTRON"], "iguider": ["IOPTRON"], "altair": ["TOUPTEK", "ALTAIR"]}
-          # A row whose driver another vendor's option builds: the iOptron iCAM is the Player One camera driver
-          # (register_ioptron_icam_factory() in playerone_catalog.cpp), so that row builds and is reached by Player One.
-          # The SV241 Pro power box is its own option, apart from the SVBONY camera SDK.
-          ROW_BUILT_BY = {("ioptron", "camera"): ["PLAYERONE"], ("svbony", "switch"): ["SVBONY_POWER"]}
-          ROW_SOURCE_DIRS = {("ioptron", "camera"): ["ioptron", "playerone"]}
-          # Vendors whose build requires libgpiod >= 2.0, which the runner's apt does not ship (iOptron's is optional).
-          NEEDS_GPIOD = {"zwo"}
-          # The iMate and StellaVita switch rows build their power box only with libgpiod; the vendor's other rows (the
-          # ToupTek thermal switch among them) do not. Keyed on the row's fake.
-          NEEDS_GPIOD_FAKES = {"fake_ioptron_gpio.h", "fake_touptek_powerbox_sdk.h"}
-          # Vendors that link the bundled libgphoto2 (scripts/build_bundled_gphoto.sh), never the distro's.
-          NEEDS_GPHOTO = {"gphoto"}
-          SOURCE_DIRS = {"ifr": ["ioptron"], "iguider": ["ioptron"], "altair": ["altair", "touptek"]}
-          REPORT_DIRS = {"skywatcher": "Sky-Watcher", "zwo": "ZWO", "onstep": "OnStep", "ioptron": "iOptron",
-                         "ifr": "iOptron", "celestron": "Celestron", "synscan": "SynScan", "qhy": "QHY",
-                         "playerone": "Player One", "svbony": "SVBONY",
-                         "iguider": "iOptron", "gphoto": "GPhoto", "gemini": "Gemini", "touptek": "ToupTek",
-                         "altair": "Altair", "astroasis": "Astroasis", "remotealpaca": "Remote Alpaca",
-                         "deepskydad": "DeepSkyDad",
-                         "wandererastro": "WandererAstro", "weewx": "WeeWX", "openweather": "OpenWeather", "bisque": "Bisque",
-                         "primalucelab": "PrimaLuceLab", "jackery": "Jackery", "rainbowastro": "RainbowAstro"}
-          # Test files that serve one vendor's rows only, beside its fake_<vendor>_*.h headers, or a few vendors' (a
-          # tuple). A fake_*.h that is not named for a vendor counts as the vendor of the run row that names it:
-          # fake_mount_server.h serves the ZWO, Celestron, SynScan and OnStep rows, so a change to it selects those
-          # rows only by the row's own fake name.
-          VENDOR_FILES = {"AlpacaCore/tests/onstep_controller_model.h": "onstep",
-                          "AlpacaCore/tests/conformu_telescope_factories.h": ("ioptron", "synscan", "celestron", "bisque", "zwo",
-                                                                              "onstep", "remotealpaca"),
-                          "AlpacaCore/tests/fake_mount_motion_model.h": ("ioptron", "synscan", "celestron", "bisque", "zwo",
-                                                                         "onstep", "remotealpaca", "rainbowastro"),
-                          "AlpacaCore/tests/nexstar_hc_wire.h": ("synscan", "celestron"),
-                          "AlpacaCore/tests/conformu_skywatcher_factory.h": "skywatcher",
-                          "AlpacaCore/tests/skywatcher_fake_clock.h": "skywatcher",
-                          "AlpacaCore/tests/locked_iguider_v4l2.h": "ioptron",
-                          "AlpacaCore/tests/locked_gphoto_sdk.h": "gphoto",
-                          "AlpacaCore/tests/fake_raw_decoder.h": "gphoto",
-                          "AlpacaCore/tests/locked_qhy_sdk.h": "qhy",
-                          "AlpacaCore/tests/locked_touptek_sdk.h": "touptek",
-                          "AlpacaCore/tests/fake_timed_completion.h": ("qhy", "playerone", "svbony", "remotealpaca"),
-                          "AlpacaCore/tests/fake_gpio_line_backend.h": ("ioptron", "touptek"),
-                          "scripts/build_bundled_gphoto.sh": "gphoto",
-                          "AlpacaCore/tests/conformu_observingconditions_factories.h": ("remotealpaca", "weewx", "openweather",
-                                                                                        "jackery"),
-                          "AlpacaCore/tests/locked_jackery_ble.h": "jackery",
-                          "AlpacaCore/tests/conformu_dome_factories.h": "remotealpaca",
-                          "AlpacaCore/tests/alpaca_upstream_script.h": "remotealpaca",
-                          "AlpacaCore/tests/zwo_asiair_stubs.cpp": "zwo"}
-          CELESTRON_TEST_INPUTS = {
-              "AlpacaCore/tests/fake_celestron_focuser.h": ("focuser", "fake_celestron_focuser.h"),
-              "AlpacaCore/tests/fake_celestron_dew_heater.h": ("switch", "fake_celestron_dew_heater.h"),
-              "AlpacaCore/tests/fake_celestron_cgx_mount.h": ("telescope", None),
-              "AlpacaCore/tests/fake_celestron_aux_tcp_adapter.h": ("telescope", "fake_celestron_aux_tcp_adapter.h"),
-              "AlpacaCore/tests/fake_celestron_handset.h": ("telescope", "fake_mount_server.h"),
-              "AlpacaCore/tests/cgx_motion_bridge.h": ("telescope", None),
-          }
-          changed_path = os.path.join(os.environ["RUNNER_TEMP"], "changed.txt")
-          changed = None
-          if os.path.exists(changed_path):
-              with open(changed_path, encoding="utf-8") as f:
-                  changed = [p.strip() for p in f if p.strip()]
-
-          def show(rev, path):
-              r = subprocess.run(["git", "show", "%s:%s" % (rev, path)], capture_output=True, text=True, check=False)
-              return r.stdout if r.returncode == 0 else None
-
-          if changed is not None:
-              # A C/C++ file whose change is only comments (a reworded note in contract_sweep.h) selects nothing.
-              changed = [p for p in changed if not (p.endswith((".h", ".hpp", ".c", ".cc", ".cpp"))
-                                                    and comment_only_change(show("HEAD^1", p), show("HEAD", p)))]
-
-          def path_filter():
-              # The on.pull_request.paths globs of this workflow, as regular expressions (** spans directories).
-              globs, inside = [], False
-              with open(".github/workflows/conformu-fake.yml", encoding="utf-8") as f:
-                  for line in f:
-                      if line.strip() == "paths:":
-                          inside = True
-                      elif inside and line.strip().startswith("- "):
-                          globs.append(line.strip()[2:].strip().strip('"'))
-                      elif inside and line.strip() and not line.strip().startswith("#"):
-                          break
-              def to_regex(glob):
-                  out = ""
-                  for part in re.split(r"(\*\*|\*)", glob):
-                      out += ".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part)
-                  return re.compile(out + "$")
-              return [to_regex(g) for g in globs]
-
-          FILTER = path_filter()
-
-          def filtered(path):
-              return any(r.match(path) for r in FILTER)
-
-          def vendor_specific(path):
-              return (path in VENDOR_FILES or path in CELESTRON_TEST_INPUTS
-                      or path.startswith(("AlpacaCore/src/vendors/", "AlpacaCore/include/alpacacore/vendor/",
-                                          "AlpacaCore/conformu/"))
-                      or (path.startswith("AlpacaCore/tests/fake_") and path != "AlpacaCore/tests/fake_pty_write.h"
-                          and path != "AlpacaCore/tests/fake_task_clock.h"))
-
-          shared_change = changed is None or any(filtered(p) and not vendor_specific(p) for p in changed)
-
-          def file_vendors(path):
-              owner = VENDOR_FILES.get(path, ())
-              return (owner,) if isinstance(owner, str) else owner
-
-          def reaches(vendor, dtype, fake):
-              dirs = ROW_SOURCE_DIRS.get((vendor, dtype), SOURCE_DIRS.get(vendor, [vendor]))
-              mine = ["AlpacaCore/src/vendors/%s/" % d for d in dirs]
-              mine += ["AlpacaCore/include/alpacacore/vendor/%s/" % d for d in dirs]
-              mine += ["AlpacaCore/conformu/%s/Fake/" % REPORT_DIRS.get(vendor, vendor)]
-              mine += ["AlpacaCore/tests/fake_%s_" % d for d in dirs]  # the vendor's other fakes (a shared board)
-              for path in changed:
-                  if path in CELESTRON_TEST_INPUTS:
-                      device_type, target_fake = CELESTRON_TEST_INPUTS[path]
-                      if vendor == "celestron" and dtype == device_type and (target_fake is None or fake == target_fake):
-                          return True
-                  elif (path.startswith(tuple(mine)) or path == "AlpacaCore/tests/" + fake
-                        or any(d in file_vendors(path) for d in dirs)):
-                      return True
-              return False
-
-          rows = []
-          with open("scripts/conformu_fake_runs.tsv", encoding="utf-8") as f:
-              for line in f:
-                  if not line.strip() or line.startswith("#"):
-                      continue
-                  cells = line.rstrip("\n").split("\t")
-                  if cells[0] == "vendor" or cells[3] != "run":
-                      continue
-                  vendor, dtype, fake = cells[0], cells[1], cells[2]
-                  if not shared_change and not reaches(vendor, dtype, fake):
-                      continue
-                  stem = fake[:-2] if fake.endswith(".h") else fake
-                  legacy = (vendor, dtype, fake) == ("skywatcher", "telescope", "fake_skywatcher_mount.h")
-                  rows.append({
-                      "key": "%s/%s/%s" % (vendor, dtype, fake),
-                      "options": " ".join("-DALPACACORE_ENABLE_%s=ON" % o
-                                          for o in ROW_BUILT_BY.get((vendor, dtype),
-                                                                    BUILT_BY.get(vendor, [vendor.upper()]))),
-                      "slug": vendor if legacy else "%s-%s-%s" % (vendor, dtype, stem),
-                      "gpiod": vendor in NEEDS_GPIOD or fake in NEEDS_GPIOD_FAKES,
-                      "gphoto": vendor in NEEDS_GPHOTO,
-                  })
-          print("rows=" + json.dumps(rows))
-          PY
+        run: python3 -I scripts/conformu_fake_reach.py >> "$GITHUB_OUTPUT"
 
   conformu-fake:
     # Hardware-free ConformU: one `run` row of scripts/conformu_fake_runs.tsv per

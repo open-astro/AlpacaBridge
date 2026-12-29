@@ -1728,22 +1728,26 @@ TEST_CASE("SkyWatcher async - an AbortSlew whose stop check does not start raise
 }
 
 // #2966: the AbortSlew stop check runs on util::run_verified_stop(). A status that reads "not running" is not a
-// stopped axis while its position still moves: the check sends ":L" again. Dec's first ":L" is acked and ignored, and
-// ":f" reads Dec at rest all the time.
+// stopped axis while its position still moves: the check sends ":L" again. The first ":L" of the jogged axis is acked
+// and ignored, and ":f" reads that axis at rest all the time. Both axes: the check reads each position on its own.
+// Falsified by: skywatcher_telescope_driver.cpp run_abort_verify() reading RA as 0 for a held RA axis (Mull, #4190).
 TEST_CASE("SkyWatcher AbortSlew - a stop whose status reads stopped while the axis still moves is sent again (#2966)",
           "[skywatcher][async][abort][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    const int channel = axis + 1;
+    CAPTURE(axis);
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
-    driver->move_axis(1, 1.0);
-    REQUIRE(mount.axis_running(2));
-    const int stops_before = mount.stop_count(2);
-    mount.ignore_instant_stops(2, 1);
-    mount.hide_running(2, true);
+    driver->move_axis(axis, 1.0);
+    REQUIRE(mount.axis_running(channel));
+    const int stops_before = mount.stop_count(channel);
+    mount.ignore_instant_stops(channel, 1);
+    mount.hide_running(channel, true);
     driver->abort_slew();
-    REQUIRE(run_clock_until(clock, [&] { return !mount.axis_running(2); }, std::chrono::milliseconds(3000)));
-    CHECK(mount.stop_count(2) - stops_before == 2);
+    REQUIRE(run_clock_until(clock, [&] { return !mount.axis_running(channel); }, std::chrono::milliseconds(3000)));
+    CHECK(mount.stop_count(channel) - stops_before == 2);
     // Slewing reads false at once (":f" hides the motion, so AbortSlew set no braking watch): it does not show the
     // check's end. Step until only the status poll waits, so the check verified and ended; one jump past its budget
     // would give it a single read in the round and a correct third stop (#2988).
@@ -1751,7 +1755,7 @@ TEST_CASE("SkyWatcher AbortSlew - a stop whose status reads stopped while the ax
         run_clock_until(clock, [&] { return clock.waiter_count() == kPollerWaiter; }, std::chrono::milliseconds(3000)));
     clock.advance(std::chrono::seconds(4));
     CHECK(read_slewing(*driver) == SlewingRead::False);
-    CHECK(mount.stop_count(2) - stops_before == 2);
+    CHECK(mount.stop_count(channel) - stops_before == 2);
     driver->set_connected(false);
 }
 

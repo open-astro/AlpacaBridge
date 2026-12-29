@@ -756,7 +756,7 @@ TEST_CASE(
         std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
 
-    const std::chrono::system_clock::time_point written{std::chrono::seconds(4102444800)};
+    const auto written = std::chrono::sys_days{std::chrono::year{2099} / 1 / 1};
     driver->set_utc_date(written);
     CHECK(driver->get_utc_date() == written);
     clock.advance(std::chrono::milliseconds(900));
@@ -1241,9 +1241,8 @@ TEST_CASE("SynScan Telescope Driver - failed tracking restore after an RA stop d
         driver->move_axis(0, 1.0);
         REQUIRE(driver->get_slewing());
         fail_t->store(true);
-        // AbortSlew verifies its stop on the task clock (#2412).
-        require_alpaca_error([&] { alpacacore::test::abort_slew_stepping(clock, *driver); },
-                             alpacacore::AlpacaError::DriverException);
+        // AbortSlew verifies its stop on the task clock (#2412). The stop check sends the restore (#4196).
+        REQUIRE_NOTHROW(alpacacore::test::abort_slew_stepping(clock, *driver));
     }
     SECTION("MoveAxis stop") {
         driver->move_axis(0, 1.0);
@@ -2780,9 +2779,8 @@ void fail_stops_by_silence(HandsetRig& rig, bool park) {
     if (park) {
         step_until(rig, [&] { return log.count("stop after park failure failed") > 0; });
     } else {
-        // Its tracking restore is not answered either, so AbortSlew throws that; the verify runs on.
-        alpacacore::test::call_stepping(rig.clock,
-                                        [&] { CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) != 0); });
+        // Its tracking restore is not answered either: the stop check sends it, after AbortSlew returned (#4196).
+        alpacacore::test::call_stepping(rig.clock, [&] { CHECK_NOTHROW(d.abort_slew()); });
         step_until(rig, [&] { return log.count("AbortSlew: the stop was not verified") > 0; });
     }
 }

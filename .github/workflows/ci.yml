@@ -94,9 +94,16 @@ jobs:
     # build-vendors-shard, build-vendors and sanitizers jobs skip only on an
     # explicit `false`: they run after this job fails (`!cancelled()` and
     # `!= 'false'`), because a skipped job satisfies a required check.
+    # On a PR into main with the `ci-hold` label it says false and then fails:
+    # the build jobs skip, the PR shows red, and ci-resume.yml re-runs this job
+    # and the build jobs when the label comes off. The other jobs still run:
+    # format, clang-tidy and cppcheck never check a queued commit.
     name: Build reach (changed files)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read  # the ci-hold label
     outputs:
       build: ${{ steps.reach.outputs.build }}
     steps:
@@ -111,11 +118,16 @@ jobs:
         id: reach
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "${EVENT_NAME}" != "pull_request" ]; then
             echo "build=true" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          if ! .github/scripts/ci-hold.sh; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 1
           fi
           git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
           python3 -I scripts/ci_build_reach.py --self-test
@@ -1534,6 +1546,12 @@ jobs:
         # AlpacaCore/external/ is a binary diff no reviewer can read. Its unit
         # tests run in the scripts/tests step above.
         run: python3 scripts/check_vendor_binaries.py
+
+      - name: Check fake ConformU row selection and workflow paths
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I scripts/conformu_fake_reach.py --self-test
+          python3 -I scripts/conformu_fake_reach.py --check
 
       - name: ConformU reports - Self-test the ConformU report checker
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}

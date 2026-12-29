@@ -4155,7 +4155,7 @@ TEST_CASE("QHY Camera Driver - StartExposure is refused while a cancelled body s
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }
 
-// #2721 (decision 0020 rule 5): GetQHYCCDSingleFrame has no timeout and blocks until the exposure ends, and
+// #2721 (decision 0020 rule 5): GetQHYCCDSingleFrame can block until the exposure ends, and
 // cancel_exposure() need not wake it. The body polls GetQHYCCDExposureRemaining on the task clock and calls the frame
 // call only once the exposure is over, so an AbortExposure or a Disconnect during the exposure returns without that
 // call ever being released. The gate below holds the frame call and the cancel does not release it.
@@ -4229,10 +4229,10 @@ TEST_CASE("QHY Camera Driver - Disconnect during a long exposure does not wait f
     CHECK_FALSE(driver->get_connected());
 }
 
-// #3332 (decision 0020 rule 5): GetQHYCCDSingleFrame has no timeout, and the SDK cancel need not wake it; the driver's
-// own comment records a ~64 s "Linearity HDR" readout on a miniCam8M. The gate stands in for that readout: it holds
-// the frame call until the case releases it, and the cancel does not. AbortExposure returns while the call is held and
-// abandons the frame; Disconnect, StartExposure and a setting wait for the body.
+// #3332 (decision 0020 rule 5): cancellation may leave GetQHYCCDSingleFrame running until the SDK returns.
+// Both rigs read out in under a second in December 2026. The gate models the slower case seen in August by
+// holding the frame call past cancellation. AbortExposure drops the frame and returns while the call is held.
+// Disconnect joins the body. StartExposure and settings wait up to the session's start bound.
 namespace {
 
 // Runs `call` on a helper thread; joined with the gate open and the clock pumped on every exit path.
@@ -4374,7 +4374,7 @@ TEST_CASE("QHY Camera Driver - StartExposure during an aborted readout past the 
     SdkGate gate;
     auto fake = make_fake();
     fake.read_directly = true;
-    gate.arm(fake, "get_single_frame");  // the cancel does not release it: a 64 s readout outlasts any bound
+    gate.arm(fake, "get_single_frame");  // keep the readout running past the two-second start bound
     ExposureObservedSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
     TeardownGuard guard{clock, driver, &gate};

@@ -928,7 +928,7 @@ TEST_CASE("Player One Switch Driver - destruction survives a close that throws",
     CHECK(sdk.open_refs(17) == 1);  // the close threw before the fake counted it
 }
 
-// A read-only element refuses a write with InvalidOperation; a value that is not finite or is outside the element's
+// A read-only element refuses a write with NotImplemented; a value that is not finite or is outside the element's
 // range is InvalidValue, and none of them reaches the camera.
 TEST_CASE("Player One Switch Driver - a write is refused when read-only, not finite or out of range",
           "[playerone][switch][unit][fakesdk]") {
@@ -939,9 +939,12 @@ TEST_CASE("Player One Switch Driver - a write is refused when read-only, not fin
     driver->set_connected(true);
     REQUIRE(driver->get_max_switch() == 2);
 
+    CHECK_FALSE(driver->get_can_write(1));
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_switch(1, true); }) ==
+          alpacacore::AlpacaError::NotImplemented);
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { driver->set_switch_value(1, 10.0); }, &message) ==
-          alpacacore::AlpacaError::InvalidOperation);
+          alpacacore::AlpacaError::NotImplemented);
     CHECK(message == "Fan is read-only");
     CHECK(alpacacore::test::error_code_of([&] { driver->set_switch_value(0, std::nan("")); }, &message) ==
           alpacacore::AlpacaError::InvalidValue);
@@ -1185,7 +1188,7 @@ TEST_CASE("Player One Switch Driver - the heater's write flag and the fan's rang
     CHECK_FALSE(driver->get_can_write(0));
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { driver->set_switch_value(0, 10.0); }, &message) ==
-          alpacacore::AlpacaError::InvalidOperation);
+          alpacacore::AlpacaError::NotImplemented);
     CHECK(message == "DewHeater is read-only");
     CHECK(driver->get_min_switch_value(1) == 10.0);
     CHECK(driver->get_max_switch_value(1) == 80.0);

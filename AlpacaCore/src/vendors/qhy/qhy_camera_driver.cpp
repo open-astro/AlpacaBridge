@@ -1653,7 +1653,7 @@ private:
             }
         }
 
-        // #2721 (rule 5): GetQHYCCDSingleFrame has no timeout and blocks until the exposure ends, and a cancel need
+        // #2721 (rule 5): GetQHYCCDSingleFrame can block until the exposure ends, and a cancel need
         // not wake it. Poll the SDK's exposure-remaining instead, where a stop ends the wait, so an AbortExposure or a
         // disconnect waits one poll step during the exposure and only the readout after it. Never past the requested
         // exposure: a camera that misreports the remaining time falls back to the frame call's own wait.
@@ -1717,6 +1717,8 @@ private:
         // 0 is the SDK's default, fastest mode on every QHY camera examined and has never shown this behaviour, and
         // its 36MB buffer would compute an ~87s floor that lets a genuine hang go undetected longer than the flat
         // margin (review finding on PR #201).
+        // The miniCam8M retest on 2026-12-21 took 0.52 s for HDR (libqhyccd 26.7.28.10, USB 3, #3332).
+        // Keep the floor for slower SDK versions or USB links.
         if (request.readout_mode != 0) {
             constexpr double kMinTransferBytesPerSecond = 500'000.0;
             const auto min_transfer = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1832,12 +1834,13 @@ private:
         return token;
     }
 
-    // AbortExposure (decision 0020 rule 5): stops the SDK exposure, then cancels the session's exposure without a
-    // join and drops its frame. GetQHYCCDSingleFrame has no timeout and cancel_exposure() need not wake it (a slow
-    // readout mode takes ~64 s, #3332), so the body ends on its own thread: StartExposure and a setting wait for it up
-    // to the session's start bound, and a Disconnect joins it. A finished frame survives; a kept failure stays until
-    // the next StartExposure or a reconnect (rule 3). An abort that meets a start still reserved is recorded and ends
-    // that start (rule 9). A body the watchdog already failed that is still inside the SDK is stopped, not joined.
+    // AbortExposure asks the SDK to stop, then calls cancel() to drop the pending frame without joining (rule 5).
+    // On the miniCam8M, cancel_exposure() cut GetQHYCCDSingleFrame short in about 0.1 s. On the QHY5III585M,
+    // readout took under 1 s with no clear sign that cancellation interrupted it (#3332). The body therefore
+    // finishes on its own thread. StartExposure and setters wait up to the start bound. Disconnect joins it.
+    // A finished frame survives. A kept failure stays until the next StartExposure or a reconnect (rule 3).
+    // An abort during a reserved start ends that start (rule 9). If the watchdog already failed the exposure
+    // while the body was in the SDK, the abort still requests a stop without joining.
     void cancel_running_exposure() {
         ensure_connected();
         std::string id;
@@ -2474,7 +2477,7 @@ private:
                         // GetQHYCCDSingleFrame share the SAME physical USB handle, and
                         // the QHY SDK is not safe against concurrent calls on one
                         // handle from two threads -- a temp call landing mid-transfer
-                        // wedges GetQHYCCDSingleFrame forever (no SDK-side timeout).
+                        // can stall GetQHYCCDSingleFrame.
                         // New regulation also waits for an issued OFF.
                         if (session_.busy() || mode_change_active_.load() || cooler_off_running_->load()) {
                             continue;

@@ -69,6 +69,9 @@ namespace alpacacore::vendor::celestron {
 namespace {
 
 constexpr double kHoursToDegrees = 15.0;
+// #4186: the default park position of an equatorial mount, in degrees of Dec. It stops short of the pole because a
+// SynScan handset drove the Dec axis away from the pole on a GoTo to it (#4173). No NexStar hardware was checked.
+constexpr double kDefaultParkDecDegrees = 89.5;
 // Decision 0010, Celestron adoption. util::PolledState polls the mount every kStatusPollPeriod (start to start; ticks
 // missed behind a slow link are skipped, never made up): the slewing flag and the equatorial pair on every tick, the
 // slower-moving fields (alt/az, pier side, tracking mode) on every kSlowPollEvery-th. A full frame is up to five
@@ -114,6 +117,7 @@ constexpr int kMaxPulseGuideMs = 25500;
 // NexStar's limits for the telescope command gate (#2258); the motion commands run no latched-fault check.
 constexpr util::TelescopeCommandLimits kCommandLimits = [] {
     util::TelescopeCommandLimits limits;
+    limits.clock_range = util::MountClockRange::Local2000To2099;
     limits.pulse_guide_max_ms = kMaxPulseGuideMs;
     limits.pulse_guide_order = util::ParkedFaultOrder::NoFaultCheck;
     limits.move_axis_axes = 2;
@@ -1120,6 +1124,7 @@ private:
 
 public:
     void set_utc_date(std::chrono::system_clock::time_point utc) override {
+        util::check_utc_date_arguments(kCommandLimits, utc);
         std::lock_guard<std::mutex> transition(transition_mutex_);
         std::lock_guard<std::mutex> initiator(initiator_mutex_);
         check_connected();
@@ -1843,7 +1848,7 @@ public:
         const bool replaced = motion_owner_.slew_owns_axes();
         if (!replaced) {
             last_home_error_.clear();
-            last_slew_error_ = text;
+            last_slew_error_ = util::MoveAxisCap::report(outcome, last_slew_error_, text);
         }
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             ALPACA_LOG_WARN("Celestron", text);
@@ -4557,10 +4562,10 @@ private:
     // mount was. The handset GoTo takes RA and Dec, so both defaults are converted at the current sidereal time.
     // An Alt-Az mount parks at Az 0, Alt 0, the north point of the horizon: hour angle 12 h below the north pole north
     // of the equator, hour angle 0 south of it. Any other mount, a model the driver cannot name included, parks at the
-    // visible celestial pole at hour angle +/-6 h: there the dec axis lies in the meridian plane, which is the
-    // counterweight-down home (kHomeHourAngleOffsetHours in the Sky-Watcher direct driver). The sign follows the side
-    // of pier the mount reports, so check_goto_pier_side() sees no flip to refuse; both signs are the same mount
-    // position at the pole. The last value is true for Az 0, Alt 0, a target that the sky moves away from (#4114).
+    // visible celestial pole, stopping kDefaultParkDecDegrees short of it, at hour angle +/-6 h: there the dec axis
+    // lies in the meridian plane, which is the counterweight-down home (kHomeHourAngleOffsetHours in the Sky-Watcher
+    // direct driver). The sign follows the side of pier the mount reports, so check_goto_pier_side() sees no flip to
+    // refuse. The last value is true for Az 0, Alt 0, a target that the sky moves away from (#4114).
     std::tuple<double, double, bool> default_park_target(std::unique_lock<std::mutex>& lock) {
         std::optional<AlignmentMode> alignment;
         try {
@@ -4583,7 +4588,8 @@ private:
         const char hw_side = hc_available_ ? without_lock(lock, [this] { return wrapper_.get_pier_side(); }) : '0';
         check_connected();
         const double hour_angle = hw_side == 'E' ? -6.0 : 6.0;
-        return {util::wrap_hours(lst - hour_angle), site_latitude_cached_ < 0.0 ? -90.0 : 90.0, false};
+        return {util::wrap_hours(lst - hour_angle),
+                site_latitude_cached_ < 0.0 ? -kDefaultParkDecDegrees : kDefaultParkDecDegrees, false};
     }
 
     // The instant SiderealTime and the pier gate use, so the target sits where the mount's clock puts it (#3426).

@@ -89,7 +89,8 @@ AlpacaHTTP/build-fuzz/fuzz_request_parse -max_total_time=300 -timeout=10 \
 The nightly workflow uploads failing inputs of each target under `<name>-fuzz-findings`.
 Reproduce the failure locally with the input file as the only argument to the
 fuzzer. Add the input to its `corpus/<name>/` directory in the fix PR
-so CI replays it on future changes.
+so CI replays it on future changes. Do not add an input that is only slow:
+the fuzzer would spend its five minutes on variants of it.
 
 ## Configuration
 

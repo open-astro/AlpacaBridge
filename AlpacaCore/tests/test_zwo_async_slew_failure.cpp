@@ -2549,6 +2549,71 @@ TEST_CASE("ZWO goto-safety - a stop check that cannot start is raised by Slewing
     CHECK_FALSE(rig.mount.slewing());
 }
 
+// #4146: AbortSlew's ":Q" cannot be sent and the stop check cannot start, so the GOTO runs on. A synchronous slew that
+// waits for it ends with the reason that Slewing raises.
+// Falsified by: zwo_telescope_driver.cpp add_stop_check_error_locked() without last_slew_error_claim_ (Mull, #4190).
+TEST_CASE("ZWO goto-safety - a synchronous slew whose stop is not verified ends with that reason (#4190)",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.hold_running(true);
+    std::string waited;
+    auto slew = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] { rig.driver->slew_to_coordinates(6.0, 22.0); }, &waited);
+    });
+    CHECK(wait_until([&] { return rig.mount.count(":MS") == 1; }, 5s));
+    CHECK(rig.goto_setup_ended());
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set([](std::string_view where) {
+        if (where == "before_start") throw std::runtime_error("no thread");
+    });
+    std::atomic<bool> first{true};
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+        EHOSTUNREACH,
+        [&](const std::string& command) { return command.rfind(":Q#", 0) == 0 && first.exchange(false); });
+    fault.arm();
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->abort_slew(); }) ==
+          alpacacore::AlpacaError::DriverException);
+    for (int step = 0; step < 20 && slew.wait_for(0s) != std::future_status::ready; ++step) {
+        static_cast<void>(rig.clock.wait_for_waiters(1, 5s));
+        rig.clock.advance(250ms);
+        static_cast<void>(rig.clock.wait_for_woken_settled(5s));
+    }
+    const bool ended = slew.wait_for(0s) == std::future_status::ready;
+    CHECK(ended);
+    if (!ended) rig.driver->set_connected(false);  // ends the wait, so the case fails and does not hang
+    for (int step = 0; step < 40 && slew.wait_for(50ms) != std::future_status::ready; ++step) {
+        rig.clock.advance(250ms);
+    }
+    CHECK(slew.get() == alpacacore::AlpacaError::DriverException);
+    CHECK(waited == "The stop is not verified, the stop check did not start: no thread");
+}
+
+// #4146: a link that is lost while the stop check starts ends that check, so a start that then fails reports nothing.
+// Falsified by: zwo_telescope_driver.cpp fail_stop_verify_start() without the `!connected_.load()` test (Mull, #4190).
+TEST_CASE("ZWO goto-safety - a stop check that cannot start after a lost link reports nothing (#4190)",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+        EPIPE, [](const std::string&) { return true; });
+    bool lost = false;
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set([&](std::string_view where) {
+        if (where != "before_start") return;
+        fault.arm();
+        rig.await_link_lost();
+        lost = !rig.driver->get_connected();
+        throw std::runtime_error("no thread");
+    });
+    std::atomic<int> reports{0};
+    const alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view message) {
+        if (message.find("the stop check did not start") != std::string_view::npos) ++reports;
+    });
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    REQUIRE(lost);
+    CHECK(reports.load() == 0);
+}
+
 // #2966 (the #2698 review of OnStep): a second AbortSlew lands while the first stop check waits to read. Its own check
 // must run: the first body, cancelled by it, must not cancel the second (AsyncOperation::cancel() reaches the slot's
 // current body).

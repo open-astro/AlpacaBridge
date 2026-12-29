@@ -3521,6 +3521,17 @@ private:
     const std::set<EditedDevice> devices_;
 };
 
+// Only after removal or successful replacement, outside the op lock. A refused edit restores the driver
+// with its client registrations and downloads intact.
+void Router::retire_device(alpacacore::AlpacaDriver& device) {
+    // Purging under the op lock would let another caller create a second mutex for the same device (#162).
+    client_ledger_->purge(&device);
+    // An ImageArray request can still hold the old camera and block every other image build (#3924, #4170).
+    if (auto* camera = dynamic_cast<alpacacore::CameraDriver*>(&device)) {
+        camera->set_image_downloads_allowed(false);
+    }
+}
+
 // The device a configuredevice call replaces, out of the registry while the new
 // one registers. Unless replaced() ran, it goes back as it was, connection
 // included, so a refused edit changes nothing: the caller's DeviceEdit keeps its
@@ -3551,13 +3562,13 @@ public:
     const nlohmann::json* entry() const { return entry_ ? &*entry_ : nullptr; }
 
     // The new device, with the config `now`, is registered: forgets the old one and returns its driver. The caller
-    // stores the new entry and saves, and destroys the driver after its DeviceEdit has ended.
+    // stores the new entry and saves, then releases its reference after its DeviceEdit has ended.
     std::shared_ptr<alpacacore::AlpacaDriver> replaced(const nlohmann::json& now) {
         if (!PersistedConfigStore::matches(now, key_.device_type, key_.device_number)) {
             router_.persisted_store_->remove(key_.device_type, key_.device_number);
             router_.set_registration_warning(router_.string_to_device_type(key_.device_type), key_.device_number, {});
         }
-        if (driver_) router_.client_ledger_->purge(driver_.get());
+        if (driver_) router_.retire_device(*driver_);
         return std::exchange(driver_, nullptr);
     }
 
@@ -3567,6 +3578,16 @@ private:
     std::optional<nlohmann::json> entry_;
     std::shared_ptr<alpacacore::AlpacaDriver> driver_;
 };
+
+// The change is live even if the device list could not be saved. The web UI reads one warning (#1969, #4183).
+std::string Router::device_change_message(std::string success, bool save_failed, std::string warning) const {
+    if (save_failed) {
+        if (!warning.empty()) warning += ". ";
+        warning += "This change applies to this session but " + persisted_store_->not_saved_text();
+    }
+    if (!warning.empty()) success += ". Warning: " + warning;
+    return success;
+}
 
 Response Router::handle_configure_device(const Request& request, std::uint32_t server_tx_id) {
     const ManagementCall call(request, server_tx_id);
@@ -3674,11 +3695,8 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
             warning = warning.empty() ? not_saved : warning + "; " + not_saved;
         }
         persisted_store_->add_or_replace(sanitize_device_config(stored_config));
-        persisted_store_->save();
-
-        // #1969: the web UI shows the text after "Warning: " (configureWarning() in format.js).
-        return call.ok(warning.empty() ? std::string("Device registered successfully")
-                                       : "Device registered successfully. Warning: " + warning);
+        const bool save_failed = !persisted_store_->save();
+        return call.ok(device_change_message("Device registered successfully", save_failed, std::move(warning)));
     } catch (const std::exception& e) {
         // A config field the client typed wrong is InvalidValue: DEBUG, not ERROR (ADR 0007 rule 9).
         if (const auto* alpaca = dynamic_cast<const alpacacore::AlpacaException*>(&e)) {
@@ -3743,9 +3761,7 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
             }
         }
         const bool was_persisted = persisted_store_->remove(device_type_str, device_number);
-        if (was_persisted) {
-            persisted_store_->save();
-        }
+        const bool save_failed = was_persisted && !persisted_store_->save();
         if (!keep_secrets && !removed_unique_id.empty()) {
             secret_store_->remove(removed_unique_id, device_type_str);
         }
@@ -3765,25 +3781,12 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
                 client_ledger_->clear(device.get());
                 was_registered = registry.unregister_device(device_type, device_number);
             }
-            // Reap the device's registry + op-mutex entries now that it is
-            // out of the DeviceRegistry (issue #162: the op-mutex map grew
-            // unboundedly across add/remove cycles). Must happen AFTER the
-            // op lock is released — erasing under it is the mint-a-fresh-
-            // mutex trap. Stragglers that fetched the device shared_ptr
-            // pre-removal cannot re-insert entries after this: the
-            // device_is_current guards in ClientConnectionLedger::op_mutex and
-            // the registering handlers refuse a device the registry no
-            // longer resolves (PR #164 review).
-            client_ledger_->purge(device.get());
-            // A request inside ImageArray keeps the removed camera alive: end its download (issue #3924).
-            if (auto* camera = dynamic_cast<alpacacore::CameraDriver*>(device.get())) {
-                camera->set_image_downloads_allowed(false);
-            }
+            retire_device(*device);
         }
 
         if (was_registered || was_persisted) {
             util::log_info("Removed device: " + device_type_str + " #" + std::to_string(device_number));
-            return call.ok(std::string("Device removed successfully"));
+            return call.ok(device_change_message("Device removed successfully", save_failed));
         } else {
             return call.error(util::ErrorCode::INVALID_VALUE,
                               "Device not found: " + device_type_str + " #" + std::to_string(device_number));
@@ -3864,11 +3867,12 @@ Response Router::handle_update_device(const Request& request, std::uint32_t serv
             fields[key] = value;
         }
         const auto edit = persisted_store_->update_fields(device, "telescope", fields);
-        if (edit.changed && !edit.saved) {
+        const bool save_failed = edit.changed && !edit.saved;
+        if (save_failed) {
             util::log_warning("Telescope " + std::to_string(device_number) +
                               " optics are in use for this session but " + persisted_store_->not_saved_text());
         }
-        return call.ok(std::string("Device updated successfully"));
+        return call.ok(device_change_message("Device updated successfully", save_failed));
     } catch (const std::exception& e) {
         if (const auto* alpaca = dynamic_cast<const alpacacore::AlpacaException*>(&e)) {
             log_alpaca_exception("Error updating device", *alpaca);

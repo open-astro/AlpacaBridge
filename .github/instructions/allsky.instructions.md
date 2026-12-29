@@ -23,7 +23,9 @@ versions, and a mixed call aborts the decode.
   with 100 empty scans held a core for 13 s, and Disconnect waits for the decode.
 - A frame without its JPEG EOI marker (fetched while the camera writes it) is refused, never decoded: the decoder
   would fill the rest grey, a starless "cloudy" sky. The held reading stays.
-- `fuzz_allsky_image` runs the decode and the star count on arbitrary bytes (corpus in `fuzz/corpus/allsky_image/`).
+- `fuzz_allsky_image` runs the decode and the star count on arbitrary bytes (corpus in `fuzz/corpus/allsky_image/`). Its
+  nightly job allows 60 s for one input, not 10 s: the largest frames the caps admit take 10 to 25 s in the sanitizer
+  build (#4235). Raise a cap and that limit together.
 
 #### Star count
 

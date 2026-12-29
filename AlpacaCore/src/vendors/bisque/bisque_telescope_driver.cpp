@@ -3539,7 +3539,7 @@ private:
         if (link_lost() || !move_axis_cap_owns_locked(axis, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
         }
-        keep_motion_error_locked(text);
+        keep_motion_error_locked(util::MoveAxisCap::report(outcome, motion_error_, text));
         drop_poll_in_flight_locked();
         const int other = 1 - axis;
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {

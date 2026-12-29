@@ -180,7 +180,7 @@ struct Rig {
 
     explicit Rig(bool sync_time_on_connect, sc::SynScanVersion version = sc::SynScanVersion::V4) {
         REQUIRE(server.ok());
-        if (version == sc::SynScanVersion::V3) handset.set_position("1234,4000#");  // the 16-bit reads
+        if (version == sc::SynScanVersion::V3) handset.set_position("1234,3F00#");  // the 16-bit reads
         sc::ConnectionInfo conn;
         conn.type = sc::ConnectionType::Network;
         conn.host = "127.0.0.1";
@@ -540,9 +540,9 @@ TEST_CASE("SynScan host clock - a re-sync waits for a V3 GOTO's landing gate to 
     REQUIRE(rig.handset.count('H') == 1);
     const int reads_before = rig.handset.count('E');
 
-    // Aimed where the fake points ("1234,4000"): the handset never reports it, and after the 2 s start grace the
+    // Aimed where the fake points ("1234,3F00"): the handset never reports it, and after the 2 s start grace the
     // body reads the position (the at-target check, then the gate's first read) and waits for the next.
-    rig.driver->slew_to_coordinates_async(0x1234 / 65536.0 * 24.0, 90.0);
+    rig.driver->slew_to_coordinates_async(0x1234 / 65536.0 * 24.0, 0x3F00 / 65536.0 * 360.0);
     const auto step_body = [&] {
         const auto body = body_thread->load();
         if (body == std::thread::id{} || !rig.clock.wait_for_waiter_thread(body, milliseconds(50))) return;
@@ -678,7 +678,7 @@ TEST_CASE("SynScan host clock - a re-sync queued behind a PulseGuide's wire turn
 }
 
 // On a V3 handset an async GOTO body waits for the GOTO's end and its landing gate (#2412), on the task clock. The
-// GOTO aims at where the fake already points ("1234,4000"), so it lands without the handset ever reporting it in
+// GOTO aims at where the fake already points ("1234,3F00"), so it lands without the handset ever reporting it in
 // progress. The re-sync asks the handset at its turn.
 TEST_CASE("SynScan host clock - a re-sync after a landed V3 GOTO writes the mount clock", "[synscan][clock]") {
     TrustGuard trust(true);
@@ -705,7 +705,7 @@ TEST_CASE("SynScan host clock - a re-sync after a landed V3 GOTO writes the moun
     rig.connect();
     REQUIRE(rig.handset.count('H') == 1);
 
-    rig.driver->slew_to_coordinates_async(0x1234 / 65536.0 * 24.0, 90.0);
+    rig.driver->slew_to_coordinates_async(0x1234 / 65536.0 * 24.0, 0x3F00 / 65536.0 * 360.0);
     const auto ended = [&] {
         std::lock_guard<std::mutex> lock(slew_end->mutex);
         return slew_end->ended;
@@ -1079,4 +1079,14 @@ TEST_CASE("SynScan host clock - a re-sync waits for a pulse stop body that outli
                                          {.step = std::chrono::seconds(1)}));
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
     CHECK(rig.handset.count('H') == 2);
+}
+
+TEST_CASE("SynScan - UTCDate checks the local year before sending the time",
+          "[synscan][telescope][unit][utcdate][4171]") {
+    using namespace std::chrono;
+    alpacacore::test::TimeZoneGuard zone("EST5");
+    const auto first = sys_days{year{2000} / January / 1} + hours{5};
+    const auto end = sys_days{year{2100} / January / 1} + hours{5};
+    Rig rig(false);
+    alpacacore::test::check_mount_clock_window(rig, first, end, [&] { return rig.handset.count('H'); });
 }
