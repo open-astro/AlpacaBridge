@@ -3644,13 +3644,17 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
         
         auto& registry = alpacacore::management::DeviceRegistry::instance();
 
+        // Kept until this call returns: the driver's destructor can take long, so it runs when the stored entry is gone
+        // too. A device that another request adds at the number then keeps its own entry (issue #3922).
+        const auto device = registry.get_device(device_type, device_number);
+
         // Drop any per-client Connected registrations before the driver goes
         // away; a re-registered device at the same address must start clean.
         // The op mutex is held across clear + registry removal so an
         // in-flight connection op on this device can't re-register between
         // the clear and the removal (PR #161 review).
         bool was_registered = false;
-        if (auto device = registry.get_device(device_type, device_number)) {
+        if (device) {
             {
                 const auto op_mutex =
                     client_ledger_->op_mutex(device.get(), [&device] { return device_is_current(device); });
@@ -3668,8 +3672,6 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
             // the registering handlers refuse a device the registry no
             // longer resolves (PR #164 review).
             client_ledger_->purge(device.get());
-        } else {
-            was_registered = registry.unregister_device(device_type, device_number);
         }
 
         // The removed entry's unique ID names its secrets (decision 0004 rule 5), so it is read before the removal.

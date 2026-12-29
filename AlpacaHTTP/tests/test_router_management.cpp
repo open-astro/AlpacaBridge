@@ -43,10 +43,12 @@
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -323,6 +325,108 @@ catalog::Schema uuu_schema(DeviceType type) {
     schema.fields = uuu_fields();
     return schema;
 }
+
+// The server of the device edit cases (issues #3922, #4021): a "uuu" focuser catalog in a directory of its own, with a
+// hook in the destructor of the next focuser that is destroyed.
+struct EditRig {
+    struct Hooks {
+        std::function<void()> on_destroyed;  // runs once
+    };
+    class Focuser final : public ProbeDriver {
+    public:
+        Focuser(int number, std::shared_ptr<Hooks> hooks)
+            : ProbeDriver(DeviceType::Focuser, number), hooks_(std::move(hooks)) {}
+        ~Focuser() override {
+            if (auto hook = std::exchange(hooks_->on_destroyed, nullptr)) hook();
+        }
+
+    private:
+        std::shared_ptr<Hooks> hooks_;
+    };
+
+    explicit EditRig(const std::string& name)
+        : cwd(name), router([hooks = hooks](catalog::DeviceCatalog& c) {
+              static const catalog::Field<std::string> kToken{
+                  .key = "token", .default_value = "", .role = catalog::Role::Secret};
+              static const std::vector<catalog::FieldRef> fields{kToken.ref()};
+              catalog::Schema schema = uuu_schema(DeviceType::Focuser);
+              schema.fields = fields;
+              c.add(std::move(schema));
+              c.add(catalog::Factory{{"uuu", DeviceType::Focuser}, [hooks](const catalog::DeviceConfig&, int n) {
+                                         return std::make_unique<Focuser>(n, hooks);
+                                     }});
+          }) {}
+    ~EditRig() { alpacacore::management::DeviceRegistry::instance().clear(); }
+    EditRig(const EditRig&) = delete;
+    EditRig& operator=(const EditRig&) = delete;
+
+    static std::string device(const std::string& type, int number) {
+        return R"({"deviceType":")" + type + R"(","deviceNumber":)" + std::to_string(number) + "}";
+    }
+    // Body of a configuredevice, with `more` fields.
+    static std::string config(const std::string& type, int number,
+                              const nlohmann::json& more = nlohmann::json::object()) {
+        nlohmann::json body = nlohmann::json::parse(device(type, number));
+        body["vendor"] = "uuu";
+        body.update(more);
+        return body.dump();
+    }
+    int post(const std::string& call, const std::string& body) {
+        return error_number(route(router, "POST", "/management/v1/" + call, body));
+    }
+    // The stored entry of a device, null when there is none.
+    static nlohmann::json stored(const std::string& type, int number) {
+        for (const auto& entry : nlohmann::json::parse(read_text("config/registered_devices.json"))) {
+            if (entry["deviceType"] == type && entry["deviceNumber"] == number) return entry;
+        }
+        return nullptr;
+    }
+    // The unique ID of the registered device, empty when there is none. The same device must be the stored one.
+    static std::string agreed_id(const std::string& type, int number) {
+        const auto kind = type == "focuser" ? DeviceType::Focuser : DeviceType::Telescope;
+        const auto running = alpacacore::management::DeviceRegistry::instance().get_device(kind, number);
+        const std::string id = running ? running->get_unique_id() : std::string();
+        const nlohmann::json entry = stored(type, number);
+        EXPECT((entry.is_null() ? std::string() : entry.value("uniqueId", "no ID")) == id);
+        return id;
+    }
+
+    // One management call on another thread.
+    class Other {
+    public:
+        Other(EditRig& rig, std::string call, std::string body)
+            : thread_([this, &rig, call = std::move(call), body = std::move(body)] {
+                  answer_ = rig.post(call, body);
+                  std::lock_guard<std::mutex> lock(mutex_);
+                  done_ = true;
+                  changed_.notify_all();
+              }) {}
+        // True when the call answered within `bound`.
+        bool answered(std::chrono::milliseconds bound) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            return changed_.wait_for(lock, bound, [this] { return done_; });
+        }
+        int answer() {
+            thread_.join();
+            return answer_;
+        }
+
+    private:
+        std::mutex mutex_;
+        std::condition_variable changed_;
+        bool done_ = false;
+        int answer_ = -1;
+        std::thread thread_;  // last: it uses the members above
+    };
+
+    // Lets a call that does not wait finish. No case needs it to: a shorter pause can only hide a defect.
+    static constexpr std::chrono::milliseconds kMeanwhile{300};
+
+    ScratchCwd cwd;
+    std::shared_ptr<Hooks> hooks = std::make_shared<Hooks>();
+    CaseSink sink;
+    alpacahttp::Router router;
+};
 
 std::string today_log_name() { return alpacahttp::util::current_log_filename(); }
 
@@ -1185,6 +1289,25 @@ int main() {
             unregister(DeviceType::Focuser, 9734);
             fs::remove_all("config/secrets.json", ec);
         }
+    }
+
+    {
+        // case: a device added at the number while removedevice destroys the old driver keeps its stored entry (#3922)
+        // The add comes from another client while the old driver's destructor runs.
+        EditRig rig("add_during_teardown");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750, {{"token", "old-key"}})) == 0);
+        const std::string id = EditRig::agreed_id("focuser", 9750);
+        std::optional<EditRig::Other> add;
+        rig.hooks->on_destroyed = [&] {
+            add.emplace(rig, "configuredevice",
+                        EditRig::config("focuser", 9750, {{"token", "new-key"}, {"uniqueId", id}}));
+            add->answered(EditRig::kMeanwhile);
+        };
+        EXPECT(rig.post("removedevice", EditRig::device("focuser", 9750)) == 0);
+        EXPECT(add->answer() == 0);
+        EXPECT(!id.empty() && EditRig::agreed_id("focuser", 9750) == id);
+        EXPECT(read_text("config/secrets.json").find("new-key") != std::string::npos);
+        EXPECT(read_text("config/secrets.json").find("old-key") == std::string::npos);
     }
 
     {

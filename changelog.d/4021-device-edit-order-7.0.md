@@ -1,0 +1,2 @@
+### Fixed
+- **A device added while its predecessor is still closing is kept after a restart** (AlpacaHTTP, issue #3922): `removedevice` destroyed the old driver first, which can take some seconds, and removed the stored entry after that. When another browser tab or program added a device at the same number in that time, its stored entry and its passwords were deleted too, and the device was gone after the next restart. The stored entry is now removed first. Tested with simulated devices, not on hardware.
