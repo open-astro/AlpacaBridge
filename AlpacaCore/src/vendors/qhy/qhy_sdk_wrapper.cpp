@@ -815,8 +815,8 @@ void QHYSDKWrapper::cancel_exposure(const std::string& camera_id) {
 // Guide port
 // ────────────────────────────────────────────────────────────────────────────
 
-void QHYSDKWrapper::guide(const std::string& camera_id,
-                          uint32_t qhy_direction, uint16_t duration_ms) {
+bool QHYSDKWrapper::guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+                          const StillWanted& still_wanted) {
     // Holds the per-handle call_mutex for the full ControlQHYCCDGuide call (up
     // to the pulse duration, e.g. 2s) -- the caller (qhy_camera_driver's
     // pulse_guide()) already runs this in its pulse slot so it never
@@ -824,7 +824,12 @@ void QHYSDKWrapper::guide(const std::string& camera_id,
     // call on this handle for that duration (see the SharedHandle comment).
     auto ref = pimpl_->get_handle_ref(camera_id);
     const Impl::HandleCall call(ref, camera_id);
+    // After the wait for the mutex, which a readout can hold for a minute (#3910).
+    if (still_wanted && !still_wanted()) {
+        return false;
+    }
     check_result(ControlQHYCCDGuide(ref.handle.get(), qhy_direction, duration_ms), "ControlQHYCCDGuide");
+    return true;
 }
 
 // ────────────────────────────────────────────────────────────────────────────

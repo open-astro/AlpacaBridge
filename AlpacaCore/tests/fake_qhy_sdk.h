@@ -764,7 +764,9 @@ public:
         static_cast<void>(camera_id);
     }
 
-    void guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms) override {
+    bool guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+               const vendor::qhy::StillWanted& still_wanted = nullptr) override {
+        if (!wanted("wait for guide", still_wanted)) return false;
         hit("guide");
         require_open(camera_id);
         last_guide_id = camera_id;
@@ -772,6 +774,7 @@ public:
         last_guide_duration_ms = duration_ms;
         // The real call blocks for the full pulse; this does only on a timing clock (rule 1).
         timing_.block_for(std::chrono::milliseconds(duration_ms));
+        return true;
     }
 
     void control_temp(const std::string& camera_id, double target_temp_c) override {
@@ -956,6 +959,13 @@ private:
     bool pulled_now() {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
         return sync_.pulled || sync_.replugged;
+    }
+
+    // The wrapper's wait for its call mutex, then its StillWanted check. before_call sees the wait under its own name,
+    // so a case can hold a call there; a call that is no longer wanted is not counted as made (#3910).
+    bool wanted(const char* wait, const vendor::qhy::StillWanted& still_wanted) {
+        if (before_call) before_call(wait);
+        return !still_wanted || still_wanted();
     }
 
     void hit(const char* fn) {

@@ -198,8 +198,9 @@ public:
         inner_.cancel_exposure(camera_id);
     }
 
-    void guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms) override {
-        locked([&] { inner_.guide(camera_id, qhy_direction, duration_ms); });
+    bool guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+               const vendor::qhy::StillWanted& still_wanted = nullptr) override {
+        return locked([&] { return inner_.guide(camera_id, qhy_direction, duration_ms, still_wanted); });
     }
 
     void control_temp(const std::string& camera_id, double target_temp_c) override {

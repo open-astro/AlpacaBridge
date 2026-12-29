@@ -116,6 +116,10 @@ namespace guide_direction {
     constexpr uint32_t WEST  = 3;
 } // namespace guide_direction
 
+/// Asked once the call owns the camera, right before the SDK call starts; false never starts it. Empty: always wanted.
+/// It runs with the wrapper's call mutex held, so it takes no driver lock (issue #3910).
+using StillWanted = std::function<bool()>;
+
 /**
  * @brief Abstract interface over the QHYCCD SDK operations the drivers use.
  *
@@ -309,8 +313,11 @@ public:
      *
      * @param qhy_direction  QHY direction: EAST=0, NORTH=1, SOUTH=2, WEST=3
      * @param duration_ms    Duration in milliseconds
+     * @param still_wanted   see StillWanted: false never starts the pulse
+     * @return false when the pulse was not started
      */
-    virtual void guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms) = 0;
+    virtual bool guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+                       const StillWanted& still_wanted = nullptr) = 0;
 
     // ── Temperature ──────────────────────────────────────────────────────────
 
@@ -418,7 +425,8 @@ public:
                           uint32_t& bpp, uint32_t& channels) override;
     void cancel_exposure(const std::string& camera_id) override;
 
-    void guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms) override;
+    bool guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+               const StillWanted& still_wanted = nullptr) override;
 
     void control_temp(const std::string& camera_id, double target_temp_c) override;
 

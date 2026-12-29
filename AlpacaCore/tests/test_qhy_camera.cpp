@@ -2588,7 +2588,8 @@ TEST_CASE("QHY Camera Driver - pulse guide returns while a readout mode transact
     struct ObservedSDK : LockedQHYSDK {
         explicit ObservedSDK(FakeQHYSDK& fake) : LockedQHYSDK(fake) {}
         std::shared_ptr<std::atomic<bool>> guide_finished = std::make_shared<std::atomic<bool>>(false);
-        void guide(const std::string& id, uint32_t direction, uint16_t duration) override {
+        bool guide(const std::string& id, uint32_t direction, uint16_t duration,
+                   const alpacacore::vendor::qhy::StillWanted& still_wanted) override {
             struct Finish {
                 std::shared_ptr<std::atomic<bool>> done;
                 ~Finish() {
@@ -2596,7 +2597,7 @@ TEST_CASE("QHY Camera Driver - pulse guide returns while a readout mode transact
                     done->notify_all();
                 }
             } finish{guide_finished};
-            LockedQHYSDK::guide(id, direction, duration);
+            return LockedQHYSDK::guide(id, direction, duration, still_wanted);
         }
     };
     FakeTaskClock clock;
@@ -3401,6 +3402,90 @@ TEST_CASE("QHY Camera Driver - a pulse guide ends on the injected clock", "[qhy]
 
     gate.release = true;
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
+}
+
+// Falsified by: qhy_camera_driver.cpp pulse_guide() calling sdk_.guide() without its StillWanted check: the pulse goes
+// out on the camera after the client disconnected.
+TEST_CASE("QHY Camera Driver - a pulse queued behind a readout is not sent once the connection has ended",
+          "[qhy][camera][unit][taskclock][issue3910]") {
+    FakeTaskClock clock;
+    SdkGate readout;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    readout.arm(fake, "get_single_frame");
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &readout};
+    driver->set_connected(true);
+    driver->start_exposure(0.001, true);
+    step_until(clock, [&] { return readout.entered.load(); });
+    REQUIRE(readout.entered.load());
+    driver->pulse_guide(0, 100);
+
+    const bool destroy = GENERATE(false, true);
+    CAPTURE(destroy);
+    std::thread stopper([&] {
+        if (destroy) {
+            driver.reset();
+        } else {
+            driver->set_connected(false);
+        }
+    });
+    JoinPumped joiner{clock, stopper, &readout};
+    REQUIRE(wait_until([&] { return fake.call_count("cancel_exposure") >= 1; }));  // the stop is under way
+    readout.release = true;
+    {
+        ClockPump pump(clock);
+        stopper.join();
+        driver.reset();  // joins the pulse's body
+    }
+    CHECK(fake.call_count("guide") == 0);
+}
+
+// Falsified by: qhy_camera_driver.cpp pulse_guide() asking only disconnecting_ in its StillWanted check: the flag is
+// down again after the Disconnect, and the old session's pulse goes out on the new connection.
+TEST_CASE("QHY Camera Driver - a pulse queued before a reconnect is not sent on the new connection",
+          "[qhy][camera][unit][taskclock][issue3910]") {
+    FakeTaskClock clock;
+    SdkGate queued;
+    auto fake = make_fake();
+    queued.arm(fake, "wait for guide");
+    // The fake itself, not LockedQHYSDK, whose one mutex would hold the close and the open behind the queued pulse.
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", fake, clock);
+    TeardownGuard guard{clock, driver, &queued};
+    driver->set_connected(true);
+    driver->pulse_guide(0, 100);
+    REQUIRE(wait_until([&] { return queued.entered.load(); }));
+
+    disconnect_stepping(clock, *driver);
+    driver->set_connected(true);
+    queued.armed = false;
+    queued.release = true;
+    driver->pulse_guide(2, 200);  // the new connection's own pulse is sent
+    REQUIRE(wait_until([&] { return fake.call_count("guide") >= 1; }));
+    {
+        ClockPump pump(clock);
+        driver.reset();  // joins both bodies
+    }
+    CHECK(fake.call_count("guide") == 1);
+    CHECK(fake.last_guide_duration_ms == 200);
+}
+
+// Falsified by: qhy_camera_driver.cpp pulse_guide() dropping its disconnecting_ check: a PulseGuide during a Disconnect
+// returns as accepted and its pulse is never sent.
+TEST_CASE("QHY Camera Driver - PulseGuide during a Disconnect is NotConnected", "[qhy][camera][unit][issue3910]") {
+    FakeTaskClock clock;
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver};
+    driver->set_connected(true);
+    int code = -1;
+    alpacacore::vendor::qhy::set_disconnect_stop_hook_for_testing(
+        *driver, [&] { code = worker_code_of([&] { driver->pulse_guide(0, 100); }); });
+    disconnect_stepping(clock, *driver);
+    CHECK(code == AlpacaError::NotConnected);
+    alpacacore::vendor::qhy::set_disconnect_stop_hook_for_testing(*driver, {});
 }
 
 TEST_CASE("QHY Camera Driver - disconnect clears an active guide pulse before the clock epoch",

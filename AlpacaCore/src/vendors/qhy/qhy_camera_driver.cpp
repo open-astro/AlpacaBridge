@@ -1281,7 +1281,6 @@ public:
         static_assert(kDefaultMaxPulseGuideMs <= 65535, "the QHY SDK takes a 16-bit pulse length");
         const auto dur_ms = static_cast<uint16_t>(duration);
         std::string cam_id = camera_id_value();
-        const auto link_word = link_.load();
 
         // End timestamp BEFORE the flag, both under one mutex_ hold: a reader
         // that observes the flag as true must never see a stale (epoch) end
@@ -1290,6 +1289,7 @@ public:
         // One initiator at a time, so a refused pulse's hand-back below is
         // exact even when two pulses are refused together. No body takes it.
         std::lock_guard<std::mutex> initiator_lock(pulse_initiator_mutex_);
+        util::LostLinkLatch::Word link_word = 0;
         uint64_t pulse = 0;
         std::chrono::steady_clock::time_point previous_end;
         bool previous_flag = false;
@@ -1297,6 +1297,8 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
+            if (disconnecting_) throw AlpacaException("Camera is disconnecting", AlpacaError::NotConnected);
+            link_word = link_.load();
             previous_end = pulse_guiding_end_;
             previous_flag = pulse_guiding_.load();
             previous_failure = std::exchange(pulse_failure_, std::nullopt);
@@ -1313,12 +1315,18 @@ public:
         // returns immediately; the flag then clears exactly when the physical
         // pulse completes. The destructor joins the body (issue #1736).
         // The body ignores its context on purpose: a superseded pulse is still a
-        // pulse the client asked for, so it guides once the SDK call lock frees.
+        // pulse the client asked for, so it guides once the SDK call lock frees,
+        // unless its connection has ended by then: a Disconnect does not wait for it (#3910).
         try {
             pulse_slot_.start([this, cam_id, qhy_dir, dur_ms, pulse, link_word](util::OperationContext&) {
                 std::optional<std::pair<int, std::string>> failure;
                 try {
-                    on_link(link_word, cam_id, [&] { sdk_.guide(cam_id, qhy_dir, dur_ms); });
+                    on_link(link_word, cam_id, [&] {
+                        if (!sdk_.guide(cam_id, qhy_dir, dur_ms,
+                                        [&] { return !disconnecting_ && link_.load() == link_word; })) {
+                            ALPACA_LOG_DEBUG("QHY", "PulseGuide not sent: its connection has ended");
+                        }
+                    });
                 } catch (const AlpacaException& e) {
                     failure.emplace(e.error_code(), e.what());
                 } catch (const std::exception& e) {
@@ -1870,7 +1878,7 @@ private:
     uint64_t connection_generation_{0};  // state lock; rejects obsolete worker-start tails
     // Guarded by mutex_. Test seam (set_readout_mode_io_wait_hook_for_testing); empty in production.
     std::function<void()> readout_mode_io_wait_hook_;
-    bool disconnecting_{false};
+    std::atomic<bool> disconnecting_{false};  // written under the state lock; a queued pulse reads it without
 
     QHYControlRange exposure_range_{};  // Refreshed outside acquisitions; validation must not queue behind download.
     bool exposure_range_valid_{false};
@@ -2317,6 +2325,7 @@ private:
         bool stop_exposure = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            disconnecting_ = true;  // a queued pulse is not sent any more (#3910)
             const std::uint64_t token = stop_or_abort_exposure_locked();
             stop_exposure = token != 0 || session_.busy();
             exposure_id = camera_id_.value_or("");
