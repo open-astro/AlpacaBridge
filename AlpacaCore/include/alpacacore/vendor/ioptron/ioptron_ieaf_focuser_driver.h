@@ -17,6 +17,7 @@
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_protocol_wrapper.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -71,6 +72,11 @@ IeafConnectionConfig resolve_ieaf_focuser_by_index(int focuser_index, const std:
 std::unique_ptr<FocuserDriver> create_ieaf_focuser_by_index(int device_number, int focuser_index = 0,
                                                             const std::string& model = "ieaf",
                                                             util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam (issue #3922): @p hook runs on a move()'s thread before its :FM asks for the wire, with no driver lock
+/// held. Null clears it. Set it with no move in flight; `driver` must come from the factories above (anything else
+/// throws std::bad_cast).
+void set_ieaf_move_hook_for_testing(FocuserDriver& driver, std::function<void()> hook);
 
 /// Test seam: reads and clears the focuser's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
 /// `driver` must come from the factories above (anything else throws std::bad_cast).

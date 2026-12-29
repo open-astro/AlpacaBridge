@@ -5,9 +5,11 @@
 - **iOptron iFR rotator: a Sync that cannot put Reverse back reports an error** (AlpacaCore, issue #3922): with Reverse on, a Sync turns Reverse off and then on again. When the unit refused to turn it on again, the Sync still reported success, so every later angle was the mirrored one. The Sync now fails and says that Reverse must be set again. When only the answer of the unit is missing, the driver asks the unit for its direction first. Tested with a simulated unit, not on hardware.
 - **ZWO CAA: a move that a Halt or a Disconnect overtakes is not sent** (AlpacaCore, issue #3922): a move that was still waiting when a Halt or a Disconnect came was sent after the stop, so the rotator turned after it was stopped. That move now fails and is not sent. Tested with a simulated rotator, not on hardware.
 - **ZWO CAA: the mechanical position is right during a Reverse change** (AlpacaCore, issue #3922): a read of the mechanical position at the moment of a Reverse change could use the old angle with the new direction and answer the mirrored angle. Each angle now keeps the direction it was read in. Tested with a simulated rotator, not on hardware.
+- **ZWO EAF and iOptron iEAF / iAFS2/3: a move that a Halt or a Disconnect overtakes is not sent** (AlpacaCore, issue #3922): these focusers had the same fault as the ZWO CAA. A move that was still waiting was sent after the stop, so the focuser moved after it was stopped. That move now fails and is not sent. Tested with simulated focusers, not on hardware.
 
 ### Added (tests)
 - **iFR rotator overlap cases** (issue #3913): a move and a Reverse change during a reversed Sync, and a Halt or a Disconnect that overtakes a move.
 - **iFR rotator Reverse restore cases** (issue #3922): the unit refuses the restore, loses the command, or loses only its answer.
 - **iFR focuser halt case** (issue #3922): a Halt, a Disconnect, and a Disconnect with a new Connect while a move waits.
 - **ZWO CAA halt and Reverse cases** (issue #3922): a Halt, a Disconnect, and a Disconnect with a new Connect while each kind of move waits, and a mechanical position read during a Reverse change.
+- **ZWO EAF and iOptron iEAF halt cases** (issue #3922): a Halt, a Disconnect, and a Disconnect with a new Connect while a move waits.
