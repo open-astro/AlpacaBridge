@@ -22,6 +22,7 @@
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -399,9 +400,11 @@ public:
         return {std::move(first), std::move(second)};
     }
 
-    PrimaLuceAck command(std::string_view verb, std::string_view node, const std::string& inner) {
+    PrimaLuceAck command(std::string_view verb, std::string_view node, const std::string& inner,
+                         const std::function<void()>& before_send) {
         std::lock_guard<std::mutex> lock(io_mutex_);
         ensure_open_locked();
+        if (before_send) before_send();
         const std::string req = request(verb, node, inner);
         std::optional<std::string> reply;
         try {
@@ -409,7 +412,9 @@ public:
         } catch (const AlpacaException& e) {
             if (e.error_code() == AlpacaError::NotConnected) throw;
             ALPACA_LOG_DEBUG(kLog, std::string("No answer to ") + req + ": " + e.what());
-            return PrimaLuceAck::Silent;
+            // The only answer to this verb named another key, so it was skipped as late: it may be this command's own.
+            const bool unclear = skipped_.find(json::quote(verb)) != std::string::npos;
+            return unclear ? PrimaLuceAck::Unclear : PrimaLuceAck::Silent;
         }
         if (reply->find("Error:") != std::string::npos) {
             ALPACA_LOG_WARN(kLog, "Refused " + req + ": " + *reply);
@@ -421,7 +426,11 @@ public:
         const json::Value* scope = verb_v && !node.empty() ? verb_v->find(node) : verb_v;
         if (!scope) {
             ALPACA_LOG_WARN(kLog, "Unexpected answer to " + req + ": " + *reply);
-            return PrimaLuceAck::Silent;
+            // An ERROR above the node, or in a line that is not a "res", is a refusal as well. One under another verb
+            // is a late answer to an earlier request.
+            const json::Value* above = verb_v ? verb_v : res;
+            const bool refused = above ? above->find("ERROR") != nullptr : reply->find("ERROR") != std::string::npos;
+            return refused ? PrimaLuceAck::Refused : PrimaLuceAck::Unclear;
         }
         if (scope->find_deep("ERROR")) {
             ALPACA_LOG_WARN(kLog, "Refused " + req + ": " + *reply);
@@ -429,7 +438,7 @@ public:
         }
         if (scope->contains_string("done")) return PrimaLuceAck::Accepted;
         ALPACA_LOG_WARN(kLog, "No \"done\" in the answer to " + req + ": " + *reply);
-        return PrimaLuceAck::Silent;
+        return PrimaLuceAck::Unclear;
     }
 
     std::string exchange(const std::string& req, int timeout_ms) {
@@ -504,6 +513,7 @@ private:
     // One exchange; no reply by the deadline is std::nullopt, every other failure throws as exchange_locked() does.
     std::optional<std::string> exchange_or_silence_locked(const std::string& req, int timeout_ms) {
         ALPACA_LOG_TRACE(kLog, "Request: " + req);
+        skipped_.clear();
 #ifndef _WIN32
         tcflush(link_.fd(), TCIFLUSH);
         const std::string line = req + "\r\n";
@@ -532,6 +542,7 @@ private:
                     ALPACA_LOG_TRACE(kLog, "Reply: " + text);
                     if (const auto doc = json::parse(text); doc && answers_another_request(req, *doc)) {
                         ALPACA_LOG_DEBUG(kLog, "Skipped a late reply to an earlier request: " + text);
+                        skipped_ += text;
                         continue;
                     }
                     return text;
@@ -606,6 +617,7 @@ private:
     std::atomic<bool> lost_{false};
     // note_unplugged() latched a loss but found the I/O lock busy: the next call that finds it free releases (#3481).
     std::atomic<bool> release_pending_{false};
+    std::string skipped_;                  // guarded by io_mutex_: the lines the last exchange skipped as late
     std::map<std::string, int> combined_;  // get_pair() per node, guarded by io_mutex_: -1 untried, 0 no, 1 yes
     mutable std::mutex fault_mutex_;       // leaf: the loss reason and its latch, never held across an exchange
     std::string fault_;
@@ -648,8 +660,9 @@ std::pair<json::Value, json::Value> Transport::get_pair(std::string_view node, s
     return io_->get_pair(node, a, b);
 }
 
-PrimaLuceAck Transport::command(std::string_view verb, std::string_view node, const std::string& inner) {
-    return io_->command(verb, node, inner);
+PrimaLuceAck Transport::command(std::string_view verb, std::string_view node, const std::string& inner,
+                                const std::function<void()>& before_send) {
+    return io_->command(verb, node, inner, before_send);
 }
 
 std::string Transport::exchange(const std::string& req, int timeout_ms) { return io_->exchange(req, timeout_ms); }
