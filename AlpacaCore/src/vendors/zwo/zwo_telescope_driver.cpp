@@ -515,8 +515,8 @@ public:
                 parked_cached_ = false;
                 park_state_cached_.reset();
                 tracking_state_valid_ = false;
+                tracking_rate_valid_ = false;  // only a real connect reads the rate again (#3921)
             }
-            tracking_rate_valid_ = false;
             target_ra_hours_ = 0.0;
             target_dec_degrees_ = 0.0;
             target_ra_set_ = false;

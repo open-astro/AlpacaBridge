@@ -1011,6 +1011,8 @@ TEST_CASE("ZWO TrackingRate is cached and a failed connect measurement stays una
     rig.driver->set_tracking_rate(2);
     CHECK(rig.driver->get_tracking_rate() == 2);
     CHECK(rig.mount.count(":GT") == queries);
+    rig.driver->set_connected(true);  // a second Connect, on the same link, reads no rate and keeps this one (#3921)
+    CHECK(rig.driver->get_tracking_rate() == 2);
 }
 
 TEST_CASE("ZWO cached operational getters require a connection while offline setters remain available",
