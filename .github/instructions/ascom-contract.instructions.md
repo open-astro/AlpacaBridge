@@ -44,6 +44,8 @@ A driver that puts Tracking back when a jog ends puts back the client's last Tra
 found, when the client wrote Tracking during the jog (owner decision 2026-12-28, #4169; the same rule as #4048 on
 Sky-Watcher). This holds for MoveAxis(axis, 0) and for a Disconnect. ASCOM says only that a zero rate returns the axis
 "to the previous tracking state" and nothing about a write during the jog.
+The Sky-Watcher direct driver stops both motors on Disconnect, including the RA tracking drive.
+See the [driver audit and simulated checks](../../docs/tracking-during-move-axis.md) for #4215.
 
 ### iOptron MoveAxis signs (issue #2424)
 
