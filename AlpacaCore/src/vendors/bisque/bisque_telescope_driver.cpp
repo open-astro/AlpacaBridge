@@ -1216,16 +1216,25 @@ public:
     }
 
     void move_axis(int axis, double rate) override {
-        const std::optional<util::MoveAxisCap::Ticket> cap = move_axis_under_initiator(axis, rate);
+        std::exception_ptr unconfirmed;
+        const std::optional<util::MoveAxisCap::Ticket> cap = move_axis_under_initiator(axis, rate, unconfirmed);
         // The initiator lock is released: the cap body's stop takes it (decision 0006 rule 4).
         if (cap) {
             run_move_axis_cap_before_start_hook();
-            start_move_axis_cap(axis, *cap);
+            try {
+                start_move_axis_cap(axis, *cap);
+            } catch (const std::exception&) {
+                if (!unconfirmed) throw;  // else the client gets the start's own error
+            }
         }
+        if (unconfirmed) std::rethrow_exception(unconfirmed);
     }
 
-    // Returns the cap's ticket when the move runs (a non-zero rate), armed when TheSkyX accepted the start.
-    std::optional<util::MoveAxisCap::Ticket> move_axis_under_initiator(int axis, double rate) {
+    // Returns the cap's ticket when the move runs (a non-zero rate), armed when TheSkyX accepted the start. With no
+    // usable reply to the start the axis may move all the same (#3905): the driver has sent the stop, `unconfirmed`
+    // holds the error for the client, and a ticket comes back only when that stop failed.
+    std::optional<util::MoveAxisCap::Ticket> move_axis_under_initiator(int axis, double rate,
+                                                                       std::exception_ptr& unconfirmed) {
         // #627: argument validation precedes the connection check.
         if (axis < 0 || axis > 1) {  // the axis in the text, as get_axis_rate_range() words it
             throw AlpacaException("Invalid axis: " + std::to_string(axis), AlpacaError::InvalidValue);
@@ -1304,13 +1313,18 @@ public:
         const std::uint64_t hangups_before = protocol.hangup_count();
         try {
             send_during_home([&] { protocol.start_open_loop_motion(direction, speed_index, session); });
-        } catch (...) {
+        } catch (const std::exception& e) {
             if (protocol.hangup_count() != hangups_before) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 relink_move_stop_.note_link_lost(true);
+                throw;
             }
-            throw;
+            const auto* alpaca = dynamic_cast<const AlpacaException*>(&e);
+            const bool unsent = alpaca != nullptr && alpaca->error_code() == AlpacaError::NotConnected;
+            if (is_theskyx_refusal(e) || unsent) throw;  // nothing started, as send_slew() judges it
+            unconfirmed = std::current_exception();
         }
+        if (unconfirmed) return stop_unconfirmed_jog(axis, session);
         std::lock_guard<std::mutex> lock(mutex_);
         clear_home_error_locked();
         static_cast<void>(motion_owner_.claim(util::MotionCommand::MoveAxis, axis));
@@ -1416,7 +1430,7 @@ public:
             // The Park or FindHome may go on (#4049). One that had not gone out stays off the wire.
             if (!aborted && motion_sent_at_) {
                 put_back_body_locked(replaced, since);
-                if (!refused && homing_locked()) home_doubt_until_ = clock_.now() + kHomeStopGrace;
+                if (!refused && homing_locked()) doubt_home_locked();
             }
             // A disconnect or connect since: the state is the new session's (decision 0016 rule 6).
             if (session == session_ && (slew_was_active || axes_were_active[0] || axes_were_active[1])) {
@@ -2347,6 +2361,46 @@ private:
         return abort_pending;
     }
 
+    // #3905: TheSkyX did not answer the start of a MoveAxis, so `axis` may move. DoCommand(10) goes out at once; it
+    // stops both axes, so a stop that TheSkyX took ends the jogs of both. One that failed leaves the axis reported as
+    // moving, and the returned ticket's cap stops it. A FindHome that runs keeps its record: nobody knows which of the
+    // two motions TheSkyX runs. `session`: the MoveAxis's, see check_session_locked(). With initiator_mutex_ held and
+    // mutex_ free.
+    std::optional<util::MoveAxisCap::Ticket> stop_unconfirmed_jog(int axis, std::uint64_t session) {
+        std::optional<util::MoveAxisCap::Ticket> cap;
+        {
+            // Before the stop: a disconnect during it sees the jog and stops it too.
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (connected_ && wrapper_session_.load() == session) {
+                manual_axis_slewing_[axis] = true;
+                at_home_ = false;
+                cap = move_axis_cap_.arm(axis, move_axis_time_limit());
+                move_axis_cap_tickets_[axis] = *cap;
+            }
+        }
+        ALPACA_LOG_WARN("Bisque", "MoveAxis: TheSkyX did not confirm the start; the driver stops both axes");
+        try {
+            send_during_home([] { BisqueProtocolWrapper::instance().stop_open_loop_motion(); });
+        } catch (const std::exception& e) {
+            ALPACA_LOG_ERROR("Bisque", std::string("MoveAxis: the stop of an unconfirmed start failed: ") + e.what() +
+                                           "; the axis may still be moving");
+            std::lock_guard<std::mutex> lock(mutex_);
+            // The session ended during the start, so its disconnect saw no jog: the next connect sends the stop.
+            if (!cap) relink_move_stop_.note_link_lost(true);
+            home_doubt_until_ = util::MotionTime::max();  // the axis may move on: no home that runs now proves AtHome
+            drop_poll_in_flight_locked();
+            return cap;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (int stopped = 0; stopped < 2; ++stopped) {
+            manual_axis_slewing_[stopped] = false;
+            move_axis_leases().note_axis_stopped(stopped);  // #2856: the book's MoveAxis ends with the driver's jogs
+            move_axis_cap_.cancel(stopped);
+        }
+        drop_poll_in_flight_locked();
+        return std::nullopt;
+    }
+
     // Puts back what AbortSlew cleared when its stop failed or was not verified. Under mutex_.
     void restore_motion_after_failed_stop_locked(bool slew_active, const bool (&axes_active)[2]) {
         if (slew_active) {
@@ -2738,6 +2792,10 @@ private:
         ~PutBackBodyStarter() { driver.start_put_back_body(); }
     };
 
+    // A command that may have ended a FindHome was answered now, or its reply was lost. An unconfirmed MoveAxis that no
+    // stop ended keeps its later time (stop_unconfirmed_jog()). Under mutex_.
+    void doubt_home_locked() { home_doubt_until_ = std::max(home_doubt_until_, clock_.now() + kHomeStopGrace); }
+
     // Sends a command that may end a FindHome in TheSkyX (kHomeStopGrace). While it is counted, a "complete" read
     // decides nothing (run_home_poll()); until kHomeStopGrace after its reply, one does not prove the mount is at home.
     // A refused command ended nothing. It counts with no FindHome running too: one may go out while it waits for the
@@ -2750,7 +2808,7 @@ private:
         const auto settle = [&](bool refused) {
             std::lock_guard<std::mutex> lock(mutex_);
             --home_commands_in_flight_;
-            if (!refused) home_doubt_until_ = clock_.now() + kHomeStopGrace;
+            if (!refused) doubt_home_locked();
         };
         try {
             send();
@@ -3034,7 +3092,8 @@ private:
         };
         body.outcome = std::bind_front(&BisqueTelescopeDriver::keep_move_axis_cap_outcome, this, axis, other_at_stop);
         body.emergency_stop = [this, axis] {
-            static_cast<void>(move_axis_under_initiator(axis, 0.0));
+            std::exception_ptr none;  // a stop leaves it empty
+            static_cast<void>(move_axis_under_initiator(axis, 0.0, none));
             return true;
         };
         move_axis_cap_.start(ticket, body);
