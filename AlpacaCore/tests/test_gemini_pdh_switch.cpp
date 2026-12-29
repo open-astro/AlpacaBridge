@@ -590,6 +590,72 @@ TEST_CASE("Gemini PDH Switch Driver - commanded dew modes take precedence over s
     CHECK_FALSE(hub.received(">Y0#"));
 }
 
+namespace {
+
+// A status frame whose DEW part (DEW6 and DEW7 enable and mode, then their manual PWM) is @p dew.
+std::string dew_frame(const std::string& dew) {
+    return "*G1111U111111A1T1" + dew + "S12.5H21.3V45.2P8.9D13.1C0.85B11.2#";
+}
+
+}  // namespace
+
+TEST_CASE("Gemini PDH Switch Driver - a mode change drops the DEW output value written in the old mode",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const int heater = GENERATE(0, 1);
+    CAPTURE(heater);
+    const int output = 11 + heater;
+    const int other = 12 - heater;
+    const int mode = 13 + heater;
+    // Both heaters are enabled, in Manual mode at 55 %.
+    hub.set_reply_override(">G#", dew_frame("D1M1D1M1B55C55"));
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);  // no frame lands after the writes
+    driver->set_switch_value(output, 80.0);
+    driver->set_switch_value(other, 70.0);
+    CHECK(driver->get_switch_value(output) == 80.0);
+
+    const double on_off_mode = GENERATE(0.0, 2.0);  // Auto, Switch: an on/off output
+    driver->set_switch_value(mode, on_off_mode);
+    CHECK(driver->get_max_switch_value(output) == 1.0);
+    CHECK(driver->get_switch_value(output) == 1.0);  // the frame's enable flag
+    CHECK(driver->get_switch(output));
+    CHECK(driver->get_switch_value(other) == 70.0);  // the other heater keeps its value
+
+    driver->set_switch_value(output, 0.0);
+    CHECK(driver->get_switch_value(output) == 0.0);
+    driver->set_switch_value(mode, 1.0);  // Manual again: the frame's PWM percent
+    CHECK(driver->get_max_switch_value(output) == 100.0);
+    CHECK(driver->get_switch_value(output) == 55.0);
+}
+
+TEST_CASE("Gemini PDH Switch Driver - writing the mode a DEW channel already has keeps its output value",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const int heater = GENERATE(0, 1);
+    CAPTURE(heater);
+    hub.set_reply_override(">G#", dew_frame("D1M1D1M1B55C55"));
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);  // the frame stays the one from before the writes
+    driver->set_switch_value(11 + heater, 80.0);
+    driver->set_switch_value(13 + heater, 1.0);  // Manual, as the hub reports
+    CHECK(driver->get_switch_value(11 + heater) == 80.0);
+}
+
+TEST_CASE("Gemini PDH Switch Driver - a DEW output stays inside its range when the hub changes the mode itself",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const int heater = GENERATE(0, 1);
+    CAPTURE(heater);
+    const int output = 11 + heater;
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);
+    driver->set_switch_value(output, 80.0);
+    hub.push_unsolicited(dew_frame("D1M2D1M2B0C0"));  // both heaters now in Switch mode, enabled
+    REQUIRE(wait_until([&] { return driver->get_max_switch_value(output) == 1.0; }));
+    CHECK(driver->get_switch_value(output) == 1.0);
+}
+
 TEST_CASE("Gemini PDH Switch Driver - Reconnect reads each dew channel from the hub frame",
           "[gemini][switch][unit][fake]") {
     FakeGeminiPdh hub;
@@ -1381,7 +1447,7 @@ TEST_CASE("Gemini PDH Protocol Wrapper - CR/LF, a stray reply and an unparseable
     hub.push_unsolicited("x#");       // not a frame at all
     hub.push_unsolicited("*#");       // a start marker with no command letter
     CHECK(wait_until([&] { return rejected_short_frame.load(); }, std::chrono::seconds(1)));
-    wrapper.request_status();         // the next good frame
+    wrapper.request_status();  // the next good frame
     CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.4; }, std::chrono::seconds(5)));
     hub.set_muted(true);  // from here only the pushed frame can carry 12.0 V: the 2 s re-polls go unanswered
     hub.push_unsolicited("\r\n*G1111U111111A1T1D0M1D0M1B0C0S12.5H21.3V45.2P8.9D12.00C0.85B11.2#\r\n");
@@ -1971,7 +2037,7 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     CHECK(other_box.count(">H#") == 2);    // two attempts, each refused as another power box
     CHECK(out_of_range.count(">H#") == 0);
     CHECK(rejected_box_warnings.load() == 2);
-    CHECK(sibling.count(">H#") == 1);      // the holder's own handshake only
+    CHECK(sibling.count(">H#") == 1);  // the holder's own handshake only
     CHECK(other.count(">H#") == 0);
     CHECK(not_candidate.count(">H#") == 0);
     holder.disconnect();
@@ -2038,10 +2104,10 @@ TEST_CASE(
     require_alpaca_error([&] { driver->set_switch_value(11, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(driver->get_switch_value(11) == 0.0);
 
-    driver->set_switch_value(13, 0.0);  // DEW6 mode Auto: the post-write >G# brings the frame that says so
-    // No DEW6 output value was ever commanded, so the read is the frame's.
-    CHECK(wait_until([&] { return driver->get_switch_value(11) == 1.0; }, std::chrono::seconds(5)));
-    CHECK(hub.dew_mode(6) == 0);
+    driver->set_switch_value(13, 0.0);  // DEW6 mode Auto
+    // No DEW6 output value was ever commanded, so the read is the frame's, in the mode just written.
+    CHECK(driver->get_switch_value(11) == 1.0);
+    CHECK(wait_until([&] { return hub.dew_mode(6) == 0; }, std::chrono::seconds(5)));
     driver->set_connected(false);
 }
 

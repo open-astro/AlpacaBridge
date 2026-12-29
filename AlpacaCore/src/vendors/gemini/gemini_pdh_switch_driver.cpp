@@ -129,7 +129,8 @@ PdhDewMode mode_from_value(double value) {
 // lesson): set commands are fire-and-forget and the status frame lags a write
 // by a poll period, but ConformU reads a value back microseconds after
 // writing it -- so writes record the commanded value and report it until
-// disconnect. Read-only telemetry always reports the live frame.
+// disconnect. A DEW output's value ends earlier, with the mode it was written
+// in. Read-only telemetry always reports the live frame.
 class GeminiPdhSwitchDriver : public SwitchDriver, protected alpacacore::AsyncConnectable {
 public:
     // Issue #358: hand the connect-failure reason to the router.
@@ -374,14 +375,14 @@ public:
         // Commanded values are gated too: with the hub unreachable, "what we
         // last asked for" is no more trustworthy than the stale frame (#237).
         ensure_link_up();
-        if (kSwitches[static_cast<std::size_t>(id)].writable) {
-            std::lock_guard<std::mutex> lock(state_mutex_);
-            const auto& commanded = commanded_[static_cast<std::size_t>(id)];
-            if (commanded.has_value()) {
-                return commanded.value();
-            }
+        const PdhState frame = protocol_.get_state();
+        if (id == kDew6Output || id == kDew7Output) {
+            return dew_output_value(id, frame);
         }
-        return live_value(id, protocol_.get_state());
+        if (const auto commanded = commanded_value(id)) {
+            return *commanded;
+        }
+        return live_value(id, frame);
     }
 
     void set_switch_value(int id, double value) override {
@@ -438,7 +439,7 @@ public:
         ensure_connected();
         if (id == kDew6Output || id == kDew7Output) {
             ensure_link_up();  // mode-dependent: needs a trustworthy frame
-            return effective_dew_mode(id == kDew6Output ? kDew6Mode : kDew7Mode) == PdhDewMode::Manual
+            return effective_dew_mode(id, protocol_.get_state()) == PdhDewMode::Manual
                        ? static_cast<double>(kPdhDewPwmMax)
                        : 1.0;
         }
@@ -488,26 +489,38 @@ private:
         }
     }
 
-    PdhDewMode effective_dew_mode(int mode_id) const {
-        {
-            std::lock_guard<std::mutex> lock(state_mutex_);
-            const auto& commanded = commanded_[static_cast<std::size_t>(mode_id)];
-            if (commanded.has_value()) {
-                return mode_from_value(commanded.value());
-            }
-        }
-        const PdhState s = protocol_.get_state();
-        return (mode_id == kDew6Mode) ? s.dew6.mode : s.dew7.mode;
+    // What a client last wrote to @p id this session. Empty for a read-only switch: no write to one is recorded.
+    std::optional<double> commanded_value(int id) const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return commanded_[static_cast<std::size_t>(id)];
     }
 
-    static double dew_output_value(const PdhDewChannel& ch) {
-        if (ch.mode == PdhDewMode::Manual) {
-            return static_cast<double>(ch.manual_pwm);
+    // The mode of a DEW channel, named by its output or its mode switch: the one commanded this session, else the
+    // frame's.
+    PdhDewMode effective_dew_mode(int id, const PdhState& frame) const {
+        const bool dew6 = id == kDew6Output || id == kDew6Mode;
+        if (const auto mode = commanded_value(dew6 ? kDew6Mode : kDew7Mode)) {
+            return mode_from_value(*mode);
         }
-        return ch.enabled ? 1.0 : 0.0;
+        return dew6 ? frame.dew6.mode : frame.dew7.mode;
     }
 
-    // Read a switch value from the live status frame.
+    // A DEW output in the scale of its effective mode, whatever mode the frame or the last write was in, so the
+    // value never leaves the range get_max_switch_value() reports.
+    double dew_output_value(int id, const PdhState& frame) const {
+        const bool manual = effective_dew_mode(id, frame) == PdhDewMode::Manual;
+        const auto commanded = commanded_value(id);
+        if (commanded && (manual || *commanded <= 1.0)) {
+            return *commanded;
+        }
+        const PdhDewChannel& channel = id == kDew6Output ? frame.dew6 : frame.dew7;
+        if (manual) {
+            return static_cast<double>(channel.manual_pwm);
+        }
+        return channel.enabled ? 1.0 : 0.0;
+    }
+
+    // Read a switch value from the live status frame. The DEW outputs go through dew_output_value().
     static double live_value(int id, const PdhState& s) {
         switch (id) {
             case kUsbA:
@@ -524,10 +537,6 @@ private:
             case kDc4:
             case kDc5:
                 return s.dc[static_cast<std::size_t>(id - kDc2)] ? 1.0 : 0.0;
-            case kDew6Output:
-                return dew_output_value(s.dew6);
-            case kDew7Output:
-                return dew_output_value(s.dew7);
             case kDew6Mode:
                 return static_cast<double>(static_cast<int>(s.dew6.mode));
             case kDew7Mode:
@@ -576,9 +585,15 @@ private:
         // reported value is exactly what went on the wire.
         const double quantised =
             std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, max);
+        const bool mode_changes = (id == kDew6Mode || id == kDew7Mode) &&
+                                  mode_from_value(quantised) != effective_dew_mode(id, protocol_.get_state());
         dispatch_write(id, quantised);
         std::lock_guard<std::mutex> lock(state_mutex_);
         commanded_[static_cast<std::size_t>(id)] = quantised;
+        if (mode_changes) {
+            // The output value written in the old mode is in the old mode's scale.
+            commanded_[id == kDew6Mode ? kDew6Output : kDew7Output].reset();
+        }
     }
 
     // Send the command for a validated, quantised write.
@@ -600,7 +615,7 @@ private:
             case kDew6Output:
             case kDew7Output: {
                 const int channel = (id == kDew6Output) ? kPdhDewChannelFirst : kPdhDewChannelLast;
-                if (effective_dew_mode(id == kDew6Output ? kDew6Mode : kDew7Mode) == PdhDewMode::Manual) {
+                if (effective_dew_mode(id, protocol_.get_state()) == PdhDewMode::Manual) {
                     protocol_.set_dew_manual_pwm(channel, static_cast<int>(std::lround(value)));
                 } else {
                     protocol_.set_dew_enabled(channel, on);
