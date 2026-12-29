@@ -2365,3 +2365,46 @@ TEST_CASE("WandererAstro Rotator Driver - a lost link is stamped once on the tas
     CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
 }
+
+// Issue #3912: a Disconnect or a lost link clears the rotator's state, and a cleared state reads as an angle of 0. A
+// member that passed its own link check just before must not use that 0, and a Sync must not save it.
+TEST_CASE("WandererAstro Rotator Driver - a state cleared by a Disconnect is never read as an angle",
+          "[wandererastro][rotator][sync-offset][unit][issue3912]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    alpacacore::test::PtyResponder tty([](const std::string& chunk) -> std::string {
+        return chunk.find("1500001") != std::string::npos ? handshake_reply("20250101", "40000") : "";
+    });
+    auto driver = wanderer::create_wandererastro_rotator(0, tty.slave_path());
+    driver->set_connected(true);
+    driver->sync(100.0);  // an offset of 60
+    const auto call = GENERATE(0, 1, 2, 3, 4, 5, 6);
+    CAPTURE(call);
+    // The Disconnect lands after the member's own check that it is connected.
+    wanderer::set_link_checked_hook_for_testing(*driver, [&driver] { driver->set_connected(false); });
+    require_alpaca_error(
+        [&] {
+            switch (call) {
+                case 0:
+                    return driver->sync(200.0);
+                case 1:
+                    return driver->move(5.0);
+                case 2:
+                    return driver->move_mechanical(5.0);
+                case 3:
+                    return static_cast<void>(driver->get_position());
+                case 4:
+                    return static_cast<void>(driver->get_mechanical_position());
+                case 5:
+                    return static_cast<void>(driver->get_reverse());
+                default:
+                    return static_cast<void>(driver->get_is_moving());
+            }
+        },
+        alpacacore::AlpacaError::NotConnected);
+    wanderer::set_link_checked_hook_for_testing(*driver, {});
+    CHECK(alpacacore::util::RotatorSyncOffsetStore::load(driver->get_unique_id()) == 60.0);
+    driver->set_connected(true);
+    CHECK(driver->get_position() == 100.0);
+    CHECK(driver->get_target_position() == 0.0);  // no move was recorded
+    driver->set_connected(false);
+}

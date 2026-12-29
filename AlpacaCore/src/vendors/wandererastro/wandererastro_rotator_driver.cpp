@@ -22,9 +22,11 @@
 
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -114,6 +116,8 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
+    void set_link_checked_hook_for_testing(std::function<void()> hook) { link_checked_hook_ = std::move(hook); }
+
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
         // driver for the race this prevents).
@@ -200,10 +204,7 @@ public:
 
     bool get_can_reverse() const override { return true; }
 
-    bool get_reverse() const override {
-        ensure_connected();
-        return protocol_.get_state().reverse;
-    }
+    bool get_reverse() const override { return live_state().reverse; }
 
     void set_reverse(bool reverse) override {
         ensure_connected();
@@ -211,8 +212,7 @@ public:
     }
 
     bool get_is_moving() const override {
-        ensure_connected();
-        const RotatorState state = protocol_.get_state();
+        const RotatorState state = live_state();
         if (!state.move_fault.empty()) {
             throw AlpacaException(state.move_fault, AlpacaError::DriverException);
         }
@@ -227,14 +227,10 @@ public:
         return state.moving;
     }
 
-    double get_mechanical_position() const override {
-        ensure_connected();
-        return normalize_angle(protocol_.get_state().mechanical_angle);
-    }
+    double get_mechanical_position() const override { return normalize_angle(live_state().mechanical_angle); }
 
     double get_position() const override {
-        ensure_connected();
-        const double mechanical = protocol_.get_state().mechanical_angle;
+        const double mechanical = live_state().mechanical_angle;
         std::lock_guard<std::mutex> lock(state_mutex_);
         return normalize_angle(mechanical + sync_offset_);
     }
@@ -291,7 +287,7 @@ public:
         ensure_connected();
         require_known_model();
         const double mechanical_target = normalize_angle(position);
-        const double mechanical_current = protocol_.get_state().mechanical_angle;
+        const double mechanical_current = live_state().mechanical_angle;
         protocol_.move_relative(shortest_delta(mechanical_current, mechanical_target));
         std::lock_guard<std::mutex> lock(state_mutex_);
         target_position_ = normalize_angle(mechanical_target + sync_offset_);
@@ -303,8 +299,7 @@ public:
         // MechanicalPosition — no hardware command is involved (the device-level
         // "set zero" would destroy the mechanical coordinate instead).
         validate_angle(position);  // InvalidValue wins over NotConnected (driver-lifecycle.instructions.md)
-        ensure_connected();
-        const double mechanical = protocol_.get_state().mechanical_angle;
+        const double mechanical = live_state().mechanical_angle;
         const double target = normalize_angle(position);
         const double new_offset = normalize_angle(target - mechanical);
         std::lock_guard<std::mutex> serial(sync_mutex_);
@@ -334,6 +329,18 @@ private:
             throw AlpacaException("WandererRotator link lost; Connect again once the rotator is back",
                                   AlpacaError::NotConnected);
         }
+    }
+
+    // The rotator's state for a member that reads or uses the angle. NotConnected also when a Disconnect or a lost link
+    // has cleared the state since the check: a cleared state reads as an angle of 0, and a Sync would save it (#3912).
+    RotatorState live_state() const {
+        ensure_connected();
+        if (link_checked_hook_) link_checked_hook_();
+        RotatorState state = protocol_.get_state();
+        if (!state.valid) {
+            throw AlpacaException("Rotator not connected", AlpacaError::NotConnected);
+        }
+        return state;
     }
 
     // Driver state first, then the wrapper teardown (joins the move monitor,
@@ -379,6 +386,7 @@ private:
     std::atomic<bool> unlisted_model_{false};
     std::atomic<bool> connected_;
     WandererRotatorProtocolWrapper protocol_;
+    std::function<void()> link_checked_hook_;  // test seam; empty in production
 
     mutable std::mutex state_mutex_;
     double sync_offset_ = 0.0;
@@ -410,6 +418,10 @@ std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver) {
     return dynamic_cast<WandererRotatorDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_link_checked_hook_for_testing(RotatorDriver& driver, std::function<void()> hook) {
+    dynamic_cast<WandererRotatorDriver&>(driver).set_link_checked_hook_for_testing(std::move(hook));
 }
 
 }  // namespace alpacacore::vendor::wandererastro
