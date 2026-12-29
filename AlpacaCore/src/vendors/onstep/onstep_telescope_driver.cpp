@@ -1428,6 +1428,7 @@ public:
         ensure_status_read_locked("Tracking", /*refuse=*/tracking);
         if (tracking) {
             check_not_parked_locked("Tracking");
+            refuse_tracking_while_parking_locked();
         }
         // The reply is read, not drained: OnStep 4.x refuses :ST while slewing
         // (#1379); the internal tracking restores stay blind.
@@ -4368,6 +4369,27 @@ private:
             throw AlpacaException(std::string(operation) + " is not allowed while parked",
                                   AlpacaError::InvalidWhileParked);
         }
+    }
+
+    // #4255: OnStepX takes :Te# during a park (Mount.command.cpp refuses it once parked only), and Park::requestDone()
+    // turns tracking off only through mount.enable(false). A servo mount, or MOUNT_ENABLE_IN_STANDBY ON, stays enabled
+    // there, so the mount would read parked and track away. As for a GOTO during a park (#3018), the mount is not
+    // parked yet, so this is InvalidOperation. The frame can be older than the end of the park, so :GU# is read before
+    // a refusal.
+    void refuse_tracking_while_parking_locked() const {
+        const bool park_waits = park_home_request_ && !park_home_request_->home;  // no :hP# sent yet (#1430)
+        if (!park_waits) {
+            const bool park_taken = slew_claim_ && slew_claim_->kind == MotionKind::Park;  // the frame has no 'I' yet
+            if (!park_taken && !frame_status_locked().is_parking) {
+                return;
+            }
+            refresh_status_locked();
+            check_not_parked_locked("Tracking");
+            if (!frame_status_locked().is_parking) {
+                return;
+            }
+        }
+        throw AlpacaException("Tracking cannot be turned on while the mount is parking", AlpacaError::InvalidOperation);
     }
 
     // A frame with no status (every :GU# since the connect failed) reads as idle and not parked to the control paths,

@@ -21,6 +21,7 @@
 #include <alpacacore/version.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -30,20 +31,60 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace alpacacore::vendor::weewx {
 
 namespace {
 
-constexpr double kFahrenheitToCelsiusScale = 5.0 / 9.0;
-constexpr double kFahrenheitOffset = 32.0;
-constexpr double kMphToMetersPerSecond = 0.44704;
-constexpr double kInHgToHpa = 33.8638866667;
+// A unit the feed can name in a sensor's "units" member, as normalize_unit() spells it: WeeWX's own label or its unit
+// name, and the usual short forms. The value in ASCOM's unit is (value + offset) * scale. The first entry of each
+// table is the US unit, which read_sensor() takes when the feed names no known unit.
+struct Unit {
+    std::string_view label;
+    double offset;
+    double scale;
+};
+
+constexpr std::array<Unit, 6> kTemperatureUnits{{
+    {"f", -32.0, 5.0 / 9.0},
+    {"degree_f", -32.0, 5.0 / 9.0},
+    {"c", 0.0, 1.0},
+    {"degree_c", 0.0, 1.0},
+    {"k", -273.15, 1.0},
+    {"degree_k", -273.15, 1.0},
+}};
+
+constexpr std::array<Unit, 14> kSpeedUnits{{
+    {"mph", 0.0, 0.44704},
+    {"mile_per_hour", 0.0, 0.44704},
+    {"km/h", 0.0, 1.0 / 3.6},
+    {"kmh", 0.0, 1.0 / 3.6},
+    {"kph", 0.0, 1.0 / 3.6},
+    {"km_per_hour", 0.0, 1.0 / 3.6},
+    {"m/s", 0.0, 1.0},
+    {"mps", 0.0, 1.0},
+    {"meter_per_second", 0.0, 1.0},
+    {"knots", 0.0, 1852.0 / 3600.0},
+    {"knot", 0.0, 1852.0 / 3600.0},
+    {"kn", 0.0, 1852.0 / 3600.0},
+    {"kt", 0.0, 1852.0 / 3600.0},
+    {"kts", 0.0, 1852.0 / 3600.0},
+}};
+
+constexpr std::array<Unit, 5> kPressureUnits{{
+    {"inhg", 0.0, 33.8638866667},
+    {"mbar", 0.0, 1.0},
+    {"hpa", 0.0, 1.0},
+    {"kpa", 0.0, 10.0},
+    {"mmhg", 0.0, 1.33322387415},
+}};
 
 constexpr const char* kDriverComponent = "WeeWX";
 
@@ -60,6 +101,9 @@ struct SensorSnapshot {
     double sky_quality{std::numeric_limits<double>::quiet_NaN()};
     double sky_temperature_c{std::numeric_limits<double>::quiet_NaN()};
     std::chrono::system_clock::time_point timestamp{};
+    // The feed keys whose value was read as its US unit, because the feed names no unit or one the driver does not
+    // know (#3916).
+    std::vector<std::string> assumed_us;
 };
 
 // Takes its copy by value and edits it in place: a local string built here would leave its exception-only cleanup on
@@ -197,6 +241,48 @@ std::optional<double> parse_current_value(std::string_view body, std::string_vie
     return parse_numeric_value(body, value_pos);
 }
 
+// The "units" string of the sensor object `object`; empty when it has none or it is not a string.
+std::string unit_label(std::string_view object) {
+    const std::size_t open = member_value_pos(object, "units");
+    if (open >= object.size() || object[open] != '"') {
+        return {};
+    }
+    return std::string(object.substr(open + 1, string_end(object, open) - open - 2));
+}
+
+// A unit label without its degree sign (as UTF-8, a JSON escape or an HTML entity: WeeWX's three encodings), its
+// spaces and JSON's optional escape of '/', in lower case. Edits its copy in place, as normalize_property_name().
+std::string normalize_unit(std::string label) {
+    for (const std::string_view noise :
+         {"\xC2\xB0", "\\u00b0", "\\u00B0", "&#176;", "&deg;", " ", "\\"}) {  // the lone backslash last
+        for (std::size_t at = label.find(noise); at != std::string::npos; at = label.find(noise)) {
+            label.erase(at, noise.size());
+        }
+    }
+    for (char& ch : label) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return label;
+}
+
+// The sensor `key` of the current block in ASCOM's unit, converted from the unit its "units" label names (#3916). NaN
+// when it has no value. When the label is missing or not one of `units`, the value is read as the US unit
+// (units.front()), which is what this driver did for every value before, and the key goes to `assumed_us` for the log.
+double read_sensor(std::string_view current, std::string_view key, std::span<const Unit> units,
+                   std::vector<std::string>& assumed_us) {
+    const auto value = parse_current_value(current, key);
+    if (!value || !std::isfinite(*value)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    const std::string label = normalize_unit(unit_label(member_object(current, key).value_or(std::string_view{})));
+    auto unit = std::find_if(units.begin(), units.end(), [&label](const Unit& u) { return u.label == label; });
+    if (unit == units.end()) {
+        assumed_us.emplace_back(key);
+        unit = units.begin();
+    }
+    return (*value + unit->offset) * unit->scale;
+}
+
 // Parse a Unix-epoch timestamp field (either a bare number after the key, or a
 // nested {"value": n} object like the sensor fields). Values that look like
 // milliseconds are converted to seconds.
@@ -237,40 +323,20 @@ SensorSnapshot parse_snapshot(std::string_view payload) {
         throw AlpacaException("WeeWX payload missing current data", AlpacaError::DriverException);
     }
 
-    auto out_temp_f = parse_current_value(*current_block, "outTemp");
-    if (out_temp_f.has_value()) {
-        snapshot.temperature_c = (out_temp_f.value() - kFahrenheitOffset) * kFahrenheitToCelsiusScale;
-    }
-
-    auto humidity = parse_current_value(*current_block, "outHumidity");
-    if (humidity.has_value()) {
-        snapshot.humidity = humidity.value();
-    }
-
-    auto dewpoint_f = parse_current_value(*current_block, "dewpoint");
-    if (dewpoint_f.has_value()) {
-        snapshot.dewpoint_c = (dewpoint_f.value() - kFahrenheitOffset) * kFahrenheitToCelsiusScale;
-    }
-
-    auto wind_speed_mph = parse_current_value(*current_block, "wind_speed");
-    if (wind_speed_mph.has_value()) {
-        snapshot.wind_speed_ms = wind_speed_mph.value() * kMphToMetersPerSecond;
-    }
-
-    auto pressure_inhg = parse_current_value(*current_block, "barometer");
-    if (pressure_inhg.has_value()) {
-        snapshot.pressure_hpa = pressure_inhg.value() * kInHgToHpa;
-    }
-
-    auto sky_quality = parse_current_value(*current_block, "sqm");
-    if (sky_quality.has_value()) {
-        snapshot.sky_quality = sky_quality.value();
-    }
-
-    auto sky_temp_f = parse_current_value(*current_block, "sqmTemp");
-    if (sky_temp_f.has_value()) {
-        snapshot.sky_temperature_c = (sky_temp_f.value() - kFahrenheitOffset) * kFahrenheitToCelsiusScale;
-    }
+    const std::string_view current = *current_block;
+    auto& assumed = snapshot.assumed_us;
+    snapshot.temperature_c = read_sensor(current, "outTemp", kTemperatureUnits, assumed);
+    // Humidity is a percentage in every WeeWX unit system: its label is not read.
+    snapshot.humidity = parse_current_value(current, "outHumidity").value_or(std::numeric_limits<double>::quiet_NaN());
+    snapshot.dewpoint_c = read_sensor(current, "dewpoint", kTemperatureUnits, assumed);
+    snapshot.wind_speed_ms = read_sensor(current, "wind_speed", kSpeedUnits, assumed);
+    // On 7.0.x Pressure stays the `barometer`, WeeWX's sea-level value, as before; only its unit is read (#3916). The
+    // station `pressure` is not read: a feed can carry it in some records and not in others, and the Pressure would
+    // then step between the two values.
+    snapshot.pressure_hpa = read_sensor(current, "barometer", kPressureUnits, assumed);
+    snapshot.sky_temperature_c = read_sensor(current, "sqmTemp", kTemperatureUnits, assumed);
+    // A sky quality is in mag/arcsec2 in every unit system, and WeeWX has no unit for it: its label is not read.
+    snapshot.sky_quality = parse_current_value(current, "sqm").value_or(std::numeric_limits<double>::quiet_NaN());
 
     // Stamp with the OBSERVATION time reported by WeeWX, not the fetch time:
     // stamping at fetch would make a dead station (serving a stale payload)
@@ -392,6 +458,7 @@ public:
             {
                 std::lock_guard<std::mutex> lock(data_mutex_);
                 link_health_.reset();  // rule 5: the kept fault text ends at the next Connect
+                assumed_units_warned_.clear();
             }
             (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             SensorSnapshot snapshot = fetch_snapshot();
@@ -399,6 +466,7 @@ public:
                 std::lock_guard<std::mutex> lock(data_mutex_);
                 commit_snapshot_locked(snapshot);
             }
+            warn_assumed_units(snapshot);
             connected_.store(true);
             try {
                 start_polling();
@@ -549,6 +617,7 @@ public:
             commit_snapshot_locked(snapshot);
             restored = link_health_.on_reply();
         }
+        warn_assumed_units(snapshot);
         if (restored) {
             ALPACA_LOG_INFO(kDriverComponent, "WeeWX feed restored: Refresh answered");
         }
@@ -640,6 +709,25 @@ private:
         update_property_timestamp_locked("skytemperature", snapshot.sky_temperature_c);
     }
 
+    // One WARN for each feed key, once per Connect, whose value was read as its US unit because the feed names no unit
+    // the driver knows (#3916): a metric station with such a label is misread, and the log is where the user finds it.
+    // The label is not logged: it is text from the feed.
+    void warn_assumed_units(const SensorSnapshot& snapshot) {
+        std::string fresh;
+        {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            for (const std::string& key : snapshot.assumed_us) {
+                if (assumed_units_warned_.insert(key).second) {
+                    fresh += (fresh.empty() ? "" : ", ") + key;
+                }
+            }
+        }
+        if (!fresh.empty()) {
+            ALPACA_LOG_WARN(kDriverComponent,
+                            "Read as US units (degF, mph, inHg), the feed names no known unit for: " + fresh);
+        }
+    }
+
     // The feed through the HTTP seam (decision 0023). It bounds the body, the schemes and the call time; an
     // HTTP error status is a failed fetch here.
     SensorSnapshot fetch_snapshot() const {
@@ -688,6 +776,7 @@ private:
             commit_snapshot_locked(snapshot);
             restored = link_health_.on_reply();
         }
+        warn_assumed_units(snapshot);
         if (restored) {
             ALPACA_LOG_INFO(kDriverComponent, "WeeWX feed restored: the poll answered again");
         }
@@ -759,6 +848,7 @@ private:
     SensorSnapshot last_snapshot_{};
     std::unordered_map<std::string, std::chrono::system_clock::time_point> property_last_update_;
     std::unordered_set<std::string> supported_properties_;
+    std::unordered_set<std::string> assumed_units_warned_;  // feed keys warn_assumed_units() has logged this Connect
     const std::unordered_map<std::string, std::string> property_descriptions_ = {
         {"temperature", "Outdoor temperature (WeeWX outTemp)"},
         {"humidity", "Outdoor humidity (WeeWX outHumidity)"},

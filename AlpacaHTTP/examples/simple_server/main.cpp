@@ -226,7 +226,7 @@ int main(int argc, char* argv[]) {
     if (discovery) {
         discovery->stop();
     }
-    server.stop();
+    server.shut_down();  // final: a restart from the web UI that this overlaps starts nothing (#3918)
 
     // Give threads a moment to fully exit
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
