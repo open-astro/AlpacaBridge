@@ -394,6 +394,9 @@ struct PolledFrame {
     bool altaz_known = false;
     // A control-path status write ended a motion this frame's Alt/Az were read during; the next poll tick reads them.
     bool altaz_owed = false;
+    // The :GA#/:GZ# pair above was read by this sample (not copied from the one before): a motion that ended on this
+    // tick leaves it fresh for the Alt/Az correction (send_alt_az_correction_locked()).
+    bool altaz_read_now = false;
     util::TaskClock::clock::time_point sampled_at{};
     std::uint64_t sample_seq = 0;
 };
@@ -2679,18 +2682,12 @@ public:
         watched_motion_ = watched_slew;
         begin_motion_command_locked();
         // Every stop on its own, so one lost command cannot skip the others (#781).
-        // A :Q# that went out ended the search and re-zeroed the axes (10.30e Home.cpp guideDone() -> reset()),
-        // whatever a later stop did, so the distrust follows the :Q# alone; the call still throws for another stop that
-        // failed.
-        bool abort_failed = false;
-        // Notes a failure of the :Q# itself. Named, not inline: GCC's gcov reports an argument lambda's opening line as
-        // never run.
-        const auto note_abort = [&abort_failed](const char* what, const std::string&) {
-            abort_failed = abort_failed || std::string_view(what) == ":Q#";
-        };
-        const std::string stop_error = send_stops_locked(true, {0, 1, 2, 3}, note_abort, owed);
+        const std::string stop_error = send_stops_locked(true, {0, 1, 2, 3}, nullptr, owed);
         if (parking) owed_stop_is_for_park_ = true;
-        if (stops_switch_home && !abort_failed) {
+        // A :Q# that went out ended the search and re-zeroed the axes (10.30e Home.cpp guideDone() -> reset()). One
+        // that failed may still have reached the mount (a lost reply, a write that broke after it left), so the
+        // position is distrusted either way: the safe side is a FindHome that sends :hC# again.
+        if (stops_switch_home) {
             distrust_home_position_locked("AbortSlew stopped a switch home");
         }
         if (!stop_error.empty()) {
@@ -3626,7 +3623,8 @@ private:
         }
         const MotionKind kind = slew_claim_->kind;
         const bool running = status.is_slewing || (kind == MotionKind::Park && status.is_parking) ||
-                             (kind == MotionKind::Home && (status.is_homing || status.is_guide_active));
+                             (kind == MotionKind::Home &&
+                              (status.is_homing || (status.is_guide_active && !status.is_pulse_guide_active)));
         if (!running) {
             finish_slew_claim_locked();
         }
@@ -3808,7 +3806,9 @@ private:
         if (status.is_waiting_at_home) {
             watched.started_at = clock_.now();  // waiting for the user: the bound does not run
         }
-        const bool switch_home = home && !status.is_slewing && (status.is_homing || status.is_guide_active);
+        // A pulse guide shows 'g' with 'G' (get_slewing_locked()): it is no home.
+        const bool switch_home = home && !status.is_slewing &&
+                                 (status.is_homing || (status.is_guide_active && !status.is_pulse_guide_active));
         if (status.is_slewing || (park && status.is_parking) || switch_home) {
             watched.saw_motion = true;
             watched.saw_switch_home = watched.saw_switch_home || switch_home;
@@ -4610,11 +4610,11 @@ private:
         if (reply.empty() || reply[0] != '0') {
             slew_hold_.clear();
             if (reply.empty()) {
-                stop_unconfirmed_goto_locked(context);  // no digit: the mount may have started it
-                if (correction) {                       // a timeout is not a refusal
-                    throw AlpacaException(std::string(context) + ": no :MS# reply before the timeout",
-                                          AlpacaError::DriverException);
-                }
+                stop_unconfirmed_goto_locked(context, command);  // no digit: the mount may have started it
+                // A timeout is not a refusal: the correction, the first GOTO and the SideOfPier flip alike fail, not
+                // refuse; the text names the command that got no reply (:MS#, or :MNe#/:MNw# for the flip).
+                throw AlpacaException(std::string(context) + ": no " + command + " reply before the timeout",
+                                      AlpacaError::DriverException);
             }
             throw slew_refused(context, reply, command, frame_status_locked().is_parking);
         }
@@ -4754,7 +4754,8 @@ private:
     // nothing, or the mount refused the stop), and the caller writes it through (the poll into the frame it is about
     // to publish, which a write would drop). `correction_started` is set when the correcting GOTO went out: the
     // caller shows it as Slewing, with tracking off, the same way.
-    std::optional<bool> finish_slew_tracking_locked(bool tracking_now, bool& correction_started) const {
+    std::optional<bool> finish_slew_tracking_locked(bool tracking_now, bool& correction_started,
+                                                    const std::optional<AltAz>& frame_alt_az = std::nullopt) const {
         correction_started = false;
         // One correction per slew: taken here, so no path reaches it twice.
         const auto correction = std::exchange(alt_az_correction_, std::nullopt);
@@ -4787,24 +4788,28 @@ private:
             return std::nullopt;
         }
         if (correction) {
-            correction_started = send_alt_az_correction_locked(*correction);
+            correction_started = send_alt_az_correction_locked(*correction, frame_alt_az);
         }
         return false;
     }
 
     // The one correcting GOTO after the :ST0# of an Alt/Az slew the firmware tracked. Reads the mount's Alt/Az now (not
-    // the polled frame, which can be a poll old at the end of a GOTO); a landing within kAltAzCorrectionSkipArcsec
+    // the polled frame, which can be a poll old at the end of a GOTO), except on the poll tick whose own frame read it
+    // (`frame_alt_az`, sample_locked(): the tick that first shows the motion ended reads :GA#/:GZ# right after its
+    // :GU#, so a second read would only repeat it); a landing within kAltAzCorrectionSkipArcsec
     // of the request on the sky (Az scaled by cos(altitude)) needs none. Otherwise the request is converted again at
     // the current time and sent as a GOTO that keeps the slew's claim, with tracking off, so it holds its hour angle:
     // it covers the miss in a few seconds. A failed read (link up) sends the correction anyway, with a WARN. The hold
     // window, the GOTO bound and the landing check start again for it. A refused or failed correction (a :MS# digit, or
     // no reply) is kept for the client like a stopped GOTO (Slewing raises it); a lost link is rethrown. True when the
     // GOTO went out. Caller holds the operation lock; the caller shows the GOTO in the status it publishes.
-    bool send_alt_az_correction_locked(const AltAzCorrection& request) const {
-        AltAz now{};
+    bool send_alt_az_correction_locked(const AltAzCorrection& request, const std::optional<AltAz>& frame_alt_az) const {
+        AltAz now = frame_alt_az.value_or(AltAz{});
         bool read_ok = true;
         try {
-            now = wire().get_alt_az();
+            if (!frame_alt_az) {
+                now = wire().get_alt_az();
+            }
         } catch (const std::exception& ex) {
             if (is_link_lost(ex)) {
                 throw;
@@ -4887,6 +4892,10 @@ private:
 
     // finish_slew_tracking_locked() on the frame's status, written through. True when it sent the Alt/Az correction.
     bool finish_slew_tracking_from_frame_locked() const {
+        if (end_goto_for_other_home_locked(frame_status_locked())) {
+            return false;  // a GOTO is refused during a home (Goto.cpp request() ~l.439-443): no correction or tracking
+                           // write
+        }
         bool correction_started = false;
         if (const auto tracking = finish_slew_tracking_locked(frame_status_locked().is_tracking, correction_started)) {
             write_status_locked([on = *tracking](MountStatus& status) { status.is_tracking = on; });
@@ -4942,18 +4951,53 @@ private:
         }
     }
 
-    // A frame with no GOTO and 'h': a home started after this GOTO ended, by a hand controller or by a FindHome on this
-    // driver, whoever started it (OnStepX refuses a home while a GOTO runs, 10.30h Home.cpp request(): goTo.state !=
-    // GS_NONE -> CE_SLEW_IN_MOTION). Slewing follows that 'h' (get_slewing_locked()), but it is no part of this
-    // slew: the synchronous wait ends with the GOTO, and the home is left running, not stopped at the GOTO bound.
-    // Nothing else that holds Slewing true (a MoveAxis, the grace window, a stop owed) is overridden.
+    // An 'h' in the status of a mount, read as a home someone else started after this driver's GOTO ended, by a hand
+    // controller or by a FindHome from another program. 'h' means a home is running; the guard on park_home_request_
+    // covers only a home this driver is still starting (the request is set until the body ends). A home this driver
+    // took directly (:hC# in start_park_or_home_locked(), which sets no request) reads true here too, and that is
+    // safe: begin_motion_command_locked() (FindHome's first step) and finish_park_or_home_locked() already dropped
+    // every piece of GOTO state that end_goto_for_other_home_locked() clears, so it finds nothing to end.
+    // OnStepX refuses a home while a GOTO runs (10.30h Home.cpp request(): goTo.state != GS_NONE ->
+    // CE_SLEW_IN_MOTION), and this driver's own GOTO shows no 'h' (it never sets home.state; Status.command.cpp:49
+    // writes 'h' for HS_HOMING alone). The home shows with no GOTO on a mount that homes on switches ('N') and as a
+    // GOTO on one without (Home.cpp l.137-139 sets HS_HOMING, then goTo.request()), so 'h' decides, not the GOTO flag.
+    bool shows_other_home_locked(const MountStatus& status) const { return status.is_homing && !park_home_request_; }
+
+    // The status shows a home someone else started after this driver's GOTO (shows_other_home_locked()): that ends
+    // this GOTO. Its target is dropped (no far-miss judgement, so no :Q#), and with it the Alt/Az correction, the
+    // tracking restore or stop and the GOTO bound: OnStepX refuses a GOTO during a home, and the bound would stop a
+    // home that is no part of this slew. The home runs on, and Slewing follows its 'h' (get_slewing_locked()). True
+    // when the status shows one. A home of this driver's own FindHome finds nothing of a GOTO left to drop
+    // (begin_motion_command_locked()).
+    bool end_goto_for_other_home_locked(const MountStatus& status) const {
+        if (!shows_other_home_locked(status)) {
+            return false;
+        }
+        if (goto_target_ || goto_deadline_ || goto_unlanded_locked() || alt_az_correction_) {
+            ALPACA_LOG_INFO("OnStep",
+                            "A home that someone else started ended this driver's GOTO: its landing is not judged "
+                            "and no correction or tracking write follows");
+        }
+        alt_az_correction_.reset();
+        goto_deadline_.reset();
+        goto_target_.reset();
+        goto_first_stop_code_ = 0;
+        goto_running_ = false;
+        goto_seen_slewing_ = false;
+        tracking_before_slew_ = false;
+        untrack_after_slew_ = false;
+        return true;
+    }
+
+    // A status with 'h' after this GOTO (shows_other_home_locked(), with or without a GOTO flag): the synchronous wait
+    // ends with the GOTO, and the home is left running, not stopped at the GOTO bound. Nothing else that holds Slewing
+    // true (a MoveAxis, the grace window, a stop owed) is overridden.
     bool other_home_after_goto_locked() const {
         if (manual_axis_slewing_[0] || manual_axis_slewing_[1] || relink_stop_.stop_owed() ||
             slew_hold_.active(clock_.now())) {
             return false;
         }
-        const MountStatus status = served_status_locked();
-        return status.is_homing && !status.is_slewing;
+        return shows_other_home_locked(served_status_locked());
     }
 
     void wait_for_slew_complete_locked(StateLock& lock) const {
@@ -5051,10 +5095,19 @@ private:
 
     // Write-through of a status the driver now knows (a command's effect). The write drops a poll tick in flight
     // (decision 0010 point 4) and leaves measured_at alone. With no frame held it is not kept: the next tick
-    // measures the mount.
+    // measures the mount. A write that ends a motion the frame showed owes the next tick an Alt/Az read, as
+    // note_status_read_locked() does.
     template <typename Apply>
     void write_status_locked(Apply&& apply) const {
-        polled_.write([&apply](PolledFrame& frame) { apply(frame.status); });
+        // Named, not inline: GCC's gcov reports an argument lambda's opening line as never run.
+        const auto write = [&apply](PolledFrame& frame) {
+            const bool moving = moving_or_parking(frame.status);
+            apply(frame.status);
+            if (moving && !moving_or_parking(frame.status)) {
+                frame.altaz_owed = true;
+            }
+        };
+        polled_.write(write);
     }
 
     // A write that changed what the mount's position means (a pulse, a MoveAxis start, the stops): the tick in
@@ -5312,6 +5365,7 @@ private:
     PolledFrame sample_locked(const PolledFrame& previous, bool full) const {
         const Wire protocol = wire();
         PolledFrame frame = previous;
+        frame.altaz_read_now = false;
         frame.sampled_at = clock_.now();
         frame.sample_seq = ++sample_seq_;
         frame.status = protocol.get_status();
@@ -5331,6 +5385,7 @@ private:
                 frame.az_degrees = altaz.azimuth_degrees;
                 frame.altaz_known = true;
                 frame.altaz_owed = false;
+                frame.altaz_read_now = true;
             } catch (const std::exception& ex) {
                 if (is_link_lost(ex)) {
                     throw;
@@ -5563,6 +5618,9 @@ private:
                                                  ? std::optional<Position>(Position{frame.ra_hours, frame.dec_degrees})
                                                  : std::nullopt);
         if (frame.status.is_slewing) {
+            // A home on a mount without switches runs as a GOTO and shows both (10.30h Home.cpp l.137-139): it ends
+            // this GOTO (a frame with no GOTO is judged, and so tested, in judge_landing_locked()).
+            end_goto_for_other_home_locked(frame.status);
             goto_seen_slewing_ = goto_seen_slewing_ || goto_target_.has_value();  // its end is judged (#2406)
             return;
         }
@@ -5584,7 +5642,12 @@ private:
             return;
         }
         bool correction_started = false;
-        if (const auto tracking = finish_slew_tracking_locked(frame.status.is_tracking, correction_started)) {
+        // The poll's end frame read Alt/Az on this tick when it is the first to show the motion ended
+        // (sample_locked()).
+        const std::optional<AltAz> frame_alt_az =
+            frame.altaz_read_now ? std::optional(AltAz{frame.alt_degrees, frame.az_degrees}) : std::nullopt;
+        if (const auto tracking =
+                finish_slew_tracking_locked(frame.status.is_tracking, correction_started, frame_alt_az)) {
             frame.status.is_tracking = *tracking;
         }
         if (correction_started) {
@@ -5635,7 +5698,8 @@ private:
     // during the GOTO leaves it unjudged; one that changes nothing keeps the check (set_tracking()).
     // TODO(#2406): check on a rig that :GU# shows no GOTO only once both axes have stopped.
     void judge_landing_locked(const PolledFrame& frame) const {
-        if (!goto_target_ || !goto_seen_slewing_ || frame.status.is_slewing || !frame.equatorial_known) {
+        if (end_goto_for_other_home_locked(frame.status) || !goto_target_ || !goto_seen_slewing_ ||
+            frame.status.is_slewing || !frame.equatorial_known) {
             return;
         }
         util::MountPosition target = *goto_target_;
@@ -5824,15 +5888,18 @@ private:
         request_abort_verify_locked(stop_error.empty());
     }
 
-    // #2406: a :MS# with no digit before its reply timeout may still have started the GOTO, so :Q# goes out (best
-    // effort, logged) before the refusal is reported. (A thrown exchange gets none: it throws when :MS# could not be
-    // written or the link is lost.)
-    void stop_unconfirmed_goto_locked(const char* context) const {
-        ALPACA_LOG_WARN("OnStep", std::string(context) + ": no :MS# reply; sending :Q# in case the GOTO started");
-        (void)send_stops_locked(true, {}, [context](const char* what, const std::string& error) {
-            ALPACA_LOG_ERROR("OnStep",
-                             std::string(context) + ": stop after an unanswered :MS# failed (" + what + "): " + error);
-        });
+    // #2406: a :MS# (or the SideOfPier flip's :MNe#/:MNw#, `command`) with no digit before its reply timeout may still
+    // have started the GOTO, so :Q# goes out (best effort, logged) before the failure is reported. (A thrown exchange
+    // gets none: it throws when the command could not be written or the link is lost.)
+    void stop_unconfirmed_goto_locked(const char* context, const char* command) const {
+        ALPACA_LOG_WARN("OnStep",
+                        std::string(context) + ": no " + command + " reply; sending :Q# in case the GOTO started");
+        // Named, not inline: GCC's gcov reports an argument lambda's opening line as never run.
+        const auto log_stop_failure = [context, command](const char* what, const std::string& error) {
+            ALPACA_LOG_ERROR("OnStep", std::string(context) + ": stop after an unanswered " + command + " failed (" +
+                                           what + "): " + error);
+        };
+        (void)send_stops_locked(true, {}, log_stop_failure);
     }
 
     // Call with no driver lock held (decision 0006 rule 4): the poll and pulse-end bodies take them.

@@ -2019,7 +2019,7 @@ TEST_CASE("OnStep protocol wrapper - the pier-side settings parse strictly", "[o
     CHECK(wrapper.goto_current_position_on_side('e') == "0");
     answer(":MNw#", "6");
     CHECK(wrapper.goto_current_position_on_side('w') == "6");
-    answer(":MNe#", "");  // no reply: empty, which the driver treats as refused
+    answer(":MNe#", "");  // no reply: empty here; the driver fails a flip with no reply as a timeout (DriverException)
     CHECK(wrapper.goto_current_position_on_side('e').empty());
 }
 

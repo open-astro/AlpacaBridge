@@ -915,3 +915,57 @@ TEST_CASE("OnStep snapshot - a motion end a control path read first still gets t
     CHECK(rig.driver->get_altitude() == Approx(46.5).margin(1e-6));
     CHECK(rig.mount->count(":GA#") == 0);
 }
+
+// A control path's write-through can end a motion too: a Park the mount answers "already parked" (:GE# 09) writes
+// parked and not slewing into a frame that showed a GOTO, and the status it then reads equals the frame's and is not
+// written, so only write_status_locked() can owe the Alt/Az read.
+// Falsified by: write_status_locked() without `frame.altaz_owed = true` (the tick after the Park serves 45/90).
+TEST_CASE("OnStep snapshot - a write-through that ends a motion still gets the Alt/Az read on the next tick",
+          "[onstep][telescope][snapshot][altaz-end]") {
+    Rig rig;
+    rig.connect();
+    rig.pause();
+    rig.mount->set_alt_az("+45*00#", "090*00#");
+    show(rig, "pEW180#", true);  // a full tick: a GOTO, the mid-motion Alt/Az
+    CHECK(rig.driver->get_altitude() == Approx(45.0).margin(1e-6));
+
+    // The mount keeps showing the GOTO through the Park's stop-settle wait; it stops, parked, as it takes the
+    // body's :hP# and answers 09.
+    auto& mount = *rig.mount;
+    std::atomic<bool> answered{false};
+    mount.refuse(":hP", "09#");  // already parked
+    mount.set_on_command([&mount, &answered](const std::string& command) {
+        if (command == ":hP#") {
+            mount.set_alt_az("+46*30#", "091*00#");
+            mount.set_status(kParkedStatus);
+            answered = true;
+        }
+    });
+    rig.driver->park();
+    const auto give_up = std::chrono::steady_clock::now() + seconds(20);
+    while (!answered.load() && std::chrono::steady_clock::now() < give_up) {
+        if (rig.clock.wait_for_waiters(1, milliseconds(50))) {
+            rig.clock.advance(milliseconds(100));
+            (void)rig.clock.wait_for_woken_settled(seconds(5));
+        }
+    }
+    REQUIRE(answered.load());
+    mount.set_on_command({});
+    const auto parked_by = std::chrono::steady_clock::now() + seconds(5);
+    while (rig.driver->get_slewing() && std::chrono::steady_clock::now() < parked_by) {
+        std::this_thread::sleep_for(milliseconds(1));  // the body writes the stop after the mount's answer
+    }
+    CHECK_FALSE(rig.driver->get_slewing());
+
+    rig.mount->clear_log();
+    REQUIRE(rig.tick(false));  // the frame is already stopped: only the owed flag brings the read
+    CHECK(rig.driver->get_altitude() == Approx(46.5).margin(1e-6));
+    CHECK(rig.driver->get_azimuth() == Approx(91.0).margin(1e-6));
+    CHECK(rig.mount->count(":GA#") == 1);
+
+    rig.mount->set_alt_az("+10*00#", "010*00#");
+    rig.mount->clear_log();
+    REQUIRE(rig.tick(false));
+    CHECK(rig.driver->get_altitude() == Approx(46.5).margin(1e-6));
+    CHECK(rig.mount->count(":GA#") == 0);
+}
