@@ -132,7 +132,8 @@ public:
     std::pair<json::Value, json::Value> get_pair(std::string_view node, std::string_view a, std::string_view b);
 
     /// A set or cmd: "done" anywhere under res.<verb>.<node> is Accepted, an ERROR or "Error:" is Refused, no reply
-    /// within the wait is Silent, any other reply line Unclear. A hangup is a lost link (NotConnected).
+    /// within the wait is Silent, any other reply line Unclear, a line of this verb that was skipped because it names
+    /// another key included. A hangup is a lost link (NotConnected).
     /// @p before_send runs under the I/O lock right before the request goes out and may take only leaf locks; when it
     /// throws, nothing is sent and the exception reaches the caller (issue #3922).
     PrimaLuceAck command(std::string_view verb, std::string_view node, const std::string& inner,

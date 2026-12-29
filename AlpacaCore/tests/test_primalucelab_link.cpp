@@ -194,6 +194,8 @@ TEST_CASE("PrimaLuceLab link - the ARCO's move answer without the MOVE_ABS level
 
     fake.prepend_next_reply(R"({"res":{"cmd":{"MOT1":{"GOTO":"done"}}}})");  // a late answer to a focuser move
     CHECK(link->rotator_move(-20.0) == PrimaLuceAck::Accepted);
+    fake.prepend_next_reply(R"({"res":{"get":{"MOT2":{"ERROR":"busy"}}}})");  // a late refusal of a get
+    CHECK(link->rotator_move(5.0) == PrimaLuceAck::Unclear);                  // not a refusal of the move
     CHECK(link->link_alive());
 }
 
