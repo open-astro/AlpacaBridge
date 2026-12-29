@@ -209,8 +209,9 @@ datagrams before each send so replies cannot get off-by-one.
   `a Tracking=false that fails on Dec during a GoTo leaves the landing its restart (#3903)`.
 - **A Tracking write or restore leaves Dec to a MoveAxis, from the MoveAxis's claim on (#4048).** It asks
   `jog_has_axis_locked()` after its wait for RA, and so do a duty burst that would start and the exit stop of a duty
-  worker. The end of the MoveAxis re-applies the offset. A `DeclinationRate` write and the end of a
-  running burst do not ask yet: they can still end a MoveAxis that waits for Dec.
+  worker. The end of the MoveAxis re-applies the offset. A `DeclinationRate` or `TrackingRate` write and the end of a
+  running burst do not ask yet: they can still end a MoveAxis that waits for Dec, and a `TrackingRate` write one that
+  waits for RA.
 - **A live `:I` on a running axis is not always applied** (EQM-35 Pro, MC firmware 3.39,
   2026-09-06): the board stores the preset (`:i` reads it back) but the motor keeps its old
   rate. Every live in-place `:I` is therefore followed by a `:J` re-latch (INDI does the
@@ -439,14 +440,14 @@ datagrams before each send so replies cannot get off-by-one.
   A goto, Park or FindHome supersedes both pulses the same way inside `claim_slew_slot_locked()` (#2416),
   and a PulseGuide the older pulse on its axis (the sequence bump plus a claim on the axis, which ends a
   dispatch stop-wait the old pulse is parked in); a slew start the slot refuses after superseding a pulse
-  stops both axes, as for a slew body in flight. `MoveAxis(axis, 0)`, sync, AbortSlew and disconnect still
+  or a MoveAxis (#3903: its time limit is gone) stops both axes, as for a slew body in flight. `MoveAxis(axis, 0)`, sync, AbortSlew and disconnect still
   cancel and join the pulse. A moving MoveAxis ends the goto it takes an axis from (#3903): it sets
   `goto_ended_by_jog_`, which the next slot claim clears, and cancels the slot, so the goto's body sends nothing
   more. Not the lost claim: a Tracking or rate write takes one too, and that goto must still re-goto and land. The
   end of a Dec jog restarts the RA drive the goto had stopped (`ra_drive_missing_locked()`), and its time limit turns
   Tracking off. That predicate requires `ended_goto_left_ra_stopped_`, which only a Dec jog that ends a goto sets. A
-  MoveAxis on RA, a Tracking write or restore that reaches `set_tracking_locked()`, a rate write that starts the
-  missing drive, AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that turns Tracking
+  MoveAxis on RA, a Tracking write or restore that reaches `set_tracking_locked()`, a rate write that stops
+  and starts RA, AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that turns Tracking
   off, the next slot claim and a reconnect clear it; a duty burst leaves it set, and so does a PulseGuide on RA, which
   starts the drive itself (below), so the predicate then fails on the commanded rate. The predicate
   also requires a commanded RA rate of zero. `stop_leftover_axis_locked()` sets it to zero, because a goto that the
@@ -455,15 +456,24 @@ datagrams before each send so replies cannot get off-by-one.
   sensor search (AutoHome) the same way, because the next phase of the search drove both axes again after the jog. The
   search has no target on the other axis, so the jog also stops that one, and Tracking reads again what it read before
   the FindHome (`tracking_before_home_`), unless the client wrote `Tracking=false` since: the end of the jog restores
-  the drive, as after a goto. AtHome stays false and nothing is raised. The count-frame FindHome (no home sensors) is
+  the drive, as after a goto. That Tracking needs the motion-limit guard, which ended with the search, also when a goto
+  takes the axes from the jog before it starts. AtHome stays false and nothing is raised. The count-frame FindHome (no home sensors) is
   not ended: its GOTO is one leg, and its body fails as short of home (#2552). Tests: `[goto-safety]`, `the end of a Dec MoveAxis leaves an RA MoveAxis start alone (#3903)`,
   `the time limit of a Dec MoveAxis leaves Tracking on under an RA MoveAxis start (#3903)`,
   `[motion-owner]`, and `SkyWatcher async - a pulse on the other axis does not supersede a MoveAxis
   stop-wait (#2067)`.
+- **Slewing and the stop after a MoveAxis ended a goto or a sensor search (#3903).** Slewing stays true over the
+  waits for their axes to stop: a jog that ends a search arms `slew_hold_` for its stop-wait, a jog that loses its axis
+  there leaves the window to a newer jog that waits, `served_hardware_slewing_locked()` reads the leftover axis of the
+  goto, and the stop body of `MoveAxis(axis, 0)` waits for both axes that it stopped. Of two overlapping MoveAxis calls,
+  the second does not take the axis of the first as its leftover axis, and one that fails leaves its axis to the end of
+  the other. When a jog fails and the stop of both axes fails too, `start_deadline_stop_check()` sends the stop again:
+  a search phase runs in speed mode, with no target that would end it.
 - **RA with a commanded rate of zero has no rate to change in place (#3903).** After a Dec jog ended a goto, RA stands
   still or ramps down in GOTO mode, and the `:J` of an in-place RA pulse drove it on to the target of the ended goto.
   `pulse_guide()` therefore takes the stop-wait and the full start (`ra_pulse_restart`) when Tracking is on and the
-  commanded RA rate is zero, and the end of the pulse restarts the drive. `set_tracking_rate()` leaves an axis that is
+  commanded RA rate is zero, and the end of the pulse restarts the drive. Not while a `Tracking=false` waits for RA to
+  stop (`tracking_off_pending_`): the restart would take RA from it (#4034). `set_tracking_rate()` leaves an axis that is
   busy alone, as the offset setters do: the landing, the end of the jog or the end of the pulse applies the stored rate.
   A MoveAxis reads the driver's own record of a goto too (`own_slew_in_flight_locked()`), because a Tracking write
   before the goto's body ran takes RA from its claim. A drive restart that fails at the end of a jog or at a landing
