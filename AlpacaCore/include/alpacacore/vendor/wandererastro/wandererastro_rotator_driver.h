@@ -15,6 +15,7 @@
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -51,5 +52,10 @@ std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver);
+
+/// Test seam: @p hook runs in every member that reads or uses the angle, on the calling thread between its link check
+/// and its state read, with no lock held, so a case can clear the state in that window. Null clears it. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
+void set_link_checked_hook_for_testing(RotatorDriver& driver, std::function<void()> hook);
 
 }  // namespace alpacacore::vendor::wandererastro

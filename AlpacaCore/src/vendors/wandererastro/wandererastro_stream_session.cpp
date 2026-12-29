@@ -19,6 +19,7 @@
 #include <termios.h>
 
 #include <algorithm>
+#include <exception>
 #include <utility>
 
 namespace alpacacore::vendor::wandererastro::detail {
@@ -37,9 +38,18 @@ void configure_line(struct termios& tty) {
     tty.c_cflag &= ~static_cast<tcflag_t>(HUPCL);  // keep DTR high on close — avoids CH340 MCU reset on reopen
 }
 
+std::function<std::thread(std::function<void()>)>& reader_spawn() {
+    static std::function<std::thread(std::function<void()>)> spawn;
+    return spawn;
+}
+
 std::string loss_reason(int err) { return "Serial link lost (errno " + std::to_string(err) + ")"; }
 
 }  // namespace
+
+void set_reader_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+    reader_spawn() = std::move(spawn);
+}
 
 StreamSession::StreamSession(util::TaskClock& clock, StreamDevice device) : clock_(clock), device_(std::move(device)) {}
 
@@ -111,10 +121,20 @@ StreamSession::Handshake StreamSession::handshake(const std::string& port, int t
 }
 
 void StreamSession::publish() {
-    std::lock_guard<std::mutex> lock(io_mutex_);
-    connected_ = true;
+    std::unique_lock<std::mutex> lock(io_mutex_);
     running_.store(true);
-    reader_thread_ = std::thread([this] { reader_loop(); });
+    try {
+        std::function<void()> body = [this] { reader_loop(); };
+        const auto& spawn = reader_spawn();
+        reader_thread_ = spawn ? spawn(std::move(body)) : std::thread(std::move(body));
+    } catch (const std::exception& error) {
+        // No reader, no session: undo the handshake, or the port stays claimed and every later Connect is refused.
+        lock.unlock();
+        disconnect();
+        throw AlpacaException(device_.name + " could not start its reader thread: " + error.what(),
+                              AlpacaError::DriverException);
+    }
+    connected_ = true;  // the reader's first pass takes io_mutex_, so it never sees a session that is not published
 }
 
 void StreamSession::disconnect() {

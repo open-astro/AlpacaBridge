@@ -15,6 +15,7 @@
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -57,5 +58,10 @@ std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int devic
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
+
+/// Test seam: @p hook runs in SetSwitchValue after the command was sent and before its value is recorded, so a case can
+/// hold one write there while another runs. Null clears it. `driver` must come from the factories above (anything else
+/// throws std::bad_cast).
+void set_write_sent_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
 
 }  // namespace alpacacore::vendor::wandererastro

@@ -12,7 +12,7 @@
 
 #pragma once
 
-// Request/response pty fake of a WandererRotator Mini (V1 firmware angle format). The rotator
+// Request/response pty fake of a WandererRotator Mini (V1 firmware angle format, V2 on request). The rotator
 // speaks only when asked, so the streaming fake_serial_streamer.h cannot drive its connect. The
 // reply bytes are the ones wandererastro_rotator_protocol_wrapper.cpp parses:
 //
@@ -29,7 +29,9 @@
 //                       every config code above is >= 1500000, which no move can reach.
 //
 // The angle accumulates, signed, as the device's does (wandererastro.instructions.md); it is never
-// wrapped. Past 400 degrees the wrapper's handshake resets it with "1500002", as on the device.
+// wrapped. Past 400 degrees the wrapper's Connect resets it with "1500002", as on the device.
+// Options::v2 is the V2 format: firmware 20250222, the handshake angle in decimal degrees, and a
+// completion report that is the signed distance travelled ("-10.00A").
 //
 // By default a move completes at once, so the wrapper's monitor thread ends after its own 600 ms
 // quiet window and nothing here sleeps (the concurrency storm). With ms_per_degree > 0 (the
@@ -39,8 +41,8 @@
 // it from where it stands, with no report for the replaced one.
 //
 // KNOWN PARITY GAPS: no acceleration or deceleration (the bench turns about 0.22 s per degree once
-// moving; the INDI reference rate of 0.24 s the ConformU host uses is the slower of the two); no V2
-// format (decimal degrees, relative completion report: the bench unit's firmware); no firmware
+// moving; the INDI reference rate of 0.24 s the ConformU host uses is the slower of the two); how a real unit
+// signs its count while its own reverse flag is on is not known, so the flag changes nothing here; no firmware
 // 20261025 "NP"/"LIMIT" replies (motor power off is silence, as firmware 20250101 answers).
 //
 // Every command is recorded ("Stop" and the digit strings) in wire order.
@@ -52,6 +54,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -65,9 +68,19 @@ namespace alpacacore::test {
 
 class FakeWandererRotator {
 public:
+    struct Options {
+        bool v2 = false;             // V2 firmware formats (file header)
+        double start_degrees = 0.0;  // the count the unit holds when the case starts
+    };
+
     /// @p ms_per_degree 0: every move completes at once. Above 0: a move takes |degrees| times this.
-    explicit FakeWandererRotator(double ms_per_degree = 0.0)
-        : pty_("FakeWandererRotator"), ms_per_degree_(ms_per_degree) {
+    explicit FakeWandererRotator(double ms_per_degree = 0.0) : FakeWandererRotator(ms_per_degree, Options{}) {}
+
+    FakeWandererRotator(double ms_per_degree, Options options)
+        : pty_("FakeWandererRotator"),
+          ms_per_degree_(ms_per_degree),
+          v2_(options.v2),
+          angle_milli_(std::lround(options.start_degrees * 1000.0)) {
         worker_ = std::thread([this] { run(); });
     }
 
@@ -136,9 +149,7 @@ private:
                 moving_ = false;
             }
             if (moving_ && Clock::now() >= move_end_) {
-                moving_ = false;
-                angle_milli_ = move_target_milli_;
-                reply(std::to_string(angle_milli_) + "A");
+                report_move(stop_at(move_target_milli_));
             }
             if (ready <= 0) continue;
             const ssize_t n = read(pty_.master_fd(), buf, sizeof(buf));
@@ -188,9 +199,7 @@ private:
         }
         if (cmd == "Stop") {
             if (moving_) {
-                angle_milli_ = angle_now_milli();
-                moving_ = false;
-                reply(std::to_string(angle_milli_) + "A");
+                report_move(stop_at(angle_now_milli()));
             }
             return;
         }
@@ -199,7 +208,8 @@ private:
             if (const int hold = hold_ms_.exchange(0); hold > 0) {
                 alpacacore::test::connect_hold(std::chrono::milliseconds(hold));  // connect_hold_gate.h
             }
-            reply(std::string("WandererRotatorMiniA20250101A") + std::to_string(angle_now_milli()) + "A0A0A");
+            reply(std::string("WandererRotatorMiniA") + (v2_ ? "20250222A" : "20250101A") +
+                  angle_text(angle_now_milli()) + "A0A0A");
         } else if (cmd == "1500002") {
             angle_milli_ = 0;
             moving_ = false;
@@ -209,9 +219,7 @@ private:
             const long delta = std::lround(steps * 1000.0 / vendor::wandererastro::kRotatorMiniStepsPerDegree);
             angle_milli_ = angle_now_milli();  // a move in flight is replaced from where it stands
             if (ms_per_degree_ <= 0.0) {
-                moving_ = false;
-                angle_milli_ += delta;
-                reply(std::to_string(angle_milli_) + "A");
+                report_move(stop_at(angle_milli_ + delta));
                 return;
             }
             move_target_milli_ = angle_milli_ + delta;
@@ -223,16 +231,33 @@ private:
         }  // backlash / reverse: accepted silently
     }
 
+    // The motor stands at @p angle now: returns how far this move turned, in milli-degrees.
+    long stop_at(long angle) {
+        const long travelled = angle - angle_milli_;
+        angle_milli_ = angle;
+        moving_ = false;
+        return travelled;
+    }
+
+    std::string angle_text(long milli) const {
+        if (!v2_) return std::to_string(milli);
+        char text[32];
+        std::snprintf(text, sizeof(text), "%.2f", static_cast<double>(milli) / 1000.0);
+        return text;
+    }
+
+    void report_move(long travelled) { reply(angle_text(v2_ ? travelled : angle_milli_) + "A"); }
+
     void reply(const std::string& text) { pty_write_bounded(pty_.master_fd(), text, stop_); }
 
     PtyPair pty_;
     const double ms_per_degree_;
-    std::thread worker_;
+    const bool v2_;
     std::atomic<bool> stop_{false};
     std::atomic<int> hold_ms_{0};
     std::atomic<bool> motor_off_{false};
     // Worker thread only.
-    long angle_milli_ = 0;
+    long angle_milli_;
     bool moving_ = false;
     long move_target_milli_ = 0;
     Clock::time_point move_start_{};
@@ -240,6 +265,8 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::string> commands_;
+
+    std::thread worker_;  // last: it starts in the constructor's body, over every member above
 };
 
 }  // namespace alpacacore::test
