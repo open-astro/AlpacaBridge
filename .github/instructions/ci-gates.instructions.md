@@ -204,8 +204,8 @@ author must do. Read the docstring before changing a gate.
   GOTO travel time, tracking, pulses, MoveAxis, park, home, side of pier; #2614); the iOptron mount row is the first, in
   `FakeIoptronMount`'s ConformU mode; the Bisque, Celestron NexStar, SynScan, ZWO AM, OnStep and Rainbow Astro mount fakes use it too (`FakeBisqueMount`, `FakeCelestronHandset`, `FakeSynScanHandset`, `FakeZwoMount`, `FakeOnStepMount`, `FakeRainbowAstroMount`, whose row is still `pending`), the two Celestron CGX fakes use it in their ConformU mode through `cgx_motion_bridge.h` in the test server (#2692, #2078), and the two Sky-Watcher rows keep `FakeSkyWatcherBoard`'s own motor-step model. It is not a job in `ci.yml`: it runs on a PR only when the PR touches the
   workflow's `paths:` list (the run rows' drivers and fakes, the server, the run rows' device interfaces, the HTTP
-  layer, the run script, the run list, the roster header and `scripts/check_conformu_reports.py`, which decides
-  whether a run passes), nightly on `main` at 04:47 UTC, and on dispatch. Run `python3 -I scripts/conformu_fake_reach.py --check`
+  layer, the run script, the run list, the roster header, `scripts/conformu_fake_reach.py`, which selects the rows,
+  and `scripts/check_conformu_reports.py`, which decides whether a run passes), nightly on `main` at 04:47 UTC, and on dispatch. Run `python3 -I scripts/conformu_fake_reach.py --check`
   to check the list against run rows, vendor mappings and tracked files (#4176). Review shared server sources
   and script imports when they change. Its reports are fake evidence, filed under a `Fake*`
   path with a `FAKE REPORT:` first line. `scheduled-failure.yml` watches it by workflow name.
