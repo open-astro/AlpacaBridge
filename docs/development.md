@@ -860,9 +860,11 @@ The Debian package is built from the `debian/` directory. It installs:
 - Any activity after the mark removes the `stale` label and starts the count again, so a comment saying the thread still matters is enough to keep it open.
 - Issues and pull requests labelled `P1`, `P2`, `on hold`, `testing` or `safe-to-review` are never marked.
 
-Issues are handled by `scripts/stale_issues.py`, because `actions/stale` reads only an issue's `updated_at`, which GitHub does not change for a mention. It changes at most 30 issues in one run, and a failed read of GitHub fails the run before anything is changed. A run by hand is a dry run unless you clear its `dry-run` box. To see locally what it would do: `GH_REPO=open-astro/AlpacaBridge python3 scripts/stale_issues.py --dry-run`.
+Issues are handled by `scripts/stale_issues.py`, because `actions/stale` reads only an issue's `updated_at`, which GitHub does not change for a mention. It changes at most 30 issues in one run, and a failed read of GitHub fails the run before anything is changed. To see locally what it would do: `GH_REPO=open-astro/AlpacaBridge python3 scripts/stale_issues.py --dry-run`.
 
-Pull requests are handled by `actions/stale`, still as a dry run (`debug-only: 'true'` in both steps): the run log lists what it would mark and close, and nothing is changed. The maintainer reads the logs and turns it on in a later PR. `scheduled-failure.yml` watches the workflow by name.
+Pull requests are handled by `actions/stale`, which reads `updated_at`.
+
+The daily run is live for both. A run by hand is a dry run for both unless you clear its `dry-run` box: the run log lists what it would mark and close, and nothing is changed. `scheduled-failure.yml` watches the workflow by name.
 
 ## OpenSSF Scorecard
 

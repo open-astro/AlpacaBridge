@@ -1,0 +1,2 @@
+### Changed
+- **Stale pull requests are marked and closed, no longer a dry run** (`.github/workflows/stale.yml`, issue #1363): a pull request with no activity for 30 days gets the `stale` label and a comment, and is closed after 14 more days with no activity. A draft is marked but never closed, and `P1`, `P2`, `on hold`, `testing` and `safe-to-review` are exempt. The dry run logged no pull request to mark from 2026-11-14 to 2026-12-28. The `dry-run` box of a run by hand now covers pull requests as well as issues.
