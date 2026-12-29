@@ -79,8 +79,9 @@ struct PrimaLuceRotatorStatus {
     bool moving = false;
 };
 
-/// A set or cmd answer: "done", an ERROR (or "Error:") refusal, or nothing within the reply wait.
-enum class PrimaLuceAck : std::uint8_t { Accepted, Refused, Silent };
+/// A set or cmd answer: "done", an ERROR (or "Error:") refusal, nothing within the reply wait (or a request the port
+/// did not take), or a reply line that is neither a "done" nor a refusal.
+enum class PrimaLuceAck : std::uint8_t { Accepted, Refused, Silent, Unclear };
 
 struct PrimaLucePortInfo {
     std::string port_path;

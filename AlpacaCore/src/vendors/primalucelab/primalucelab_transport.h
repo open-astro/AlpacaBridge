@@ -132,7 +132,7 @@ public:
     std::pair<json::Value, json::Value> get_pair(std::string_view node, std::string_view a, std::string_view b);
 
     /// A set or cmd: "done" anywhere under res.<verb>.<node> is Accepted, an ERROR or "Error:" is Refused, no reply
-    /// within the wait is Silent. A hangup is a lost link (NotConnected).
+    /// within the wait is Silent, any other reply line Unclear. A hangup is a lost link (NotConnected).
     PrimaLuceAck command(std::string_view verb, std::string_view node, const std::string& inner);
 
     /// One request and its reply line, as sent: for a verb with its own reply shape (the SESTO SENSO 3's srv).

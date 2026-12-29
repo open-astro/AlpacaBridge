@@ -170,7 +170,7 @@ TEST_CASE("PrimaLuceLab link - refused reads report none, commands report how th
     CHECK(link->arco_serial().empty());
 
     fake.next_command_not_done();
-    CHECK(link->focuser_stop() == PrimaLuceAck::Silent);
+    CHECK(link->focuser_stop() == PrimaLuceAck::Unclear);  // answered, but neither "done" nor a refusal
     fake.refuse_key("MOT_STOP");
     fake.set_text_errors(true);
     CHECK(link->focuser_stop() == PrimaLuceAck::Refused);

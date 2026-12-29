@@ -307,11 +307,8 @@ public:
             throw;
         }
         status_cache_.invalidate();
-        if (ack == PrimaLuceAck::Silent) {
-            // TODO(primalucelab): where the "done" of a GOTO sits is unconfirmed on the rig; an answer without one
-            // is logged by the link and the move is watched through the status frame.
-            return;
-        }
+        // TODO(primalucelab): where the "done" of a GOTO sits is unconfirmed on the rig; an answer without one, or
+        // none, is logged by the link and the move is watched through the status frame.
         if (ack != PrimaLuceAck::Refused) return;
         clear_hold();
         const PrimaLuceFocuserStatus now = link->focuser_status();

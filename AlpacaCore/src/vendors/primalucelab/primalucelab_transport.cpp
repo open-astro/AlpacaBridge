@@ -421,7 +421,7 @@ public:
         const json::Value* scope = verb_v && !node.empty() ? verb_v->find(node) : verb_v;
         if (!scope) {
             ALPACA_LOG_WARN(kLog, "Unexpected answer to " + req + ": " + *reply);
-            return PrimaLuceAck::Silent;
+            return PrimaLuceAck::Unclear;
         }
         if (scope->find_deep("ERROR")) {
             ALPACA_LOG_WARN(kLog, "Refused " + req + ": " + *reply);
@@ -429,7 +429,7 @@ public:
         }
         if (scope->contains_string("done")) return PrimaLuceAck::Accepted;
         ALPACA_LOG_WARN(kLog, "No \"done\" in the answer to " + req + ": " + *reply);
-        return PrimaLuceAck::Silent;
+        return PrimaLuceAck::Unclear;
     }
 
     std::string exchange(const std::string& req, int timeout_ms) {
