@@ -78,6 +78,8 @@ public:
     std::atomic<bool> pulled{false};
     // The serial the one camera reports, read at every open (a different unit behind the same id changes it).
     std::string serial{"FAKE-ZWO-17"};
+    // The next N turn-offs of an ST4 guide output fail with a generic code on a camera that still enumerates (#3910).
+    std::atomic<int> refuse_pulse_offs{0};
     // Runs inside the SDK's stop, after the table let it start: a case blocks here for a slow ASIStopExposure. Null in
     // every other test; set it before a driver connects.
     std::function<void(int camera_id)> inside_stop;
@@ -714,6 +716,10 @@ public:
     void raw_pulse_guide_off(int camera_id, GuideDirection direction) {
         std::lock_guard lock(mutex_);
         require_open_locked(camera_id);
+        if (refuse_pulse_offs > 0) {
+            --refuse_pulse_offs;
+            throw AlpacaException("ASIPulseGuideOff: ASI_ERROR_GENERAL_ERROR", AlpacaError::DriverException);
+        }
         guide_offs_.push_back(direction);
     }
 
