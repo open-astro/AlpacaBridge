@@ -5166,6 +5166,62 @@ int main() {
         registry.unregister_device(alpacacore::DeviceType::Camera, kStuckCamera);
     }
 
+    {
+        // case: a final stop ends while a removal and an edit wait for a slow Connect of their device (#4021)
+        Watchdog watchdog(std::chrono::seconds(30), "final stop with device edits that wait");
+        constexpr int kSlowDevice = 9567;
+        // Connecting from connect() until disconnect().
+        struct SlowConnect final : route_table_stubs::TelescopeStub {
+            using TelescopeStub::TelescopeStub;
+            void connect() override { connecting = true; }
+            void disconnect() override { connecting = false; }
+            bool get_connected() const override { return false; }
+            bool get_connecting() const override {
+                if (connecting) waited_for.open();
+                return connecting;
+            }
+            std::atomic<bool> connecting{false};
+            mutable Gate waited_for;
+        };
+        LogWaiter logs;
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto slow = std::make_shared<SlowConnect>(kSlowDevice);
+        EXPECT(registry.register_device(slow));
+        const std::weak_ptr<SlowConnect> driver = slow;
+        {
+            alpacahttp::Server edit_server(lifecycle_config("TestServerFinalStopEdits"));
+            edit_server.router_for_test().set_connect_wait_limit(std::chrono::minutes(30));
+            edit_server.start_async();
+            const std::uint16_t edit_port = logs.wait_listening_port(1);
+            EXPECT(edit_port != 0);
+            const auto put = [edit_port](const std::string& path, const std::string& type, const std::string& body) {
+                const int fd = connect_local(edit_port);
+                send_all(fd, "PUT " + path + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: " + type +
+                                 "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+                return fd;
+            };
+            const int connect =
+                put("/api/v1/telescope/9567/connected", "application/x-www-form-urlencoded", "Connected=true");
+            EXPECT(slow->waited_for.wait());
+            slow.reset();
+            const std::string device = R"({"deviceType":"telescope","deviceNumber":9567})";
+            const int edit =
+                put("/management/v1/configuredevice", "application/json",
+                    R"({"vendor":"none","deviceType":"telescope","deviceNumber":9568,"replaces":)" + device + "}");
+            const int removal = put("/management/v1/removedevice", "application/json", device);
+            // Time for both to reach a worker. A stop that comes earlier closes them, which only makes the case easier.
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            edit_server.shut_down();
+            EXPECT(!edit_server.is_running());
+            std::string carry;
+            EXPECT(read_one_response(connect, carry).find("the server is stopping; the connect was abandoned") !=
+                   std::string::npos);
+            for (const int fd : {connect, edit, removal}) ::close(fd);
+        }
+        registry.unregister_device(alpacacore::DeviceType::Telescope, kSlowDevice);
+        EXPECT(driver.expired());
+    }
+
     std::cout << "All server socket tests passed!\n";
     return 0;
 }

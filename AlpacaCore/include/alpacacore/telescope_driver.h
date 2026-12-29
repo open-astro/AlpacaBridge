@@ -23,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -214,11 +215,14 @@ public:
      *            While an axis runs under MoveAxis (move_axis_leases())
      *            the limit is the shorter of this and
      *            util::kMoveAxisSilenceStopInterval (open-astro#2771).
+     *            The retry after an AbortSlew that threw keeps the limit
+     *            that tripped until a request arrives (#3921).
      * @return true if this call found the mount slewing with no client
-     *         activity for at least @p interval and at least one stop call
-     *         succeeded. false covers every other outcome, including a
-     *         failed probe or a stop where every call threw; both re-arm
-     *         and retry on the next tick.
+     *         activity for at least @p interval and then either AbortSlew
+     *         returned, or at least one axis stop was sent and none failed.
+     *         false covers every other outcome. An AbortSlew that threw
+     *         re-arms the check whatever is returned, as a failed probe
+     *         does, and the next tick tries again.
      */
     bool stop_motion_if_client_silent(std::chrono::steady_clock::time_point now,
                                       std::chrono::milliseconds interval) noexcept {
@@ -240,6 +244,11 @@ protected:
         // GoTo keeps the configured one.
         if (move_axis_leases_.move_axis_running()) {
             interval = std::min(interval, std::chrono::milliseconds(util::kMoveAxisSilenceStopInterval));
+        }
+        // #3921: with no request since the stop whose AbortSlew threw, the retry keeps the interval that tripped. The
+        // axis stops may have ended every noted MoveAxis, and the configured interval would then hold the retry back.
+        if (last_client_activity_.load() == failed_abort_activity_.load()) {
+            interval = std::min(interval, failed_abort_interval_.load());
         }
         if (in_flight_requests_.load() > 0) {
             // A request for this device (one that
@@ -316,30 +325,35 @@ protected:
                                           std::to_string(elapsed.count()) + " s (limit " +
                                           std::to_string(limit_s.count()) +
                                           " s) while it was slewing; stopping motion, Connected left true.");
-        // Counts stop calls that returned normally. If none did, nothing was
-        // stopped and the watchdog re-arms to retry on the next tick, for
-        // the same reason a throwing probe does (red-team finding on #547).
-        bool any_stop_succeeded = false;
+        // Every MoveAxis has ended when AbortSlew returned, or every axis stop
+        // did; a GoTo only when AbortSlew returned. One axis stop alone proves
+        // nothing: on an axis with no MoveAxis it commands nothing and returns
+        // (#3921).
+        std::string abort_error;
+        bool aborted = false;
+        int axes_stopped = 0;
+        int axes_failed = 0;
         // open-astro#2922: a MoveAxis noted after this read may have reached the mount after the stop; it keeps its
         // running flag and lease.
         const auto notes_before_stop = move_axis_leases_.notes();
         try {
             abort_slew();
-            any_stop_succeeded = true;
-        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the per-axis stop below still runs
-            // The per-axis stop below is the actual backstop (issue #521
-            // review: a MoveAxis(axis, 0) alone can be a silent no-op on
-            // some vendors, which is why BOTH run) -- swallow so a throwing
-            // abort_slew() does not skip it.
-        } catch (...) {  // NOLINT(bugprone-empty-catch): the per-axis stop below still runs
+            aborted = true;
+        } catch (const std::exception& ex) {
+            // Kept for the log, not rethrown: the per-axis stop below is the
+            // backstop, and a throwing abort_slew() must not skip it (issue
+            // #521 review: a MoveAxis(axis, 0) alone can be a silent no-op on
+            // some vendors, which is why BOTH run).
+            abort_error = ex.what();
+        } catch (...) {
+            abort_error = "unknown error";
         }
         for (int axis = 0; axis < 2; ++axis) {
             bool can_move = false;
             try {
                 can_move = get_can_move_axis(axis);
-            } catch (const std::exception&) {
-                continue;
             } catch (...) {
+                ++axes_failed;
                 continue;
             }
             if (!can_move) {
@@ -347,21 +361,33 @@ protected:
             }
             try {
                 move_axis(axis, 0.0);
-                any_stop_succeeded = true;
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a timer thread must not throw
+                ++axes_stopped;
+            } catch (...) {
                 // Swallow rather than let it escape from a background timer
                 // thread and terminate the process (driver-lifecycle.instructions.md concurrency
                 // checklist: an async tail that can throw must be caught
                 // inline).
-            } catch (...) {  // NOLINT(bugprone-empty-catch): a timer thread must not throw
+                ++axes_failed;
             }
         }
-        if (!any_stop_succeeded) {
+        // A GoTo may still run after an AbortSlew that threw, whatever the axis stops answered: the next tick probes
+        // again, for the same reason a throwing probe does (red-team finding on #547).
+        if (!aborted) {
+            failed_abort_interval_.store(interval);
+            failed_abort_activity_.store(last.time_since_epoch().count());
             silence_check_pending_.store(true);
-            ALPACA_LOG_ERROR("telescope", "Client-silence motion watchdog could not stop " + get_name() + " #" +
-                                              std::to_string(get_device_number()) +
-                                              ": every stop call failed, will retry.");
+        }
+        if (!aborted && (axes_failed > 0 || axes_stopped == 0)) {
+            ALPACA_LOG_ERROR("telescope",
+                             "Client-silence motion watchdog could not stop " + get_name() + " #" +
+                                 std::to_string(get_device_number()) +
+                                 ": AbortSlew failed and not every axis was stopped, will retry: " + abort_error);
             return false;
+        }
+        if (!aborted) {
+            ALPACA_LOG_WARN("telescope", "Client-silence motion watchdog: AbortSlew failed on " + get_name() + " #" +
+                                             std::to_string(get_device_number()) +
+                                             ", every axis stop was accepted, will check again: " + abort_error);
         }
         // open-astro#2856: this stop ended every MoveAxis noted before it, as an AbortSlew does, so a later slew no
         // route started gets the configured interval.
@@ -943,7 +969,7 @@ private:
     // called from HTTP worker threads on the hot path, and
     // stop_motion_if_client_silent() from the server's timer thread; a new
     // lock here would sit outside the documented driver-mutex_ order
-    // (driver-lifecycle.instructions.md concurrency checklist). The three watchdog atomics use the
+    // (driver-lifecycle.instructions.md concurrency checklist). The watchdog atomics use the
     // default sequentially consistent ordering, not relaxed: the timer
     // thread's clear-then-recheck of silence_check_pending_ relies on
     // seeing a request thread's timestamp store no later than its flag
@@ -958,6 +984,11 @@ private:
     // True once this silence episode's probe failure has been logged; reset
     // by note_client_activity() and by any probe that returns normally.
     std::atomic<bool> probe_failure_logged_{false};
+    // #3921: the last_client_activity_ stamp of the silence episode in which AbortSlew threw, and the interval that
+    // tripped. A newer stamp ends the episode, so nothing clears them; min() is no stamp.
+    std::atomic<std::chrono::steady_clock::rep> failed_abort_activity_{
+        std::numeric_limits<std::chrono::steady_clock::rep>::min()};
+    std::atomic<std::chrono::milliseconds> failed_abort_interval_{std::chrono::milliseconds::zero()};
     // Count of requests for THIS device currently inside dispatch (issue
     // #547 review finding). Incremented/decremented by the router's
     // begin_client_request()/end_client_request() RAII guard around

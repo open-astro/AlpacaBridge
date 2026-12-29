@@ -83,4 +83,8 @@ void set_command_hook_for_testing(CameraDriver& driver, std::function<void()> ho
 // reach the upstream in caller order), so a test knows the caller is waiting. Set it while no command runs.
 void set_command_waiting_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
 
+// Runs `hook` in a Disconnect once no command but AbortExposure and StopExposure can send, before the Disconnect joins
+// the command slot, so a test knows a command body that runs from then on is refused. Set it while no Disconnect runs.
+void set_disconnect_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
+
 }  // namespace alpacacore::vendor::remotealpaca

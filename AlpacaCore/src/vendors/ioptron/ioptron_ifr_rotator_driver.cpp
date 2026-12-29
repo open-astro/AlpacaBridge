@@ -25,9 +25,12 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "ioptron_ifr_session.h"
 
@@ -94,6 +97,7 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return session_.consume_link_lost_at();
     }
+    void set_hooks_for_testing(IfrRotatorHooks hooks) { hooks_ = std::move(hooks); }
     std::string get_name() const override {
         return unlisted_model_.load() ? "iOptron Rotator" : std::string("iOptron ") + model_.label + " Rotator";
     }
@@ -167,6 +171,9 @@ public:
 
     void set_reverse(bool reverse) override {
         const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
+        ensure_connected();
+        // After a Sync or a move that is being sent: its angle was worked out in the direction the unit has now.
+        std::lock_guard<std::mutex> initiator(initiator_mutex_);
         const auto link = connected_link();
         ensure_link_healthy(*link);
         IfrAck ack = IfrAck::Silent;
@@ -223,10 +230,12 @@ public:
     void halt() override {
         const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
-        lose_link_if_fault_stale(*link);
+        // Only for a stale fault: losing the link takes the I/O lock, and the stop below must be the next turn on it.
+        if (status_cache_.fault_stale()) lose_link_if_fault_stale(*link);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             move_hold_.clear();
+            ++motion_generation_;  // a move that waits, behind a Sync or for the wire, is not sent after this stop
         }
         // Sent even while a fault stands: a stop is never withheld. A latched fault still fails the call below.
         try {
@@ -244,28 +253,32 @@ public:
     void move(double position) override {
         // IRotator.Move: relative to the current Position.
         validate_angle(position);
-        const auto link = connected_link();
-        status_cache_.invalidate();  // relative to the live angle, not a frame up to one TTL old
-        const double target = wrap(read_status().position_deg + position);
-        start_move(link, target);
+        start_move([this, position] {
+            status_cache_.invalidate();  // relative to the live angle, not a frame up to one TTL old
+            return wrap(read_status().position_deg + position);
+        });
     }
 
     void move_absolute(double position) override {
         validate_angle(position);
-        start_move(connected_link(), wrap(position));
+        start_move([position] { return wrap(position); });
     }
 
     void move_mechanical(double position) override {
         validate_angle(position);
-        const auto link = connected_link();
-        status_cache_.invalidate();  // the offset and direction are taken from a live frame
-        const IfrRotatorStatus status = read_status();
-        start_move(link, position_for_mechanical(status, wrap(position)));
+        start_move([this, position] {
+            status_cache_.invalidate();  // the offset and direction are taken from a live frame
+            return position_for_mechanical(read_status(), wrap(position));
+        });
     }
 
     void sync(double position) override {
         validate_angle(position);
         const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
+        ensure_connected();
+        // Held to the end: a reversed Sync leaves the unit in the normal frame between its exchanges, and a move sent
+        // then turns to the mirrored angle (issue #3913). Halt does not take it.
+        std::lock_guard<std::mutex> initiator(initiator_mutex_);
         const auto link = connected_link();
         ensure_link_healthy(*link);
         const double target = wrap(position);
@@ -284,6 +297,7 @@ public:
                                           AlpacaError::DriverException);
                 }
                 try {
+                    if (hooks_.sync_between_steps) hooks_.sync_between_steps();
                     ack = link->rotator_sync(wrap(360.0 - target));
                 } catch (...) {
                     try {
@@ -372,26 +386,51 @@ private:
         throw_if_faulted();
     }
 
-    void restore_reverse(IfrLink& link) {
-        if (link.rotator_set_reverse(true) != IfrAck::Accepted) {
-            ALPACA_LOG_ERROR("iOptron", "iFR rotator: Reverse could not be restored after Sync; check it");
-        }
+    // The end of a reversed Sync. Throws when the unit is not back in the reversed direction: every later angle would
+    // be the mirrored one. A missing ack is settled by a frame.
+    static void restore_reverse(IfrLink& link) {
+        const IfrAck ack = link.rotator_set_reverse(true);
+        if (ack == IfrAck::Accepted) return;
+        if (ack == IfrAck::Silent && link.rotator_status().reversed) return;
+        throw AlpacaException("The iFR rotator did not go back to Reverse after the Sync; set Reverse again",
+                              AlpacaError::DriverException);
     }
 
-    void start_move(const std::shared_ptr<IfrLink>& link, double target) {
+    // Every move: @p target_position reads what it needs from the unit and returns the Position to turn to. The read
+    // and the send are one step under initiator_mutex_, so no Sync, Reverse change or other move falls between.
+    void start_move(const std::function<double()>& target_position) {
         const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
-        ensure_link_healthy(*link);
+        std::uint64_t generation = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            target_position_ = target;
-            has_target_position_ = true;
-            move_hold_.arm(clock_.now(), kMoveHold);
+            generation = motion_generation_;
         }
+        ensure_connected();
+        if (hooks_.move_before_lock) hooks_.move_before_lock();
+        std::lock_guard<std::mutex> initiator(initiator_mutex_);
+        const auto link = connected_link();
+        const double target = target_position();
+        ensure_link_healthy(*link);  // after the read: a good frame clears a latched fault
+        if (hooks_.move_before_send) hooks_.move_before_send();
+        bool armed = false;  // the hold is this move's own only from the send on
         IfrAck ack = IfrAck::Silent;
         try {
-            ack = link->rotator_move(target);
+            // Under the session's I/O lock: a Halt or Disconnect that came before this turn cancels the move, and a
+            // Halt that comes after it sends its stop after the move.
+            ack = link->rotator_move(target, [&] {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (motion_generation_ != generation) {
+                    if (!connected_.load()) throw AlpacaException("Rotator not connected", AlpacaError::NotConnected);
+                    throw AlpacaException("The move was cancelled by a Halt or a Disconnect before it was sent",
+                                          AlpacaError::InvalidOperation);
+                }
+                target_position_ = target;
+                has_target_position_ = true;
+                move_hold_.arm(clock_.now(), kMoveHold);
+                armed = true;
+            });
         } catch (...) {
-            clear_hold();
+            if (armed) clear_hold();  // a cancelled move leaves the hold of a newer move alone
             status_cache_.invalidate();
             throw;
         }
@@ -413,6 +452,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             move_hold_.clear();
+            ++motion_generation_;  // a move from this session is never sent in the next one
             has_target_position_ = false;
             target_position_ = 0.0;
         }
@@ -426,9 +466,15 @@ private:
     const IfrModel model_;
     detail::IfrSessionHolder session_;
     std::atomic<bool> connected_{false};
+    IfrRotatorHooks hooks_;  // test hooks; empty in production, set only with no call in flight
+    // Lock order: transition_mutex_, initiator_mutex_, the status cache's mutex, the session's I/O lock, mutex_.
     std::mutex transition_mutex_;  // set_connected() against set_connected() only (#528)
+    // Held over a whole Sync, a Reverse change, and the read and send of a move, so each sees one frame of the unit.
+    // Never taken by Halt, a getter or set_connected().
+    std::mutex initiator_mutex_;
     // Leaf state lock: target and hold. Never held across an exchange.
     mutable std::mutex mutex_;
+    std::uint64_t motion_generation_ = 0;  // under mutex_; a Halt or a teardown cancels every move not sent yet
     mutable util::HoldWindow move_hold_;
     double target_position_ = 0.0;
     bool has_target_position_ = false;
@@ -455,6 +501,10 @@ std::unique_ptr<RotatorDriver> create_ifr_rotator_deferred(int device_number,
 std::unique_ptr<RotatorDriver> create_ifr_rotator_by_index(int device_number, int index, const std::string& model,
                                                            util::TaskClock& clock) {
     return create_ifr_rotator_deferred(device_number, [index] { return resolve_ifr_by_index(index); }, model, clock);
+}
+
+void set_ifr_rotator_hooks_for_testing(RotatorDriver& driver, IfrRotatorHooks hooks) {
+    dynamic_cast<IfrRotatorDriver&>(driver).set_hooks_for_testing(std::move(hooks));
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_ifr_rotator_link_lost_at_for_testing(RotatorDriver& driver) {

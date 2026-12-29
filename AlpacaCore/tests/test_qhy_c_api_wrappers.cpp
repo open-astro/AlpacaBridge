@@ -37,6 +37,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -598,6 +599,43 @@ TEST_CASE("QHY C API wrapper - an exposure arms, reports what is left, downloads
     CHECK_FALSE(sdk().get_single_frame("QHY5III678M-1", buffer.data(), w, h, bpp, channels));  // cancelled
 }
 
+// Issue #3910: the same check on the frame read, which can wait behind a guide pulse.
+// Falsified by: qhy_sdk_wrapper.cpp get_single_frame() reading the frame whatever still_wanted answers, or asking it
+// before it takes the call mutex.
+TEST_CASE("QHY C API wrapper - a frame read no longer wanted once it owns the camera is never started",
+          "[qhy][qhy-c-api][issue3910]") {
+    fq::reset();
+    auto& camera = add_camera("QHY5III678M-6", "QHY5III678M");
+    camera.frame = {1, 2};
+    camera.frame_w = 1;
+    camera.frame_h = 1;
+    camera.frame_bpp = 16;
+    camera.frame_channels = 1;
+    Open open("QHY5III678M-6");
+    sdk().init_camera("QHY5III678M-6");
+    std::vector<std::uint8_t> buffer(sdk().get_mem_length("QHY5III678M-6"), 0);
+    std::uint32_t w = 0;
+    std::uint32_t h = 0;
+    std::uint32_t bpp = 0;
+    std::uint32_t channels = 0;
+    REQUIRE_FALSE(sdk().start_single_frame("QHY5III678M-6"));
+    std::atomic<bool> other_done{false};
+    std::thread other;
+    bool overtaken = true;
+    CHECK_FALSE(sdk().get_single_frame("QHY5III678M-6", buffer.data(), w, h, bpp, channels, [&] {
+        other = std::thread([&] {
+            (void)sdk().get_exposure_remaining("QHY5III678M-6");
+            other_done = true;
+        });
+        overtaken = wait_until([&] { return other_done.load(); }, std::chrono::milliseconds(200));
+        return false;
+    }));
+    other.join();
+    CHECK_FALSE(overtaken);
+    CHECK(camera.exposing);  // still armed: no read took the frame
+    CHECK(sdk().get_single_frame("QHY5III678M-6", buffer.data(), w, h, bpp, channels, [] { return true; }));
+}
+
 // Issue #3254: the removal code reaches the camera driver as NotConnected from the exposure calls too; a plain failure
 // of the frame read stays the bool the driver turns into its own failure.
 TEST_CASE("QHY C API wrapper - the removal code on an exposure call is NotConnected", "[qhy][qhy-c-api][issue3254]") {
@@ -658,6 +696,34 @@ TEST_CASE("QHY C API wrapper - a guide pulse and a cooler step pass their values
     fq::qhy().script("ControlQHYCCDTemp", {kError});
     CHECK_NOTHROW(sdk().control_temp("QHY5III462C-2", -15.0));  // the PID step's result is not read
     CHECK(camera.temp_targets == std::vector<double>{-12.5});
+}
+
+// Issue #3910: a pulse can wait for the call mutex behind a readout, so the wrapper asks whether it is still wanted
+// only once it owns that mutex: another call on the camera waits until the answer is given.
+//
+// Falsified by: qhy_sdk_wrapper.cpp guide() sending the pulse whatever still_wanted answers, or asking it before it
+// takes the call mutex.
+TEST_CASE("QHY C API wrapper - a guide pulse no longer wanted once it owns the camera is never sent",
+          "[qhy][qhy-c-api][issue3910]") {
+    fq::reset();
+    auto& camera = add_camera("QHY5III462C-3", "QHY5III462C");
+    Open open("QHY5III462C-3");
+    std::atomic<bool> other_done{false};
+    std::thread other;
+    bool overtaken = true;
+    CHECK_FALSE(sdk().guide("QHY5III462C-3", guide::NORTH, 100, [&] {
+        other = std::thread([&] {
+            (void)sdk().get_exposure_remaining("QHY5III462C-3");
+            other_done = true;
+        });
+        overtaken = wait_until([&] { return other_done.load(); }, std::chrono::milliseconds(200));
+        return false;
+    }));
+    other.join();
+    CHECK_FALSE(overtaken);
+    CHECK(camera.guides.empty());
+    CHECK(sdk().guide("QHY5III462C-3", guide::NORTH, 100, [] { return true; }));
+    CHECK(camera.guides.size() == 1);
 }
 
 // Issue #3527: the removal code from a cooler step reaches the camera driver as NotConnected; a plain failure of the

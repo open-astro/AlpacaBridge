@@ -1950,6 +1950,7 @@ TEST_CASE("GPhoto camera fake - AbortExposure after a StopExposure discards the 
 
     driver->start_exposure(600.0, true);
     await_exposure_worker(*driver);
+    await_aborted_body(*driver);  // the state is Idle from the abort on; the body still closes the shutter
 
     CHECK_FALSE(driver->get_image_ready());
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
@@ -2484,7 +2485,7 @@ TEST_CASE("GPhoto camera fake - a refused press in the MLU sequence is reported 
 
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
     require_exposure_failure_reported(*driver, "Failed to set eosremoterelease = Press Full");
-    CHECK(press_attempts == 2);  // the shutter-speed write, then the one refused press
+    CHECK(press_attempts == 3);  // the shutter-speed write, the one refused press, the release after it
     CHECK(count_calls(fake, "capture_and_download") == 0);
 
     driver->set_connected(false);
@@ -3439,6 +3440,81 @@ TEST_CASE("GPhoto camera fake - a failed bulb hold reports its own error when th
     CHECK(warns.count_containing("Shutter close after a failed hold also failed: FakeGPhotoSDK: close refused") == 1);
 
     driver->set_connected(false);
+}
+
+// The open command can fail after the camera acted on it (a lost reply), so the shutter may be open: the close goes
+// out, and the exposure reports the open's error.
+TEST_CASE("GPhoto camera fake - a shutter open that fails after the camera acted on it is followed by the close",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.skip_sleeps = true;
+    FakeRawDecoder decoder;
+    // The write that fails, counted over the bulb toggle and eosremoterelease writes; every later one succeeds
+    // unless `close_fails`.
+    int failing_write = 1;
+    bool close_fails = false;
+    int writes = 0;
+    const auto arm = [&] {
+        fake.before_call = [&](const std::string& name) {
+            if (name == "drain_events") clock.advance(std::chrono::milliseconds(100));
+            const bool toggle = name == "set_toggle_value";
+            if (!toggle && !(name == "set_choice_value" && fake.current_widget == "eosremoterelease")) return;
+            ++writes;
+            if (writes == failing_write) {
+                throw AlpacaException("open reply lost", alpacacore::AlpacaError::DriverException);
+            }
+            if (writes == failing_write + 1 && close_fails) {
+                throw AlpacaException("close refused", alpacacore::AlpacaError::DriverException);
+            }
+        };
+    };
+    const auto expose = [&](alpacacore::CameraDriver& driver) {
+        driver.set_connected(true);
+        arm();
+        driver.start_exposure(0.25, true);  // > 1/50 s native ceiling => bulb path
+        wait_for_exposure_to_finish(driver);
+        CHECK(driver.get_camera_state() == alpacacore::CameraState::Idle);
+        require_exposure_failure_reported(driver, "open reply lost");
+        CHECK(fake.bulb_file_polls == 0);
+        driver.set_connected(false);
+    };
+
+    SECTION("bulb toggle") {
+        fake.cameras.push_back(make_bulb_camera());
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+        expose(*driver);
+        CHECK(fake.bulb_toggle_history == std::vector<bool>{false});
+    }
+    SECTION("Canon press") {
+        fake.cameras.push_back(make_canon_camera());
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+        expose(*driver);
+        CHECK(fake.remote_release_history == std::vector<std::string>{"Release Full"});
+    }
+    SECTION("mirror lock-up, first press") {
+        fake.cameras.push_back(make_mlu_camera());
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+        expose(*driver);
+        CHECK(fake.remote_release_history == std::vector<std::string>{"Release Full"});
+    }
+    SECTION("mirror lock-up, second press") {
+        failing_write = 3;
+        fake.cameras.push_back(make_mlu_camera());
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+        expose(*driver);
+        CHECK(fake.remote_release_history == std::vector<std::string>{"Press Full", "Release Full", "Release Full"});
+    }
+    SECTION("the close fails too") {
+        close_fails = true;
+        fake.cameras.push_back(make_bulb_camera());
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+        GPhotoWarnCapture warns;
+        expose(*driver);
+        CHECK(writes == 2);
+        CHECK(warns.count_containing("Shutter close after a failed open also failed: close refused") == 1);
+    }
 }
 
 // A stop that lands while the body polls for the bulb file cuts the wait to the 15 s aborted window, so the file

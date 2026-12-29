@@ -26,12 +26,15 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "catch2_compat.h"
+#include "connect_hold_gate.h"
 #include "driver_rig.h"
 #include "fake_primalucelab.h"
 #include "fake_primalucelab_alto.h"
@@ -311,6 +314,185 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - HaltCover stops the motor 
     CHECK(rig.driver->get_cover_state() == CoverState::Unknown);
 }
 
+// Issue #3914: one lost MOT_STOP, and HaltCover returned as done with the arm still moving.
+// Falsified by: primalucelab_alto_driver.cpp halt_cover() sending MOT_STOP once (kStopTries 1).
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A lost stop is sent again",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.silence("\"MOT_STOP\"", 2);
+    rig.driver->halt_cover();
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 3);
+    CHECK_FALSE(rig.alto.moving());
+    CHECK_FALSE(rig.driver->get_cover_moving());
+}
+
+// Falsified by: primalucelab_alto_driver.cpp halt_cover() returning when no MOT_STOP was answered.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A stop never answered throws and the cover stays Moving",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.silence("\"MOT_STOP\"");
+    const auto why =
+        alpacacore::test::alpaca_error_message([&] { rig.driver->halt_cover(); }, AlpacaError::DriverException);
+    CHECK(contains(why, "did not answer the stop"));
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 3);  // bounded
+    CHECK(rig.alto.moving());
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    CHECK(rig.driver->get_cover_moving());
+}
+
+// No source shows the reply of a real ALTO to MOT_STOP, only that one comes within 20 ms (ConformU). A unit that stops
+// and says so in other words must not get an error.
+// Falsified by: primalucelab_transport.cpp command() reading an answer without "done", or one with no "res", as Silent.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Any answer to the stop that is not a refusal counts",
+          "[primalucelab][covercalibrator][fake]") {
+    const std::string line = GENERATE(std::string(R"({"res":{"cmd":{"MOT1":{"MOT_STOP":"done"}}}})"),
+                                      std::string(R"({"res":{"cmd":{"MOT1":{"MOT_STOP":""}}}})"),
+                                      std::string(R"({"res":{"cmd":{"MOT_STOP":"done"}}})"),
+                                      std::string(R"({"res":{"cmd":{"MOT1":"stop"}}})"), std::string("stopped"));
+    CAPTURE(line);
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.answer_with("\"MOT_STOP\"", line);
+    CHECK_NOTHROW(rig.driver->halt_cover());
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 1);  // answered: not sent again
+    CHECK_FALSE(rig.driver->get_cover_moving());
+}
+
+// Such a line is also what a late answer to an earlier command looks like, so it is waited past first (issue #3598).
+// Falsified by: primalucelab_transport.cpp command() answering Silent although a line was skipped (three stops, then an
+// error).
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - An answer to the stop that names another key counts",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.answer_with("\"MOT_STOP\"", R"({"res":{"cmd":{"MOT1":{"STATUS":{"MST":"stop"}}}}})");
+    CHECK_NOTHROW(rig.driver->halt_cover());
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 1);
+    CHECK_FALSE(rig.driver->get_cover_moving());
+}
+
+// The rig's ALTO writes "ERROR" where the GIOTTO writes "Error:". Where it sits in a refused command is not on record.
+// Falsified by: primalucelab_transport.cpp command() looking for the ERROR only under res.<verb>.<node> (HaltCover
+// returns as done with the arm still moving).
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - An ERROR outside the node refuses the stop too",
+          "[primalucelab][covercalibrator][fake]") {
+    const std::string line = GENERATE(std::string(R"({"res":{"cmd":{"ERROR":"invalid command"}}})"),
+                                      std::string(R"({"res":{"ERROR":"invalid command"}})"),
+                                      std::string("ERROR: Obj's name not found or invalid command"));
+    CAPTURE(line);
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.answer_with("\"MOT_STOP\"", line);
+    require_alpaca_error([&] { rig.driver->halt_cover(); }, AlpacaError::DriverException);
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 1);
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+}
+
+// The stop is held at the log line of its answer, inside the exchange, for as long as the test needs.
+// Falsified by: primalucelab_alto_driver.cpp halt_cover() holding mutex_ over the stop exchange.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A stop waiting for its answer does not block CoverState",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.answer_with("\"MOT_STOP\"", R"({"res":{"cmd":{"MOT1":{"MOT_STOP":"ok"}}}})");
+    alpacacore::test::Latch answer;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.find("No \"done\"") == 0) answer.block();
+                                             });
+    auto halt = std::async(std::launch::async,
+                           [&] { return alpacacore::test::worker_code_of([&] { rig.driver->halt_cover(); }); });
+    const bool waiting = answer.wait_entered();
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);  // no stop has been accepted yet
+    answer.release();
+    CHECK(halt.get() == 0);
+    CHECK(waiting);
+    CHECK_FALSE(rig.driver->get_cover_moving());
+}
+
+// Issue #3914. Falsified by: primalucelab_alto_driver.cpp halt_cover() refusing on a latched fault before it sends the
+// stop.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - The stop is sent while the status poll is faulted",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.silence("\"POSITION\"");
+    rig.tick(3, kSilentBound);
+    REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+    rig.driver->halt_cover();
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 1);
+    CHECK_FALSE(rig.alto.moving());
+}
+
+// Falsified by: primalucelab_alto_driver.cpp teardown_locked() clearing connected_ without command_mutex_.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A Disconnect waits for a stop in flight",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.silence("\"MOT_STOP\"", 2);  // the first two stops wait out their reply timeouts, the third is answered
+    auto halt = std::async(std::launch::async,
+                           [&] { return alpacacore::test::worker_code_of([&] { rig.driver->halt_cover(); }); });
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.alto.count("\"MOT_STOP\"") >= 1; }));
+    rig.driver->set_connected(false);
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 3);
+    CHECK(halt.get() == 0);
+    CHECK_FALSE(rig.alto.moving());
+}
+
+// The command passes its connection check, and a Disconnect comes in before it takes the command lock. The Disconnect
+// is still joining the poll, whose reply is held, so the port is open and the ALTO would take the move.
+// Falsified by: primalucelab_alto_driver.cpp start_cover_move() without the connection check under command_mutex_ (the
+// cover moves after the Disconnect).
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A cover move a Disconnect overtakes is not sent",
+          "[primalucelab][covercalibrator][fake]") {
+    const bool open = GENERATE(true, false);
+    CAPTURE(open);
+    alpacacore::test::TaskClockWithReadHook clock;
+    FakePrimaLuceAlto alto;
+    alto.set_manual_moves(true);
+    auto driver = pll::create_primalucelab_alto(0, alto.slave_path(), clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock.inner, kBound));
+    alto.clear_requests();
+
+    alpacacore::test::ConnectHoldGate reply;
+    alto.hold_next_reply(std::chrono::milliseconds(1));
+    clock.inner.advance(kPeriod);
+    REQUIRE(reply.wait_entered(kBound));  // the poll is on the wire
+
+    std::future<void> disconnect;
+    bool down = false;
+    clock.on_now = [&] {  // inside the command's connection check, on this thread
+        clock.on_now = {};
+        disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+        down = alpacacore::test::wait_until([&] { return !driver->get_connected(); });
+    };
+    const int code = alpacacore::test::error_code_of([&] { open ? driver->open_cover() : driver->close_cover(); });
+    reply.release();
+    REQUIRE(disconnect.valid());
+    disconnect.get();
+    CHECK(down);
+    CHECK(code == static_cast<int>(AlpacaError::NotConnected));
+    CHECK(alto.count("\"set\"") == 0);
+}
+
 // Falsified by: primalucelab_alto_driver.cpp start_cover_move() / halt_cover() ignoring a refusal.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A refused move or stop throws and keeps the state",
           "[primalucelab][covercalibrator][fake]") {
@@ -325,6 +507,7 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A refused move or stop thr
     rig.alto.set_text_errors(true);
     rig.alto.refuse("\"MOT_STOP\"");
     require_alpaca_error([&] { rig.driver->halt_cover(); }, AlpacaError::DriverException);
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 1);  // a refusal is an answer: not sent again
     CHECK(rig.driver->get_cover_state() == CoverState::Closed);
 }
 

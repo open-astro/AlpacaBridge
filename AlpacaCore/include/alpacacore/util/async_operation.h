@@ -312,6 +312,13 @@ public:
         --draining_;
     }
 
+    /// Wait for publication without cancelling or removing the body. The caller must
+    /// exclude start() and cancel_all_and_join() and hold no lock the body still needs.
+    bool wait_for_return(std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return clock_.wait_for(lock, cv_, timeout, [this] { return !current_ || current_->returned; });
+    }
+
     /// True while the current body has not returned. May be called with the
     /// driver mutex held (rule 10).
     bool running() const {

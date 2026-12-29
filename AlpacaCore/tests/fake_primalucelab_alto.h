@@ -33,9 +33,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "connect_hold_gate.h"
@@ -91,10 +93,16 @@ public:
     /// While true every request is recorded and left unanswered, as a hung firmware with the port open.
     void set_silent(bool silent) { silent_.store(silent); }
     /// Requests containing @p needle (as sent, e.g. "\"MOT1\"") are recorded and left unanswered; every other
-    /// request is answered, so the handshake completes and only the status poll hangs.
-    void silence(const std::string& needle) {
+    /// request is answered, so the handshake completes and only the status poll hangs. The next @p count of them, or
+    /// every one.
+    void silence(const std::string& needle, int count = std::numeric_limits<int>::max()) {
         std::lock_guard<std::mutex> lock(mutex_);
-        silenced_.push_back(needle);
+        silenced_.emplace_back(needle, count);
+    }
+    /// Requests containing @p needle are carried out and answered with @p line instead of the usual reply.
+    void answer_with(const std::string& needle, const std::string& line) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        answers_.emplace_back(needle, line);
     }
     /// Requests containing @p needle (as sent, e.g. "\"MOT_STOP\"" or "\"POSITION\":100") are refused:
     /// {"ERROR":"<why>"}, or a bare "Error: <why>" line with set_text_errors(true). An ALTO without its 12 V supply
@@ -194,8 +202,11 @@ private:
         if (silent_.load()) return;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            for (const auto& needle : silenced_) {
-                if (req.find(needle) != std::string::npos) return;
+            for (auto& [needle, left] : silenced_) {
+                if (left > 0 && has(req, needle)) {
+                    --left;
+                    return;
+                }
             }
         }
         if (hang_up_.exchange(false)) {
@@ -210,6 +221,9 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             reply = reply_locked(req);
+            for (const auto& [needle, line] : answers_) {
+                if (has(req, needle)) reply = line;
+            }
         }
         pty_write_bounded(pty_.master_fd(), reply + "\r\n", stop_);
     }
@@ -328,7 +342,8 @@ private:
     mutable std::mutex mutex_;
     std::vector<std::string> requests_;
     std::vector<std::pair<std::string, std::string>> refused_;  // needle, reason
-    std::vector<std::string> silenced_;
+    std::vector<std::pair<std::string, int>> silenced_;         // needle, requests left to lose
+    std::vector<std::pair<std::string, std::string>> answers_;  // needle, reply line
     std::vector<std::pair<std::string, std::string>> overrides_;
     std::string modname_ = "ALTO2";  // as the rig's ALTO-2 answers
     std::string firmware_ = "1.03.11";

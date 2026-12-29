@@ -30,6 +30,7 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 
 #include "catch2_compat.h"
@@ -909,4 +910,16 @@ TEST_CASE("Gemini Focuser Driver - a lost link is stamped once on the task clock
     REQUIRE(rig.connect());
     REQUIRE(rig.driver().get_connected());
     CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
+}
+
+TEST_CASE("Gemini Focuser Driver - a Move that comes during a Halt reads moving", "[gemini][focuser][unit][fake]") {
+    GeminiRig rig;
+    REQUIRE(rig.connect());
+    alpacacore::test::move_during_halt(
+        rig.driver(),
+        [&](std::function<void()> hook) {
+            alpacacore::vendor::gemini::set_focuser_halt_sent_hook_for_testing(rig.driver(), std::move(hook));
+        },
+        4000);
+    CHECK(rig.driver().get_is_moving());
 }

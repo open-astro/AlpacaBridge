@@ -1759,6 +1759,11 @@ bool ZWOMountProtocolWrapper::set_site_info_if(const std::function<std::optional
 TimeInfo ZWOMountProtocolWrapper::get_time_info() {
     const std::string response = trim_copy(send_command(":GMTI", false));
     throw_if_mount_error(response, ":GMTI");
+    // libstdc++ std::regex recurses once per repeated character, so a long run of spaces overflows the stack and ends
+    // the server (#3539). "MM/DD/YY&HH:MM:SS&sHH:MM" is 24 characters.
+    if (response.size() > 64) {
+        throw AlpacaException("Invalid time response from ZWO mount", AlpacaError::DriverException);
+    }
 
     const std::size_t first_sep = response.find('&');
     if (first_sep == std::string::npos) {

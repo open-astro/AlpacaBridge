@@ -17,16 +17,21 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
 #include <alpacacore/version.h>
 
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -186,6 +191,86 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - State machine", "[primalucelab][ro
         CHECK(fake.count("{\"req\":{\"cmd\":{\"MOT2\":{\"MOT_STOP\":\"\"}}}}") == 1);
         CHECK(driver->get_is_moving() == false);
     }
+}
+
+// Issue #3913: a frame change during a move made IsMoving judge the arrival at another angle, so it stayed true for
+// 3 s after the ARCO had landed.
+// Falsified by: primalucelab_rotator_driver.cpp get_is_moving() judging the arrival by Position against
+// TargetPosition (the Sync and TargetPosition sections).
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a frame change during a move does not prolong it",
+          "[primalucelab][rotator][unit][frame-change]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_rotator_polls(4);
+    auto driver = connected_rotator(fake, clock);
+    SECTION("Reverse") {
+        driver->move_absolute(150.0);
+        CHECK(driver->get_is_moving());
+        driver->set_reverse(true);
+    }
+    SECTION("Reverse set back") {
+        driver->set_reverse(true);
+        driver->move_absolute(210.0);  // -210 is 150 in the ARCO's frame
+        CHECK(driver->get_is_moving());
+        driver->set_reverse(false);
+    }
+    SECTION("Sync") {
+        driver->move_absolute(150.0);
+        CHECK(driver->get_is_moving());
+        driver->sync(20.0);
+    }
+    SECTION("a TargetPosition write") {
+        driver->move_absolute(150.0);
+        CHECK(driver->get_is_moving());
+        driver->set_target_position(33.0);
+    }
+    for (int i = 0; i < 10 && fake.rotator_moving(); ++i) {
+        next_poll(clock);
+        const bool moving = driver->get_is_moving();  // this read moves the fake on
+        CHECK(moving == fake.rotator_moving());
+    }
+    CHECK_FALSE(driver->get_is_moving());
+    CHECK(fake.rotator_angle() == Catch::Approx(150.0));
+}
+
+// Issue #3913: IsMoving read false with the motor not started yet, a false "done".
+// Falsified by: primalucelab_rotator_driver.cpp set_reverse() ending the start hold of the move it finds under way, or
+// get_is_moving() judging the arrival by Position against TargetPosition (the TargetPosition section).
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a frame change keeps the start hold of a move under way",
+          "[primalucelab][rotator][unit][frame-change]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_start_delay_polls(6);
+    auto driver = connected_rotator(fake, clock);  // the ARCO at 10
+    driver->move_absolute(150.0);
+    SECTION("Reverse") { driver->set_reverse(true); }
+    SECTION("Sync") { driver->sync(20.0); }
+    SECTION("a TargetPosition write at the present Position") { driver->set_target_position(10.0); }
+    REQUIRE_FALSE(fake.rotator_moving());
+    CHECK(driver->get_is_moving());
+    settle(*driver, clock);
+    CHECK(fake.rotator_angle() == Catch::Approx(150.0));
+}
+
+// Falsified by: primalucelab_rotator_driver.cpp set_reverse() dropping saw_moving_, so a move seen running before the
+// Reverse write reads as done when it stops short and still has to settle.
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a Reverse change keeps the settle window of a move under way",
+          "[primalucelab][rotator][unit][frame-change]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_rotator(fake, clock);
+    fake.set_rotator_stop_short(0.5, 3);
+    driver->move_absolute(150.0);
+    CHECK(driver->get_is_moving());  // running
+    driver->set_reverse(true);
+    next_poll(clock);
+    CHECK(driver->get_is_moving());  // stopped 0.5 deg short: settling
+    CHECK_FALSE(fake.rotator_moving());
+    settle(*driver, clock);
+    CHECK(fake.rotator_angle() == Catch::Approx(150.0));
 }
 
 TEST_CASE("PrimaLuceLab ARCO Rotator Driver - Sync is a stored offset, never sent to the ARCO",
@@ -410,4 +495,119 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - Halt keeps TargetPosition and a mo
         clock.advance(std::chrono::seconds(10));
         CHECK(pll::consume_primalucelab_rotator_link_lost_at_for_testing(*driver) == lost_at);
     }
+}
+
+// Issue #3922, the focuser's rule.
+// Falsified by: primalucelab_rotator_driver.cpp start_move() not checking the generation in before_send, or halt() or
+// teardown_locked() not counting it up (the MOVE_ABS goes out).
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a Halt or a Disconnect cancels a move that was not sent yet",
+          "[primalucelab][rotator][unit][halt-race]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_rotator_polls(0);
+    auto driver = connected_rotator(fake, clock);
+    auto focuser = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
+    focuser->set_connected(true);  // keeps the session open, so only the ARCO's own check can stop the move
+    driver->set_target_position(12.0);
+    std::function<void()> overtake = [&] { driver->halt(); };
+    pll::PrimaLuceMotionHooks hooks;
+    hooks.move_before_send = [&] {
+        if (overtake) overtake();
+    };
+    pll::set_primalucelab_rotator_hooks_for_testing(*driver, hooks);
+    SECTION("Halt during MoveAbsolute") {
+        require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::InvalidOperation);
+        CHECK(driver->get_target_position() == 12.0);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Halt during Move") {
+        require_alpaca_error([&] { driver->move(20.0); }, AlpacaError::InvalidOperation);
+        CHECK(driver->get_target_position() == 12.0);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Halt during MoveMechanical") {
+        require_alpaca_error([&] { driver->move_mechanical(90.0); }, AlpacaError::InvalidOperation);
+        CHECK(driver->get_target_position() == 12.0);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Disconnect") {
+        overtake = [&] { driver->set_connected(false); };
+        require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::NotConnected);
+    }
+    SECTION("Disconnect and Connect") {
+        overtake = [&] {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        };
+        require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::InvalidOperation);
+    }
+    CHECK(fake.count("\"MOVE_ABS\"") == 0);
+
+    overtake = {};
+    if (!driver->get_connected()) driver->set_connected(true);
+    driver->move_absolute(90.0);  // the next move is not affected
+    CHECK(fake.rotator_angle() == Catch::Approx(90.0));
+}
+
+// Falsified by: primalucelab_rotator_driver.cpp clear_holds() dropping the generation check (IsMoving reads false while
+// the motor has not started).
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a cancelled move leaves the hold of the move after the Halt",
+          "[primalucelab][rotator][unit][halt-race]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_start_delay_polls(3);
+    auto driver = connected_rotator(fake, clock);
+    bool overtaken = false;
+    pll::PrimaLuceMotionHooks hooks;
+    hooks.move_before_send = [&] {
+        if (std::exchange(overtaken, true)) return;
+        driver->halt();
+        driver->move_absolute(70.0);
+    };
+    pll::set_primalucelab_rotator_hooks_for_testing(*driver, hooks);
+    require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::InvalidOperation);
+    CHECK(fake.count("\"MOVE_ABS\"") == 1);
+    CHECK(driver->get_target_position() == 70.0);
+    REQUIRE_FALSE(fake.rotator_moving());
+    CHECK(driver->get_is_moving());
+    settle(*driver, clock);
+    CHECK(fake.rotator_angle() == Catch::Approx(70.0));
+}
+
+// A Halt has to cancel a waiting move before it asks for the wire itself, or the move goes out first. The other
+// exchange is held at the log line of a firmware warning, under the I/O lock.
+// Falsified by: primalucelab_rotator_driver.cpp halt() calling lose_link_if_fault_stale() before it counts
+// motion_generation_ up (it waits for the I/O lock, and the hook is not reached while the exchange is held).
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a Halt cancels a waiting move while another exchange has the wire",
+          "[primalucelab][rotator][unit][halt-race]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_rotator(fake, clock);
+    alpacacore::test::Latch halting;
+    pll::PrimaLuceMotionHooks hooks;
+    hooks.halt_before_stop = [&] { halting.block(); };
+    pll::set_primalucelab_rotator_hooks_for_testing(*driver, hooks);
+    next_poll(clock);  // past the status cache
+    fake.set_err_lines(true);
+    std::future<int> halt;
+    bool cancelled = false;
+    {
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel, std::string_view message) {
+                if (cancelled || halt.valid() || message.find("Firmware warning") != 0) return;
+                halt = std::async(std::launch::async,
+                                  [&] { return alpacacore::test::worker_code_of([&] { driver->halt(); }); });
+                cancelled = halting.wait_entered();
+            });
+        // What this read answers is not the point: its reply may be late once the Halt's thread has started.
+        static_cast<void>(alpacacore::test::error_code_of([&] { static_cast<void>(driver->get_position()); }));
+        halting.release();
+        REQUIRE(halt.valid());
+        CHECK(halt.get() == 0);
+    }
+    CHECK(cancelled);
+    CHECK(fake.count("\"MOT_STOP\"") == 1);
 }

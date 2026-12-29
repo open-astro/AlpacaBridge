@@ -25,6 +25,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -1419,4 +1420,38 @@ TEST_CASE("ZWO EAF Focuser Driver - a Disconnect racing a staleness loss is not 
     const bool default_refusal = refusal == "Focuser not connected";
     CHECK(reason_cleared);
     CHECK(default_refusal);
+}
+
+// Issue #3922: a Halt could stop the EAF ahead of a move that was still waiting for the I/O lock, and it then moved.
+// Falsified by: zwo_focuser_driver.cpp move() dropping its motion_generation_ check or reading the generation after the
+// hook, or halt() or set_connected() not counting it up (the SDK gets the move).
+TEST_CASE("ZWO EAF Focuser Driver - a Halt or a Disconnect cancels a move that was not sent yet",
+          "[zwo][focuser][unit][fake-sdk][halt-race]") {
+    Eaf eaf;
+    eaf.driver->set_connected(true);
+    const auto during_move = [&](std::function<void()> hook) {
+        alpacacore::vendor::zwo::set_zwo_eaf_move_hook_for_testing(*eaf.driver, std::move(hook));
+    };
+    const auto move = [&] { eaf.driver->move(700); };
+    SECTION("Halt") {
+        during_move([&] { eaf.driver->halt(); });
+        require_alpaca_error(move, alpacacore::AlpacaError::InvalidOperation);
+    }
+    SECTION("Disconnect") {
+        during_move([&] { eaf.driver->set_connected(false); });
+        require_alpaca_error(move, alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("Disconnect and Connect") {
+        during_move([&] {
+            eaf.driver->set_connected(false);
+            eaf.driver->set_connected(true);
+        });
+        require_alpaca_error(move, alpacacore::AlpacaError::InvalidOperation);
+    }
+    CHECK(eaf.sdk.last_move_id == -1);  // no move reached the SDK
+
+    during_move({});
+    if (!eaf.driver->get_connected()) eaf.driver->set_connected(true);
+    move();  // the next move is not affected
+    CHECK(eaf.driver->get_position() == 700);
 }

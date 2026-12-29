@@ -16,6 +16,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/nexstar_frame.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_port_registry.h>
@@ -555,9 +556,9 @@ std::unique_ptr<alpacacore::TelescopeDriver> connect_pulse_guide_mount(
     // The canned reply answers the AUX-bus probe, so an autoguider port is found.
     REQUIRE(driver->get_can_pulse_guide());
     // The connect's blind AUX commands drain a reply for 40 ms of real time (celestron_protocol_wrapper.cpp,
-    // send_command_blind); a reply that comes later stays on the wire and is read as the answer to the next exchange
-    // (seen: the position read got an L reply), which leaves the frame without a position. Read the position again
-    // until a frame holds it.
+    // send_command_blind); a reply that comes after the next command went out is read as that command's answer (seen:
+    // the position read got an L reply), which leaves the frame without a position. Read the position again until a
+    // frame holds it.
     REQUIRE(alpacacore::test::wait_until(
         [&] {
             static_cast<void>(alpacacore::vendor::celestron::poll_status_now_for_testing(*driver));
@@ -3202,6 +3203,66 @@ TEST_CASE("Celestron Link - a failed relink stop after a lost GoTo is retried at
     driver.set_connected(false);
 }
 
+namespace {
+
+// The new session opened with the cancel and both axes' rate-0 moves, ahead of the handshake.
+void check_relink_stops_lead(SerialLinkRig& rig) {
+    const std::string received = rig.mount->received();
+    REQUIRE_FALSE(received.empty());
+    CHECK(received.front() == 'M');
+    CHECK(relink_stops_lead(received, 0x10));
+    CHECK(relink_stops_lead(received, 0x11));
+}
+
+// An async GOTO whose first completion read meets the pulled cable.
+void lose_link_during_goto(SerialLinkRig& rig) {
+    auto& driver = *rig.driver;
+    const auto idle = rig.clock.waiter_count();  // the paused poll body
+    rig.mount->unplug_on(after_goto());
+    rig.st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
+    driver.slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(rig.clock.wait_for_waiters(idle + 1, std::chrono::seconds(5)));  // the GOTO is out, the body waits
+    rig.advance(std::chrono::milliseconds(250));
+    REQUIRE(rig.mount->unplugged());
+    check_lost(driver);
+}
+
+}  // namespace
+
+// #3738: a client Disconnect over a lost link tears the session down too, so it keeps the stop owed for the motion
+// under way, as a Connect over the lost link does. The next Connect that opens the port sends it first.
+TEST_CASE("Celestron Link - a Disconnect over a lost link keeps the stop owed for the GOTO under way",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    lose_link_during_goto(rig);
+    driver.set_connected(false);
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    check_relink_stops_lead(rig);
+    driver.set_connected(false);
+}
+
+// #3738: a Disconnect over a live link records nothing, whatever moves: the client left the motion on a link it could
+// still command. The next Connect sends no relink stop.
+TEST_CASE("Celestron Link - a Disconnect over a live link with a MoveAxis running owes no relink stop",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+    driver.set_connected(false);
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    const std::string received = rig.mount->received();
+    REQUIRE_FALSE(received.empty());
+    CHECK(received.front() != 'M');
+    driver.set_connected(false);
+}
+
 // #2409 review: a lost link clears neither motion flag (the relink stop reads them), so the site setters' motion check
 // must not answer first: while lost they answer NotConnected, as every member does (decision 0009 rule 3).
 TEST_CASE("Celestron Link - site writes answer NotConnected while lost with a MoveAxis running",
@@ -4826,4 +4887,98 @@ TEST_CASE("Celestron NexStar wrapper - every model id in the table has its name 
         wire.reply(std::string{static_cast<char>(id), '#'});
         CHECK(wire.wrapper.get_model_name() == name);
     }
+}
+
+namespace {
+
+// The process-wide wrapper connected to a scripted hand controller over TCP or a pty, which can send one reply twice
+// (#3710: replies carry no command name) and leave a command unanswered.
+class RepeatedReplyRig {
+public:
+    explicit RepeatedReplyRig(bool serial) {
+        const auto responder = [this](const std::string& chunk) { return answer(chunk); };
+        wrapper.disconnect();
+        cel::ConnectionInfo info;
+        info.response_timeout_ms = 1000;
+        if (serial) {
+            pty_ = std::make_unique<alpacacore::test::PtyResponder>(responder, "Celestron hand controller");
+            info.type = cel::ConnectionType::Serial;
+            info.port_path = pty_->slave_path();
+        } else {
+            server_ = std::make_unique<alpacacore::test::FakeMountServer>(responder);
+            REQUIRE(server_->ok());
+            info.type = cel::ConnectionType::Network;
+            info.host = "127.0.0.1";
+            info.tcp_port = server_->port();
+        }
+        REQUIRE(wrapper.connect(info));
+    }
+    ~RepeatedReplyRig() { wrapper.disconnect(); }
+    RepeatedReplyRig(const RepeatedReplyRig&) = delete;
+    RepeatedReplyRig& operator=(const RepeatedReplyRig&) = delete;
+
+    /// The next command that starts with `prefix` gets its reply twice, in one write.
+    void answer_twice(const std::string& prefix) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        twice_ = prefix;
+    }
+    /// Commands that start with `prefix` get no reply.
+    void leave_unanswered(const std::string& prefix) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        unanswered_ = prefix;
+    }
+
+    cel::CelestronProtocolWrapper& wrapper = cel::CelestronProtocolWrapper::instance();
+
+private:
+    std::string answer(const std::string& chunk) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!unanswered_.empty() && chunk.rfind(unanswered_, 0) == 0) return {};
+        std::string reply = "#";
+        if (chunk[0] == 'e') reply = "12AB0500,20000500#";
+        if (chunk[0] == 't') reply = "\x02#";
+        if (twice_.empty() || chunk.rfind(twice_, 0) != 0) return reply;
+        twice_.clear();
+        return reply + reply;
+    }
+
+    std::mutex mutex_;
+    std::string twice_;
+    std::string unanswered_;
+    std::unique_ptr<alpacacore::test::FakeMountServer> server_;
+    std::unique_ptr<alpacacore::test::PtyResponder> pty_;
+};
+
+}  // namespace
+
+TEST_CASE("Celestron NexStar wrapper - a reply sent twice does not answer the next command",
+          "[celestron][telescope][protocol][unit][issue3710]") {
+    RepeatedReplyRig rig(GENERATE(false, true));
+    rig.answer_twice("e");
+    CHECK(rig.wrapper.get_ra_dec_raw(true).first == 0x12AB05);
+    CHECK(rig.wrapper.get_tracking_mode() == 2);
+    CHECK(rig.wrapper.get_ra_dec_raw(true).second == 0x200005);
+}
+
+TEST_CASE("Celestron NexStar wrapper - a reply sent twice does not end the reply wait of a blind command",
+          "[celestron][telescope][protocol][unit][issue3710]") {
+    RepeatedReplyRig rig(GENERATE(false, true));
+    rig.answer_twice("e");
+    rig.leave_unanswered("x");
+    CHECK(rig.wrapper.get_ra_dec_raw(true).first == 0x12AB05);
+    // Real time, and a lower bound only: the wait for a reply that does not come lasts its whole 40 ms. An older reply
+    // would end it at once, and this command's own reply would then answer the next one.
+    CHECK(timed([&] { rig.wrapper.send_command_blind("x"); }) >= std::chrono::milliseconds(40));
+}
+
+TEST_CASE("Celestron NexStar wrapper - a stop reply sent twice does not confirm a later stop before the close",
+          "[celestron][telescope][protocol][unit][issue3710]") {
+    RepeatedReplyRig rig(GENERATE(false, true));
+    const std::vector<std::string> stops = alpacacore::util::axis_stop_commands(0);
+    REQUIRE(stops.size() == 4);
+    rig.answer_twice(stops[2]);
+    rig.leave_unanswered(stops.back());
+    CHECK_THROWS_WITH(rig.wrapper.stop_axes_before_close(true, false, std::chrono::milliseconds(500)),
+                      "Timeout waiting for Celestron response");
+    CHECK(rig.wrapper.link_alive());
 }

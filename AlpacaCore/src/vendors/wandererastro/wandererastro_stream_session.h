@@ -82,6 +82,10 @@ std::function<bool()> scan_seed(const std::optional<Frame>& frame, std::chrono::
     };
 }
 
+/// Test seam: starts the reader thread of every session published from now on, so a case can refuse it; null restores
+/// std::thread. Process-wide: set it while no device of the streaming family connects.
+void set_reader_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn);
+
 class StreamSession {
 public:
     enum class Handshake : std::uint8_t { Ready, HungUp, TimedOut };
@@ -105,7 +109,8 @@ public:
     /// every 3.2 s).
     Handshake handshake(const std::string& port, int timeout_ms, std::function<bool(char)> feed,
                         const std::function<bool()>& ready, const std::function<bool()>& seed = {});
-    /// After Ready: publishes the session and starts the reader.
+    /// After Ready: publishes the session and starts the reader. A thread the system refuses undoes the handshake and
+    /// throws DriverException.
     void publish();
     /// Stops the reader, clears the cache and the loss reason, and closes the port. Also undoes a Ready handshake
     /// the wrapper refuses.

@@ -32,6 +32,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::zwo {
 
@@ -151,6 +152,8 @@ public:
         return link_.consume_lost_at();
     }
 
+    void set_move_hook_for_testing(std::function<void()> hook) { move_hook_ = std::move(hook); }
+
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
         // below runs under it and the I/O lock, never under mutex_ (decision 0016).
@@ -170,6 +173,7 @@ public:
         if (connected == link_.is_open() && (connected || link_.reason().empty())) {
             return;
         }
+        ++motion_generation_;  // a move from the session that ends here is never sent in the next one
         // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a call that captured the old link
         // can no longer drop this one (issue #1500).
         if (connected) {
@@ -309,6 +313,7 @@ public:
 
     void halt() override {
         ensure_connected();
+        ++motion_generation_;  // a move that was not sent yet is not sent after this stop
         {
             // Waits for a status refill in flight (the I/O lock is not preemptible); the stop follows at once.
             std::lock_guard<std::mutex> io(io_mutex_);
@@ -318,6 +323,7 @@ public:
     }
 
     void move(int position) override {
+        const std::uint64_t generation = motion_generation_.load();
         ensure_connected();
         const int max_step = get_max_step();
         if (max_step <= 0) {
@@ -332,9 +338,18 @@ public:
         if (const std::string fault = status_cache_.fault(); !fault.empty()) {
             throw AlpacaException("ZWO EAF communications compromised: " + fault, AlpacaError::DriverException);
         }
+        if (move_hook_) move_hook_();
         {
             std::lock_guard<std::mutex> io(io_mutex_);
-            call_locked([&] { sdk_.move(open_id_, position); });
+            call_locked([&] {
+                // A Halt or a Disconnect that came before this turn on the I/O lock cancels the move (issue #3922), and
+                // a Halt that comes later sends its stop after the move.
+                if (motion_generation_.load() != generation) {
+                    throw AlpacaException("The move was cancelled by a Halt or a Disconnect before it was sent",
+                                          AlpacaError::InvalidOperation);
+                }
+                sdk_.move(open_id_, position);
+            });
         }
         status_cache_.invalidate();
     }
@@ -717,6 +732,9 @@ private:
     // Published at the end of connect and read lock-free by MaxStep/MaxIncrement (decision 0016).
     std::atomic<int> max_step_{0};
     std::atomic<int> step_range_{0};
+    // Counted up by each Halt and each connect or disconnect, before it asks for the I/O lock: see move().
+    std::atomic<std::uint64_t> motion_generation_{0};
+    std::function<void()> move_hook_;  // set_zwo_eaf_move_hook_for_testing(): null outside tests
     // Connected (issue #1500), the loss reason (decision 0009 rule 5) and the loss stamp (rule 3): begin_connect(),
     // begin_disconnect() and publish_open() in set_connected(), mark_lost() on loss evidence (issue #3308).
     mutable util::LostLinkLatch link_;
@@ -760,6 +778,10 @@ std::unique_ptr<FocuserDriver> create_zwo_eaf_focuser(int device_number, int foc
 std::unique_ptr<FocuserDriver> create_zwo_eaf_focuser_by_index(int device_number, int focuser_index,
                                                                std::optional<int> max_step) {
     return create_zwo_eaf_focuser_by_index(device_number, focuser_index, ZWOEAFSDKWrapper::instance(), max_step);
+}
+
+void set_zwo_eaf_move_hook_for_testing(FocuserDriver& driver, std::function<void()> hook) {
+    dynamic_cast<ZWOEAFFocuserDriver&>(driver).set_move_hook_for_testing(std::move(hook));
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {

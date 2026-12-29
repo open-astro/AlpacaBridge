@@ -46,6 +46,9 @@ constexpr auto kMoveStartGrace = std::chrono::seconds(3);
 // A move that has not reached its end by then is a failed move. INDI sets no bound; a full travel took about 35 s on
 // the rig's ALTO-1 and 36 s on its ALTO-2, so this leaves room for the larger, untested ALTO-3 and ALTO-3L.
 constexpr auto kMoveTimeout = std::chrono::seconds(120);
+// A MOT_STOP with no answer is sent again, this many times in all. Each try waits at most 2 s for the port to take it,
+// then at most 1 s for the reply.
+constexpr int kStopTries = 3;
 constexpr const char* kLog = "PrimaLuceLab";
 
 enum class AltoEnd : std::uint8_t { Closed, Open, Neither };
@@ -287,13 +290,24 @@ public:
 
     void close_cover() override { start_cover_move(false); }
 
-    // The ALTO has a stop (MOT_STOP). CoverState stops reporting Moving at once, as ConformU requires after
-    // HaltCover, and then reads the end the arm stopped at, or Unknown part-way.
+    // The ALTO has a stop (MOT_STOP). It is sent while the status poll is faulted too: only a missing link withholds
+    // it. A stop with no answer is sent again, then raised with the move still reported (#3914). Any reply that is not
+    // a refusal counts as taken: no source shows the words a real ALTO answers a stop with. Then CoverState stops
+    // reporting Moving at once, as ConformU requires after HaltCover, and reads the end the arm stopped at, or Unknown
+    // part-way.
     void halt_cover() override {
-        (void)served();
+        ensure_connected();
         std::lock_guard<std::mutex> command(command_mutex_);
-        if (link_.stop() == PrimaLuceAck::Refused) {
+        auto answer = PrimaLuceAck::Silent;
+        for (int tries = 0; tries < kStopTries && answer == PrimaLuceAck::Silent; ++tries) {
+            answer = link_.stop();
+        }
+        if (answer == PrimaLuceAck::Refused) {
             throw AlpacaException("PrimaLuceLab ALTO refused the stop", AlpacaError::DriverException);
+        }
+        if (answer == PrimaLuceAck::Silent) {
+            throw AlpacaException("PrimaLuceLab ALTO did not answer the stop; the cover may still be moving",
+                                  AlpacaError::DriverException);
         }
         std::lock_guard<std::mutex> lock(mutex_);
         cover_target_ = CoverTarget::None;
@@ -314,6 +328,7 @@ private:
     void start_cover_move(bool open) {
         (void)served();
         std::lock_guard<std::mutex> command(command_mutex_);
+        ensure_connected();  // a Disconnect that came in meanwhile: send nothing
         const int target = open ? kAltoOpenPosition : kAltoClosedPosition;
         // A Silent answer is no error: the move is watched through the status frame (INDI's set reads no reply).
         if (link_.move_to(target) == PrimaLuceAck::Refused) {
@@ -385,7 +400,12 @@ private:
     }
 
     void teardown_locked() {
-        connected_.store(false);
+        {
+            // A command in flight commits before the state is cleared, never into the next connection's, and one that
+            // still waits for the lock finds the driver disconnected and sends nothing.
+            std::lock_guard<std::mutex> command(command_mutex_);
+            connected_.store(false);
+        }
         state_.stop_and_join();
         state_.reset();
         {
@@ -448,7 +468,8 @@ private:
     mutable AltoLink link_;
 
     // Lock order: transition_mutex_ -> command_mutex_ (an I/O-level lock: the command's wire exchange and its state
-    // commit) -> mutex_ (short state leaf). Getters take mutex_ only.
+    // commit; teardown_locked() takes it to unpublish the connection) -> mutex_ (short state leaf). Getters take mutex_
+    // only.
     std::mutex transition_mutex_;
     std::mutex command_mutex_;
     mutable std::mutex mutex_;

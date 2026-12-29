@@ -462,8 +462,8 @@ public:
         std::lock_guard lock(mutex_);
         edit(controls_);
     }
-    // The next get_control_value() answers false, as the native wrapper does for any non-success code from
-    // SVBGetControlValue.
+    // The next get_control_value() answers false, as the native wrapper does for every error code from
+    // SVBGetControlValue but CAMERA_CLOSED and CAMERA_REMOVED, which it throws as NotConnected (#3910).
     void refuse_next_value_read() {
         std::lock_guard lock(mutex_);
         ++refused_value_reads_;

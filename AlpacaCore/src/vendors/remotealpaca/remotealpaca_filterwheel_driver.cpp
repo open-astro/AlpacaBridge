@@ -151,7 +151,7 @@ public:
         }
         proxy_.run_command([this, position](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("position", {{"Position", std::to_string(position)}});
+            proxy_.checked_put("position", {{"Position", std::to_string(position)}});
             write_through(ctx, [](Frame& frame) { frame.position = {-1, 0, {}}; });
         });
     }
@@ -181,6 +181,10 @@ public:
     void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
 
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+
+    // Set while no Disconnect runs; a Disconnect calls it once no command but a stop can send, before it joins the
+    // slot.
+    void set_disconnect_hook(std::function<void()> hook) { proxy_.set_disconnect_hook(std::move(hook)); }
 
 private:
     // Write-through (decision 0010 rule 2): the next read sees the command before the next poll. A superseded body
@@ -280,6 +284,12 @@ void set_command_hook_for_testing(FilterWheelDriver& driver, std::function<void(
 void set_command_waiting_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaFilterWheelDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
+    }
+}
+
+void set_disconnect_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaFilterWheelDriver*>(&driver)) {
+        remote->set_disconnect_hook(std::move(hook));
     }
 }
 

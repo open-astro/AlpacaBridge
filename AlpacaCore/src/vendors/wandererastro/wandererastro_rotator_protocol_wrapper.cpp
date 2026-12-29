@@ -27,12 +27,16 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
+#include <functional>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "wandererastro_serial_scan.h"
 
@@ -150,10 +154,13 @@ std::optional<std::string> read_handshake_section(int fd, int timeout_ms) {
     return std::nullopt;
 }
 
+// Past this many degrees either way of its zero a unit is reset at connect, like the INDI reference.
+constexpr double kMaxCountDegrees = 400.0;
+
 struct HandshakeResult {
     std::string model;
     int firmware = 0;
-    double mechanical_angle = 0.0;  // degrees
+    double mechanical_angle = 0.0;  // degrees, signed, over every turn
     double backlash = 0.0;          // degrees
     bool reverse = false;
 };
@@ -163,11 +170,16 @@ struct HandshakeResult {
 //   <name>A<firmware>A<angle*1000>A<backlash>A<reverse>A
 // Returns std::nullopt if the port does not answer like a WandererRotator.
 //
-// @p resets_left bounds the out-of-range-angle recovery: an implausible angle
-// triggers one "1500002" reset + re-handshake, and if the angle is STILL out
-// of range the handshake fails cleanly instead of recursing forever (a device
-// whose reset never takes effect would otherwise hang the connect path).
-std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, int resets_left = 1) {
+// @p reset_angle null (a port scan): the angle is taken as it is and the unit is
+// left alone. Otherwise an angle past 400 degrees either way triggers one
+// "1500002" reset + re-handshake, and *reset_angle receives the angle the reset
+// drops: the Sync offset is measured from the unit's zero, so the caller must
+// add it (issue #3912). @p resets_left bounds that recovery: if the angle is
+// STILL out of range the handshake fails cleanly instead of recursing forever
+// (a device whose reset never takes effect would otherwise hang the connect
+// path), and *reset_angle is cleared, since nothing was dropped.
+std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, std::optional<double>* reset_angle,
+                                            int resets_left = 1) {
     tcflush(fd, TCIOFLUSH);
     // The controller parses the bare digit string; no terminator is sent
     // (matches the INDI reference, which only appends '\n' to config commands).
@@ -200,13 +212,17 @@ std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, int resets_l
         }
         result.firmware = std::stoi(*firmware);
         const double raw_angle = std::stod(*angle);
+        if (!std::isfinite(raw_angle)) {
+            return std::nullopt;  // "nan" and "inf" parse as numbers
+        }
         // Angle field format differs by firmware generation (verified on real
         // Mini V2 hardware, ConformU 2026-07-23): V1 firmware reports
         // (degrees * 1000) as a bare integer (the INDI convention); V2 reports
         // decimal degrees (token contains a '.'). Distinguish by the token text.
         const bool decimal_degrees = (angle->find('.') != std::string::npos);
-        const double angle_limit = decimal_degrees ? 400.0 : 400000.0;
-        if (std::fabs(raw_angle) > angle_limit) {
+        result.mechanical_angle = decimal_degrees ? raw_angle : raw_angle / 1000.0;
+        if (reset_angle != nullptr && std::fabs(result.mechanical_angle) > kMaxCountDegrees) {
+            reset_angle->reset();
             if (resets_left <= 0) {
                 // The reset already ran and the angle is still implausible —
                 // fail cleanly rather than resetting (and recursing) forever.
@@ -220,11 +236,11 @@ std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, int resets_l
             if (!util::tty_write_all(fd, reset_cmd, sizeof(reset_cmd) - 1)) {
                 return std::nullopt;
             }
+            *reset_angle = result.mechanical_angle;
             ALPACA_LOG_WARN("WandererAstro", "Rotator virtual mechanical angle out of range; reset to zero");
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            return do_handshake(fd, timeout_ms, resets_left - 1);
+            return do_handshake(fd, timeout_ms, reset_angle, resets_left - 1);
         }
-        result.mechanical_angle = decimal_degrees ? std::fabs(raw_angle) : std::fabs(raw_angle) / 1000.0;
         result.backlash = std::stod(*backlash);
         result.reverse = (std::stod(*reverse) != 0.0);
     } catch (const std::exception&) {
@@ -250,8 +266,9 @@ bool probe_rotator_port(const std::string& port_path, RotatorPortInfo& info) {
     tcflush(probe.fd(), TCIOFLUSH);
 
     // Opening a CH340 resets the MCU and a handshake written during its boot is lost, so the probe allows what a
-    // manual connect does: the retry must land after the boot (#2203).
-    auto handshake = do_handshake(probe.fd(), RotatorConnectionConfig{}.serial_timeout_s * 1000);
+    // manual connect does: the retry must land after the boot (#2203). It never resets the unit's count: a scan has
+    // no Sync offset to correct for it (issue #3912).
+    auto handshake = do_handshake(probe.fd(), RotatorConnectionConfig{}.serial_timeout_s * 1000, nullptr);
 
     // Put back the HUPCL-clear settings if anything changed them, so DTR stays
     // asserted across the close below.
@@ -391,7 +408,7 @@ public:
         config_ = config;
         open_serial_locked();
 
-        auto handshake = do_handshake(serial_link_.fd(), config_.serial_timeout_s * 1000);
+        auto handshake = do_handshake(serial_link_.fd(), config_.serial_timeout_s * 1000, &reset_angle_);
         if (!handshake.has_value() || handshake->model.rfind(kRotatorModelPrefix, 0) != 0) {
             const std::string found = handshake.has_value() ? (" (device reported '" + handshake->model + "')") : "";
             close_serial_locked();
@@ -439,6 +456,11 @@ public:
             release_port_locked();
         }
         return handshake->model;
+    }
+
+    std::optional<double> consume_reset_angle() {
+        std::lock_guard<std::mutex> lock(io_mutex_);
+        return std::exchange(reset_angle_, std::nullopt);
     }
 
     void disconnect() {
@@ -533,10 +555,34 @@ public:
             return;  // sub-step request — nothing the hardware can do
         }
         const std::string cmd = std::to_string(steps + 1000000);
-        tcflush(serial_link_.fd(), TCIFLUSH);  // stale completion bytes would fake an instant arrival
-        write_command_locked(cmd, /*terminator=*/false);
-
         const double commanded = static_cast<double>(steps) / kRotatorMiniStepsPerDegree;
+
+        // The monitor thread exists before the command goes out, so a refused thread leaves the motor still (issue
+        // #3912). It waits here until the write has gone, and ends without a read when it has not.
+        std::promise<bool> written;
+        monitor_running_.store(true);
+        try {
+            std::function<void()> body = [this, commanded, go = written.get_future().share()] {
+                if (go.get()) {
+                    monitor_move(commanded);
+                }
+            };
+            monitor_thread_ = monitor_spawn_ ? monitor_spawn_(std::move(body)) : std::thread(std::move(body));
+        } catch (const std::exception& error) {
+            monitor_running_.store(false);
+            throw AlpacaException(
+                std::string("WandererRotator could not start the move's monitor thread, so no move was sent: ") +
+                    error.what(),
+                AlpacaError::DriverException);
+        }
+        try {
+            tcflush(serial_link_.fd(), TCIFLUSH);  // stale completion bytes would fake an instant arrival
+            write_command_locked(cmd, /*terminator=*/false);
+        } catch (...) {
+            written.set_value(false);
+            stop_monitor();
+            throw;
+        }
         {
             std::lock_guard<std::mutex> state_lock(state_mutex_);
             move_start_angle_ = state_.mechanical_angle;
@@ -544,9 +590,12 @@ public:
             move_start_time_ = std::chrono::steady_clock::now();
             state_.moving = true;
         }
-        monitor_running_.store(true);
         monitor_reading_ = true;  // under io_mutex_, before the monitor can read the fd
-        monitor_thread_ = std::thread([this, commanded] { monitor_move(commanded); });
+        written.set_value(true);
+    }
+
+    void set_monitor_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        monitor_spawn_ = std::move(spawn);
     }
 
     // Acknowledge a missing completion report (Sync does this: the client has
@@ -812,8 +861,9 @@ private:
             if (token.has_value() && !token->empty()) {
                 ALPACA_LOG_TRACE("WandererAstro", "Rotator move report token: " + *token);
                 try {
-                    (void)std::stod(*token);  // keep only numeric tokens
-                    last_token = *token;
+                    if (std::isfinite(std::stod(*token))) {  // keep only numeric tokens; "nan" and "inf" parse too
+                        last_token = *token;
+                    }
                 } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a non-numeric token is skipped
                     // non-numeric garbage on the wire — skip the token and keep
                     // listening for the real completion report.
@@ -854,8 +904,8 @@ private:
         } else if (last_token.has_value()) {
             // Completion-report semantics differ by firmware generation
             // (verified on real Mini V2 hardware, ConformU 2026-07-23):
-            //   - V1 (INDI convention): ABSOLUTE accumulated angle as a bare
-            //     integer of (degrees * 1000).
+            //   - V1 (INDI convention): ABSOLUTE accumulated angle, signed, as
+            //     a bare integer of (degrees * 1000).
             //   - V2: RELATIVE distance travelled in decimal degrees (the
             //     token contains a '.'), reported as a magnitude.
             // Distinguish by the token text, exactly like the handshake parse.
@@ -863,7 +913,7 @@ private:
             if (last_token->find('.') != std::string::npos) {
                 state_.mechanical_angle = move_start_angle_ + std::copysign(std::fabs(value), move_delta_);
             } else {
-                state_.mechanical_angle = std::fabs(value) / 1000.0;
+                state_.mechanical_angle = value / 1000.0;  // its sign is part of the angle (issue #3912)
             }
         } else if (monitor_running_.load()) {
             // No report inside the budget: the classic cause is missing DC power
@@ -910,6 +960,8 @@ private:
     mutable std::mutex state_mutex_;  // guards state_ + move bookkeeping + firmware_date_
     RotatorConnectionConfig config_;
     bool connected_ = false;
+    // The count a connect() dropped when it reset the unit, until consume_reset_angle(); guarded by io_mutex_.
+    std::optional<double> reset_angle_;
 
     RotatorState state_;
     std::string firmware_date_;  // YYYY-MM-DD, from the handshake
@@ -933,6 +985,7 @@ private:
 
     std::atomic<bool> monitor_running_{false};
     std::thread monitor_thread_;
+    std::function<std::thread(std::function<void()>)> monitor_spawn_;  // test seam; empty in production
     // True from a move's start until its monitor's exit takes io_mutex_
     // (guarded by io_mutex_): a write that meets a loss in that span leaves the
     // close to the monitor, which still reads the fd (issue #1989).
@@ -951,6 +1004,8 @@ WandererRotatorProtocolWrapper::~WandererRotatorProtocolWrapper() = default;
 std::string WandererRotatorProtocolWrapper::connect(const RotatorConnectionConfig& config) {
     return impl_->connect(config);
 }
+
+std::optional<double> WandererRotatorProtocolWrapper::consume_reset_angle() { return impl_->consume_reset_angle(); }
 
 void WandererRotatorProtocolWrapper::disconnect() { impl_->disconnect(); }
 
@@ -981,6 +1036,11 @@ void WandererRotatorProtocolWrapper::set_reverse(bool reverse) { impl_->set_reve
 void WandererRotatorProtocolWrapper::set_backlash(double degrees) { impl_->set_backlash(degrees); }
 
 void WandererRotatorProtocolWrapper::set_zero() { impl_->set_zero(); }
+
+void WandererRotatorProtocolWrapper::set_monitor_spawn_for_testing(
+    std::function<std::thread(std::function<void()>)> spawn) {
+    impl_->set_monitor_spawn(std::move(spawn));
+}
 
 const std::vector<std::string>& wanderer_rotator_usb_tokens() {
     static const std::vector<std::string> tokens{"1a86", "CH340", "CH341", "USB_Serial"};

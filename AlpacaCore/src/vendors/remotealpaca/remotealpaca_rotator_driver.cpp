@@ -196,7 +196,7 @@ public:
         require_frame();
         run([this, reverse](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("reverse", {{"Reverse", reverse ? "True" : "False"}});
+            proxy_.checked_put("reverse", {{"Reverse", reverse ? "True" : "False"}});
             write_through(ctx, [reverse](Frame& frame) { frame.reverse = {reverse, 0, {}}; });
         });
     }
@@ -245,7 +245,7 @@ public:
         require_frame();
         run([this, position](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("sync", {{"Position", number_text(position)}});
+            proxy_.checked_put("sync", {{"Position", number_text(position)}});
             write_through(ctx, [position](Frame& frame) { frame.position = {util::wrap_degrees(position), 0, {}}; });
         });
     }
@@ -257,6 +257,10 @@ public:
 
     // Set while no command runs; a caller that waits for an earlier command calls it first.
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+
+    // Set while no Disconnect runs; a Disconnect calls it once no command but a stop can send, before it joins the
+    // slot.
+    void set_disconnect_hook(std::function<void()> hook) { proxy_.set_disconnect_hook(std::move(hook)); }
 
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
@@ -291,7 +295,7 @@ private:
         run([this, member, position, moves](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
             RemoteAlpacaClient& client = proxy_.client();
-            client.put(member, {{"Position", number_text(position)}});
+            proxy_.checked_put(member, {{"Position", number_text(position)}});
             std::optional<Answer<double>> target;
             try {
                 target = answer_of([&] { return client.get_double("targetposition"); });
@@ -391,6 +395,12 @@ void set_command_hook_for_testing(RotatorDriver& driver, std::function<void()> h
 void set_command_waiting_hook_for_testing(RotatorDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaRotatorDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
+    }
+}
+
+void set_disconnect_hook_for_testing(RotatorDriver& driver, std::function<void()> hook) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaRotatorDriver*>(&driver)) {
+        remote->set_disconnect_hook(std::move(hook));
     }
 }
 

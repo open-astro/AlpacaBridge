@@ -578,6 +578,26 @@ TEST_CASE("ZWO mount wrapper - the mount clock reply is parsed or refused", "[zw
     CHECK(message == "Invalid clock response from ZWO mount");
 }
 
+// Each reply here fits the patterns, so only the length check refuses it. The padding is short enough that a build
+// without the check reads the reply instead of overflowing the stack in std::regex.
+TEST_CASE("ZWO mount wrapper - an overlong mount clock reply is refused before a pattern reads it",
+          "[zwo][telescope][unit][wrapper][issue3539]") {
+    ScriptedRig rig;
+    const std::string spaces(100, ' ');
+    for (const std::string& reply :
+         {"11/29/26" + spaces + "&22:05:01&+05:30#", "11/29/26&22:05:01" + spaces + "&+05:30#",
+          "11/29/26&22:05:01&" + spaces + "+05:30#"}) {
+        INFO(reply);
+        rig.mount.set(":GMTI", reply);
+        std::string message;
+        CHECK(code_of([&] { (void)rig.wrapper.get_time_info(); }, &message) == AlpacaError::DriverException);
+        CHECK(message == "Invalid time response from ZWO mount");
+    }
+    // 64 characters, the longest reply that is still read.
+    rig.mount.set(":GMTI", "11/29/26" + std::string(40, ' ') + "&22:05:01&+05:30#");
+    CHECK(rig.wrapper.get_time_info().timezone_offset_minutes == -330);
+}
+
 TEST_CASE("ZWO mount wrapper - invalid site and time writes are InvalidValue and send nothing",
           "[zwo][telescope][unit][wrapper]") {
     ScriptedRig rig;

@@ -199,7 +199,9 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   `remotereleaseoff(3)`. 2.5.34's own `Release Full` is `remotereleaseoff(2)`, which leaves the
   half press held, so the driver picks the pair as a unit and never mixes the two spellings. The
   #569 rules above hold unchanged (events pumped during the hold, release sent on every exit path
-  including a throw, abort closes early, frame waited for by file event). `ExposureMax` is 3600 s
+  including a throw, abort closes early, frame waited for by file event). A throw from the open
+  command itself (toggle or press, also both presses of mirror lock-up) sends the close too, because
+  the body may have acted on it before the reply was lost (#3922, tested on the fake only). `ExposureMax` is 3600 s
   only when the `"bulb"` widget exists or a whole pair was found; a Canon body without one stays
   at its longest native shutter speed.
   **B mode:** with the mode dial on B the shutter-speed list holds only `bulb`, so there is no
