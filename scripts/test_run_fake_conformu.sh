@@ -26,6 +26,8 @@ trap 'rm -rf "${tmp}"' EXIT
 cat > "${tmp}/server" <<'STUB'
 #!/usr/bin/env python3
 import http.server
+import os
+import signal
 import sys
 
 if sys.argv[1] == "--describe":
@@ -46,6 +48,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+# STUB_SERVER_EXIT: how the server ends on SIGTERM: "clean" exits 0, "crash" aborts, unset does not handle the signal.
+ending = os.environ.get("STUB_SERVER_EXIT")
+if ending:
+    signal.signal(signal.SIGTERM, lambda *_: os.abort() if ending == "crash" else os._exit(0))
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
 STUB
 
@@ -67,6 +73,7 @@ elif [ "${STUB_FAIL}" = alpacaprotocol ]; then
   } > "${log}"
   exit 1
 else
+  : > "${log}"  # drops the log of an earlier run of the row
   if [ -n "${settings:-}" ]; then grep -o '"StandardResponseTimeout": [0-9]*' "${settings}" > "${log}"; fi
   echo "04:41:30.359 Found 0 errors, 0 issues and 4 information messages." >> "${log}"
 fi
@@ -104,6 +111,13 @@ run alpacaprotocol focuser
 check "a protocol issue fails the row (got ${rc})" [ "${rc}" -eq 1 ]
 check "the log names the issue" grep -qF "${finding}" "${tmp}/run.log"
 check "a failed row keeps the protocol report" grep -qF "${finding}" "${report}"
+
+STUB_SERVER_EXIT=clean run none focuser
+check "a server that exits 0 passes (got ${rc})" [ "${rc}" -eq 0 ]
+
+STUB_SERVER_EXIT=crash run none focuser
+check "a server that crashes at exit fails the row (got ${rc})" [ "${rc}" -eq 1 ]
+check "the log names the server's exit status" grep -qF "ended with status 134" "${tmp}/run.log"
 
 run conformance focuser
 check "a conformance failure fails the row (got ${rc})" [ "${rc}" -eq 1 ]

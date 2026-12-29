@@ -39,7 +39,8 @@
 # full-profile row's ConformU run exits non-zero or its log does not show a
 # clean pass, or when a PR-profile telescope row fails check_pr_profile_run()
 # (that run exits 2 on its two expected configuration alerts, so its exit
-# status is logged, not used), or when a row's protocol check fails. Run it on arm64 only: the pinned ConformU is
+# status is logged, not used), or when a row's protocol check fails, or when a
+# row's server crashes, also at exit (#4305). Run it on arm64 only: the pinned ConformU is
 # the linux-arm64 build. Self-test: scripts/test_run_fake_conformu.sh.
 set -euo pipefail
 
@@ -57,10 +58,12 @@ base="http://127.0.0.1:${port}"
 mkdir -p "$out_dir"
 work=""
 server_pid=""
+server_status=0  # the exit status of the last server that stop_server() stopped
 stop_server() {
   if [ -n "$server_pid" ]; then
     kill "$server_pid" 2>/dev/null || true
-    wait "$server_pid" 2>/dev/null || true
+    server_status=0
+    wait "$server_pid" 2>/dev/null || server_status=$?
     server_pid=""
   fi
   if [ -n "$work" ]; then
@@ -233,6 +236,13 @@ run_row() {
   fi
   echo "ConformU protocol check: $((SECONDS - started)) s, exit status $protocol_status"
   stop_server
+  # The server exits 0 on SIGTERM; 143 is a SIGTERM that it did not handle. Any other status is a crash, in the run or
+  # at exit (#4305).
+  if [ "$server_status" -ne 0 ] && [ "$server_status" -ne 143 ]; then
+    echo "The fake server for $vendor $device_type ($fake_header) ended with status $server_status. Its last lines:" >&2
+    tail -n 5 "$row_dir/server.log" >&2
+    row_failed=1
+  fi
   write_report "$protocol_report" "$protocol_header" "$protocol_raw"
 
   if [ "$pr_run" -eq 1 ]; then
