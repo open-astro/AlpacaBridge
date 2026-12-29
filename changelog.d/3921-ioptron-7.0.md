@@ -1,5 +1,7 @@
 ### Fixed
 - **iOptron: an AbortSlew that cannot be sent keeps the time limit of the slew** (AlpacaCore, issue #3921): AbortSlew ended the time limit of a running GOTO, Park or FindHome, and cleared a stored `Slewing` error, before its stop went out. When the stop could not be sent, AbortSlew raised an error, but the mount moved on with no limit. The driver also no longer sent an earlier stop again that the mount had ignored. The limit, the error and the check of the earlier stop now end only when the new stop was sent. Tested with a simulated mount, not on hardware.
+- **iOptron: no wrong Slewing error when an AbortSlew meets the start of a stop check** (AlpacaCore, issue #4310): after a reconnect that stops the mount, or after a slew that passed its time limit, the driver starts a check that the mount stands still. When an AbortSlew ran at the same moment, that start could be refused, and `Slewing` raised "the operations are being stopped; try again" although no stop was lost. The start now waits its turn. In the same situation the older check could also replace or end the check of the newer AbortSlew, and a stop that the mount missed was then not sent again. That no longer happens. Tested with a simulated mount, not on hardware.
 
 ### Added (tests)
 - **iOptron AbortSlew with a stop that cannot be sent** (issue #3921): three cases, for the time limit, the stored error and the check of an earlier stop.
+- **iOptron stop check that starts during an AbortSlew** (issue #4310): three cases for the overlap, and one for the shared background task slot.

@@ -490,6 +490,8 @@ if(TARGET alpacacore_ioptron)
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZNK10alpacacore6vendor7ioptron7IfrLink10link_aliveEv")
     # The AbortSlew test pauses the caller just after it releases its operation lock.
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZN10alpacacore4util9StateLockD1Ev")
+    # It also holds a caller just before it takes the operation lock.
+    target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZN10alpacacore4util9StateLockC1ERKNS0_8LockGateENS1_4ModeE")
 endif()
 if(TARGET alpacacore_onstep)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_onstep)

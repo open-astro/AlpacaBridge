@@ -3845,8 +3845,13 @@ private:
         }
     }
 
+    // Call with no driver lock held. stop_verify_start_mutex_ covers the request's read and the slot's start: the reap
+    // of an AbortSlew or a disconnect holds it too, so a start of the connect, the state poll or the motion bound
+    // watchdog waits for that join and is not refused by it (#4310), and a newer stop's start cannot run first and then
+    // be replaced by this older one (#4057).
     void start_pending_stop_verify() const noexcept {
         if (!stop_verify_pending_.load()) return;
+        const std::lock_guard<std::mutex> start_lock(stop_verify_start_mutex_);
         util::MotionClaim claim;
         bool stop_went_out = true;
         {
@@ -3915,7 +3920,7 @@ private:
                 motion_owner_.stop_reason(claim) == util::StopReason::None) {
                 return true;
             }
-            stop_verify_.cancel();  // ends the body at its next check; never blocks
+            stop_verify_.cancel_own(ctx);  // ends this body at its next check, never a newer stop's (#4057)
             return false;
         };
         bool first_call = true;
@@ -4821,9 +4826,12 @@ private:
     // its reapers to be serialized across the whole join.
     // open-astro#768: only the stop paths (abort, disconnect, the destructor) fence the dispatch through this; a
     // motion command supersedes it (rule 3).
-    // Also ends the stop check (#2760): an AbortSlew or a disconnect owns the mount, so no resend may follow.
+    // Also ends the stop check (#2760): an AbortSlew or a disconnect owns the mount, so no resend may follow. Its
+    // starts do not hold slew_handoff_mutex_ (the connect, the state poll and the motion bound watchdog make them too),
+    // so this join takes stop_verify_start_mutex_ against them (#4310).
     void reap_slew_dispatch() {
         slew_.cancel_all_and_join();
+        const std::lock_guard<std::mutex> start_lock(stop_verify_start_mutex_);
         stop_verify_.cancel_all_and_join();
     }
 
@@ -5155,6 +5163,9 @@ private:
     mutable bool axis_move_active_secondary_ = false;
     mutable std::optional<bool> tracking_state_before_move_{};
     mutable std::optional<bool> stop_verify_restore_tracking_{};  // under mutex_; the Tracking a bound stop restores
+    // Orders the starts of the stop check and its reap (#4057, #4310). Lock order: slew_handoff_mutex_, this, then
+    // mutex_. No stop check body and no holder of a driver lock takes it.
+    mutable std::mutex stop_verify_start_mutex_;
     // Issue #2760: a stop that went out asked for a check (request_stop_verify_locked()); the flag is read without a
     // lock, the observed claim under mutex_.
     mutable std::atomic<bool> stop_verify_pending_{false};
