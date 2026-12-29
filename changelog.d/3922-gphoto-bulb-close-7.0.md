@@ -3,3 +3,6 @@
 
 ### Added (tests)
 - **Failed shutter open** (issue #3922): one case for the Nikon bulb command, the Canon press, both presses of mirror lock-up, and a close that also fails.
+
+### Fixed (tests)
+- **The GPhoto case for AbortExposure after StopExposure waits for the end of the exposure** (issue #3922): it read the shutter commands while the driver could still send the close, so it failed at random.
