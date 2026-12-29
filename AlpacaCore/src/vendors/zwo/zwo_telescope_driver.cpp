@@ -1070,9 +1070,12 @@ private:
             ensure_not_parked("Tracking");
         }
         auto& protocol = protocol_;
+        // #3921: nor does a jog's end write under a Park that came since its stop, or on a mount that has parked.
         const auto overtaken_locked = [&] {
-            return writer == TrackingWriter::JogEnd && client_tracking_writes_ != client_writes;
+            return writer == TrackingWriter::JogEnd &&
+                   (client_tracking_writes_ != client_writes || park_command_active_ || parked_cached_);
         };
+        std::unique_lock<std::mutex> initiator_lock(initiator_mutex_, std::defer_lock);
         std::unique_lock<std::mutex> write_lock(tracking_write_mutex_);
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -1118,6 +1121,9 @@ private:
         if (tracking) {
             write_lock.unlock();  // a Tracking=false never waits for a pulse
             wait_for_pulse_completion(std::chrono::milliseconds(1500));
+            // #3921: a Park holds this lock from before its ":Td" until its ":hP" went out, and an AM5 on firmware
+            // 1.8.8 ignores ":hP" while it tracks (#2097), so the ":Te" goes out before both or not at all.
+            if (writer == TrackingWriter::JogEnd) initiator_lock.lock();
             write_lock.lock();
             std::lock_guard<std::mutex> lock(mutex_);
             if (overtaken_locked()) return;
@@ -1136,6 +1142,7 @@ private:
         } catch (const AlpacaException& e) {
             last_error = e;
         }
+        if (initiator_lock.owns_lock()) initiator_lock.unlock();
 
         // Verification is control-path I/O, never a public getter's fallback.
         const std::optional<bool> current_state = infer_tracking_from_status();

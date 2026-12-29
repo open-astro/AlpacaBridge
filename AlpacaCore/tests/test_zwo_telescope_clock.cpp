@@ -3288,6 +3288,72 @@ TEST_CASE("ZWO telescope clock - a MoveAxis during the Tracking restore of a Mov
     CHECK(rig.mount.tracking() == !client_write);  // the state before the first MoveAxis, or the client's
 }
 
+// #3921: the end of a jog never turns Tracking on between a Park's ":Td" and its ":hP" (an AM5 on firmware 1.8.8
+// ignores
+// ":hP" while it tracks, #2097), nor on a mount that has parked. The jog's end waits for a guide pulse of the other
+// axis first, and the Park starts during that wait.
+TEST_CASE("ZWO telescope clock - the end of a jog does not turn Tracking on under a Park that came meanwhile (#3921)",
+          "[zwo][telescope][unit][clock][park]") {
+    const bool parked = GENERATE(false, true);  // the Park is about to send ":hP", or it has ended
+    CAPTURE(parked);
+    alpacacore::test::Latch park_send;
+    alpacacore::test::Latch second_park;
+    std::atomic<bool> hold_second_park{false};
+    Rig rig;
+    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view command) {
+        if (command == ":hP" && !parked) park_send.block();
+    });
+    // A second Park holds the initiator lock and sends nothing, so the jog's end stays behind it until the mount has
+    // parked.
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (where == "Park" && hold_second_park) second_park.block();
+    });
+    rig.connect();
+    const auto waiters = rig.clock.waiter_threads();
+    REQUIRE(waiters.size() == 1);
+    const std::thread::id poll = *waiters.begin();
+    rig.driver->set_tracking(true);
+    rig.advance(250ms);
+    rig.driver->move_axis(0, 1.0);
+    rig.driver->pulse_guide(0, 8000);
+    // The poll waits for the pulse, so the last sample ages out and turning Tracking on is not a no-op.
+    for (int i = 0; i < 12; ++i) rig.advance(250ms);
+    const int enables = rig.mount.count(":Te");
+    std::promise<std::thread::id> caller;
+    auto& stop = rig.call([&] {
+        caller.set_value(std::this_thread::get_id());
+        rig.driver->move_axis(0, 0.0);
+    });
+    REQUIRE(rig.clock.wait_for_waiter_thread(caller.get_future().get(), kReal));  // in its wait for the pulse
+    if (!parked) {
+        auto& park = rig.call([&] { rig.driver->park(); });
+        REQUIRE(park_send.wait_entered());
+        rig.clock.advance(1500ms);  // ends the wait for the pulse
+        park_send.release();
+        REQUIRE(ready(park, kReal));
+        CHECK_NOTHROW(park.get());
+    } else {
+        rig.driver->park();
+        hold_second_park = true;
+        auto& park = rig.call([&] { rig.driver->park(); });
+        REQUIRE(second_park.wait_entered());
+        for (int i = 0; i < 40 && !rig.driver->get_at_park(); ++i) {
+            // Not rig.advance(): the jog's end wakes too and then waits for the lock, not on the clock.
+            REQUIRE(rig.clock.wait_for_waiter_thread(poll, kReal));
+            const int polls = rig.mount.count(":GU");
+            rig.clock.advance(250ms);
+            REQUIRE(rig.mount.wait_for_count(":GU", polls + 1, kReal));
+        }
+        REQUIRE(rig.driver->get_at_park());
+        second_park.release();
+        REQUIRE(ready(park, kReal));
+        CHECK_NOTHROW(park.get());
+    }
+    REQUIRE(ready(stop, kReal));
+    CHECK_NOTHROW(stop.get());
+    CHECK(rig.mount.count(":Te") == enables);
+}
+
 // #2856, #3905: the Sync's stop ends the MoveAxis in the lease book too. Else the lease runs out later and stops an
 // axis that only a guide pulse moves.
 TEST_CASE("ZWO telescope clock - a Sync whose own stop ends a MoveAxis ends it in the lease book (#3905)",
