@@ -681,7 +681,13 @@ private:
                                   std::chrono::milliseconds poll_interval = std::chrono::milliseconds(200),
                                   bool may_coast = false);
     bool wait_for_slew_settle(util::OperationContext& context) const;
+    // Waits up to 100 ms for the stop worker to return once it has released the axes (#3621). Caller holds
+    // motion_start_mutex_, not mutex_, and has found motion_transition_ and disconnecting_ false: that excludes a stop
+    // still waiting for transition_mutex_ and a Disconnect joining the slot, so only the return is left. An AbortSlew
+    // or Unpark arriving meanwhile waits for motion_start_mutex_, up to 100 ms too.
+    bool wait_for_stop_return() { return stop_slot_.wait_for_return(std::chrono::milliseconds(100)); }
     void require_site_change_allowed_locked() const;
+    void write_site_coordinate(std::optional<double>& coordinate, double value);
     void set_tracking_rate_locked(int rate, std::unique_lock<std::mutex>& lock);
     CgxHemisphere hemisphere_locked() const;
     bool reference_valid_locked() const {
@@ -813,10 +819,8 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
         throw AlpacaException("Celestron CGX is changing motion ownership", AlpacaError::InvalidOperation);
     }
     if (driver_.stop_slot_.running()) {
-        // The motion_transition_ check above excludes a stop still waiting for transition_mutex_.
-        // Only publication remains. Sync, Tracking and TrackingRate may wait, never a new motion (#3621).
-        // The wait holds motion_start_mutex_, so an AbortSlew or Unpark arriving meanwhile waits up to 100 ms too.
-        if (supersede_motion || !driver_.stop_slot_.wait_for_return(std::chrono::milliseconds(100)))
+        // Sync, Tracking and TrackingRate may wait, never a new motion (#3621).
+        if (supersede_motion || !driver_.wait_for_stop_return())
             throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
     }
     if (!supersede_motion && driver_.motion_slot_.running()) {
@@ -1851,23 +1855,28 @@ void CelestronCgxTelescopeDriver::require_site_change_allowed_locked() const {
                               AlpacaError::InvalidOperation);
 }
 
-void CelestronCgxTelescopeDriver::set_site_latitude(double latitude) {
-    util::validate_latitude(latitude);
+void CelestronCgxTelescopeDriver::write_site_coordinate(std::optional<double>& coordinate, double value) {
     std::lock_guard<std::mutex> start_lock(motion_start_mutex_);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        require_connected();
+        if (coordinate == value) return;
+    }
+    // A stop that has released the axes and only has to return is no motion to refuse for (#3621).
+    if (!motion_transition_ && !disconnecting_) static_cast<void>(wait_for_stop_return());
     std::lock_guard<std::mutex> lock(mutex_);
     require_connected();
-    if (info_.site_latitude_degrees == latitude) return;
     require_site_change_allowed_locked();
-    info_.site_latitude_degrees = latitude;
+    coordinate = value;
+}
+
+void CelestronCgxTelescopeDriver::set_site_latitude(double latitude) {
+    util::validate_latitude(latitude);
+    write_site_coordinate(info_.site_latitude_degrees, latitude);
 }
 void CelestronCgxTelescopeDriver::set_site_longitude(double longitude) {
     util::validate_longitude(longitude);
-    std::lock_guard<std::mutex> start_lock(motion_start_mutex_);
-    std::lock_guard<std::mutex> lock(mutex_);
-    require_connected();
-    if (info_.site_longitude_degrees == longitude) return;
-    require_site_change_allowed_locked();
-    info_.site_longitude_degrees = longitude;
+    write_site_coordinate(info_.site_longitude_degrees, longitude);
 }
 bool CelestronCgxTelescopeDriver::get_slewing() const {
     require_connected();

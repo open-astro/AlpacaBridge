@@ -4222,6 +4222,54 @@ TEST_CASE("Celestron CGX USB Telescope Driver - TrackingRate and Sync wait for a
     if (sync) CHECK(std::abs(driver->get_declination() - 87.0) < 0.0001);
 }
 
+// The site writes met the same window (#3621): a stop that only has to return is no motion to refuse for.
+TEST_CASE("Celestron CGX USB Telescope Driver - site writes wait for an idle stop to publish completion",
+          "[celestron][cgx][telescope][integration][3621]") {
+    using namespace std::chrono_literals;
+    bool longitude = false;
+    bool returns_in_time = true;
+    SECTION("SiteLatitude") {}
+    SECTION("SiteLongitude") { longitude = true; }
+    SECTION("worker does not return in time") { returns_in_time = false; }
+    alpacacore::test::Latch stopped;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    auto info = test_info();
+    info.port_path = mount.slave_path();
+    alpacacore::test::FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info, clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    driver->set_connected(true);
+    alpacacore::vendor::celestron::set_stop_completion_hook_for_testing(*driver, [&] { stopped.block(); });
+    driver->abort_slew();
+    REQUIRE(stopped.wait_entered());
+
+    auto write = std::async(std::launch::async, [&] {
+        if (longitude)
+            driver->set_site_longitude(15.0);
+        else
+            driver->set_site_latitude(-45.0);
+    });
+    const bool waiting = clock.wait_for_waiters(1, 10s);
+    // The wait holds no lock a getter takes, and the old site is served until it ends.
+    CHECK(driver->get_site_latitude() == 45.0);
+    CHECK(driver->get_site_longitude() == -75.0);
+    if (!returns_in_time) clock.advance(100ms);
+    const bool timed_out = !returns_in_time && write.wait_for(10s) == std::future_status::ready;
+    stopped.release();
+    CHECK(write.wait_for(10s) == std::future_status::ready);
+    CHECK(waiting);
+    if (returns_in_time) {
+        CHECK_NOTHROW(write.get());
+    } else {
+        CHECK(timed_out);
+        require_alpaca_error([&] { write.get(); }, alpacacore::AlpacaError::InvalidOperation);
+    }
+    CHECK(driver->get_site_latitude() == (returns_in_time && !longitude ? -45.0 : 45.0));
+    CHECK(driver->get_site_longitude() == (longitude ? 15.0 : -75.0));
+}
+
 TEST_CASE("Celestron CGX USB Telescope Driver - FindHome refuses a stop whose slot is still returning",
           "[celestron][cgx][telescope][integration]") {
     using namespace std::chrono_literals;
