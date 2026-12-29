@@ -1502,8 +1502,12 @@ public:
         }
 
         StateLock lock = initiator_lock();
-        util::check_move_axis_state(kCommandLimits, abs_rate == 0.0, GateChecks{*this, "MoveAxis"});
-        if (abs_rate > 0.0) {  // #2770: a stop is never refused
+        // #3905: nothing holds a stop back, neither a latched fault nor the status read the parked check may need. Both
+        // are looked at once it is on the wire, as in AbortSlew.
+        if (abs_rate == 0.0) {
+            check_connected(/*allow_fault=*/true);
+        } else {
+            util::check_move_axis_state(kCommandLimits, /*stop=*/false, GateChecks{*this, "MoveAxis"});
             refuse_unchecked_jog_locked();
             refuse_jog_past_floor_locked(axis, rate);
         }
@@ -1551,6 +1555,9 @@ public:
             }
         }
 
+        // The stop is blind: over a faulted link nothing says that the mount heard it, so the jog and its cap stay.
+        if (rate == 0.0) check_connected();
+
         // The cap this move replaces or ends sends no stop from here on (decision 0006 rules 3 and 6). Its stop runs
         // under the operation lock this call holds, and checks its stop reason there, so a body that woke at its
         // deadline while the rate command was on the wire finds itself cancelled. A rate command that threw never
@@ -1558,10 +1565,18 @@ public:
         move_axis_cap_.cancel(axis);
         std::optional<util::MoveAxisCap::Ticket> cap;
         if (rate == 0.0) {
+            // #2856: here too, because no route notes a stop that throws below or a refused cap's emergency stop.
+            move_axis_leases().note_axis_stopped(axis);
             if (axis == 0) {
                 axis_move_active_primary_ = false;
             } else {
                 axis_move_active_secondary_ = false;
+            }
+            // Issue #2522: a stop cancels its axis, so a slew, Park or FindHome body, which owns both, stands down.
+            motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
+            if (parked_per_successful_read_locked()) {
+                tracking_state_before_move_.reset();
+                throw AlpacaException("MoveAxis is not allowed while parked", AlpacaError::InvalidWhileParked);
             }
             restore_tracking_when_axes_idle_locked();
         } else {
@@ -1583,11 +1598,9 @@ public:
         // goto failed.
         // A GOTO a status refresh already saw stopped is finished (issue #2063), not driver motion.
         const DriverMotion motion = (slew_in_progress_ && !goto_seen_stopped_) ? DriverMotion::Goto : driver_motion_;
-        // Issue #2522: a moving MoveAxis claims its own axis and a stop cancels it, so a slew, Park or FindHome body,
-        // which owns both axes, stands down either way; a PulseGuide claims nothing (see motion_owner_).
-        if (rate == 0.0) {
-            motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
-        } else {
+        // Issue #2522: a moving MoveAxis claims its own axis (a stop cancelled it above), so a slew, Park or FindHome
+        // body, which owns both axes, stands down either way; a PulseGuide claims nothing (see motion_owner_).
+        if (rate != 0.0) {
             motion_owner_.claim(util::MotionCommand::MoveAxis, axis);
         }
         supersede_slew_dispatch_locked();
@@ -2093,7 +2106,6 @@ public:
         // read must answer normally again. Clear unconditionally (a
         // soft-failed goto never set is_slewing).
         motion_owner_.cancel(util::MotionOwner::kBothAxes);
-        move_axis_cap_.cancel_all();
         invalidate_slew_error_locked();
         end_fast_cache_grace_locked();
         // open-astro#768: the stop is sent even when the frame says the
@@ -2110,6 +2122,8 @@ public:
             throw AlpacaException(std::string("AbortSlew failed: ") + e.what(),
                                   AlpacaError::DriverException);
         }
+        // #3905: only once the stop is out. A cap that woke meanwhile waits for the operation lock this call holds.
+        move_axis_cap_.cancel_all();
         const bool parked = !faulted && parked_per_successful_read_locked();
         // Issue #2000, ITelescopeV4 AbortSlew: an equatorial slew ends with Tracking on, and an aborted MoveAxis
         // returns Tracking to its state before the motion. The firmware reports tracking off for a whole GOTO and
@@ -3783,7 +3797,7 @@ private:
         } else {
             ALPACA_LOG_INFO("iOptron", last_slew_error_);
         }
-        request_stop_verify_locked(restore_tracking);
+        request_stop_verify_locked(restore_tracking, /*stop_went_out=*/!stop_failed);
         return true;
     }
 
@@ -3800,7 +3814,11 @@ private:
     // (start_pending_stop_verify(), decision 0006 rule 4). The check observes both axes as they stand now
     // (util::MotionOwner::observe()): a newer claim (a GOTO, Park, FindHome, MoveAxis) or a stop (AbortSlew,
     // MoveAxis(axis, 0), a disconnect) ends it. The MoveAxis cap verifies its own stop (move_axis_cap_hooks()).
-    void request_stop_verify_locked(std::optional<bool> restore_tracking = std::nullopt) const {
+    // `stop_went_out` false (a bound's stop that failed): the check verifies nothing before its resend went out
+    // (#3905).
+    void request_stop_verify_locked(std::optional<bool> restore_tracking = std::nullopt,
+                                    bool stop_went_out = true) const {
+        stop_verify_went_out_ = stop_went_out;
         stop_verify_claim_ = motion_owner_.observe(util::MotionOwner::kBothAxes);
         unverified_stop_ = stop_verify_claim_;
         stop_verify_restore_tracking_ = restore_tracking;
@@ -3826,13 +3844,17 @@ private:
     void start_pending_stop_verify() const noexcept {
         if (!stop_verify_pending_.load()) return;
         util::MotionClaim claim;
+        bool stop_went_out = true;
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
             if (!stop_verify_pending_.exchange(false) || !connected_) return;
             claim = stop_verify_claim_;
+            stop_went_out = stop_verify_went_out_;
         }
         try {
-            stop_verify_.start([this, claim](util::OperationContext& ctx) { run_stop_verify(ctx, claim); });
+            stop_verify_.start([this, claim, stop_went_out](util::OperationContext& ctx) {
+                run_stop_verify(ctx, claim, stop_went_out);
+            });
         } catch (const std::exception& e) {
             note_stop_verify_start_failure(claim, e.what());
         } catch (...) {
@@ -3875,14 +3897,15 @@ private:
         return StateLock(lock_gate_);
     }
 
-    // The body of the stop check (#2760, the shared util::run_verified_stop): the stop already went out, so the first
-    // send_stop is skipped. Every 250 ms the mount's status and position are read; the stop is verified when the
-    // status shows no motion and two position reads 500 ms apart agree within 30 arcsec, and sent again (:Q# with
-    // :qR#/:qD#) when a 1 s round ends unverified, 3 stops in all. One that never verifies leaves
-    // util::kStopNotVerifiedText for Slewing, until the next command or a reconnect clears it. Every hook takes the
-    // operation lock for its own exchange only. The body ends, sending nothing more, as soon as it is cancelled (a
-    // disconnect, an AbortSlew that reaps it) or a newer claim or stop reached either axis.
-    void run_stop_verify(util::OperationContext& ctx, const util::MotionClaim& claim) const {
+    // The body of the stop check (#2760, the shared util::run_verified_stop): the caller already sent the stop, so the
+    // first send_stop is skipped (it counts as failed when that stop was not sent, util::caller_sent_first_stop()).
+    // Every 250 ms the mount's status and position are read; the stop is verified when the status shows no motion and
+    // two position reads 500 ms apart agree within 30 arcsec, and sent again (:Q# with :qR#/:qD#) when a 1 s round ends
+    // unverified, 3 stops in all. One that never verifies leaves util::kStopNotVerifiedText for Slewing, until the next
+    // command or a reconnect clears it. Every hook takes the operation lock for its own exchange only. The body ends,
+    // sending nothing more, as soon as it is cancelled (a disconnect, an AbortSlew that reaps it) or a newer claim or
+    // stop reached either axis.
+    void run_stop_verify(util::OperationContext& ctx, const util::MotionClaim& claim, bool stop_went_out) const {
         const auto owns_locked = [&] {
             if (connected_ && !link_lost() && ctx.stop_reason() == util::StopReason::None &&
                 motion_owner_.stop_reason(claim) == util::StopReason::None) {
@@ -3891,10 +3914,10 @@ private:
             stop_verify_.cancel();  // ends the body at its next check; never blocks
             return false;
         };
-        bool first_stop_already_sent = true;
+        bool first_call = true;
         bool seen_moving = false;
         const auto send_stop = [&] {
-            if (std::exchange(first_stop_already_sent, false)) return;
+            if (util::caller_sent_first_stop(first_call, stop_went_out)) return;
             StateLock lock(lock_gate_);
             if (!owns_locked()) return;
             const Wire protocol = wire();
@@ -5132,6 +5155,7 @@ private:
     // lock, the observed claim under mutex_.
     mutable std::atomic<bool> stop_verify_pending_{false};
     mutable util::MotionClaim stop_verify_claim_{};
+    mutable bool stop_verify_went_out_ = true;  // under mutex_; false: the stop to check could not be sent (#3905)
     // The watch of a stop not yet verified, for this session; relink_stop_ outlives it (#3348). Under mutex_.
     mutable std::optional<util::MotionClaim> unverified_stop_{};
     mutable std::chrono::steady_clock::time_point park_override_until_{};

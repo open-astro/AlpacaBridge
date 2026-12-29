@@ -3922,6 +3922,19 @@ TEST_CASE("Bisque MoveAxis - a cap stop the mount ignores is sent 3 times and Sl
     rig.mount.drift_ra_step_hours = 0.0;
 }
 
+// #3905: the position holds still here, as it reads during a jog slower than the still tolerance. Stops that TheSkyX
+// refused must not count as verified by it.
+TEST_CASE("Bisque MoveAxis - a cap stop that TheSkyX refuses is sent 3 times although the mount reads still",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.move(0, 0.5);
+    rig.mount.fail_move_stop = true;
+    rig.advance_caps(std::chrono::seconds(61));
+    CHECK(rig.mount.move_stops.load() == 3);
+    CHECK(contains(slewing_failure(*rig.driver), alpacacore::util::kStopNotVerifiedText));
+    rig.mount.fail_move_stop = false;
+}
+
 // #2651: a move whose cap the slot cannot start is stopped and the MoveAxis fails (fail closed).
 TEST_CASE("Bisque MoveAxis - a cap the slot cannot start stops the axis and fails the MoveAxis",
           "[bisque][telescope][goto-safety][taskclock]") {
