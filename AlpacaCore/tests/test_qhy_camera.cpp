@@ -6761,6 +6761,7 @@ TEST_CASE("QHY Camera Driver - a bare pull on an idle cooled camera is found by 
     CHECK(consume_link_lost_at_for_testing(*driver).has_value());
     // Connected reads false before the telemetry thread closes the dead handle, so wait for the close.
     REQUIRE(wait_until([&] { return fake.call_count("close_camera") > 0; }, std::chrono::seconds(5)));
+    (void)sdk.is_camera_listed("fake-qhy-0");  // queued behind the close, so the close has finished (#4223)
     CHECK(fake.ref_count("fake-qhy-0") == 0);
     // The poll ended with the link: nothing asks the closed handle again before a Connect.
     const int asked = fake.call_count("is_control_available");

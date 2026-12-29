@@ -544,8 +544,13 @@ TEST_CASE("iOptron Alt/Az correction - a command that ends the slew before the c
         rig.driver->set_connected(true);
         wait_for_ioptron_connect_parked(rig.clock);
     }
-    for (int i = 0; i < 12; ++i) advance_polling(rig.clock, 250ms);  // the stop check of AbortSlew ends too
-    CHECK(rig.driver->get_slewing() == (command == "MoveAxis" || command == "Park" || command == "FindHome"));
+    for (int i = 0; i < 12; ++i) advance_polling(rig.clock, 250ms);
+    if (command == "MoveAxis" || command == "Park" || command == "FindHome") {
+        CHECK(rig.driver->get_slewing());
+    } else {
+        // The stop check runs on its own thread and loses the steps made before a busy host has started it.
+        CHECK(step_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, {.limit = 10s}));
+    }
     if (command == "MoveAxis") rig.driver->move_axis(0, 0.0);
     CHECK(rig.ends() == "");
     advance_polling(rig.clock, 5s);
