@@ -1420,17 +1420,19 @@ public:
     bool get_at_home() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
+        const MountStatus status = served_status_locked();
         raise_motion_error_locked(MotionKind::Home);
         // An aborted or limit-stopped switch home on OnStepX before 10.30f re-zeroed the axes where they stopped, so
         // the 'H' is not at home (home_position_untrusted_).
-        return served_status_locked().is_at_home && !home_position_untrusted_;
+        return status.is_at_home && !home_position_untrusted_;
     }
 
     bool get_at_park() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
+        const MountStatus status = served_status_locked();
         raise_motion_error_locked(MotionKind::Park);
-        return served_status_locked().is_parked;
+        return status.is_parked;
     }
 
     double get_azimuth() const override {
