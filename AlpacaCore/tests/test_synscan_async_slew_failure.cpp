@@ -7150,6 +7150,36 @@ TEST_CASE("SynScan AbortSlew - the next Connect sends a stop that was not verifi
     driver->set_connected(false);
 }
 
+// Two positions that agree do not show that the mount stopped when no stop went out: a motion slower than the still
+// tolerance reads the same. The polls clear the stop owed to the next Connect only after an AbortSlew that sent one.
+TEST_CASE("SynScan AbortSlew - polls that read the mount still do not clear a stop that was never sent (#3905)",
+          "[synscan][telescope][goto-safety][send-fault]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(*st, server, clock);
+    SendFault fault(EHOSTUNREACH, [](const std::string& command) { return command == "M"; });
+    fault.arm();
+    CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) != 0);
+    fault.disarm();
+    const bool sent_later = GENERATE(false, true);
+    INFO((sent_later ? "then an AbortSlew that goes out" : "no stop goes out"));
+    st->goto_seen.store(false);  // the handset shows no GOTO, and its position holds still
+    if (sent_later) alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    for (int n = 0; n < 12; ++n) {
+        clock.advance(1s);
+        (void)clock.wait_for_woken_settled(5s);
+        alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    }
+    driver->set_connected(false);
+    const int stops = st->command_count('M');
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+    CHECK(st->command_count('M') == stops + (sent_later ? 0 : 1));
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan AbortSlew - the stop of a mount at rest is not sent again by the next Connect (#4029)",
           "[synscan][telescope][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;

@@ -18,6 +18,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/motion_guards.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 
 #include <algorithm>
@@ -686,6 +687,29 @@ TEST_CASE("SynScan slot - an AbortSlew that cannot be sent leaves the MoveAxis i
     fault.disarm();
     REQUIRE(axis_stops(rig, 1) == 0);
     CHECK(step_cap_until(rig, cap, [&] { return axis_stops(rig, 1) > 0; }));
+}
+
+// The handset's position holds still here, as it reads during a jog slower than the still tolerance (30 arcsec in
+// 500 ms). A limit stop that was never sent must not count as verified by it.
+TEST_CASE(
+    "SynScan slot - a MoveAxis limit stop that cannot be sent is sent again although the axis reads still (#3905)",
+    "[synscan][telescope][slot][goto-safety][send-fault]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    SendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'P'; });
+    Rig rig;
+    const auto cap = jog_capped(rig, 1);
+    fault.arm();
+    REQUIRE(step_cap_until(rig, cap, [&] { return fault.failed() > 0; }));
+    const bool recovers = GENERATE(true, false);
+    INFO((recovers ? "the next stop goes out" : "no stop goes out"));
+    if (recovers) fault.disarm();
+    std::string error;
+    REQUIRE(step_cap_until(rig, cap, [&] {
+        return alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &error) != 0;
+    }));
+    CHECK(axis_stops(rig, 1) == (recovers ? 4 : 0));  // one stop is four frames
+    CHECK((error.find("the driver stopped it") != std::string::npos) == recovers);
+    CHECK((error.find(alpacacore::util::kStopNotVerifiedText) == std::string::npos) == recovers);
 }
 
 // The stops in front of the GOTO are on the wire when the client starts a new jog. A GOTO sent now would end it.

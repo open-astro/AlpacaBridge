@@ -784,6 +784,11 @@ void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook);
 void run_connection_check_hook();
 /// The live registered link on @p info's key, or null; opens nothing. For tests that inspect a driver's link.
 std::shared_ptr<OnStepProtocolWrapper> registered_link_for_testing(const ConnectionInfo& info);
+/// Test seam, the shape of the iOptron and SynScan ones (#2753): @p hook sees each command before it is written and
+/// returns 0 to write it or an errno to fail that write with, nothing written and the link left up, as a send timeout
+/// or EHOSTUNREACH fails on a live link. An empty function clears it. The hook runs under the link's exchange lock and
+/// must not call the link.
+void set_send_fault_for_testing(std::function<int(const std::string& command)> hook);
 /// Where the serial auto-detect scan (enumerate_onstep_ports()) looks and how long its probe waits for a board to
 /// boot, so a test can scan a directory of links to pseudo-terminals with a fake sysfs tree beside it (#2885; the
 /// catalog::AttachedDeviceRoots shape). Production keeps these defaults.

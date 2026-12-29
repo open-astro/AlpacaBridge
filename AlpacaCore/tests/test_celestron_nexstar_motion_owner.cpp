@@ -14,6 +14,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/motion_guards.h>
 #include <alpacacore/vendor/celestron/celestron_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
 
@@ -909,6 +910,22 @@ TEST_CASE("Celestron motion owner - a MoveAxis at rate 0 that fails keeps Slewin
         return slewing_error(*rig.driver).find("the longest allowed; the driver stopped it") != std::string::npos;
     }));
     CHECK(zero_rate_stops(*rig.st, 1) > stops);
+}
+
+// #3905: the handset's position holds still here, as it reads during a jog slower than the still tolerance. The limit's
+// stops that all got no answer must not count as verified by it.
+TEST_CASE("Celestron motion owner - a MoveAxis limit whose stops are all lost is not reported as stopped (#3905)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    NexstarRig rig(300, kKnownModel);
+    const auto cap = jog_capped(rig, 1);
+    const int stops = zero_rate_stops(*rig.st, 1);
+    rig.lose_rate_stops = 1000;
+    CHECK(step_body_until(rig, cap, [&] {
+        return slewing_error(*rig.driver).find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
+    }));
+    CHECK(rig.lose_rate_stops.load() <= 997);
+    CHECK(zero_rate_stops(*rig.st, 1) == stops);
+    rig.lose_rate_stops = 0;
 }
 
 // #3905: a rate 0 to an axis that no MoveAxis moves has no limit to end the stored text, so only the call throws.
