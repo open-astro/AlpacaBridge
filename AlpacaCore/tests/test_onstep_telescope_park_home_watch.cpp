@@ -16,12 +16,14 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <exception>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -680,6 +682,109 @@ TEST_CASE("OnStep home watch - a home someone else started right after a GOTO is
     SECTION("synchronous, a home with no switches: 'h' with a GOTO") { synchronous_slew_over("phEW180#"); }
     SECTION("poll, a home on switches: 'h' with no GOTO") { poll_over("NphgEW180#"); }
     SECTION("poll, a home with no switches: 'h' with a GOTO") { poll_over("phEW180#"); }
+}
+
+// OnStepX 10.30h answers :hP# '0' with :GE# 17 (controller in standby) while the mount is not enabled (Park.cpp:111;
+// the axes are off after a boot, Mount.cpp:109-111), and enables it only afterwards (Park.cpp:123). Tracking on enables
+// it (Mount.cpp tracking()), so a Park that meets code 17 sends :Te# and :hP# again, in the same sequence. A second
+// refusal puts tracking back off (:Td#) and names the second code. OnStep 4.x is not asked to.
+// Falsified by: try_park_or_home_locked() not calling park_after_standby_locked() for code 17 (no retry: Park throws
+// "controller in standby"); park_after_standby_locked() sending no :Te# (the second :hP# is refused again);
+// park_after_standby_locked() sending no :Td# before it throws (the second-refusal section); throwing the first code
+// instead of the second (the text); dropping the `onstepx_` test in try_park_or_home_locked() (the 4.x section sends
+// :Te#).
+TEST_CASE("OnStep park - a park refused in standby right after a boot enables the mount with :Te# and goes on",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    const auto commands_from = [&](std::size_t from) {
+        // From the first :hP# (a :GU# status read comes before it).
+        auto all = rig.mount->commands();
+        auto first = all.begin() + static_cast<std::ptrdiff_t>(from);
+        first = std::find(first, all.end(), ":hP#");
+        return std::vector<std::string>(first, all.end());
+    };
+    SECTION("taken after :Te#") {
+        connect_rates(rig, "10.30h");
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) == 0) rig.mount->unscript(":hP");  // tracking on enabled the mount
+        });
+        const auto before = rig.mount->commands().size();
+        CHECK_NOTHROW(rig.driver->park());
+        rig.mount->set_on_command(nullptr);
+        const auto sent = commands_from(before);
+        REQUIRE(sent.size() >= 4);
+        CHECK(sent[0] == ":hP#");
+        CHECK(sent[1] == ":GE#");
+        CHECK(sent[2] == ":Te#");
+        CHECK(sent[3] == ":hP#");
+        CHECK(rig.mount->count(":Td#") == 0);
+        CHECK(rig.driver->get_slewing());  // the park runs
+    }
+    SECTION("refused again: tracking goes back off and the second code is named") {
+        connect_rates(rig, "10.30h");
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) == 0) rig.mount->refuse(":hP", "19#");  // a different refusal the second time
+        });
+        const auto before = rig.mount->commands().size();
+        const auto [code, message] = thrown_by([&] { rig.driver->park(); });
+        rig.mount->set_on_command(nullptr);
+        CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+        CHECK(contains(message, "Park refused by the mount (goto already active)"));
+        const auto sent = commands_from(before);
+        REQUIRE(sent.size() >= 5);
+        CHECK(sent[0] == ":hP#");
+        CHECK(sent[1] == ":GE#");
+        CHECK(sent[2] == ":Te#");
+        CHECK(sent[3] == ":hP#");
+        CHECK(sent[4] == ":GE#");
+        CHECK(rig.mount->count(":Td#") == 1);
+        CHECK(rig.mount->count(":Te#") == 1);
+    }
+    SECTION("the second :hP# reads '0' but :GE# says 00: taken, as for the first") {
+        connect_rates(rig, "10.30h");
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) == 0) rig.mount->script(":hP", "0");  // answers '0', leaves :GE# 00
+        });
+        CHECK_NOTHROW(rig.driver->park());
+        rig.mount->set_on_command(nullptr);
+        CHECK(rig.mount->count(":Td#") == 0);
+        CHECK(rig.driver->get_slewing());
+    }
+    SECTION("the second :hP# gets no :GE# or :GU# answer: the park fails and a stop is owed") {
+        connect_rates(rig, "10.30h");
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) == 0) {
+                rig.mount->script(":hP", "0");
+                rig.mount->script(":GE", "");
+                rig.mount->script(":GU", "");
+            }
+        });
+        const auto [code, message] = thrown_by([&] { rig.driver->park(); });
+        rig.mount->set_on_command(nullptr);
+        rig.mount->unscript(":GE");
+        rig.mount->unscript(":GU");
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "the mount did not answer after the command"));
+        CHECK(rig.mount->count(":Td#") == 0);  // the mount may have taken the park: tracking is left alone
+    }
+    SECTION("OnStep 4.x with code 17 sends no :Te#") {
+        connect_rates(rig, "4.24s");
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        const auto message = thrown_by([&] { rig.driver->park(); }).second;
+        CHECK(contains(message, "Park refused by the mount (controller in standby)"));
+        CHECK(rig.mount->count(":Te#") == 0);
+        CHECK(rig.mount->count(":Td#") == 0);
+        CHECK(rig.mount->count(":hP#") == 1);
+    }
 }
 
 // OnStep 4.x: a pulse guide shows 'g' with 'G', which is no home (get_slewing_locked()). A FindHome that has shown

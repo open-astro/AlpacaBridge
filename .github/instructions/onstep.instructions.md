@@ -1091,6 +1091,13 @@ command channel. Nothing scans the network; the host is typed in.
     takes about 1 s longer) and `:hC#` hold the operation lock, so nothing lands between `:hP#` and
     its `:GE#`, and run with `mutex_` free (decision 0016, #1449; see "Locks" above). A `Park` while one
     runs (`I`), or a `FindHome` while one runs (`h`), is a no-op.
+- **Park right after a controller boot** (OnStepX only): `Park::request()` answers `:hP#` code 17 (controller in
+  standby) while the mount is not enabled (`Park.cpp:111`), and enables it only afterwards (`Park.cpp:123`); the axes
+  are off after a boot (`Mount.cpp:109-111`, `MOUNT_ENABLE_IN_STANDBY OFF`), and tracking on enables them
+  (`Mount.cpp` `tracking()`, ~l.399-406). On code 17 the driver sends `:Te#` and `:hP#` once more inside the same
+  sequence (`park_after_standby_locked()`); the park stops tracking itself. A second refusal sends `:Td#` and names the
+  second code; OnStep 4.x is unchanged. Tests: "OnStep park - a park refused in standby right after a boot..."
+  (`test_onstep_telescope_park_home_watch.cpp`).
 - **The first post-Connect `DeviceState` reads no serial port** (#1242, #1783). The connect seeds
   the frame (`:GU#`, `:GRa#`/`:GDe#`, the site when the config did not set it, `:GA#`/`:GZ#`), and
   from then on the getters and `DeviceState` answer from memory, so a `DeviceState` never waits on the

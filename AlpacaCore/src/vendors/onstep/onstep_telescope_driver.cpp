@@ -169,6 +169,8 @@ constexpr util::TelescopeCommandLimits kCommandLimits = [] {
 }();
 constexpr int kCeSlewInMotion = 22;
 constexpr int kCeTrue = 25;
+// "controller in standby": OnStepX 10.30h Park::request() while the mount is not enabled
+constexpr int kCeStandby = 17;
 constexpr int kCeNotParked = 11;
 constexpr int kCeParked = 9;       // "already parked" (OnStep 4.x answers a park of a parked mount with it)
 constexpr int kCeSlewInPark = 18;  // "mount parked or parking" (OnStep 4.x answers a home of a parked mount with it)
@@ -669,6 +671,9 @@ private:
         }
         void start_tracking(bool use_enable_command) const {
             call([&](auto& p) { p.start_tracking(use_enable_command); });
+        }
+        void stop_tracking() const {
+            call([](auto& p) { p.stop_tracking(); });
         }
         bool set_tracking_checked(bool on, bool use_enable_command) const {
             return call([&](auto& p) { return p.set_tracking_checked(on, use_enable_command); });
@@ -3318,6 +3323,9 @@ private:
         if (code == kCeNone || code == kCeTrue) {
             return ParkHomeTry::Taken;  // for a park: the reply was lost or garbled, but the mount took it
         }
+        if (!home && onstepx_ && code == kCeStandby) {
+            return park_after_standby_locked(who, protocol);
+        }
         if (!home && code == kCeParked) {
             write_status_locked([](MountStatus& status) {  // the mount says so; AtPark reads it
                 status.is_parked = true;
@@ -3346,6 +3354,30 @@ private:
             throw mount_refused(who, code);
         }
         return ParkHomeTry::Retry;
+    }
+
+    // OnStepX 10.30h answers :hP# with code 17 while the mount is not enabled (Park.cpp:111; it enables the mount only
+    // at :123, after that check), and the axes are off after a boot (Mount.cpp:109-111, MOUNT_ENABLE_IN_STANDBY OFF,
+    // the default). Tracking on enables them (Mount.cpp `tracking()` ~399-406), and the park stops tracking itself
+    // (Park.cpp:122), so :Te# and a second :hP# take it, in the caller's sequence. A second refusal puts tracking back
+    // off (:Td#) and names the second code. OnStep 4.x never gets here (the caller checks `onstepx_`).
+    ParkHomeTry park_after_standby_locked(const char* who, const Wire& protocol) {
+        int code = -1;
+        try {
+            protocol.start_tracking(true);
+            if (protocol.park()) {
+                return ParkHomeTry::Taken;
+            }
+            code = last_command_error_locked(who).value_or(-1);
+        } catch (const util::CommandUnanswered&) {
+            relink_stop_.stop_sent();  // #4029: the mount may have taken it
+            throw;
+        }
+        if (code == kCeNone || code == kCeTrue) {
+            return ParkHomeTry::Taken;  // as for the first :hP#: the reply was lost or garbled
+        }
+        protocol.stop_tracking();  // the :Te# above enabled the mount; leave it as it was
+        throw mount_refused(who, code);
     }
 
     // :GE# with no code is firmware without it, or a mount that stopped

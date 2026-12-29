@@ -1100,6 +1100,9 @@ public:
     // af1d26bf, which would cancel a lunar, solar or King selection).
     void start_tracking(bool use_enable_command) { send_command_blind(use_enable_command ? ":Te#" : ":ST60.164275#"); }
 
+    // OnStepX: :Td# stops tracking (Mount.command.cpp ~470), as :ST0# does; the reply is drained.
+    void stop_tracking() { send_command_blind(":Td#"); }
+
     // A numeric reply: one bare digit, no '#' (OnStepX ProcessCmds.cpp).
     bool set_tracking_checked(bool on, bool use_enable_command) {
         const char* const start = use_enable_command ? ":Te#" : ":ST60.164275#";
@@ -2143,6 +2146,8 @@ std::string OnStepProtocolWrapper::sync_to_target() { return pimpl_->sync_to_tar
 void OnStepProtocolWrapper::abort_slew(bool drain_ack) { pimpl_->abort_slew(drain_ack); }
 
 void OnStepProtocolWrapper::start_tracking(bool use_enable_command) { pimpl_->start_tracking(use_enable_command); }
+
+void OnStepProtocolWrapper::stop_tracking() { pimpl_->stop_tracking(); }
 
 bool OnStepProtocolWrapper::set_tracking_checked(bool on, bool use_enable_command) {
     return pimpl_->set_tracking_checked(on, use_enable_command);
