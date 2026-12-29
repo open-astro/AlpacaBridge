@@ -530,19 +530,19 @@ constexpr auto kParkHomeBoundCap = std::chrono::hours(24);
 // 0.5 deg/s base flipping at the slowest preset (720 s), and a GOTO still running after it is a fault on any mount.
 constexpr double kGotoTravelSeconds = kParkHomeTravelSeconds / 2.0;
 constexpr auto kGotoBoundCap = std::chrono::minutes(20);
-// The verified stop's budget (util::kStopVerifyBudget, 3 s) is too short for a slow mount: OnStepX brakes over
-// SLEW_ACCELERATION_DIST (5 degrees by default, Config.defaults.h:904; a build can change it), so from full slew a stop
-// takes up to 2 x 5 degrees / the base slew rate (6.7 s at 1.5 deg/s, a DIY OnStepX 10.30h controller, 2026-12: the
-// MoveAxis cap logged "the stop failed" while the axis was still decelerating). The budget is that time with a
-// kStopBrakingMargin, never under the default, and at most kStopBudgetCap (15 s). OnStepX keeps the braking distance
-// at every slew preset (Goto.cpp:967-984), so the time is 2 x SLEW_ACCELERATION_DIST / speed: 10 s at the 1.0 deg/s
-// default (SLEW_RATE_BASE_DESIRED, Config.defaults.h:895), times the margin 15 s; a faster base gets less (1.5 deg/s:
-// 10 s; 5 deg/s and up: the 3 s floor). A :Q# of a GOTO brakes over SLEW_RAPID_STOP_DIST (2 degrees, :907), 8 s at the
-// 0.5x preset; a stop of a MoveAxis (Guide.cpp:113/183) over the 5 degrees, 20 s at 0.5x, so only that stop, or a
-// base rate below the default, can report a false "the stop failed". The budget follows the base rate, not the preset.
+// The verified stop's budget (util::kStopVerifyBudget, 3 s) is too short for a slow mount (a DIY OnStepX 10.30h
+// controller at 1.5 deg/s, 2026-12: the MoveAxis cap logged "the stop failed" while the axis was still braking).
+// OnStepX keeps the braking distance at every slew-speed preset (Goto.cpp:967-984; 0.5x-2x of the base rate, a user
+// setting at run time), so a slower preset brakes longer. A MoveAxis stop brakes over SLEW_ACCELERATION_DIST (5
+// degrees, Config.defaults.h:904; Guide.cpp:113/183), so at the 0.5x preset (Goto.command.cpp:572-576) it takes 2 x 5 /
+// (0.5 x base) = 20 / base s: 20 s at the 1.0 deg/s default (SLEW_RATE_BASE_DESIRED, :895). The budget adds kStopSpare
+// for the stillness check, never under the default, at most kStopBudgetCap. AbortSlew of a GOTO uses the 2 degree rapid
+// stop (SLEW_RAPID_STOP_DIST, :907) and is shorter. A base rate under about 0.87 deg/s hits the cap and can still
+// report "the stop failed" at the 0.5x preset while it brakes.
 constexpr double kStopBrakingDegrees = 2.0 * 5.0;
-constexpr double kStopBrakingMargin = 1.5;
-constexpr auto kStopBudgetCap = std::chrono::seconds(15);
+constexpr double kSlowestPresetFactor = 0.5;
+constexpr auto kStopSpare = std::chrono::seconds(2);
+constexpr auto kStopBudgetCap = std::chrono::seconds(25);
 
 }  // namespace
 
@@ -4498,10 +4498,10 @@ private:
 
     // #2296: the park and home bound from the mount's base slew rate (kParkHomeTravelSeconds / deg/s, clamped to
     // [kParkHomeBoundFloor, kParkHomeBoundCap]), and the GOTO bound from the same rate (#3755, kGotoTravelSeconds /
-    // deg/s, clamped to [kGotoBoundFloor, kGotoBoundCap]), and the verified stop's budget (kStopBrakingMargin *
-    // kStopBrakingDegrees / deg/s, never under util::kStopVerifyBudget, at most kStopBudgetCap), read at connect with
-    // the operation lock held. A rate that does not read keeps the floors and the default budget; a lost link is left
-    // to the connect's link check that follows, as for the other seed reads.
+    // deg/s, clamped to [kGotoBoundFloor, kGotoBoundCap]), and the verified stop's budget (kStopBrakingDegrees /
+    // (kSlowestPresetFactor * deg/s) + kStopSpare, never under util::kStopVerifyBudget, at most kStopBudgetCap), read
+    // at connect with the operation lock held. A rate that does not read keeps the floors and the default budget; a
+    // lost link is left to the connect's link check that follows, as for the other seed reads.
     void seed_motion_bounds_locked() {
         std::optional<double> base;
         try {
@@ -4512,9 +4512,9 @@ private:
         if (!base) {
             return;
         }
-        const double stop_seconds =
-            std::min(kStopBrakingMargin * kStopBrakingDegrees / *base,
-                     std::chrono::duration<double>(kStopBudgetCap).count());  // capped in double before the cast
+        const double stop_seconds = std::min(
+            kStopBrakingDegrees / (kSlowestPresetFactor * *base) + std::chrono::duration<double>(kStopSpare).count(),
+            std::chrono::duration<double>(kStopBudgetCap).count());  // capped in double before the cast
         stop_budget_ms_ = std::max(std::chrono::milliseconds(util::kStopVerifyBudget),
                                    std::chrono::milliseconds(static_cast<long long>(std::ceil(stop_seconds * 1000.0))))
                               .count();
