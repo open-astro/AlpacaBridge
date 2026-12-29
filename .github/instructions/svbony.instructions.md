@@ -46,6 +46,11 @@ SDK location: `AlpacaCore/external/SVBONY/lib/armv8/`, headers under `external/S
 - The checksum is the sum modulo 256, not the SV241's modulo 255.
 - `MaxStep` is the max position the focuser reports. When it reports none, Move is refused: clamping to 0 would run the drawtube in.
 - A motor that is still for `kStillBound` away from the target has failed the move, and `IsMoving` raises it with the motor fault the focuser names. The vendor driver never reports one.
+- **A stale frame, getter by getter** ([decision 0010](../../docs/decisions/0010-snapshot-served-state.md) rule 6). Every getter below throws `DriverException` while a fault is latched and `NotConnected` once the link is lost.
+  - `Position`: a stale frame is served as the last position read.
+  - `IsMoving`: a stale frame is served as the last motion state. A Move sets it to true at once, and only a frame measured after the Move, or a Halt, ends it. A kept failed move throws `DriverException`.
+  - `MaxStep` and `MaxIncrement`: a stale frame is served as the last max position read. `Move` clamps to the same value.
+  - `Temperature`: read every `kTemperaturePeriod` and served as the last reading, on a clock of its own: once that reading is `util::kLinkStalenessBound` old it throws `DriverException`, even with a fresh frame. A reply that says "no reading" is `PropertyNotImplemented`.
 - `sv242_usb_tokens()` assumes the SV241's CH340 bridge until a real unit is read.
 - `open_link()` drops DTR and RTS after the open, as the vendor driver runs with both low. The handshake asks again for up to 4 s in case the open restarts the focuser. If it does, compare the SV241's B0 parking (`open_sv241_link()`).
 - **A probe never takes a port off B0** (`configure_probe_tty()`). The SV241 has the same bridge, its driver parks the port at B0, and a change from B0 restarts the box with its outputs on. A Connect to a chosen port sets 115200. A box whose port was never parked (a fresh plug-in) still restarts at any open, so the web form says to connect it first.
