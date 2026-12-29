@@ -2367,18 +2367,20 @@ public:
     }
 
     void slew_to_coordinates(double ra, double dec) override {
-        // slew_to_target() -> slew_to_target_async() handles ensure_not_parked and
-        // claim_slew(); avoid redundant mount queries here. The Tracking
+        // start_slew() handles ensure_not_parked and claim_slew(); avoid redundant mount queries here. The Tracking
         // gate runs first, though: the target setters below write to the mount.
         util::check_equatorial_slew(kCommandLimits, ra, dec, "SlewToCoordinates",
                                     GateChecks{*this, "SlewToCoordinates"});
         set_target_right_ascension(ra);
         set_target_declination(dec);
-        slew_to_target();
+        // #3921: the caller's own pair, as SlewToCoordinatesAsync does: a client that writes the target meanwhile must
+        // not send this slew elsewhere.
+        start_slew(ra, dec);
+        wait_for_slew();
     }
 
     void slew_to_coordinates_async(double ra, double dec) override {
-        // slew_to_target_async() handles claim_slew() and the target
+        // start_slew() handles claim_slew() and the target
         // checks. The parked and Tracking gate runs here too, before the target
         // is replaced: both read cached state, and Tracking reads the mount (":GAT")
         // only when its 2 s cache has aged out.
@@ -2391,13 +2393,18 @@ public:
             target_ra_set_ = true;
             target_dec_set_ = true;
         }
-        slew_to_target_async();
+        start_slew(ra, dec);  // the caller's own pair; a concurrent target setter must not replace it (#3921)
     }
 
     void slew_to_target() override {
         // slew_to_target_async() handles ensure_not_parked and claim_slew().
         slew_to_target_async();
+        wait_for_slew();
+    }
 
+private:
+    // The end of a synchronous slew that start_slew() started, with the client's settle time.
+    void wait_for_slew() {
         // #2408 (#2396 AB-8): the poll loop stops a GOTO still running kDefaultSlewTimeout after ":MS" was accepted,
         // and Slewing then raises that, so this wait outlasts the bound by a few polls and reports the stop.
         const auto deadline = clock_.now() + kDefaultSlewTimeout + std::chrono::seconds(5);
@@ -2420,7 +2427,28 @@ public:
         throw AlpacaException("Slew operation timed out", AlpacaError::DriverException);
     }
 
+public:
     void slew_to_target_async() override {
+        check_connected();
+        ensure_not_parked("SlewToTargetAsync");
+        double target_ra = 0.0;
+        double target_dec = 0.0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!target_ra_set_ || !target_dec_set_) {
+                throw AlpacaException("Target coordinates not set", AlpacaError::ValueNotSet);
+            }
+            target_ra = target_ra_hours_;
+            target_dec = target_dec_degrees_;
+        }
+        start_slew(target_ra, target_dec);
+    }
+
+private:
+    // Starts the GOTO to the given pair, for every slew. SlewToTarget reads the shared target into it once; the others
+    // pass the pair they were called with.
+    void start_slew(double target_ra, double target_dec) {
+        if (initiator_hook_) initiator_hook_("Slew start");  // test seam, no lock held
         check_connected();
         // Pause the poll thread early so its protocol reads don't hold the
         // protocol mutex while we set up the GOTO.  ensure_not_parked and
@@ -2429,20 +2457,10 @@ public:
         poll_pause_.store(true);
         // Sibling of the move_axis M9 fix: every gate below can throw -- never
         // leave poll_pause_ stuck true.
-        double target_ra = 0.0;
-        double target_dec = 0.0;
         // Until this call returns: past the initiator_mutex_ wait and the arm.
         PendingCommand pending(*this, slew_commands_pending_);
         try {
             ensure_not_parked("SlewToTargetAsync");
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (!target_ra_set_ || !target_dec_set_) {
-                    throw AlpacaException("Target coordinates not set", AlpacaError::ValueNotSet);
-                }
-                target_ra = target_ra_hours_;
-                target_dec = target_dec_degrees_;
-            }
             util::validate_ra_dec(target_ra, target_dec, "SlewToTargetAsync");
             // ITelescopeV4: an equatorial slew with Tracking false is
             // InvalidOperation (open-astro#1274; see require_tracking_for_slew),
@@ -2665,6 +2683,7 @@ public:
         }
     }
 
+public:
     void sync_to_coordinates(double ra, double dec) override {
         util::check_sync_arguments(ra, dec, "SyncToCoordinates");
         check_connected();

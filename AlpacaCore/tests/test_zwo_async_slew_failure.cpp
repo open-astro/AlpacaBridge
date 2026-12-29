@@ -931,6 +931,49 @@ TEST_CASE("ZWO async - position reports mount feedback after GOTO", "[zwo][teles
     driver->set_connected(false);
 }
 
+// #3921: both Coordinates slews go to the pair of their own call, and SlewToTarget to the one it read as it began.
+// Another client writes the target after that and before the GOTO starts.
+TEST_CASE("ZWO async - SlewToCoordinates sends its own pair, not a target written while it starts (#3921)",
+          "[zwo][telescope][async]") {
+    enum class Form : std::uint8_t { CoordinatesAsync, Coordinates, Target };
+    const auto form = GENERATE(Form::CoordinatesAsync, Form::Coordinates, Form::Target);
+    CAPTURE(form);
+    std::atomic<bool> other_client{false};
+    Rig rig;
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (where != "Slew start" || !other_client.exchange(false)) return;
+        rig.driver->set_target_right_ascension(7.0);
+        rig.driver->set_target_declination(10.0);
+    });
+    rig.connect();
+    if (form == Form::Target) {
+        rig.driver->set_target_right_ascension(6.0);
+        rig.driver->set_target_declination(22.0);
+    }
+    other_client = true;
+    auto slew = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] {
+            if (form == Form::Target) return rig.driver->slew_to_target();
+            if (form == Form::Coordinates) return rig.driver->slew_to_coordinates(6.0, 22.0);
+            rig.driver->slew_to_coordinates_async(6.0, 22.0);
+        });
+    });
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, 5s));
+    for (int i = 0; i < 400 && slew.wait_for(10ms) != std::future_status::ready; ++i) rig.clock.advance(250ms);
+    REQUIRE(slew.wait_for(5s) == std::future_status::ready);
+    CHECK(slew.get() == 0);
+    CHECK_FALSE(other_client.load());
+    const auto sent = rig.mount.commands();
+    const auto ms = std::find(sent.rbegin(), sent.rend(), ":MS");
+    REQUIRE(ms != sent.rend());
+    const auto before_ms = [&](std::string_view prefix) {
+        const auto found = std::find_if(ms, sent.rend(), [&](const std::string& c) { return c.starts_with(prefix); });
+        return found == sent.rend() ? std::string() : *found;
+    };
+    CHECK(before_ms(":Sr").starts_with(":Sr06:00:00"));
+    CHECK(before_ms(":Sd").starts_with(":Sd+22"));
+}
+
 TEST_CASE("ZWO blocking slew - position reports mount feedback after GOTO", "[zwo][telescope][position]") {
     Rig rig;
     auto& mount = rig.mount;

@@ -52,8 +52,8 @@ void set_goto_send_hook_for_testing(TelescopeDriver& driver, std::function<void(
 /// before it claims its axis), and with "<name> sent" ("Park sent", "FindHome sent", "MoveAxis sent" for
 /// a jog, "Unpark sent") right after that command; with "MoveAxis stopped" after a MoveAxis(axis, 0) recorded its stop
 /// and released its locks, before it puts Tracking back; with "PulseGuideQueue" after a PulseGuide's checks and before
-/// it queues its pulse, and with "PulseGuide" after it decided to start the pulse drain and before it starts it (call
-/// before connecting).
+/// it queues its pulse, and with "PulseGuide" after it decided to start the pulse drain and before it starts it; and
+/// with "Slew start" once a slew has the pair it goes to and before its checks (call before connecting).
 void set_initiator_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook);
 
 /// Test-only (#2651): replaces the thread factory of both MoveAxis cap slots (one per axis), so a case can make a cap
