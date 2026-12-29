@@ -35,7 +35,8 @@ proxied type that has `Connect` is the driver's (`UpstreamProxy::Setup::platform
 - `get_utc_time()` reads the ASCOM `CCYY-MM-DDThh:mm:ss[.fff][Z]` form and refuses a year outside 1678 to 2261
   (the span of the int64 nanosecond `system_clock`, #3215) as any malformed date: a `RemoteTransportError`.
 - The reply's JSON is read by the wrapper's own reader in `remote_alpaca_client.cpp`; no JSON type leaves the wrapper
-  (decision 0013 section 4). The per-call timeout is `kRemoteCallTimeout` (5 s), not a config field.
+  (decision 0013 section 4). The per-call timeout is `kRemoteCallTimeout` (5 s), not a config field; it covers the name
+  lookup too (`CURLOPT_QUICK_EXIT` in `http_client.cpp`, #3918).
 - `get_image_array()` (the Camera, #2703) is the one call that does not hold the client's mutex across its request (rule
   6): it takes its ClientTransactionID under it and then runs beside the other calls, since a full frame can take a
   minute and the poll would wait that long, its frame aging past the loss bound. It GETs `imagearray` with
