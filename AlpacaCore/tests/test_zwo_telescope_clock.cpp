@@ -2220,7 +2220,9 @@ TEST_CASE("ZWO telescope clock - a refused pulse drain start after a redundant c
     Rig rig;
     alpacacore::vendor::zwo::set_pulse_spawn_for_testing(*rig.driver, refuse_pulse_thread);
     alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
-        if (name == "PulseGuide") rig.driver->set_connected(true);  // the task is queued, the drain not started
+        if (name != "PulseGuide") return;
+        // Another client, on its own thread: the task is queued, the drain not started.
+        std::async(std::launch::async, [&] { rig.driver->set_connected(true); }).get();
     });
     rig.connect();
     rig.advance(250ms);
