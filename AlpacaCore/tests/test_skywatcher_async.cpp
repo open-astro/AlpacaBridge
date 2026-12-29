@@ -307,12 +307,12 @@ bool call_on_clock(FakeTaskClock& clock, const std::function<void()>& call, std:
 // std::async() for a driver call that blocks on the clock and that the case then steps to its end: returns once the
 // call waits on the clock or has returned, and fails the case when neither happens.
 template <typename Fn>
-std::future<void> async_on_clock(FakeTaskClock& clock, Fn fn) {
+auto async_on_clock(FakeTaskClock& clock, Fn fn) {
     std::promise<std::thread::id> id;
     auto started = id.get_future();
     auto call = std::async(std::launch::async, [&id, fn = std::move(fn)]() mutable {
         id.set_value(std::this_thread::get_id());
-        fn();
+        return fn();
     });
     const auto caller = started.get();
     CHECK(wait_until(
@@ -11052,7 +11052,7 @@ struct GotoRig {
     };
     // Runs a driver call that may wait on the clock, and returns its Alpaca error code (0 for none).
     int call(const std::function<void()>& fn) {
-        auto done = std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of(fn); });
+        auto done = async_on_clock(clock, [&] { return alpacacore::test::worker_code_of(fn); });
         const Drain drain{clock, done};
         REQUIRE(until([&] { return done.wait_for(0s) == std::future_status::ready; }));
         return done.get();
@@ -11675,13 +11675,11 @@ TEST_CASE("SkyWatcher async - the time limit of a Dec MoveAxis leaves Tracking o
     rig.run_for(4500ms);
     rig.mount.set_stop_ramp_ms(2000);
     const int ra_stops = rig.mount.stop_count(1);
-    auto ra_jog = std::async(std::launch::async,
-                             [&] { return alpacacore::test::worker_code_of([&] { rig.driver->move_axis(0, 1.0); }); });
+    auto ra_jog = async_on_clock(
+        rig.clock, [&] { return alpacacore::test::worker_code_of([&] { rig.driver->move_axis(0, 1.0); }); });
     const GotoRig::Drain drain{rig.clock, ra_jog};
-    // In real time: the stop needs no virtual time, and the clock could use up a budget before the thread runs. RA
-    // ramps down for 2 s from here.
-    REQUIRE(wait_until([&] { return rig.mount.stop_count(1) > ra_stops; }));
-    rig.mount.set_stop_ramp_ms(0);  // the Dec stop of the time limit lands at once
+    REQUIRE(rig.mount.stop_count(1) > ra_stops);  // sent in no virtual time; RA ramps down for 2 s from here
+    rig.mount.set_stop_ramp_ms(0);                // the Dec stop of the time limit lands at once
     REQUIRE(rig.until([&] { return !rig.mount.axis_running(2); }, 1s));
     REQUIRE(ra_jog.wait_for(0s) != std::future_status::ready);  // the limit ended Dec inside the wait for RA
     REQUIRE(rig.until([&] { return ra_jog.wait_for(0s) == std::future_status::ready; }, 5s));
