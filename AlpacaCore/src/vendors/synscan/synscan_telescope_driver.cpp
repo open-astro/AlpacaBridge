@@ -1612,10 +1612,9 @@ public:
                         invalidate_readback_top_locked();
                     }
                 } catch (...) {
-                    // TODO: a jog flag with no running cap (cap restart where a restored jog flag is set).
-                    manual_axis_slewing_[axis] = true;  // the axis may still be moving
                     ALPACA_LOG_ERROR("SynScan", "PulseGuide stop after a refused timer start failed on axis " +
                                                     std::to_string(axis) + "; the axis may still be moving");
+                    bound_failed_pulse_stop(lock, axis);
                 }
             }
             throw;
@@ -1689,15 +1688,12 @@ public:
                                                     std::to_string(axis) +
                                                     "; the axis may still be moving: " + stop_error);
                 }
-                std::lock_guard<std::mutex> lock(mutex_);
+                std::unique_lock<std::mutex> lock(mutex_);
                 if (connected_) {
                     // The window stays armed for the canceller, which clears it (release_cut_short_pulse_locked()).
                     pulse_cut_short_[axis_index] = true;
                     note_blind_stop_locked();
-                    if (!stop_error.empty()) {
-                        // TODO: a jog flag with no running cap (cap restart where a restored jog flag is set).
-                        manual_axis_slewing_[axis] = true;
-                    }
+                    if (!stop_error.empty()) bound_failed_pulse_stop(lock, axis);
                 }
                 return;
             }
@@ -1782,7 +1778,7 @@ public:
                 // clear the newer window or flag the newer motion as a runaway (decision 0022 rule 2, #2263). A newer
                 // command that took the axis owns the window and the axis, so the body touches neither.
                 std::unique_lock<std::mutex> lock(mutex_);
-                const WireTurn turn(*this, lock);
+                WireTurn turn(*this, lock);
                 if (ctx.stop_reason() == util::StopReason::Superseded) {
                     return;
                 }
@@ -1790,11 +1786,11 @@ public:
                                                 " attempts on axis " + std::to_string(axis) +
                                                 " — axis may still be moving (mount runaway risk): " + last_error);
                 pulse_hold_[axis_index].clear();
-                // Surface the error state: report the axis as slewing until an
-                // AbortSlew/MoveAxis(0) or disconnect clears it.
+                // Surface the error state: report the axis as slewing until an AbortSlew/MoveAxis(0), its time limit
+                // or a disconnect clears it. The turn is passed on first: the stop of a refused cap takes its own.
                 if (connected_) {
-                    // TODO: a jog flag with no running cap (cap restart where a restored jog flag is set).
-                    manual_axis_slewing_[axis] = true;
+                    turn.release();
+                    bound_failed_pulse_stop(lock, axis);
                 }
             }
         }
@@ -3103,11 +3099,21 @@ private:
         return CapStart{ticket, ++manual_axis_move_id_[axis]};
     }
 
-    // A landing move that no MoveAxis started (#3921). Its cap has no news for Slewing when it stops the axis.
-    std::optional<CapStart> bound_failed_landing_move_locked(int axis) {
+    // The same for a landing move or a guide pulse, which no MoveAxis started (#3921). Its cap has no news for Slewing
+    // when it stops the axis.
+    std::optional<CapStart> bound_unstopped_axis_locked(int axis) {
         const std::optional<CapStart> bound = bound_unknown_rate_outcome_locked(axis, std::nullopt);
         if (bound) cap_explained_move_id_[axis] = bound->move_id;
         return bound;
+    }
+
+    // The stop of a guide pulse failed (#3921): the axis may run on at the guide rate, so it reads as moving, also over
+    // a lost link, and gets the cap. `lock` (mutex_) is held on entry and released on return.
+    void bound_failed_pulse_stop(std::unique_lock<std::mutex>& lock, int axis) {
+        manual_axis_slewing_[axis] = true;
+        const std::optional<CapStart> bound = bound_unstopped_axis_locked(axis);
+        lock.unlock();
+        if (bound) start_cap_after_failed_rate(*bound);
     }
 
     // With no driver mutex. A cap that cannot start adds its own failure to nothing: the caller's exception is the one
@@ -4227,7 +4233,7 @@ private:
             // axis replaces the move by itself (a slew's GOTO can be lost too), and it takes a new id. mutex_ has been
             // held since the turn ended, so a command queued behind it finds the axis reading as moving.
             if (manual_axis_move_id_[axis] == move_id) {
-                if (const std::optional<CapStart> bound = bound_failed_landing_move_locked(axis)) {
+                if (const std::optional<CapStart> bound = bound_unstopped_axis_locked(axis)) {
                     without_lock(lock, [&] { start_cap_after_failed_rate(*bound); });
                 }
             }
@@ -5928,7 +5934,7 @@ private:
     // the move it stopped (decision 0016 rule 6), so a renewal that lands during that exchange keeps its own flags.
     std::uint64_t manual_axis_move_id_[2] = {0, 0};
     // #3921: per axis, the move whose cap needs no text of its own when it stops the axis: a landing move, whose slew
-    // has failed with the reason, or a move that an AbortSlew was to stop.
+    // has failed with the reason, a guide pulse, or a move that an AbortSlew was to stop.
     std::uint64_t cap_explained_move_id_[2] = {0, 0};
     // #2412 (#2396 AB-9): a GOTO, Park, MoveAxis or pulse guide was running when the link dropped. Taken by the
     // exchange that met the loss (#3709) or by a Connect or a Disconnect over the lost link, before the motion flags
