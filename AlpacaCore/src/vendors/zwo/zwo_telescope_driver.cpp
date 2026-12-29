@@ -411,7 +411,6 @@ public:
                     }
                     ra_offset_hours_ = 0.0;
                     dec_offset_deg_ = 0.0;
-                    ++offset_zero_gen_;
                     park_command_active_ = false;
                     park_motion_seen_ = false;
                     parked_cached_ = false;
@@ -468,14 +467,13 @@ public:
                     pulse.hold.clear();
                     pulse.sent_end = std::chrono::steady_clock::time_point::min();
                 }
-                pulse.queue.clear();
+                drop_unsent_pulses_locked(pulse);  // a real connect zeroes the offsets below
                 pulse.queue_end = drain_kept ? pulse.task_end : std::chrono::steady_clock::time_point{};
                 if (!keep_telemetry_caches) pulse.drain_active = false;
             }
             if (!keep_telemetry_caches) {
                 ra_offset_hours_ = 0.0;
                 dec_offset_deg_ = 0.0;
-                ++offset_zero_gen_;
                 utc_offset_.clear();
                 ++utc_session_;
                 snapshot_.reset();
@@ -2229,7 +2227,6 @@ public:
         util::MotionClaim claim;
         util::HoldWindow pulse_before;  // the window this call replaces, for a refused drain start
         util::HoldWindow::mono pulse_armed_until{};
-        std::uint64_t offset_gen = 0;  // offset_zero_gen_ when this call added its offset
         {
             // open-astro#2093: the epoch moves in the same section that queues the task, under target_write_mutex_,
             // so an older Sync's ownership check and its stop fall wholly before the queue (and its reset drops this
@@ -2254,7 +2251,6 @@ public:
             ra_offset_hours_ += expected_hours;
             dec_offset_deg_ += expected_dec;
             dec_offset_deg_ = std::clamp(dec_offset_deg_, -180.0, 180.0);
-            offset_gen = offset_zero_gen_;
             pulse_before = pulse.hold;
             pulse.hold.arm(now, (pulse.queue_end - now) + kPulseGuideHold);
             pulse_armed_until = pulse.hold.until();
@@ -2281,7 +2277,9 @@ public:
                 std::lock_guard<std::mutex> lock(pulse_mutex_);
                 std::lock_guard<std::mutex> state_lock(mutex_);
                 auto& pulse = pulse_[axis];
-                pulse.queue.clear();
+                // #3907: this pulse never went out, so RA and Dec give back what its queue section added. A connect
+                // since then has dropped it from the queue, and its part of the offset with it.
+                drop_unsent_pulses_locked(pulse);
                 pulse.queue_end = std::chrono::steady_clock::time_point{};
                 pulse.drain_active = false;
                 // decision 0022 rule 2: no ":Mg" goes out, so the pulse window is given back as this call found it.
@@ -2290,13 +2288,6 @@ public:
                 // Not when a redundant Connected=true or a disconnect has replaced the window since
                 // (pulse_start_mutex_ keeps out every other writer).
                 if (pulse.hold.until() == pulse_armed_until) pulse.hold = pulse_before;
-                // #3907: the pulse never went out, so RA and Dec give back the offset that its queue section added.
-                // The zeroing decides this, not the window: a disconnect since has zeroed the offset (nothing to
-                // give back), but a redundant Connected=true re-arms the window and keeps the offset.
-                if (offset_zero_gen_ == offset_gen) {
-                    ra_offset_hours_ -= expected_hours;
-                    dec_offset_deg_ = std::clamp(dec_offset_deg_ - expected_dec, -180.0, 180.0);
-                }
             }
             if (!connected_.load()) throw AlpacaException("Telescope is not connected", AlpacaError::NotConnected);
             throw;
@@ -3611,6 +3602,17 @@ private:
     // (drain_active); the drain clears that flag in the section where it finds the queue empty. A cancelled drain
     // (a stop, a link loss, disconnect) or a superseded one (a slew, park, home or MoveAxis on the axis, or a newer
     // drain on its slot) leaves the queue and the flag to whoever stopped or replaced it, and sends nothing more.
+    // Drops the queued pulses that no drain has taken, with the motion that each one added to the RA or Dec offset when
+    // it was queued: the mount never gets it (#3907). The pulse a drain has taken is not in the queue. Caller holds
+    // pulse_mutex_ and mutex_.
+    void drop_unsent_pulses_locked(PulseAxis& pulse) {
+        for (const PulseTask& task : pulse.queue) {
+            ra_offset_hours_ -= task.expected_ra_hours;
+            dec_offset_deg_ = std::clamp(dec_offset_deg_ - task.expected_dec_degrees, -180.0, 180.0);
+        }
+        pulse.queue.clear();
+    }
+
     void drain_pulses(util::OperationContext& ctx, int axis, const util::MotionClaim& claim) {
         while (true) {
             PulseTask task;
@@ -4464,9 +4466,6 @@ private:
     bool target_dec_set_;
     mutable double ra_offset_hours_;
     mutable double dec_offset_deg_;
-    // Counts the wipes that zero both offsets (the disconnect teardown and a real connect's reset); guarded by
-    // mutex_. A refused PulseGuide gives its offset back only when none has run since it added it (#3907).
-    std::uint64_t offset_zero_gen_ = 0;
 
     double aperture_diameter_m_;
     double aperture_area_m2_;
