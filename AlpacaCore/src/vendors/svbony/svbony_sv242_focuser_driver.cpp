@@ -173,7 +173,13 @@ public:
     void halt() override {
         ensure_connected();
         std::lock_guard<std::mutex> lock(command_mutex_);
-        protocol_.stop();
+        try {
+            protocol_.stop();
+        } catch (const UnconfirmedCommand&) {
+            // The motor may have stopped as asked, which is no failed move. The poll finds out whether it runs.
+            state_.write([](StateFrame& frame) { frame.target.reset(); });
+            throw;
+        }
         // Asked rather than assumed; when it does not say, the next poll does.
         std::optional<bool> moving;
         try {
@@ -200,9 +206,9 @@ public:
         // Held across the exchange, so the frame records moves and halts in the order the focuser got them.
         std::lock_guard<std::mutex> lock(command_mutex_);
         const auto note_move = [this, position] {
-            state_.write([position, now = clock_.now()](StateFrame& frame) {
+            state_.write([position](StateFrame& frame) {
                 frame.target = position;
-                frame.last_motion_at = now;
+                frame.still_since.reset();
                 frame.moving = true;
                 frame.move_failure.clear();
             });
@@ -221,8 +227,8 @@ private:
         int position = 0;
         int max_step = 0;
         bool moving = false;
-        std::optional<int> target;                            ///< of the Move under way
-        util::TaskClock::clock::time_point last_motion_at{};  ///< or when it was commanded
+        std::optional<int> target;                                      ///< of the Move under way
+        std::optional<util::TaskClock::clock::time_point> still_since;  ///< first still poll away from the target
         std::string move_failure;
         std::optional<double> temperature;  ///< empty when the focuser says it has none
         std::optional<util::TaskClock::clock::time_point> temperature_at;
@@ -276,11 +282,13 @@ private:
         frame.max_step = config.max_position;
         frame.moving = motor_on || config.state == kSv242StateMoving;
         if (frame.moving) {
-            frame.last_motion_at = now;
+            frame.still_since.reset();
         } else if (frame.target) {
+            // From the first still poll, not the last moving one: polls lost in between are not stillness.
+            if (!frame.still_since) frame.still_since = now;
             if (frame.position == *frame.target) {
                 frame.target.reset();
-            } else if (now - frame.last_motion_at < kStillBound) {
+            } else if (now - *frame.still_since < kStillBound) {
                 frame.moving = true;
             } else {
                 frame.move_failure = "The SV242 stopped at " + std::to_string(frame.position) + " on the way to " +

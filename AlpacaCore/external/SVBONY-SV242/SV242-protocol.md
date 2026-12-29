@@ -57,6 +57,8 @@ AlpacaBridge sends only `09`, `0A`, `0B`, `0C`, `0F`, `14` and `15`. It never ch
 - The USB bridge chip and its descriptor (auto-detect filters on it).
 - Whether raising DTR and RTS restarts the focuser, and how long a restart takes.
 - That `14` and the state byte of `0F` agree, and how soon after `0C` they show motion.
-- Whether every command is answered during a move.
+- Whether every command is answered during a move, whether Stop (`0B`) is answered at all, and when the `0C` reply comes.
+- The checksum rule. The SV241's is modulo 255, and the version request has the same checksum under both.
+- What the temperature reads just after a start; the SV241 sends placeholders for some seconds.
 - That a motor fault shows as state 2, and what clears it.
 - Whether the Wi-Fi link carries the same frames, and on which port.

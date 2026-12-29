@@ -63,6 +63,15 @@ void configure_tty(struct termios& tty) {
     tty.c_cflag &= ~static_cast<tcflag_t>(HUPCL);  // a close sends the focuser no line edge
 }
 
+// A scan also opens ports of other CH340 devices. The SV241 driver parks its port at B0, and a change from B0 to a real
+// speed restarts that power box with its outputs on (SV241-protocol.md). So a parked port stays parked: the CH340 still
+// runs at its last real rate. A focuser on a parked port at another rate is not found; its port can be named.
+void configure_probe_tty(struct termios& tty) {
+    const bool parked = cfgetospeed(&tty) == B0;
+    configure_tty(tty);
+    if (parked) cfsetspeed(&tty, B0);
+}
+
 // open_link()'s second half. The link is a by-value parameter: a local returned by NRVO leaves its exception cleanup
 // alone on the closing brace, which gcov counts as a line no test runs (#2896).
 util::SerialLink drop_modem_lines(util::SerialLink link, const std::string& port_path) {
@@ -78,7 +87,8 @@ util::SerialLink drop_modem_lines(util::SerialLink link, const std::string& port
 }
 
 util::SerialLink open_link(const std::string& port_path, util::SerialClaimKind kind, std::string* error) {
-    return drop_modem_lines(util::SerialLink::open(port_path, kind, kOwner, configure_tty, error), port_path);
+    const auto configure = kind == util::SerialClaimKind::Probe ? configure_probe_tty : configure_tty;
+    return drop_modem_lines(util::SerialLink::open(port_path, kind, kOwner, configure, error), port_path);
 }
 
 enum class Outcome : std::uint8_t { Ok, Rejected, NoReply, WriteFailed };
@@ -188,7 +198,7 @@ std::optional<std::string> sv242_parse_version(const std::string& data) {
 }
 
 std::optional<double> sv242_temperature_c(std::uint32_t raw) {
-    if (raw == kNoTemperature) return std::nullopt;
+    if (raw == kNoTemperature || raw == 0) return std::nullopt;  // 0 would be -255 degC
     return raw / 100.0 - 255.0;
 }
 

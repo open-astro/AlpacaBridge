@@ -19,6 +19,9 @@
 #include <alpacacore/vendor/svbony/svbony_sv242_focuser_driver.h>
 #include <alpacacore/vendor/svbony/svbony_sv242_protocol_wrapper.h>
 #include <alpacacore/version.h>
+#include <fcntl.h>
+#include <termios.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <filesystem>
@@ -68,6 +71,20 @@ bool only_reads_and_motion(const Fake& fake) {
 std::string add_port(alpacacore::test::FakeUsbSerialTree& tree, const std::string& node, const Fake& fake,
                      const std::string& by_id = "") {
     return tree.add_linked_port(node, fake.slave_path(), "1a86", "", "USB Serial", by_id);
+}
+
+// The speed saved on a port, and a change of it.
+speed_t port_speed(const std::string& path, bool park = false) {
+    const int fd = ::open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+    REQUIRE(fd >= 0);
+    struct termios tty{};
+    REQUIRE(tcgetattr(fd, &tty) == 0);
+    if (park) {
+        cfsetspeed(&tty, B0);
+        REQUIRE(tcsetattr(fd, TCSANOW, &tty) == 0);
+    }
+    ::close(fd);
+    return cfgetospeed(&tty);
 }
 
 }  // namespace
@@ -125,6 +142,7 @@ TEST_CASE("SVBONY SV242 protocol - replies are decoded and short ones refused", 
     CHECK(sv::sv242_temperature_c(27850).value_or(-999.0) == Catch::Approx(23.5));
     CHECK(sv::sv242_temperature_c(24000).value_or(-999.0) == Catch::Approx(-15.0));
     CHECK_FALSE(sv::sv242_temperature_c(0xFFFFFFFF).has_value());
+    CHECK_FALSE(sv::sv242_temperature_c(0).has_value());
 
     CHECK(sv::sv242_fault_text(std::string("\x00\x00\x07", 3)) == "stall, over-current, over-temperature");
     CHECK(sv::sv242_fault_text(std::string("\x00\x00\x18", 3)).empty());  // the chip and stall-detection bits
@@ -236,6 +254,35 @@ TEST_CASE("SVBONY SV242 Driver - Halt stops the motor and ends the move", "[svbo
     CHECK_FALSE(rig.driver().get_is_moving());
 }
 
+TEST_CASE("SVBONY SV242 Driver - a Halt with a lost reply is no failed move", "[svbony][focuser][unit][fake]") {
+    Rig rig;
+    rig.fake().set_steps_per_poll(100);
+    REQUIRE(rig.connect());
+    rig.driver().move(50000);
+    rig.tick();
+    rig.fake().mute(0x0B);
+    require_alpaca_error([&] { rig.driver().halt(); }, AlpacaError::DriverException);
+    rig.tick(6);
+    CHECK_FALSE(rig.driver().get_is_moving());
+    CHECK(rig.driver().get_position() == 1100);
+}
+
+TEST_CASE("SVBONY SV242 Driver - lost polls do not make a pause a failed move", "[svbony][focuser][unit][fake]") {
+    Rig rig;
+    rig.fake().set_steps_per_poll(100);
+    REQUIRE(rig.connect());
+    rig.driver().move(50000);
+    rig.tick();
+    rig.fake().stop_motor();
+    rig.fake().mute(0x14);
+    rig.tick(4);  // over the bound with no motion reply
+    rig.fake().unmute(0x14);
+    rig.tick();
+    CHECK(rig.driver().get_is_moving());  // the first still reading
+    rig.tick(4);
+    require_alpaca_error([&] { (void)rig.driver().get_is_moving(); }, AlpacaError::DriverException);
+}
+
 TEST_CASE("SVBONY SV242 Driver - a move that stops short is a failed move", "[svbony][focuser][unit][fake]") {
     Rig rig;
     rig.fake().set_steps_per_poll(100);
@@ -256,7 +303,7 @@ TEST_CASE("SVBONY SV242 Driver - a move that stops short is a failed move", "[sv
     expected += reason;
     rig.tick();
     CHECK(rig.driver().get_is_moving());  // still for less than the bound: it may be a pause
-    rig.tick(3);
+    rig.tick(4);
     CHECK(alpaca_error_message([&] { (void)rig.driver().get_is_moving(); }, AlpacaError::DriverException) == expected);
     CHECK(rig.driver().get_position() == 1100);
     CHECK(rig.driver().get_connected());
@@ -438,6 +485,28 @@ TEST_CASE("SVBONY SV242 auto-detect - finds the focusers and leaves other ports 
     driver->set_connected(true);
     CHECK(driver->get_position() == 4321);
     driver->set_connected(false);
+}
+
+// The SV241 power box has the same bridge chip, and a change from B0 restarts it with its outputs on.
+TEST_CASE("SVBONY SV242 auto-detect - the scan leaves a parked port parked", "[svbony][focuser][unit][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake focuser;
+    Fake box;
+    box.set_muted(true);
+    add_port(tree, "ttyUSB0", focuser);
+    add_port(tree, "ttyUSB1", box);
+    REQUIRE(port_speed(focuser.slave_path(), true) == B0);
+    REQUIRE(port_speed(box.slave_path(), true) == B0);
+
+    CHECK(sv::enumerate_sv242_ports(tree.roots()).size() == 1);  // a focuser there is still found
+    CHECK(box.count(0x0A) > 0);
+    CHECK(port_speed(box.slave_path()) == B0);
+
+    // A Connect to the focuser itself sets the real speed.
+    auto driver = sv::create_svbony_sv242_focuser(0, focuser.slave_path());
+    driver->set_connected(true);
+    driver->set_connected(false);  // a connected port is held exclusively
+    CHECK(port_speed(focuser.slave_path()) == B115200);
 }
 
 TEST_CASE("SVBONY SV242 auto-detect - refusals", "[svbony][focuser][unit]") {

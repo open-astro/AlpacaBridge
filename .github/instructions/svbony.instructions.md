@@ -48,4 +48,5 @@ SDK location: `AlpacaCore/external/SVBONY/lib/armv8/`, headers under `external/S
 - A motor that is still for `kStillBound` away from the target has failed the move, and `IsMoving` raises it with the motor fault the focuser names. The vendor driver never reports one.
 - `sv242_usb_tokens()` assumes the SV241's CH340 bridge until a real unit is read.
 - `open_link()` drops DTR and RTS after the open, as the vendor driver runs with both low. The handshake asks again for up to 4 s in case the open restarts the focuser. If it does, compare the SV241's B0 parking (`open_sv241_link()`).
+- **A probe never takes a port off B0** (`configure_probe_tty()`). The SV241 has the same bridge, its driver parks the port at B0, and a change from B0 restarts the box with its outputs on. A Connect to a chosen port sets 115200. A box whose port was never parked (a fresh plug-in) still restarts at any open, so the web form says to connect it first.
 - The focuser also has Wi-Fi, which the driver does not use. The frame helpers in `svbony_sv242_protocol_wrapper.h` do not depend on the transport.

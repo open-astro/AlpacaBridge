@@ -108,7 +108,7 @@ See the [Development Guide](development.md) for step-by-step implementation.
 | ZWO | Camera, Focuser (EAF), Rotator (CAA), FilterWheel (EFW), Switch (dew heater, ASIAIR power), Telescope (AM mount) | SDK + protocol wrapper | Production |
 | QHY | Camera, FilterWheel (integrated CFW, e.g. miniCam8M; standalone QHYCFW3 over USB serial), Focuser (Q-Focuser, serial) | SDK + protocol wrapper | Production |
 | Player One | Camera, FilterWheel (Phoenix Wheel), Switch (dew heater + fan) | SDK wrapper | Production |
-| SVBONY | Camera, Switch (SV241 Pro power box, serial), Focuser (SV242, serial; in development, not yet tested on hardware) | SDK + protocol wrapper | Production |
+| SVBONY | Camera, Switch (SV241 Pro power box, serial), Focuser (SV242, serial) | SDK + protocol wrapper | Production (SV242 untested on hardware) |
 | Altair | Camera (ToupTek OEM: the ToupTek camera driver over libaltaircam, sharing `ToupcamFamilySDK` with ToupTek) | SDK wrapper | Production |
 | ToupTek | Camera (incl. cooled + High Full Well), Focuser (AAF), FilterWheel (AFW-M), Switch (camera thermal: dew heater + fan; StellaVita power) | SDK + protocol wrapper | Production |
 | iOptron | Telescope, Switch (iMate PowerBox), Focuser (iEAF / iAFS2/3; iFR focuser-rotator), Rotator (iFR, sharing one serial session with its focuser), FilterWheel (iEFW), Camera (iCAM, routed to the Player One SDK wrapper; iGuider guide camera, UVC over V4L2) | Protocol wrapper (+ Player One SDK wrapper for iCAM, V4L2 wrapper for iGuider) | Production |
