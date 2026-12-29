@@ -16,6 +16,8 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -96,6 +98,10 @@ public:
      * @throws AlpacaException on failure (camera not found, busy, etc).
      */
     virtual int open_camera(const std::string& model, const std::string& port) = 0;
+
+    /// Record the USB address at open. The returned check uses only sysfs and owns its snapshot.
+    /// An empty function means the port could not be matched and needs no watcher.
+    virtual std::function<bool()> make_usb_loss_check(const std::string& port) = 0;
 
     /// Close a previously opened camera. Safe to call on an unknown handle
     /// (no-op) so driver disconnect paths never need to track validity.
@@ -187,6 +193,8 @@ public:
 
     int open_camera(const std::string& model, const std::string& port) override;
 
+    std::function<bool()> make_usb_loss_check(const std::string& port) override;
+
     void close_camera(int handle) override;
 
     std::string get_gphoto_version() override;
@@ -219,5 +227,8 @@ private:
     class Impl;
     std::unique_ptr<Impl> pimpl_;
 };
+
+/// The wrapper uses /sys. A test can supply its own USB device tree.
+std::function<bool()> make_usb_loss_check(const std::string& port, const std::filesystem::path& sysfs_root);
 
 }  // namespace alpacacore::vendor::gphoto

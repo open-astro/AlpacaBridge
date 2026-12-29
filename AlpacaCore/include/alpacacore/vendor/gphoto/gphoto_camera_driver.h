@@ -110,6 +110,8 @@ struct GPhotoCameraSeams {
     util::TestHook<void()> cancel_gap;
     /// The exposure body's slot. Set it while no exposure is running.
     util::TestSpawn exposure_spawn;
+    /// The idle USB watcher. Set it while disconnected.
+    util::TestSpawn usb_watch_spawn;
 };
 
 /// The seams of a camera from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.

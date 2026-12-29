@@ -15,6 +15,7 @@
 #include <alpacacore/vendor/gphoto/gphoto_sdk_wrapper.h>
 
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -49,6 +50,10 @@ public:
 
     std::vector<vendor::gphoto::GPhotoCameraInfo> enumerate_cameras() override {
         return locked([&] { return inner_.enumerate_cameras(); });
+    }
+
+    std::function<bool()> make_usb_loss_check(const std::string& port) override {
+        return locked([&] { return inner_.make_usb_loss_check(port); });
     }
 
     int open_camera(const std::string& model, const std::string& port) override {

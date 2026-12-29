@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
+#include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/camera_frame_request.h>
 #include <alpacacore/util/capture_session.h>
 #include <alpacacore/util/device_name.h>
@@ -424,12 +425,14 @@ public:
           options_(options),
           session_(kLogTag, clock_, kWatchdogMargin, kBodyStopWait) {
         seams_.exposure_spawn.bind(session_);
+        seams_.usb_watch_spawn.bind(usb_watch_);
         session_.set_cancel_gap_for_testing([this] { seams_.cancel_gap(); });
         preload_camera_info_locked();
     }
 
     ~GPhotoCameraDriver() override {
         shutdown_connection();
+        usb_watch_.cancel_all_and_join();
         session_.disconnect_and_join();  // the body is gone before the camera closes
         if (link_.is_open()) {
             try {
@@ -507,9 +510,10 @@ public:
         // until this reconnect clears them. libgphoto2 has no capture cancel, so the join waits for a native
         // capture to return, and for a stopped bulb or mirror lock-up body's brief wait for its discarded frame
         // (decision 0020 rule 5). transition_mutex_ keeps it apart from the connect's session_.open().
-        if (!connected || !link_.is_open()) {
-            session_.disconnect_and_join();
-        }
+        if (connected && link_.is_open()) return;
+        // A lost link may still be closing its handle on the watcher. Finish that close before reopening.
+        usb_watch_.cancel_all_and_join();
+        session_.disconnect_and_join();
         std::unique_lock<std::mutex> lock(mutex_);
         if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
@@ -547,10 +551,16 @@ public:
                     AlpacaError::NotConnected);
             }
             const auto& info = cameras[static_cast<std::size_t>(camera_index_)];
+            auto usb_lost = sdk.make_usb_loss_check(info.port);
             int opened_handle = sdk.open_camera(info.model, info.port);
             WidgetConfig config;
             try {
                 config = read_widget_config(sdk, opened_handle);
+                if (usb_lost) {
+                    usb_watch_.start([this, lost = std::move(usb_lost)](util::OperationContext& ctx) {
+                        watch_idle_camera(ctx, lost);
+                    });
+                }
             } catch (const AlpacaException&) {
                 sdk.close_camera(opened_handle);
                 throw;
@@ -1037,7 +1047,7 @@ public:
             } catch (const GPhotoDeviceGoneException& e) {
                 // Same teardown as an exposure body that finds the camera gone (#1064): report disconnected so the
                 // client reconnects, instead of leaving Connected true on a dead handle.
-                mark_device_gone_locked(active_handle, e.what());
+                if (mark_device_gone_locked(active_handle, e.what())) close_lost_camera(active_handle);
                 throw AlpacaException(std::string("Camera is no longer connected: ") + e.what(),
                                       AlpacaError::NotConnected);
             }
@@ -1197,6 +1207,8 @@ private:
     // body sends its close and waits up to kAbortedBulbFileWait (15 s) for the discarded frame. Not measured on a
     // rig (#3331); a body that outlasts it is refused with InvalidOperation.
     static constexpr std::chrono::milliseconds kBodyStopWait{40000};
+    util::OperationGeneration usb_generation_;
+    util::AsyncOperation usb_watch_{"GPhoto USB", usb_generation_, clock_};
     // The exposure: state, frame, LastExposure*, watchdog and kept failure (decision 0020). Its mutex is a leaf under
     // mutex_. Declared last, so it is destroyed first; the destructor has already joined its body.
     util::CaptureSession session_;
@@ -1338,15 +1350,19 @@ private:
         }
     }
 
-    // Skips the SDK while a transition runs, so gp_camera_autodetect never runs beside the connect's open or
-    // priming capture, and re-checks under mutex_ so an enumerate that overlapped a connect cannot overwrite what
-    // the connect published (decision 0016 rule 6).
+    // Keep the model of a lost camera until the client's next transition. Its handle may still be closing
+    // on the USB watcher, and enumeration could now find a different camera at the same index.
+    bool can_refresh_camera_info() const {
+        return !link_.is_open() && !transition_in_flight_.load() && link_.reason().empty();
+    }
+
+    // Re-check under mutex_ so enumeration overlapping a connect cannot overwrite its model (decision 0016).
     void refresh_cached_camera_info_if_needed() {
-        if (link_.is_open() || transition_in_flight_.load()) return;
+        if (!can_refresh_camera_info()) return;
         try {
             auto cameras = sdk_.enumerate_cameras();
             std::lock_guard<std::mutex> lock(mutex_);
-            if (link_.is_open() || transition_in_flight_.load()) return;
+            if (!can_refresh_camera_info()) return;
             if (camera_index_ >= 0 && camera_index_ < static_cast<int>(cameras.size())) {
                 camera_info_ = cameras[static_cast<std::size_t>(camera_index_)];
                 camera_info_valid_ = true;
@@ -1520,16 +1536,40 @@ private:
         store_cached_sensor_geometry(model, cached_geometry_of(decoded));
     }
 
-    // Requires mutex_ held. The camera behind `handle` left the USB bus (decision 0009 rule 3): report disconnected
-    // with `reason`, stamp the loss once on the task clock, forget the handle and close it. A handle that is no longer
-    // current is left alone. An exposure body cannot outlive its link (every Connect and Disconnect joins it first),
-    // so the word loaded here is the link the handle belongs to.
-    void mark_device_gone_locked(int handle, const std::string& reason) {
-        if (handle_ != handle) return;
-        handle_ = -1;
-        if (link_.mark_lost(link_.load(), reason, clock_.now())) {
-            ALPACA_LOG_WARN(kLogTag, "Camera lost: " + reason);
+    // The snapshot belongs to this connect. The watcher starts before priming, but the link opens only
+    // afterwards. Every disconnect and relink joins the watcher before it can replace the handle.
+    void watch_idle_camera(util::OperationContext& ctx, const std::function<bool()>& lost) {
+        while (ctx.wait_for(std::chrono::seconds(1))) {
+            if (!link_.is_open() || session_.settings_locked()) continue;
+            try {
+                if (!lost()) continue;  // sysfs only, with no driver lock held
+            } catch (const std::exception&) {
+                continue;  // an unreadable record is no evidence of a loss
+            }
+
+            std::unique_lock<std::mutex> lock(mutex_);
+            // A start may have reserved the handle while the check ran. It owns the camera until the
+            // last SDK call returns, even when an abort has already ended the exposure for its client.
+            if (session_.settings_locked()) continue;
+            const int handle = handle_;
+            if (!mark_device_gone_locked(handle, "Camera left USB since it was connected")) return;
+            lock.unlock();
+            close_lost_camera(handle);
+            return;
         }
+    }
+
+    // Requires mutex_. Claim the close once, together with the loss reason and stamp (decision 0009).
+    // No watcher or exposure body outlives its link. Each transition joins both before a new open.
+    bool mark_device_gone_locked(int handle, const std::string& reason) {
+        if (handle_ != handle || !link_.mark_lost(link_.load(), reason, clock_.now())) return false;
+        handle_ = -1;
+        usb_watch_.cancel();
+        ALPACA_LOG_WARN(kLogTag, "Camera lost: " + reason);
+        return true;
+    }
+
+    void close_lost_camera(int handle) {
         try {
             sdk_.close_camera(handle);
         } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the device is gone
@@ -1589,7 +1629,7 @@ private:
             // reconnects; reconnecting enumerates the camera again. The session keeps the message below.
             if (dynamic_cast<const GPhotoDeviceGoneException*>(&e) != nullptr) {
                 std::lock_guard<std::mutex> lock(mutex_);
-                mark_device_gone_locked(handle, e.what());
+                if (mark_device_gone_locked(handle, e.what())) close_lost_camera(handle);
             }
             throw AlpacaException("Exposure failed: " + std::string(e.what()), AlpacaError::DriverException);
         }
