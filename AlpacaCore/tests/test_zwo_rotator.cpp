@@ -25,6 +25,7 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -852,4 +853,64 @@ TEST_CASE("ZWO CAA Rotator Driver - Firmware answers while a status read is in f
     CHECK(answers_while_held([&] { CHECK(driver->get_device_firmware().has_value()); }));
     reader.join();
     driver->set_connected(false);
+}
+
+// Issue #3922: MechanicalPosition paired an angle read before a Reverse change with the new direction.
+// Falsified by: zwo_rotator_driver.cpp get_mechanical_position() reading reverse_ instead of the frame's own direction
+// (260 for an angle read as 100 with Reverse off).
+TEST_CASE("ZWO CAA Rotator Driver - an angle keeps the direction it was read in", "[zwo][rotator][unit][fake-sdk]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    FakeCAASDK sdk;
+    sdk.degree = 100.0;
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::zwo::create_zwo_caa_rotator(0, sdk.id, sdk, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_mechanical_position() == 100.0);  // the frame the getter below is served
+    double during = -1.0;
+    alpacacore::vendor::zwo::set_zwo_caa_hooks_for_testing(
+        *driver, {.reverse_before_invalidate = [&] { during = driver->get_mechanical_position(); }});
+    driver->set_reverse(true);
+    CHECK(during == 100.0);
+    CHECK(driver->get_mechanical_position() == 260.0);  // a fresh frame, read in the new direction
+}
+
+// Issue #3922: a Halt could stop the CAA ahead of a move that was still waiting, and the rotator then turned.
+// Falsified by: zwo_rotator_driver.cpp send_move() dropping its motion_generation_ check, a move reading the generation
+// after the hook, or halt() or set_connected() not counting it up (the SDK gets the move).
+TEST_CASE("ZWO CAA Rotator Driver - a Halt or a Disconnect cancels a move that was not sent yet",
+          "[zwo][rotator][unit][fake-sdk][halt-race]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    FakeCAASDK sdk;
+    sdk.degree = 10.0;
+    auto driver = alpacacore::vendor::zwo::create_zwo_caa_rotator(0, sdk.id, sdk);
+    driver->set_connected(true);
+    const std::vector<std::function<void()>> moves{[&] { driver->move(20.0); }, [&] { driver->move_absolute(90.0); },
+                                                   [&] { driver->move_mechanical(90.0); }};
+    const std::size_t which = GENERATE(0U, 1U, 2U);
+    CAPTURE(which);
+    const auto during_move = [&](std::function<void()> hook) {
+        alpacacore::vendor::zwo::set_zwo_caa_hooks_for_testing(*driver, {.move_before_send = std::move(hook)});
+    };
+    SECTION("Halt") {
+        during_move([&] { driver->halt(); });
+        require_alpaca_error(moves[which], alpacacore::AlpacaError::InvalidOperation);
+    }
+    SECTION("Disconnect") {
+        during_move([&] { driver->set_connected(false); });
+        require_alpaca_error(moves[which], alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("Disconnect and Connect") {
+        during_move([&] {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        });
+        require_alpaca_error(moves[which], alpacacore::AlpacaError::InvalidOperation);
+    }
+    CHECK(sdk.move_calls == 0);
+
+    during_move({});
+    if (!driver->get_connected()) driver->set_connected(true);
+    CHECK(driver->get_target_position() == 0.0);
+    moves[which]();  // the next move is not affected
+    CHECK(sdk.move_calls == 1);
 }

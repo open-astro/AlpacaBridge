@@ -33,6 +33,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::zwo {
 
@@ -167,6 +168,8 @@ public:
         return link_.consume_lost_at();
     }
 
+    void set_hooks_for_testing(ZWOCAARotatorHooks hooks) { hooks_ = std::move(hooks); }
+
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
         // below runs under it and the I/O lock, never under mutex_ (decision 0016).
@@ -186,6 +189,7 @@ public:
         if (connected == link_.is_open() && (connected || link_.reason().empty())) {
             return;
         }
+        ++motion_generation_;  // a move from the session that ends here is never sent in the next one
         // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a call that captured the old link
         // can no longer drop this one (issue #1668).
         if (connected) {
@@ -266,6 +270,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             reverse_ = reverse;
         });
+        if (hooks_.reverse_before_invalidate) hooks_.reverse_before_invalidate();
         // The reported angle is the reverse-applied one, so the frame is stale too.
         status_cache_.invalidate();
     }
@@ -273,15 +278,13 @@ public:
     bool get_is_moving() const override { return read_status().is_moving; }
 
     double get_mechanical_position() const override {
-        const double degree = read_status().degree;
+        const Status status = read_status();
         // CAAGetDegree() returns the logical (reverse-applied) angle. When Reverse is
         // enabled, the hardware inverts the angle: logical = 360 - physical. We must
         // un-apply that inversion to return the true mechanical (physical) position.
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (reverse_) {
-            return normalize_angle(360.0 - degree);
-        }
-        return normalize_angle(degree);
+        // The direction is the frame's own, so an angle read before a Reverse change
+        // is never paired with the new direction (issue #3922).
+        return normalize_angle(status.reversed ? 360.0 - status.degree : status.degree);
     }
 
     double get_position() const override {
@@ -315,6 +318,7 @@ public:
 
     void halt() override {
         ensure_connected();
+        ++motion_generation_;  // a move that was not sent yet is not sent after this stop
         // Waits for a status refill in flight (the I/O lock is not preemptible); the stop follows at once.
         with_io([&](int id) { sdk_.stop(id); });
         status_cache_.invalidate();
@@ -322,6 +326,7 @@ public:
 
     void move(double position) override {
         validate_angle(position);  // InvalidValue wins over NotConnected (driver-lifecycle.instructions.md)
+        const std::uint64_t generation = motion_generation_.load();
         ensure_connected();
         status_cache_.invalidate();  // relative to the live angle, not a frame up to one TTL old
         // No refuse_if_faulted() here: this live read refuses a latched fault itself (a failed refill throws, a good
@@ -329,8 +334,7 @@ public:
         double current = get_position();
         double target = normalize_angle(current + position);
         double mechanical_target = to_mechanical_angle(target);
-        with_io([&](int id) { sdk_.move_absolute(id, mechanical_target); });
-        status_cache_.invalidate();
+        send_move(generation, [&](int id) { sdk_.move_absolute(id, mechanical_target); });
         std::lock_guard<std::mutex> lock(mutex_);
         target_position_ = target;
         has_target_position_ = true;
@@ -338,12 +342,12 @@ public:
 
     void move_absolute(double position) override {
         validate_angle(position);  // InvalidValue wins over NotConnected (driver-lifecycle.instructions.md)
+        const std::uint64_t generation = motion_generation_.load();
         ensure_connected();
         refuse_if_faulted();
         double target = normalize_angle(position);
         double mechanical_target = to_mechanical_angle(target);
-        with_io([&](int id) { sdk_.move_absolute(id, mechanical_target); });
-        status_cache_.invalidate();
+        send_move(generation, [&](int id) { sdk_.move_absolute(id, mechanical_target); });
         std::lock_guard<std::mutex> lock(mutex_);
         target_position_ = target;
         has_target_position_ = true;
@@ -351,11 +355,11 @@ public:
 
     void move_mechanical(double position) override {
         validate_angle(position);  // InvalidValue wins over NotConnected (driver-lifecycle.instructions.md)
+        const std::uint64_t generation = motion_generation_.load();
         ensure_connected();
         refuse_if_faulted();
         double mechanical_target = normalize_angle(position);
-        with_io([&](int id) { sdk_.move_mechanical(id, mechanical_target); });
-        status_cache_.invalidate();
+        send_move(generation, [&](int id) { sdk_.move_mechanical(id, mechanical_target); });
         // CAAGetDegree() returns the logical (reverse-applied) angle. When Reverse is
         // enabled, the logical angle for a given mechanical angle is 360 - mechanical.
         std::lock_guard<std::mutex> lock(mutex_);
@@ -394,6 +398,7 @@ private:
         bool closed{};  // a disconnect won the I/O lock, or the link was lost: not a frame, not a link failure
         bool is_moving{};
         double degree{};  // logical (reverse-applied) angle, as CAAGetDegree() reports it
+        bool reversed{};  // Reverse as degree was read with it
     };
 
     static constexpr std::chrono::milliseconds kStatusTtl{100};
@@ -428,6 +433,12 @@ private:
         return status_cache_.get([this] {
             std::lock_guard<std::mutex> io(io_mutex_);
             Status fresh;
+            {
+                // set_reverse() writes it under the I/O lock too. Read before call_locked() checks the link: a
+                // Disconnect clears it only after it has closed the link.
+                std::lock_guard<std::mutex> lock(mutex_);
+                fresh.reversed = reverse_;
+            }
             try {
                 call_locked([&] {
                     fresh.is_moving = sdk_.get_motion_status(open_id_).is_moving;
@@ -511,6 +522,21 @@ private:
     void with_io(Fn&& fn) {
         std::lock_guard<std::mutex> io(io_mutex_);
         call_locked([&] { fn(open_id_); });
+    }
+
+    // The SDK call of every move. @p generation is motion_generation_ as the client asked for the move: a Halt or a
+    // Disconnect since then cancels it under the I/O lock, and a Halt that comes later sends its stop after the move.
+    template <typename Fn>
+    void send_move(std::uint64_t generation, Fn&& fn) {
+        if (hooks_.move_before_send) hooks_.move_before_send();
+        with_io([&](int id) {
+            if (motion_generation_.load() != generation) {
+                throw AlpacaException("The move was cancelled by a Halt or a Disconnect before it was sent",
+                                      AlpacaError::InvalidOperation);
+            }
+            fn(id);
+        });
+        status_cache_.invalidate();
     }
 
     void ensure_connected() const {
@@ -767,6 +793,9 @@ private:
     bool has_target_position_;
     double sync_offset_;
     bool reverse_{false};
+    // Counted up by each Halt and each connect or disconnect, before it asks for the I/O lock: see send_move().
+    std::atomic<std::uint64_t> motion_generation_{0};
+    ZWOCAARotatorHooks hooks_;  // test hooks; empty in production, set only with no call in flight
     // Connected (issue #1668), the loss reason (decision 0009 rule 5) and the loss stamp (rule 3): begin_connect(),
     // begin_disconnect() and publish_open() in set_connected(), mark_lost() on loss evidence (issue #3308).
     mutable util::LostLinkLatch link_;
@@ -810,6 +839,10 @@ std::unique_ptr<RotatorDriver> create_zwo_caa_rotator(int device_number, int rot
 
 std::unique_ptr<RotatorDriver> create_zwo_caa_rotator_by_index(int device_number, int rotator_index) {
     return create_zwo_caa_rotator_by_index(device_number, rotator_index, ZWOCAASDKWrapper::instance());
+}
+
+void set_zwo_caa_hooks_for_testing(RotatorDriver& driver, ZWOCAARotatorHooks hooks) {
+    dynamic_cast<ZWOCAARotatorDriver&>(driver).set_hooks_for_testing(std::move(hooks));
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver) {
