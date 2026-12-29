@@ -315,12 +315,14 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   stop that finds a restart's `stop()` waiting for such a client ends the
   response for it. A restart alone cuts nothing on 7.0.x: the client gets its
   whole image. A running handler is never ended: its driver call has its own
-  bound. A request that is still arriving holds no worker: the reactor closes
+  bound, which for a Remote Alpaca image download is up to 300 s on 7.0.x, longer
+  than the 90 s systemd waits (issue #3924). A request that is still arriving holds no worker: the reactor closes
   it at its last look, and one that arrived in full, perhaps an AbortSlew, is
   still served.
 - **Stop order**: reactor, workers, then `rtc_probe_thread_`, which enforces
-  the MoveAxis leases until no request can reach a driver, then the listener
-  (issue #3918).
+  the MoveAxis leases and the client-silence stop until no request can reach a
+  driver, then the listener (issue #3918). A restart that waits longer than the
+  silence limit for a slow image therefore stops a slew too.
 - **`Response` header names compare case-insensitively** (2026-09-09, review
   round 5). `Response::headers_` was a plain case-sensitive map while
   `Request` lowercases its keys on parse, so the keep-alive override's
