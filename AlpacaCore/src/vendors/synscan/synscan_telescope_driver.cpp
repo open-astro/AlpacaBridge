@@ -1598,6 +1598,9 @@ public:
                                 }
                             }
                         });
+                    if (restore_mode == 0 || !restore_error.empty()) {
+                        note_blind_stop_locked();
+                    }
                     if (!restore_error.empty()) {
                         ra_stop_unconfirmed_ = true;  // Tracking reads false until a restore lands
                         ALPACA_LOG_ERROR("SynScan", "PulseGuide tracking restore after a refused timer start failed: " +
@@ -1690,6 +1693,7 @@ public:
                 if (connected_) {
                     // The window stays armed for the canceller, which clears it (release_cut_short_pulse_locked()).
                     pulse_cut_short_[axis_index] = true;
+                    note_blind_stop_locked();
                     if (!stop_error.empty()) {
                         // TODO: a jog flag with no running cap (cap restart where a restored jog flag is set).
                         manual_axis_slewing_[axis] = true;
@@ -1746,6 +1750,9 @@ public:
                             ra_stop_unconfirmed_ = true;
                         }
                         throw;
+                    }
+                    if (connected_ && restore_mode == 0) {
+                        note_blind_stop_locked();
                     }
                     // Written through, as AbortSlew's restore: a poll sampled mid-pulse read tracking off. Still in
                     // the turn and under mutex_, so a Tracking write queued behind this body cannot be overwritten.
@@ -2128,7 +2135,8 @@ public:
         cut_short.emplace(*this, axis);
         check_connected();
         check_not_parked_locked("MoveAxis");
-        const MotionTakenOver taken_over(*this, lock, motion_under_way_locked());
+        const bool was_moving = motion_under_way_locked();
+        const MotionTakenOver taken_over(*this, lock, was_moving);
         claim_slew_slot_locked();  // supersedes a slew or park body in flight; it is not joined
         parking_ = false;          // a park body no longer clears it: the claim ended it
         // A moving MoveAxis claims its own axis, which also supersedes a slew or park (they own both); a stop claims
@@ -2218,6 +2226,9 @@ public:
             if (restore_mode > 0) {
                 ra_stop_unconfirmed_ = true;
             }
+            if (!moving && was_moving) {
+                note_blind_stop_locked();
+            }
             // Not for check_connected() after an overtaken turn (nothing was sent): the helper's connected_ guard
             // returns first there.
             if (!rate_sent) {
@@ -2232,6 +2243,9 @@ public:
         if (restore_mode > 0) {
             set_tracking_mode_cached_locked(restore_mode);  // written through, as AbortSlew's restore
         } else if (!moving) {
+            if (was_moving) {
+                note_blind_stop_locked();
+            }
             hold_tracking_reads_locked();  // a Dec stop: the handset reads a moving mode while the motor settles
         }
         if (stops_moving_axis) {
@@ -2773,7 +2787,7 @@ private:
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
         ra_stop_unconfirmed_ = false;
-        unverified_stop_.stop_sent();
+        clear_unverified_stops_locked();
         utc_offset_.clear();  // decision 0014: cleared on disconnect as well as connect
         client_disagreement_warned_ = false;
         last_site_info_attempt_ = util::TaskClock::clock::time_point::min();
@@ -2920,10 +2934,24 @@ private:
     // What a link lost now leaves the next Connect to stop: motion_under_way_locked(), and a pulse guide whose stop
     // body has not ended (#3739), and a stop or a GOTO that ended unverified or unanswered. A stop already owed counts
     // too, so that the record takes the tracking mode of now (#3739). Kept out of motion_under_way_locked(), which
-    // AbortSlew's "was moving" and the clock re-sync also read. A pulse that ended normally owes nothing. mutex_ held.
+    // AbortSlew's "was moving" and the clock re-sync also read. A pulse that ended normally owes nothing once the
+    // handset has answered again. mutex_ held.
     bool relink_motion_locked() const {
         return motion_under_way_locked() || pulse_ops_[0].running() || pulse_ops_[1].running() ||
-               unverified_stop_.stop_owed() || relink_stop_.stop_owed();
+               unverified_stop_.stop_owed() || relink_stop_.stop_owed() || blind_stop_unanswered_;
+    }
+
+    // #3739: the `P` stop of a guide pulse or a MoveAxis went out and no `T` answered after it. The handset need not
+    // reply to `P`, so a handset that has gone silent may never have got it. mutex_ held.
+    void note_blind_stop_locked() {
+        blind_stop_unanswered_ = true;
+        ++blind_stop_epoch_;
+    }
+
+    // The mount was seen at rest after its stop, or has taken a GOTO: no earlier stop counts any more. mutex_ held.
+    void clear_unverified_stops_locked() {
+        unverified_stop_.stop_sent();
+        blind_stop_unanswered_ = false;
     }
 
     // A stop that was not verified (#3739): the driver drops the motion state, but the mount may still move. A silent
@@ -3041,6 +3069,7 @@ private:
             });
         if (!sent) return false;
         manual_axis_slewing_[axis] = false;
+        if (!restored) note_blind_stop_locked();
         if (restore_mode > 0) {
             if (restored) {
                 set_tracking_mode_cached_locked(restore_mode);
@@ -3542,7 +3571,7 @@ private:
             resend);
         if (verified) {
             relink_stop_.stop_sent();
-            unverified_stop_.stop_sent();
+            clear_unverified_stops_locked();
         }
         return verified;
     }
@@ -4242,6 +4271,9 @@ private:
             note_stop_unverified_locked(/*stop_went_out=*/false);
             throw AlpacaException("Landing move stop failed on axis " + std::to_string(axis) + ": " + stop_error);
         }
+        if (axis == 1 || tracking_mode_cached_ <= 0) {
+            note_blind_stop_locked();
+        }
         check_connected();
         return keep && !lost_ownership_locked(claim, ctx);
     }
@@ -4624,6 +4656,7 @@ private:
         const bool full = tick % kSlowPollEvery == 0;
         const bool precise = use_precise_commands_;
         bool read_site = false;
+        std::uint64_t blind_stops = 0;
         // The module took its publish token before the wait, and the stop wrote the frame since (Slewing false), so
         // the module drops this frame. The sample starts only now, after that write: it publishes for itself, under
         // a token from here. A write from here on still drops it (decision 0010 rule 3).
@@ -4633,6 +4666,7 @@ private:
             // sample below its exchange runs without mutex_, so a getter never waits on a handset that ignores `w`.
             std::lock_guard<std::mutex> lock(mutex_);
             read_site = !site_info_valid_ && full && site_read_due_locked();
+            blind_stops = blind_stop_epoch_;
             if (waited_quiet || restarted) {
                 own_token = polled_.begin_poll();
             }
@@ -4665,6 +4699,9 @@ private:
         }
         run_after_sample_hook();
         std::lock_guard<std::mutex> lock(mutex_);  // the RA correction reads the readback tick
+        if (blind_stops == blind_stop_epoch_) {
+            blind_stop_unanswered_ = false;  // answered after the stop: the link carried it
+        }
         const auto previous = polled_.read();
         const PolledFrame frame = decode_sample_locked(raw, precise, previous ? previous->value : PolledFrame{});
         if (frame.equatorial_known) {
@@ -5088,7 +5125,7 @@ private:
             {
                 const std::lock_guard<std::mutex> state(mutex_);
                 relink_stop_.stop_sent();  // #4029: a stop from before it is not for this motion
-                unverified_stop_.stop_sent();
+                clear_unverified_stops_locked();
             }
             if (over_jog) clear_replaced_jogs(jogs);  // an accepted GOTO drives both axes, answered stops or not
         };
@@ -5871,6 +5908,10 @@ private:
     // mount, and a Disconnect and Connect over a working link sends nothing. Ends as relink_stop_ does, and with the
     // session. Under mutex_.
     util::RelinkMotionStop unverified_stop_;
+    // #3739: note_blind_stop_locked(). Counted as unverified_stop_ is, until a poll that began after the stop is
+    // answered. The epoch counts the stops, so a poll that began before the newest one ends nothing. Under mutex_.
+    bool blind_stop_unanswered_ = false;
+    std::uint64_t blind_stop_epoch_ = 0;
     // The tracking mode the relink stop restores after its RA stop, as AbortSlew does (taken with the record).
     mutable int relink_tracking_mode_ = 0;
     std::string mount_firmware_version_;

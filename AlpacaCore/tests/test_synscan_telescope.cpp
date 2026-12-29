@@ -2554,6 +2554,8 @@ TEST_CASE("SynScan Telescope Driver - a relink with no motion under way sends no
     auto& d = *rig.driver;
     d.move_axis(1, 1.0);
     d.move_axis(1, 0.0);
+    rig.clock.advance(std::chrono::seconds(3));                   // past the time a stop keeps the poll off the line
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);  // the handset answers after the stop
     const int stops = rig.handset.command_count('M');
     rig.server->reset_connections();
     CHECK(alpacacore::test::error_code_of([&] { d.set_tracking(false); }) != 0);
@@ -2644,8 +2646,8 @@ TEST_CASE("SynScan Link - a pulse guide whose rate command met the lost link is 
     check_relink_stops(rig, rig.handset.command_count('M'));
 }
 
-// #3739: the other side of the pulse record. A pulse that ran to its end sent its own stop, so a link lost after it
-// leaves the next Connect nothing to stop.
+// #3739: the other side of the pulse record. A pulse that ran to its end sent its own stop, so a link lost after the
+// handset answered again leaves the next Connect nothing to stop.
 TEST_CASE("SynScan Link - a pulse guide that ended before the link was lost owes no relink stop",
           "[synscan][telescope][unit][link-lost]") {
     HandsetRig rig;
@@ -2653,8 +2655,11 @@ TEST_CASE("SynScan Link - a pulse guide that ended before the link was lost owes
     d.set_tracking(true);
     const int direction = GENERATE(3, 0);  // West: RA; North: Dec
     INFO("direction " << direction);
+    const alpacacore::test::MotionWorker body;
+    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(d, body.spawn());
     d.pulse_guide(direction, 500);
-    REQUIRE(advance_until(rig.clock, [&] { return !d.get_is_pulse_guiding(); }));
+    REQUIRE(advance_until(rig.clock, [&] { return body.state->exited && !d.get_is_pulse_guiding(); }));
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);
     const int stops = rig.handset.command_count('M');
     rig.server->reset_connections();
     alpacacore::vendor::synscan::poll_status_now_for_testing(d);
@@ -2722,7 +2727,7 @@ void pass_loss_bound(HandsetRig& rig) {
 }
 
 // Whether the Connect after the failure sent the stops, and then the tracking mode that the RA stop ended.
-void check_reconnect(HandsetRig& rig, AfterFailure after, bool owed) {
+void check_reconnect(HandsetRig& rig, AfterFailure after, bool owed, bool tracking = true) {
     auto& d = *rig.driver;
     if (after != AfterFailure::WorkingLink) pass_loss_bound(rig);
     if (after != AfterFailure::LostThenConnect) d.set_connected(false);
@@ -2733,7 +2738,7 @@ void check_reconnect(HandsetRig& rig, AfterFailure after, bool owed) {
     alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
     REQUIRE(d.get_connected());
     CHECK((rig.handset.command_count('M') > stops) == owed);
-    CHECK((rig.handset.command_count('T') > modes) == owed);
+    CHECK((rig.handset.command_count('T') > modes) == (owed && tracking));
     if (owed) check_stops_lead(rig, from);
 }
 
@@ -2818,5 +2823,116 @@ TEST_CASE("SynScan Link - a stop owed before the link was lost restores the trac
         advance_until(rig.clock, [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }) != 0; }));
     rig.handset.ignore_cancels.store(0);
     REQUIRE(d.get_connected());  // the stop check has given up on a working link
+    check_reconnect(rig, AfterFailure::LostThenConnect, true);
+}
+
+// #3739: the handset need not answer the `P` that stops an axis, so a stop sent to a silent handset counts as sent and
+// its motion state is dropped. Until the handset answers again, the axis may still run.
+namespace {
+enum class BlindStop : std::uint8_t {
+    DecPulse,
+    RaPulseUntracked,
+    CancelledPulse,
+    RefusedPulseTimer,
+    DecJog,
+    RaJogRestoreFails,
+    RefusedCap
+};
+
+// Leaves the handset silent, with the stop of `kind` the last command sent to it.
+void send_blind_stop(HandsetRig& rig, BlindStop kind) {
+    namespace sc = alpacacore::vendor::synscan;
+    auto& d = *rig.driver;
+    const alpacacore::test::MotionWorker body;
+    sc::set_pulse_spawn_for_testing(d, body.spawn());
+    const auto refuse = [&](const std::function<void()>&) -> std::thread {
+        rig.handset.silent.store(true);
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    };
+    switch (kind) {
+        case BlindStop::DecPulse:
+        case BlindStop::RaPulseUntracked:
+            d.pulse_guide(kind == BlindStop::DecPulse ? 0 : 3, 500);
+            rig.handset.silent.store(true);
+            REQUIRE(advance_until(rig.clock, [&] { return body.state->exited.load(); }));
+            break;
+        case BlindStop::CancelledPulse:
+            d.pulse_guide(0, 5000);
+            rig.handset.silent.store(true);
+            d.move_axis(1, 0.0);
+            break;
+        case BlindStop::RefusedPulseTimer:
+            sc::set_pulse_spawn_for_testing(d, refuse);
+            CHECK_THROWS(d.pulse_guide(0, 5000));
+            break;
+        case BlindStop::DecJog:
+            d.move_axis(1, 1.0);
+            rig.handset.silent.store(true);
+            d.move_axis(1, 0.0);
+            break;
+        case BlindStop::RaJogRestoreFails:
+            d.move_axis(0, 1.0);
+            rig.handset.silent.store(true);
+            CHECK_THROWS(d.move_axis(0, 0.0));  // the tracking mode does get an answer from a working handset
+            break;
+        case BlindStop::RefusedCap:
+            sc::set_move_axis_cap_spawn_for_testing(d, refuse);
+            CHECK_THROWS(d.move_axis(1, 1.0));
+            sc::set_move_axis_cap_spawn_for_testing(d, {});
+            break;
+    }
+    sc::set_pulse_spawn_for_testing(d, {});
+    REQUIRE(rig.handset.silent.load());
+    REQUIRE(d.get_connected());
+}
+}  // namespace
+
+TEST_CASE("SynScan Link - an axis stop sent to a silent handset is sent again by the next Connect",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    const auto kind =
+        GENERATE(BlindStop::DecPulse, BlindStop::RaPulseUntracked, BlindStop::CancelledPulse,
+                 BlindStop::RefusedPulseTimer, BlindStop::DecJog, BlindStop::RaJogRestoreFails, BlindStop::RefusedCap);
+    CAPTURE(kind);
+    HandsetRig rig;
+    const bool tracking = kind != BlindStop::RaPulseUntracked;
+    rig.driver->set_tracking(tracking);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*rig.driver, true);
+    send_blind_stop(rig, kind);
+    check_reconnect(rig, AfterFailure::LostThenConnect, true, tracking);
+}
+
+TEST_CASE("SynScan Link - an axis stop that a silent handset missed sends nothing over a working link",
+          "[synscan][telescope][unit][link-lost]") {
+    const auto kind = GENERATE(BlindStop::DecPulse, BlindStop::DecJog);
+    const bool answered = GENERATE(true, false);  // a poll is answered and then the link is lost, or it never is
+    CAPTURE(kind, answered);
+    HandsetRig rig;
+    rig.driver->set_tracking(true);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*rig.driver, true);
+    send_blind_stop(rig, kind);
+    rig.handset.silent.store(false);
+    if (answered) {
+        rig.clock.advance(std::chrono::seconds(3));  // past the time a stop keeps the poll off the line
+        alpacacore::vendor::synscan::poll_status_now_for_testing(*rig.driver);
+    }
+    check_reconnect(rig, answered ? AfterFailure::LostThenConnect : AfterFailure::WorkingLink, false);
+}
+
+// The poll's answers were read before the stop went out, so they say nothing about the stop.
+TEST_CASE("SynScan Link - a poll that began before an axis stop does not count as the answer to it",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    namespace sc = alpacacore::vendor::synscan;
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    sc::set_status_poll_paused_for_testing(d, true);
+    d.move_axis(1, 1.0);
+    auto stopped = std::make_shared<std::atomic<bool>>(false);
+    sc::set_status_poll_after_sample_hook_for_testing(d, [&d, stopped] {
+        if (!stopped->exchange(true)) d.move_axis(1, 0.0);
+    });
+    sc::poll_status_now_for_testing(d);
+    sc::set_status_poll_after_sample_hook_for_testing(d, {});
+    REQUIRE(stopped->load());
     check_reconnect(rig, AfterFailure::LostThenConnect, true);
 }
