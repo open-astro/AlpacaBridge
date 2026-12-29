@@ -1068,8 +1068,12 @@ TEST_CASE("ZWO camera clock - an AbortExposure during a StartExposure still in f
     const bool start_waiting = clock.wait_for_waiter_thread(starter.get_id(), kRendezvous);
     int abort_error = -2;
     int image_error = -2;
+    int ready_error = -2;
+    bool ready = true;
     if (start_waiting) {
         // The start window: nothing is Exposing. ImageArray is asked too early: the new start discards the old frame.
+        // ImageReady reads false and no longer raises the failure of the exposure before it.
+        ready_error = error_code_of([&] { ready = camera->get_image_ready(); });
         image_error = error_code_of([&] { static_cast<void>(camera->get_image_array()); });
         abort_error = error_code_of([&] { camera->abort_exposure(); });
     }
@@ -1077,6 +1081,8 @@ TEST_CASE("ZWO camera clock - an AbortExposure during a StartExposure still in f
     starter.join();
     REQUIRE(start_waiting);
     CHECK(image_error == AlpacaError::InvalidOperation);
+    CHECK(ready_error == 0);
+    CHECK_FALSE(ready);
     CHECK(abort_error == 0);
     CHECK(start_error.load() == 0);
     // The recorded abort ended the start as it published: Idle at once, no frame, no second trigger.
