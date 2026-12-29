@@ -55,6 +55,12 @@ profile="${FAKE_CONFORMU_PROFILE:-full}"
 case "$profile" in full | pr) ;; *) echo "FAKE_CONFORMU_PROFILE must be full or pr, not $profile" >&2; exit 2 ;; esac
 base="http://127.0.0.1:${port}"
 
+# ConformU's camera test leaves a .NET pool thread asleep for up to 1 s after each StartExposure (UpdateUi() in its
+# CameraTester.cs), and the fakes refuse about 17 in a row at once. A pool that starts with one thread per CPU runs out
+# on the 4-CPU runner, so ConformU sends its next call up to 1 s late and counts that wait as the driver's response time
+# (#4304). 64 threads at once are enough; the value is hexadecimal.
+export DOTNET_ThreadPool_ForceMinWorkerThreads=40
+
 mkdir -p "$out_dir"
 work=""
 server_pid=""
