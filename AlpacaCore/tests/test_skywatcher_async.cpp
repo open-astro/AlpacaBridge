@@ -11019,6 +11019,18 @@ struct GotoRig {
         mount.jump_axis_degrees(2, 20.0);
         call([&] { driver->set_tracking(true); });
     }
+    // A failed REQUIRE leaves the driver in motion. Its destructor joins bodies that may sleep on this clock, so the
+    // clock runs on until the driver is gone, or the test process hangs.
+    ~GotoRig() {
+        try {
+            const auto gone = std::async(std::launch::async, [this] { driver.reset(); });
+            clock.drain_until([&] { return gone.wait_for(0s) == std::future_status::ready; }, kClockStep, 20s);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "~GotoRig: %s\n", e.what());
+        }
+    }
+    GotoRig(const GotoRig&) = delete;
+    GotoRig& operator=(const GotoRig&) = delete;
     void start_goto() {
         target_ra = std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
         driver->slew_to_coordinates_async(target_ra, kTargetDec);
@@ -11028,18 +11040,27 @@ struct GotoRig {
         REQUIRE(until([&] { return mount.axis_in_goto(1) && mount.axis_in_goto(2); }));
         run_for(500ms);
     }
-    // Steps of 50 ms of virtual time, each once every woken thread has parked again.
+    // One step of 50 ms of virtual time, once every woken thread has parked again.
+    void step() {
+        REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
+        clock.advance(kClockStep);
+        clock.wait_for_woken_settled(kRendezvous);
+    }
+    // Steps until `done`, for at most `limit` of virtual time. The body of an operation starts on its own thread, and
+    // on a loaded machine the clock can spend the limit before that thread first waits on it. A limit that ran out
+    // therefore counts once more, after a second of real time in which the clock stands still.
     bool until(const std::function<bool()>& done, std::chrono::milliseconds limit = 60s) {
-        for (auto spent = 0ms; spent < limit; spent += kClockStep) {
-            if (done()) return true;
-            REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
-            clock.advance(kClockStep);
-            clock.wait_for_woken_settled(kRendezvous);
+        for (int round = 0; round < 2; ++round) {
+            for (auto spent = 0ms; spent < limit; spent += kClockStep) {
+                if (done()) return true;
+                step();
+            }
+            if (round == 0 && wait_until(done, 1s)) return true;
         }
         return done();
     }
     void run_for(std::chrono::milliseconds total) {
-        until([] { return false; }, total);
+        for (auto spent = 0ms; spent < total; spent += kClockStep) step();
     }
     // Steps the clock until `result` is ready, also when a failed REQUIRE unwinds the case: the destructor of the
     // future joins a driver call that waits on this clock, and hung the test process. Declare it after the future.
@@ -11301,6 +11322,44 @@ TEST_CASE("SkyWatcher async - a Tracking=false that fails on Dec during a GoTo l
     rig.driver->set_connected(false);
 }
 
+// The guard decides to stop a jog, and a newer jog takes the axis before the stop goes out. The stop belongs to the
+// current guard body then, so the old one sends nothing.
+TEST_CASE("SkyWatcher async - a limit guard that a newer MoveAxis superseded does not stop it",
+          "[skywatcher][async][moveaxis][limits][guard]") {
+    alpacacore::util::MotionLimits limits;
+    limits.min_altitude_deg = 45.0;   // the rig starts at 47.3 degrees
+    alpacacore::test::Latch decided;  // before the driver, which joins the held guard
+    GotoRig rig{FakeMountProfile::wave_100i(), limits};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.find(": stopping") != std::string_view::npos) {
+                                                     decided.block();
+                                                 }
+                                             });
+    REQUIRE(rig.jog(1, 0.1) == 0);
+    rig.run_for(1s);
+    rig.mount.jump_axis_degrees(2, 30.0);  // 42.6 degrees: below the limit
+    REQUIRE(rig.clock.drain_until(
+        [&] {
+            const std::lock_guard<std::mutex> lock(decided.mutex);
+            return decided.entered;
+        },
+        kClockStep, 20s));
+    rig.mount.jump_axis_degrees(2, 20.0);
+    // Until the status poll has published it: the newer guard samples that frame.
+    REQUIRE(rig.clock.drain_until([&] { return rig.driver->get_altitude() > 46.0; }, kClockStep, 20s));
+    rig.driver->move_axis(1, -0.1);
+    const int stops = rig.mount.stop_count(2);
+    decided.release();
+    REQUIRE(wait_until([] { return sw::detail::limit_guard_bodies_running() == 1; }));
+    rig.run_for(2s);
+    CHECK(rig.mount.stop_count(2) == stops);
+    CHECK(rig.mount.axis_running(2));
+    CHECK(rig.driver->get_slewing());
+    CHECK(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
 // #3903: under a Dec jog that ended a goto, and in the stop after it, RA has no drive that a guide pulse can change in
 // place. The ":J" of the pulse drove RA on to the target of the goto that the client had stopped.
 TEST_CASE("SkyWatcher async - a PulseGuide after a MoveAxis ended a GoTo does not drive RA to the old target (#3903)",
@@ -11319,10 +11378,10 @@ TEST_CASE("SkyWatcher async - a PulseGuide after a MoveAxis ended a GoTo does no
     CHECK(rig.call([&] { rig.driver->pulse_guide(direction, 300); }) == 0);
     REQUIRE(rig.until([&] { return !rig.mount.axis_in_goto(1); }, 2s));
     const double stopped_at = rig.mount.physical_degrees(1);
+    REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 5s));
     rig.run_for(20s);
     CHECK(std::abs(rig.mount.physical_degrees(1) - stopped_at) < 0.5);
     CHECK(rig.mount.frames_seen('S') == targets);
-    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK(rig.driver->get_tracking());
     CHECK(rig.ra_turns_at_the_drive_rate());
