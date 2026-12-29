@@ -2035,6 +2035,64 @@ TEST_CASE("ZWO telescope clock - a FindHome that a newer command or a disconnect
     CHECK((code == 0 || (next == "GOTO" && error.find("The slew failed") != std::string::npos)));
 }
 
+// #3907: a client that turns Tracking on during a FindHome changes what the mount does, so a mount that then stops
+// tracking the sky with no Home flag ends the FindHome at once and with no error, as in 7.0.0. A write that the mount
+// did not take changes nothing.
+TEST_CASE("ZWO telescope clock - a FindHome during which the client turns Tracking on ends with no error (#3907)",
+          "[zwo][telescope][unit][clock][goto-safety]") {
+    const std::string write = GENERATE("taken", "reply lost", "not sent");
+    CAPTURE(write);
+    Rig rig;
+    rig.connect();
+    home_until_status(rig, "nG");
+    polls(rig, 1);
+    if (write == "taken") {
+        REQUIRE_NOTHROW(rig.driver->set_tracking(true));
+        CHECK(rig.mount.count(":Te") == 1);
+    } else {
+        // The driver reads the status after a failed write: on "G" the mount tracks, so it took the write.
+        if (write == "reply lost") rig.mount.override_reply(":GU", "G");
+        const alpacacore::test::FailedZwoSend fail(":Te#");
+        const int code = alpacacore::test::error_code_of([&] { rig.driver->set_tracking(true); });
+        CHECK((code == 0) == (write == "reply lost"));
+    }
+    rig.mount.override_reply(":GU", "NG");
+    polls(rig, 1);
+    CHECK(rig.driver->get_slewing() == (write == "not sent"));
+    polls(rig, 44);
+    CHECK(slewing_code(*rig.driver) == (write == "not sent" ? AlpacaError::DriverException : 0));
+}
+
+// #3907: with the raw override on, a raw command that is not a read can stop or replace the FindHome, also when the
+// mount gives it no reply (":Q#"). A raw read and a command that was not sent change nothing.
+TEST_CASE("ZWO telescope clock - a FindHome that a raw command stops ends with no error (#3907)",
+          "[zwo][telescope][unit][clock][goto-safety]") {
+    const std::string member = GENERATE("CommandBlind", "CommandBool", "CommandString");
+    const std::string command = GENERATE(":Q#", ":MS#", ":GR#", "not sent");
+    CAPTURE(member, command);
+    Rig rig;
+    rig.driver->set_allow_raw_motion_commands(true);
+    rig.connect();
+    home_until_status(rig, "G");
+    polls(rig, 1);
+    {
+        const alpacacore::test::FailedZwoSend fail(command == "not sent" ? ":Q#" : "");
+        const std::string raw = command == "not sent" ? ":Q#" : command;
+        const int code = alpacacore::test::error_code_of([&] {
+            if (member == "CommandBlind") rig.driver->command_blind(raw, true);
+            if (member == "CommandBool") static_cast<void>(rig.driver->command_bool(raw, true));
+            if (member == "CommandString") static_cast<void>(rig.driver->command_string(raw, true));
+        });
+        CHECK((code == 0) == (command != "not sent"));
+    }
+    rig.mount.override_reply(":GU", "NG");
+    polls(rig, 1);
+    const bool judged = command == ":GR#" || command == "not sent";
+    CHECK(rig.driver->get_slewing() == judged);
+    polls(rig, 44);
+    CHECK(slewing_code(*rig.driver) == (judged ? AlpacaError::DriverException : 0));
+}
+
 // #4051: a stop that the mount did not hear leaves the FindHome running, so its record and its time limit stay.
 TEST_CASE("ZWO telescope clock - a FindHome goes on under its time limit when a MoveAxis 0 does not stop it (#4051)",
           "[zwo][telescope][unit][clock][goto-safety]") {
@@ -2235,6 +2293,47 @@ TEST_CASE("ZWO telescope clock - a refused pulse drain start after a redundant c
     CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra).margin(1e-7));
 }
 
+// #3907: a redundant Connected=true drops the pulses that no drain has taken, so RA and Dec give back their part of
+// the offset. The pulse that the mount has got stays in.
+TEST_CASE("ZWO telescope clock - a redundant connect takes the pulses it drops out of RA and Dec (#3907)",
+          "[zwo][telescope][unit][clock]") {
+    const int direction = GENERATE(0, 1, 2, 3);
+    const bool drain_started = GENERATE(true, false);  // else the connect lands before an accepted drain start
+    CAPTURE(direction, drain_started);
+    Rig rig;
+    if (!drain_started) {
+        alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+            if (name != "PulseGuide") return;
+            std::async(std::launch::async, [&] { rig.driver->set_connected(true); }).get();
+        });
+    }
+    rig.connect();
+    rig.advance(250ms);
+    const double ra = rig.driver->get_right_ascension();
+    const double dec = rig.driver->get_declination();
+    const auto [ra_rate, dec_rate] = rig.driver->get_guide_rate();
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(direction, 3000));
+    if (drain_started) {
+        REQUIRE(rig.mount.wait_for_count(":Mg", 1, kReal));
+        rig.wait_for_blocked_caller();
+        rig.driver->pulse_guide(direction, 2000);
+        rig.driver->pulse_guide(direction, 1000);
+        rig.driver->set_connected(true);
+    }
+    const double seconds = (drain_started ? 3.0 : 0.0) * (direction == 1 || direction == 3 ? -1 : 1);
+    const double dec_moved = direction < 2 ? seconds * dec_rate : 0.0;
+    const double ra_moved = direction < 2 ? 0.0 : seconds * ra_rate / 15;
+    const auto check_position = [&] {
+        CHECK(rig.driver->get_declination() == Catch::Approx(dec + dec_moved).margin(1e-6));
+        CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra + ra_moved).margin(1e-7));
+    };
+    check_position();
+    for (int i = 0; i < 30; ++i) rig.advance(250ms);  // past the end of every pulse
+    check_position();
+    CHECK(rig.mount.count(":Mg") == (drain_started ? 1 : 0));
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+}
+
 namespace {
 constexpr double kSiderealDegPerSec = 360.0 / 86164.0905;
 }  // namespace
@@ -2293,47 +2392,6 @@ TEST_CASE("ZWO telescope clock - a GuideRate the mount does not take fails and r
                          AlpacaError::DriverException);
     CHECK(rig.mount.guide_rate() == "0.50");
     CHECK(rig.driver->get_guide_rate().ra / kSiderealDegPerSec == Catch::Approx(0.50).margin(0.005));
-// #3907: a redundant Connected=true drops the pulses that no drain has taken, so RA and Dec give back their part of
-// the offset. The pulse that the mount has got stays in.
-TEST_CASE("ZWO telescope clock - a redundant connect takes the pulses it drops out of RA and Dec (#3907)",
-          "[zwo][telescope][unit][clock]") {
-    const int direction = GENERATE(0, 1, 2, 3);
-    const bool drain_started = GENERATE(true, false);  // else the connect lands before an accepted drain start
-    CAPTURE(direction, drain_started);
-    Rig rig;
-    if (!drain_started) {
-        alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
-            if (name != "PulseGuide") return;
-            std::async(std::launch::async, [&] { rig.driver->set_connected(true); }).get();
-        });
-    }
-    rig.connect();
-    rig.advance(250ms);
-    const double ra = rig.driver->get_right_ascension();
-    const double dec = rig.driver->get_declination();
-    const auto [ra_rate, dec_rate] = rig.driver->get_guide_rate();
-    REQUIRE_NOTHROW(rig.driver->pulse_guide(direction, 3000));
-    if (drain_started) {
-        REQUIRE(rig.mount.wait_for_count(":Mg", 1, kReal));
-        rig.wait_for_blocked_caller();
-        rig.driver->pulse_guide(direction, 2000);
-        rig.driver->pulse_guide(direction, 1000);
-        rig.driver->set_connected(true);
-    }
-    const double seconds = (drain_started ? 3.0 : 0.0) * (direction == 1 || direction == 3 ? -1 : 1);
-    const double dec_moved = direction < 2 ? seconds * dec_rate : 0.0;
-    const double ra_moved = direction < 2 ? 0.0 : seconds * ra_rate / 15;
-    const auto check_position = [&] {
-        CHECK(rig.driver->get_declination() == Catch::Approx(dec + dec_moved).margin(1e-6));
-        CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra + ra_moved).margin(1e-7));
-    };
-    check_position();
-    for (int i = 0; i < 30; ++i) rig.advance(250ms);  // past the end of every pulse
-    check_position();
-    CHECK(rig.mount.count(":Mg") == (drain_started ? 1 : 0));
-    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
-}
-
     CHECK(rig.driver->get_guide_rate().dec / kSiderealDegPerSec == Catch::Approx(0.50).margin(0.005));
 }
 

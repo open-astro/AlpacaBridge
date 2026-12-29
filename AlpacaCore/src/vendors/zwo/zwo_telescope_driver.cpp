@@ -905,6 +905,7 @@ public:
             (void)protocol_.send_command(checked, false);
         } else {
             protocol_.send_command_blind(checked);
+            note_raw_command(checked);
         }
         return "";
     }
@@ -913,7 +914,7 @@ public:
         check_connected();
         const std::string checked = util::checked_raw_command(util::RawCommandProtocol::ZwoAm, util::kCommandBoolMember,
                                                               command, allow_raw_motion_commands());
-        const std::string response = protocol_.send_command(checked, false);
+        const std::string response = send_raw_command(checked);
         if (response.empty()) {
             return false;
         }
@@ -925,7 +926,7 @@ public:
         check_connected();
         const std::string checked = util::checked_raw_command(
             util::RawCommandProtocol::ZwoAm, util::kCommandStringMember, command, allow_raw_motion_commands());
-        return protocol_.send_command(checked, false);
+        return send_raw_command(checked);
     }
 
     AlignmentMode get_alignment_mode() const override {
@@ -1125,6 +1126,7 @@ private:
             if (writer == TrackingWriter::Client) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 note_client_tracking_write_locked(tracking);
+                if (tracking) home_stopped_ = true;
             }
         } catch (const AlpacaException& e) {
             last_error = e;
@@ -1138,7 +1140,10 @@ private:
             tracking_state_cached_ = tracking;
             tracking_state_valid_ = true;
             // The write failed, but the mount reads the written state: it is the client's write all the same.
-            if (!command_ok && writer == TrackingWriter::Client) note_client_tracking_write_locked(tracking);
+            if (!command_ok && writer == TrackingWriter::Client) {
+                note_client_tracking_write_locked(tracking);
+                if (tracking) home_stopped_ = true;
+            }
             write_frame_locked();
             return;
         }
@@ -3597,11 +3602,6 @@ private:
         unsigned sends_in_flight = 0;
     };
 
-    // The pulse drain body of one axis (#2263): sends that axis's queued pulses in order, under the axis claim the
-    // PulseGuide that started it took. pulse_guide() starts it when it finds no drain running on the axis
-    // (drain_active); the drain clears that flag in the section where it finds the queue empty. A cancelled drain
-    // (a stop, a link loss, disconnect) or a superseded one (a slew, park, home or MoveAxis on the axis, or a newer
-    // drain on its slot) leaves the queue and the flag to whoever stopped or replaced it, and sends nothing more.
     // Drops the queued pulses that no drain has taken, with the motion that each one added to the RA or Dec offset when
     // it was queued: the mount never gets it (#3907). The pulse a drain has taken is not in the queue. Caller holds
     // pulse_mutex_ and mutex_.
@@ -3613,6 +3613,11 @@ private:
         pulse.queue.clear();
     }
 
+    // The pulse drain body of one axis (#2263): sends that axis's queued pulses in order, under the axis claim the
+    // PulseGuide that started it took. pulse_guide() starts it when it finds no drain running on the axis
+    // (drain_active); the drain clears that flag in the section where it finds the queue empty. A cancelled drain
+    // (a stop, a link loss, disconnect) or a superseded one (a slew, park, home or MoveAxis on the axis, or a newer
+    // drain on its slot) leaves the queue and the flag to whoever stopped or replaced it, and sends nothing more.
     void drain_pulses(util::OperationContext& ctx, int axis, const util::MotionClaim& claim) {
         while (true) {
             PulseTask task;
@@ -3805,6 +3810,22 @@ private:
         std::lock_guard<std::mutex> target_lock(target_write_mutex_);
         std::lock_guard<std::mutex> lock(mutex_);
         ++slew_error_epoch_;
+    }
+
+    // #3907: a raw command that is not a read can stop or replace a FindHome, so where that one stops is no failure.
+    // Call after the send, with mutex_ free.
+    void note_raw_command(const std::string& checked) {
+        if (util::allowed_raw_read(util::RawCommandProtocol::ZwoAm, checked)) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        home_stopped_ = true;
+    }
+
+    // CommandBool's and CommandString's exchange. A command with no reply (":Q#") gives an empty response, not a throw;
+    // a command that could not be sent throws and is not noted.
+    std::string send_raw_command(const std::string& checked) {
+        std::string response = protocol_.send_command(checked, false);
+        note_raw_command(checked);
+        return response;
     }
 
     // #3907: whether the FindHome of the record still waits for the mount's Home flag on this status sample. The wait
@@ -4527,8 +4548,9 @@ private:
     mutable util::RelinkMotionStop relink_stop_;
     // A FindHome this driver started that the poll has not yet seen end (refuse_while_moving()).
     mutable bool home_command_active_ = false;
-    // #4051: a client's command stopped that FindHome (the ":Q" of MoveAxis(axis, 0) or a Sync) or found the mount
-    // parked. The record and the time limit stay while the mount goes on, but where it stops is no failure. mutex_.
+    // #4051, #3907: a client's command stopped that FindHome (the ":Q" of MoveAxis(axis, 0) or a Sync), can have
+    // changed it (Tracking=true, a raw command that is not a read) or found the mount parked. The record and the time
+    // limit stay while the mount goes on, but where it stops is no failure. Set after the send. Under mutex_.
     bool home_stopped_ = false;
     // #3907: when the wait for the mount's Home flag ends, set while it runs (home_waits_for_flag_locked()). mutex_.
     mutable std::optional<util::HoldWindow::mono> home_deadline_;
