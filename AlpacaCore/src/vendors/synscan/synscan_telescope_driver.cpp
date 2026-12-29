@@ -1822,10 +1822,16 @@ public:
         const RefineScope refine_scope(*this, claim, false);  // V3 too: its landing gate (#2412)
         do_slew_to_coordinates_locked(ra, dec, lock, [&] { return !claim_lost_locked(claim) && connected_; }, true);
         ilock.unlock();
-        if (!wait_for_slew_complete(lock, claim)) {
-            throw AlpacaException("Slew superseded by a concurrent motion command", AlpacaError::InvalidOperation);
+        bool landed = false;
+        try {
+            landed = wait_for_slew_complete(lock, claim) && refine_goto_landing_locked(lock, ra, dec, claim, nullptr) &&
+                     settle_after_slew_locked(lock, claim);
+        } catch (...) {
+            // Before refine_scope drops Slewing: the poll can find the link lost at any time (#3739).
+            note_motion_on_lost_link_locked(true);
+            throw;
         }
-        if (!refine_goto_landing_locked(lock, ra, dec, claim, nullptr) || !settle_after_slew_locked(lock, claim)) {
+        if (!landed) {
             throw AlpacaException("Slew superseded by a concurrent motion command", AlpacaError::InvalidOperation);
         }
     }
@@ -1926,6 +1932,8 @@ public:
                         ALPACA_LOG_WARN("SynScan", std::string("Superseded slew dispatch failed: ") + ex.what());
                         return;
                     }
+                    // Before the state that says so is dropped: the poll can find the link lost at any time (#3739).
+                    note_motion_on_lost_link_locked(true);
                     set_slewing_locked(false);
                     slew_hold_.clear();
                     position_override_until_ = util::TaskClock::clock::time_point::min();
