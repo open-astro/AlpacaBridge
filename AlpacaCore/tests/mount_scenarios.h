@@ -78,6 +78,9 @@ enum class Scenario {
     JogOverHome,
     TrackingEndsHome,
     LostJogReply,
+    TrackingDuringJog,
+    TrackingAtDisconnect,
+    TrackingAtCapStop,
     StopOneOfTwoJogs,
     DisconnectStopsJog,
     DisconnectAfterPark,
@@ -1062,6 +1065,54 @@ private:
                  m.lose_jog_reply();
                  REQUIRE(error_code_of([&] { m.call([&] { m.driver().move_axis(0, m.jog_rate()); }); }) != 0);
                  require_capped(m);
+             }},
+            {Scenario::TrackingDuringJog, "The last Tracking write during a MoveAxis wins (#4215)",
+             [make](MountSequence&, const ScenarioTable&) {
+                 enum class Jog { Single, Both, Unchanged, Timed };
+                 for (bool tracking : {false, true}) {
+                     for (auto jog : {Jog::Single, Jog::Both, Jog::Unchanged, Jog::Timed}) {
+                         CAPTURE(tracking, jog);
+                         const auto m = make();
+                         m->connect();
+                         const bool initial = jog == Jog::Unchanged ? tracking : !tracking;
+                         m->call([&] { m->driver().set_tracking(initial); });
+                         REQUIRE(m->until([&] { return m->state().tracking == initial; }));
+                         if (jog == Jog::Timed) m->driver().set_move_axis_time_limit(std::chrono::seconds(5));
+                         m->jog(0);
+                         if (jog == Jog::Both) m->jog(1);
+                         m->call([&] { m->driver().set_tracking(tracking); });
+                         end_jog(*m, jog == Jog::Timed ? "time limit" : "MoveAxis 0", 0);
+                         if (jog == Jog::Both) end_jog(*m, "MoveAxis 0", 1);
+                         REQUIRE(comes_to_rest(*m));
+                         CHECK(m->state().tracking == tracking);
+                     }
+                 }
+             }},
+            {Scenario::TrackingAtDisconnect, "Disconnect keeps the Tracking write during a MoveAxis (#4215)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 for (bool tracking : {false, true}) {
+                     CAPTURE(tracking);
+                     m.connect();
+                     m.call([&] { m.driver().set_tracking(!tracking); });
+                     m.jog(0);
+                     m.call([&] { m.driver().set_tracking(tracking); });
+                     end_jog(m, "Disconnect", 0);
+                     REQUIRE(comes_to_rest(m));
+                     CHECK(m.state().tracking == tracking);
+                 }
+             }},
+            {Scenario::TrackingAtCapStop, "A Tracking write while the MoveAxis stop is verified wins (#4215)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.call([&] { m.driver().set_tracking(true); });
+                 m.driver().set_move_axis_time_limit(std::chrono::seconds(5));
+                 m.jog(0);
+                 REQUIRE(m.until([&] { return !m.state().axis_moving[0]; }));
+                 m.call([&] { m.driver().set_tracking(false); });
+                 // Let the stop verifier take its second position sample before reading the served mode.
+                 (void)m.until([] { return false; }, std::chrono::seconds(1));
+                 CHECK_FALSE(m.driver().get_tracking());
+                 CHECK_FALSE(m.state().tracking);
              }},
             {Scenario::StopOneOfTwoJogs,
              "MoveAxis at rate 0 while both axes jog leaves Slewing as the mount moves (#3905)",
