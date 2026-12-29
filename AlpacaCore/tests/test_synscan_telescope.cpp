@@ -3038,3 +3038,37 @@ TEST_CASE("SynScan Link - the relink stop restores the tracking mode that a fail
     CHECK(rig.handset.command_count('T') == modes + 1);
     CHECK(rig.handset.tracking_mode.load() == 2);
 }
+
+// #3739: a mode that the driver writes or reads after a Dec pulse is newer than the one it took before that pulse.
+TEST_CASE("SynScan Link - the relink stop restores the tracking mode written or read after a Dec pulse began",
+          "[synscan][telescope][unit][link-lost][goto-safety][tracking]") {
+    const bool written = GENERATE(true, false);   // by the client; else read by an RA pulse
+    const bool tracking = GENERATE(false, true);  // the newer mode
+    CAPTURE(written, tracking);
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
+    auto& d = *rig.driver;
+    rig.handset.tracking_mode.store(tracking ? 0 : 2);
+    d.set_connected(true);
+    const alpacacore::test::MotionWorker body;
+    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(d, body.spawn());
+    d.pulse_guide(0, 500);  // North
+    if (written) {
+        d.set_tracking(tracking);
+    } else {
+        REQUIRE(advance_until(rig.clock, [&] { return body.state->exited && !d.get_is_pulse_guiding(); }));
+        rig.handset.tracking_mode.store(tracking ? 2 : 0);  // at the hand controller
+        rig.clock.advance(std::chrono::seconds(5));
+        alpacacore::vendor::synscan::poll_status_now_for_testing(d);  // the frame has the newer mode too
+        REQUIRE(d.get_tracking() == tracking);
+        d.pulse_guide(3, 5000);  // West: RA; its stop body waits out the pulse on the task clock
+    }
+    rig.server->reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    const int stops = rig.handset.command_count('M');
+    const int modes = rig.handset.command_count('T');
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    CHECK(rig.handset.command_count('M') > stops);
+    CHECK(rig.handset.command_count('T') == modes + (tracking ? 1 : 0));
+}
