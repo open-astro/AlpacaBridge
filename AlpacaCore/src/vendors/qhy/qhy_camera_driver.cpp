@@ -496,7 +496,7 @@ private:
                 try {
                     if (sdk_.is_control_available(id, control::CURTEMP)) {
                         temperature = sdk_.get_param(id, control::CURTEMP);
-                        temp_valid = true;
+                        temp_valid = temperature != kParamReadError;  // a failed read is no reading (#3924)
                     }
                 } catch (const std::exception& e) {
                     ALPACA_LOG_DEBUG("QHY", "Connect-time CURTEMP seed failed: " + std::string(e.what()));
@@ -2504,8 +2504,8 @@ private:
                         if (sdk_.is_control_available(id, control::CURTEMP)) {
                             list_checks_left = kUnsupportedListChecks;
                             temp_c = sdk_.get_param(id, control::CURTEMP);
-                            have_temp = true;
-                            if (temp_c == kParamReadError) {  // the SDK's failed-read answer: a pull or a bad read
+                            have_temp = temp_c != kParamReadError;
+                            if (!have_temp) {  // the SDK's failed-read answer: a pull or a bad read
                                 (void)loss_evidence(link_word, id, nullptr);
                             }
                         } else {

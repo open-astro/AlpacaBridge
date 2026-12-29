@@ -5387,6 +5387,43 @@ TEST_CASE("QHY Camera Driver - the polling workers skip a cycle during an exposu
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }
 
+TEST_CASE("QHY Camera Driver - the SDK's failed-read value is not a CCDTemperature (#3924)",
+          "[qhy][camera][unit][taskclock][issue3924]") {
+    namespace qhy = alpacacore::vendor::qhy;
+    FakeTaskClock clock;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    LockedQHYSDK sdk(fake);
+    std::atomic<bool> fail_reads{true};
+    double good = 0.0;
+    fake.before_call = [&](const std::string& fn) {
+        if (fn != "get_param") return;
+        fake.params[qhy::control::CURTEMP] = fail_reads.load() ? qhy::kParamReadError : -12.5;
+    };
+    WorkerStartGate gate(QHYWorker::Telemetry);
+    auto driver = qhy::create_qhy_camera(0, "fake-qhy-0", sdk, gate.hook(), seconds(600), clock);
+    TeardownGuard guard{clock, driver, nullptr, &gate};
+    std::thread connector([&] { driver->set_connected(true); });
+    JoinOnExit join_connector{gate, connector};
+    REQUIRE(gate.wait_until_held());
+    // The Connect's own read failed.
+    CHECK(error_code_of([&] { good = driver->get_ccd_temperature(); }) == AlpacaError::InvalidOperation);
+    fail_reads = false;
+    gate.release();
+    connector.join();
+    REQUIRE(wait_until([&] { return error_code_of([&] { good = driver->get_ccd_temperature(); }) == 0; }));
+    CHECK(good == Catch::Approx(-12.5));
+
+    fail_reads = true;  // now the poll's read fails
+    const int reads = fake.call_count("get_param");
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    clock.advance(seconds(1));
+    REQUIRE(wait_until([&] { return fake.call_count("get_param") > reads; }));
+    CHECK(wait_until(
+        [&] { return error_code_of([&] { good = driver->get_ccd_temperature(); }) == AlpacaError::InvalidOperation; }));
+    CHECK(good == Catch::Approx(-12.5));  // no read answered the failed-read value
+    CHECK(driver->get_connected());       // still listed, so no lost link
+}
+
 // Issue #1477: ICameraV4 PercentCompleted raises InvalidOperation outside Exposing; CoolerOn raises
 // PropertyNotImplemented on a camera without a cooler (CoolerPower always does: CanGetCoolerPower is false).
 TEST_CASE("QHY Camera Driver - PercentCompleted only while Exposing", "[qhy][camera][unit]") {
