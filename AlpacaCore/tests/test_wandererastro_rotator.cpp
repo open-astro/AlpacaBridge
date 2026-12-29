@@ -12,6 +12,7 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/pointing.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_link.h>
@@ -1605,6 +1606,8 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - an out-of-range angle is res
     CHECK(wrapper.connect(rotator_config(tty.slave_path())) == "WandererRotatorMini");
     CHECK(resets.load() == 1);
     CHECK(wrapper.get_state().mechanical_angle == 12.0);
+    CHECK(wrapper.consume_reset_angle() == 500.0);  // what the reset dropped (issue #3912)
+    CHECK_FALSE(wrapper.consume_reset_angle().has_value());
     wrapper.disconnect();
 
     // A reset that never takes: one reset, one re-handshake, then a clean refusal.
@@ -1614,6 +1617,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - an out-of-range angle is res
                                alpacacore::AlpacaError::NotConnected) ==
           "No WandererRotator detected on " + tty.slave_path());
     CHECK(resets.load() == 1);
+    CHECK_FALSE(wrapper.consume_reset_angle().has_value());  // the unit still holds its count
 }
 
 // "nan" and "inf" parse as numbers. Position was NaN after the first, and the second had the unit's count reset.
@@ -2489,4 +2493,123 @@ TEST_CASE("WandererAstro Rotator Driver - an angle below zero keeps its sign aft
     CHECK(rotator.count("988580") == 1);
     CHECK(rotator.count("1011420") + rotator.count("1011419") + rotator.count("1011418") == 1);
     driver->set_connected(false);
+}
+
+// Issue #3912: a Connect resets a count past 400 degrees to zero, and the Sync offset is measured from that count. The
+// auto-detect scan answers the same handshake first: a reset sent there would lose the count before the Connect reads
+// it.
+TEST_CASE("WandererAstro Rotator Driver - a Connect that resets the count keeps Position",
+          "[wandererastro][rotator][sync-offset][autodetect][unit][issue3912]") {
+    using alpacacore::util::RotatorSyncOffsetStore;
+    const bool v2 = GENERATE(false, true);
+    const bool auto_detect = GENERATE(false, true);
+    const double sign = GENERATE(1.0, -1.0);
+    CAPTURE(v2, auto_detect, sign);
+    alpacacore::test::TempSyncOffsetDir dir;
+    REQUIRE(RotatorSyncOffsetStore::save("WANDERERASTRO_ROTATOR_0", 30.0));
+    alpacacore::test::FakeWandererRotator rotator(0.0, {.v2 = v2, .start_degrees = sign * 420.0});
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_rotator_scan_roots_for_testing,
+                                                            tree);
+    tree.add_linked_port("ttyUSB0", rotator.slave_path(), "1a86", "", "USB Serial");
+    auto driver = auto_detect ? wanderer::create_wandererastro_rotator_by_index(0, 0)
+                              : wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    const double position = alpacacore::util::wrap_degrees(sign * 60.0 + 30.0);
+
+    driver->set_connected(true);
+    CHECK(rotator.count("1500002") == 1);  // the count is bounded as before
+    CHECK(driver->get_mechanical_position() == 0.0);
+    CHECK(angle_gap(driver->get_position(), position) < kAngleTolerance);
+    CHECK(angle_gap(RotatorSyncOffsetStore::load(driver->get_unique_id()), position) < kAngleTolerance);
+
+    // The correction is applied once: the next Connect finds the count at zero.
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(rotator.count("1500002") == 1);
+    CHECK(angle_gap(driver->get_position(), position) < kAngleTolerance);
+    driver->move_absolute(position + 10.0);
+    wait_rotator_idle(*driver);
+    CHECK(angle_gap(driver->get_mechanical_position(), 10.0) < kAngleTolerance);
+    driver->set_connected(false);
+}
+
+// A scan from the web UI while the rotator is disconnected reaches the same probe.
+TEST_CASE("WandererRotator scan - lists a rotator past 400 degrees and leaves its count alone",
+          "[wandererastro][rotator][autodetect][issue3912]") {
+    alpacacore::test::FakeWandererRotator rotator(0.0, {.start_degrees = 420.0});
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_rotator_scan_roots_for_testing,
+                                                            tree);
+    tree.add_linked_port("ttyUSB0", rotator.slave_path(), "1a86", "", "USB Serial");
+    const auto ports = wanderer::enumerate_wanderer_rotator_ports();
+    REQUIRE(ports.size() == 1);
+    CHECK(ports[0].model == "WandererRotatorMini");
+    CHECK(rotator.handshakes() == 1);
+    CHECK(rotator.count("1500002") == 0);
+}
+
+// Decision 0008: a Connect never fails on storage. The dropped angle is held until a save takes it.
+TEST_CASE("WandererAstro Rotator Driver - a reset whose offset cannot be saved keeps Position and tries again",
+          "[wandererastro][rotator][sync-offset][unit][issue3912]") {
+    using alpacacore::util::RotatorSyncOffsetStore;
+    const bool sync_first = GENERATE(false, true);
+    CAPTURE(sync_first);
+    alpacacore::test::TempSyncOffsetDir dir;
+    REQUIRE(RotatorSyncOffsetStore::save("WANDERERASTRO_ROTATOR_0", 30.0));
+    alpacacore::test::FakeWandererRotator rotator(0.0, {.start_degrees = 420.0});
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    // The store reads the file but cannot write beside it.
+    const auto state_dir = dir.file().parent_path();
+    const std::string blocked = (state_dir / "offsets.json").string();
+    std::filesystem::copy_file(dir.file(), blocked);
+    std::filesystem::create_directories(blocked + ".tmp/in-the-way");  // where the store writes before its rename
+    RotatorSyncOffsetStore::set_default_path(blocked);
+    REQUIRE_FALSE(RotatorSyncOffsetStore::save("probe", 1.0));
+
+    driver->set_connected(true);
+    CHECK(driver->get_position() == 90.0);
+    CHECK(RotatorSyncOffsetStore::load(driver->get_unique_id()) == 30.0);
+    driver->adopt_legacy_state();  // reads the stored offset again
+    CHECK(driver->get_position() == 90.0);
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(driver->get_position() == 90.0);
+
+    // The store works again: a Sync or the next Connect saves the whole offset, once.
+    std::filesystem::remove_all(blocked + ".tmp");
+    if (sync_first) driver->sync(50.0);
+    const double expected = sync_first ? 50.0 : 90.0;
+    for (int i = 0; i < 2; ++i) {
+        driver->set_connected(false);
+        driver->set_connected(true);
+        CHECK(driver->get_position() == expected);
+        CHECK(RotatorSyncOffsetStore::load(driver->get_unique_id()) == expected);
+    }
+    CHECK(rotator.count("1500002") == 1);
+    driver->set_connected(false);
+}
+
+// The unit is reset and then does not answer: that Connect fails, and the next one finds the count at zero.
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a Connect that fails after its reset keeps the dropped angle",
+          "[wandererastro][rotator][serial][unit][issue3912]") {
+    std::atomic<bool> silent{false};
+    std::atomic<int> resets{0};
+    alpacacore::test::PtyResponder tty([&](const std::string& chunk) -> std::string {
+        if (chunk.find("1500002") != std::string::npos) {
+            ++resets;
+            silent = true;
+        }
+        if (chunk.find("1500001") == std::string::npos || silent) return "";
+        return handshake_reply("20250101", resets > 0 ? "0" : "-420000");
+    });
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    require_alpaca_error([&] { wrapper.connect(rotator_config(tty.slave_path(), 1)); },
+                         alpacacore::AlpacaError::NotConnected);
+    CHECK(resets == 1);
+    silent = false;
+    wrapper.connect(rotator_config(tty.slave_path()));
+    CHECK(wrapper.get_state().mechanical_angle == 0.0);
+    CHECK(wrapper.consume_reset_angle() == -420.0);
+    CHECK(resets == 1);
+    wrapper.disconnect();
 }

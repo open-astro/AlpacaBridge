@@ -154,6 +154,9 @@ std::optional<std::string> read_handshake_section(int fd, int timeout_ms) {
     return std::nullopt;
 }
 
+// Past this many degrees either way of its zero a unit is reset at connect, like the INDI reference.
+constexpr double kMaxCountDegrees = 400.0;
+
 struct HandshakeResult {
     std::string model;
     int firmware = 0;
@@ -167,11 +170,16 @@ struct HandshakeResult {
 //   <name>A<firmware>A<angle*1000>A<backlash>A<reverse>A
 // Returns std::nullopt if the port does not answer like a WandererRotator.
 //
-// @p resets_left bounds the out-of-range-angle recovery: an implausible angle
-// triggers one "1500002" reset + re-handshake, and if the angle is STILL out
-// of range the handshake fails cleanly instead of recursing forever (a device
-// whose reset never takes effect would otherwise hang the connect path).
-std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, int resets_left = 1) {
+// @p reset_angle null (a port scan): the angle is taken as it is and the unit is
+// left alone. Otherwise an angle past 400 degrees either way triggers one
+// "1500002" reset + re-handshake, and *reset_angle receives the angle the reset
+// drops: the Sync offset is measured from the unit's zero, so the caller must
+// add it (issue #3912). @p resets_left bounds that recovery: if the angle is
+// STILL out of range the handshake fails cleanly instead of recursing forever
+// (a device whose reset never takes effect would otherwise hang the connect
+// path), and *reset_angle is cleared, since nothing was dropped.
+std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, std::optional<double>* reset_angle,
+                                            int resets_left = 1) {
     tcflush(fd, TCIOFLUSH);
     // The controller parses the bare digit string; no terminator is sent
     // (matches the INDI reference, which only appends '\n' to config commands).
@@ -212,8 +220,9 @@ std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, int resets_l
         // (degrees * 1000) as a bare integer (the INDI convention); V2 reports
         // decimal degrees (token contains a '.'). Distinguish by the token text.
         const bool decimal_degrees = (angle->find('.') != std::string::npos);
-        const double angle_limit = decimal_degrees ? 400.0 : 400000.0;
-        if (std::fabs(raw_angle) > angle_limit) {
+        result.mechanical_angle = decimal_degrees ? raw_angle : raw_angle / 1000.0;
+        if (reset_angle != nullptr && std::fabs(result.mechanical_angle) > kMaxCountDegrees) {
+            reset_angle->reset();
             if (resets_left <= 0) {
                 // The reset already ran and the angle is still implausible —
                 // fail cleanly rather than resetting (and recursing) forever.
@@ -227,11 +236,11 @@ std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, int resets_l
             if (!util::tty_write_all(fd, reset_cmd, sizeof(reset_cmd) - 1)) {
                 return std::nullopt;
             }
+            *reset_angle = result.mechanical_angle;
             ALPACA_LOG_WARN("WandererAstro", "Rotator virtual mechanical angle out of range; reset to zero");
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            return do_handshake(fd, timeout_ms, resets_left - 1);
+            return do_handshake(fd, timeout_ms, reset_angle, resets_left - 1);
         }
-        result.mechanical_angle = decimal_degrees ? raw_angle : raw_angle / 1000.0;
         result.backlash = std::stod(*backlash);
         result.reverse = (std::stod(*reverse) != 0.0);
     } catch (const std::exception&) {
@@ -257,8 +266,9 @@ bool probe_rotator_port(const std::string& port_path, RotatorPortInfo& info) {
     tcflush(probe.fd(), TCIOFLUSH);
 
     // Opening a CH340 resets the MCU and a handshake written during its boot is lost, so the probe allows what a
-    // manual connect does: the retry must land after the boot (#2203).
-    auto handshake = do_handshake(probe.fd(), RotatorConnectionConfig{}.serial_timeout_s * 1000);
+    // manual connect does: the retry must land after the boot (#2203). It never resets the unit's count: a scan has
+    // no Sync offset to correct for it (issue #3912).
+    auto handshake = do_handshake(probe.fd(), RotatorConnectionConfig{}.serial_timeout_s * 1000, nullptr);
 
     // Put back the HUPCL-clear settings if anything changed them, so DTR stays
     // asserted across the close below.
@@ -398,7 +408,7 @@ public:
         config_ = config;
         open_serial_locked();
 
-        auto handshake = do_handshake(serial_link_.fd(), config_.serial_timeout_s * 1000);
+        auto handshake = do_handshake(serial_link_.fd(), config_.serial_timeout_s * 1000, &reset_angle_);
         if (!handshake.has_value() || handshake->model.rfind(kRotatorModelPrefix, 0) != 0) {
             const std::string found = handshake.has_value() ? (" (device reported '" + handshake->model + "')") : "";
             close_serial_locked();
@@ -446,6 +456,11 @@ public:
             release_port_locked();
         }
         return handshake->model;
+    }
+
+    std::optional<double> consume_reset_angle() {
+        std::lock_guard<std::mutex> lock(io_mutex_);
+        return std::exchange(reset_angle_, std::nullopt);
     }
 
     void disconnect() {
@@ -945,6 +960,8 @@ private:
     mutable std::mutex state_mutex_;  // guards state_ + move bookkeeping + firmware_date_
     RotatorConnectionConfig config_;
     bool connected_ = false;
+    // The count a connect() dropped when it reset the unit, until consume_reset_angle(); guarded by io_mutex_.
+    std::optional<double> reset_angle_;
 
     RotatorState state_;
     std::string firmware_date_;  // YYYY-MM-DD, from the handshake
@@ -987,6 +1004,8 @@ WandererRotatorProtocolWrapper::~WandererRotatorProtocolWrapper() = default;
 std::string WandererRotatorProtocolWrapper::connect(const RotatorConnectionConfig& config) {
     return impl_->connect(config);
 }
+
+std::optional<double> WandererRotatorProtocolWrapper::consume_reset_angle() { return impl_->consume_reset_angle(); }
 
 void WandererRotatorProtocolWrapper::disconnect() { impl_->disconnect(); }
 

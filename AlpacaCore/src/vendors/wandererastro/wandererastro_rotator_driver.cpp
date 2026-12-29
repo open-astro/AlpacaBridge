@@ -82,7 +82,7 @@ public:
         const double offset = util::RotatorSyncOffsetStore::load_or_adopt(get_unique_id(), fallback_unique_id());
         if (connected_.load()) {
             std::lock_guard<std::mutex> lock(state_mutex_);
-            sync_offset_ = offset;
+            sync_offset_ = normalize_angle(offset + unsaved_reset_);
         }
     }
 
@@ -186,9 +186,26 @@ public:
                 // Keyed by the stored ID (decision 0018). The offset saved under
                 // the device-number ID is moved by adopt_legacy_state(), never here: a
                 // rotator added later on the same number must not inherit it.
-                const double saved_offset = util::RotatorSyncOffsetStore::load(get_unique_id());
+                std::lock_guard<std::mutex> serial(sync_mutex_);
+                double offset = util::RotatorSyncOffsetStore::load(get_unique_id());
+                // The unit's count was reset to zero in this connect, and the offset is measured from it: take the
+                // dropped angle into the offset, so Position still names the angle the camera is at (issue #3912).
+                unsaved_reset_ += protocol_.consume_reset_angle().value_or(0.0);
+                if (unsaved_reset_ != 0.0) {
+                    offset = normalize_angle(offset + unsaved_reset_);
+                    if (util::RotatorSyncOffsetStore::save(get_unique_id(), offset)) {
+                        unsaved_reset_ = 0.0;
+                    } else {
+                        // A Connect never fails on storage (decision 0008): Position is right, and the next Connect
+                        // or Sync tries the save again.
+                        ALPACA_LOG_WARN("WandererAstro",
+                                        "Rotator Sync offset could not be saved after the angle reset; Position is "
+                                        "wrong after a service restart until the next Sync. Check that the service can "
+                                        "write config/rotator_sync_offsets.json");
+                    }
+                }
                 std::lock_guard<std::mutex> lock(state_mutex_);
-                sync_offset_ = saved_offset;
+                sync_offset_ = offset;
                 target_position_ = 0.0;
                 has_target_position_ = false;
             }
@@ -311,6 +328,7 @@ public:
                 "Check that the service can write config/rotator_sync_offsets.json.",
                 AlpacaError::DriverException);
         }
+        unsaved_reset_ = 0.0;  // the stored offset is measured from the unit's present zero again
         protocol_.clear_completion_missing();
         std::lock_guard<std::mutex> lock(state_mutex_);
         sync_offset_ = new_offset;
@@ -394,10 +412,14 @@ private:
     bool has_target_position_ = false;
 
     std::mutex transition_mutex_;  // serializes set_connected() connect/disconnect transitions
-    // Serializes sync() from its save through its in-memory write, so the stored
-    // offset and sync_offset_ always come from the same Sync. Taken before
-    // state_mutex_; never held by a getter, so a slow save never stalls one.
+    // Serializes sync() from its save through its in-memory write, and a
+    // Connect's load, reset correction and publish, so the stored offset and
+    // sync_offset_ always come from the same one. Taken before state_mutex_;
+    // never held by a getter, so a slow save never stalls one.
     std::mutex sync_mutex_;
+    // Degrees a Connect's reset dropped from the unit's count that the stored offset does not hold yet, because the
+    // save failed. Guarded by sync_mutex_.
+    double unsaved_reset_ = 0.0;
 };
 
 std::unique_ptr<RotatorDriver> create_wandererastro_rotator(int device_number, const std::string& serial_port,

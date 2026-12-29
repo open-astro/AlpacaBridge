@@ -94,7 +94,8 @@ struct RotatorState {
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
  * probes each with the handshake command ("1500001") and accepts ports whose
  * reply token starts with "WandererRotator" (any version of the product). Falls
- * back to /dev/ttyUSB0..9 if /dev/serial/by-id is absent.
+ * back to /dev/ttyUSB0..9 if /dev/serial/by-id is absent. Never resets a unit's
+ * count: only connect() does, and it reads the count first.
  *
  * @param max_results Stop once this many entries are listed (a Connect for match n passes n + 1): a port
  *        probed after the match only delays the Connect, by a handshake and its retry.
@@ -150,10 +151,21 @@ public:
 
     /**
      * @brief Connect and perform the identity handshake.
+     *
+     * A unit whose count is past 400 degrees either way is reset to zero
+     * ("1500002") first; consume_reset_angle() then gives the count it had.
      * @param config Connection configuration
      * @return The detected model token (e.g. "WandererRotatorMini")
      */
     std::string connect(const RotatorConnectionConfig& config);
+
+    /**
+     * @brief Reads and clears the count (signed degrees) the unit held before
+     * a connect() reset it to zero, or nullopt when none did. Whoever keeps an
+     * offset from the count adds it, or the offset is wrong by that much (issue
+     * #3912). A connect() that failed after its reset keeps it for the next.
+     */
+    std::optional<double> consume_reset_angle();
 
     /**
      * @brief Disconnect: stop any move monitor and close the serial port.
