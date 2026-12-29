@@ -2000,9 +2000,12 @@ public:
                 // Nor can it start an RA that stands still or still ends a goto: that takes the stop-wait and a full
                 // start, or the ":J" drives on to the target of the goto a Dec MoveAxis ended (#3903). Not while a
                 // Tracking=false waits for RA to stop: the restart would take RA from it, and it would fail (#4034).
-                ra_pulse_restart = axis_sign * ra_pulse_rate_deg_per_sec <= kMinInPlacePulseRateDegPerSec ||
-                                   (tracking_off_pending_ == 0 && cmd_axis_rate_deg_s_[0] == 0.0 &&
-                                    ra_restore_rate_deg_per_sec != 0.0);
+                // Nor, on a board that gets no ":J" here, while a rate write waits for RA to turn it round: the bare
+                // ":I" leaves RA to that write, whose own start follows.
+                ra_pulse_restart =
+                    axis_sign * ra_pulse_rate_deg_per_sec <= kMinInPlacePulseRateDegPerSec ||
+                    (tracking_off_pending_ == 0 && cmd_axis_rate_deg_s_[0] == 0.0 &&
+                     ra_restore_rate_deg_per_sec != 0.0 && (live_rate_relatch_ || ended_goto_left_ra_stopped_));
             }
 
             // No read freeze during the pulse: ConformU 4.5 measures the
@@ -2804,9 +2807,9 @@ public:
             });
     }
 
-    // The flags of a goto that a MoveAxis ended (#3903). Not once a newer goto, Park or FindHome owns them.
+    // The flags of a goto or search that a MoveAxis ended (#3903). Not once a newer goto, Park or FindHome owns them.
     void clear_ended_goto_flags_locked() {
-        if (!goto_ended_by_jog_) {
+        if (!std::exchange(ended_goto_unsettled_, false)) {
             return;
         }
         // As in fail_async_slew_locked(): no later landing may fold this goto's time into its estimate.
@@ -3031,7 +3034,6 @@ public:
             stop_pulse_op(axis == 0 ? kAxisRa : kAxisDec);
         }
         bool need_stop_task = false;
-        std::optional<util::MotionClaim> leftover_stop;  // the ended goto's other axis, when this stop stops it too
         bool started = false;
         util::MoveAxisCap::Ticket cap;
         std::uint64_t cap_owner = 0;
@@ -3069,19 +3071,19 @@ public:
                 // open-astro#3903: the jog ends the goto it takes an axis from. The cancel wakes the goto's body, which
                 // sends nothing more: it used to read the end of the jog as its landing and slew on to the target.
                 // So does a jog during a home sensor search, whose next phase drove both axes again after the jog. The
-                // GOTO of a FindHome with no sensors runs on as before.
+                // GOTO of a FindHome with no sensors runs on as before. A jog that comes while the one that ended the
+                // goto still waits for its axis takes that over, and with it the flags of the goto.
                 const bool ends_search = homing_ && has_home_indexer_;
-                const bool ends_goto = takes_slew && (!homing_ || ends_search);
+                const bool ends_goto = (takes_slew && (!homing_ || ends_search)) || ended_goto_unsettled_;
                 if (ends_goto) {
+                    if (!std::exchange(ended_goto_unsettled_, true)) {
+                        note_ended_motion_locked(ends_search);
+                    }
                     goto_ended_by_jog_ = true;
-                    slew_.cancel();
-                }
-                // Before the stop-wait below releases the locks. A jog on RA owns the drive, and its own end restores
-                // it. A Dec jog that ends a goto leaves the drive the goto had stopped to its own end (#3903).
-                if (channel == kAxisRa) {
-                    ended_goto_left_ra_stopped_ = false;
-                } else if (ends_goto) {
+                    // The end of a Dec jog owes the drive that the goto had stopped. A jog on RA owns the drive once it
+                    // runs, and its own end restores it.
                     ended_goto_left_ra_stopped_ = true;
+                    slew_.cancel();
                 }
                 // Command the motion BEFORE publishing the Slewing flag: if the
                 // transport throws (seen as UDP timeouts over a flaky Wi-Fi
@@ -3096,8 +3098,6 @@ public:
                 if (ends_search) {
                     ALPACA_LOG_INFO("SkyWatcher", "FindHome ended by a MoveAxis");
                     homing_ = false;
-                    // Slewing stays true over the stop-wait below, as the window of a goto keeps it.
-                    slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
                     // The search had turned Tracking off. As after a goto that a jog ended, Tracking reads as it did
                     // before the operation, and the end of the jog restarts the drive.
                     tracking_ = tracking_ || tracking_before_home_;
@@ -3123,7 +3123,7 @@ public:
                     start_speed_motion_locked(lock, channel, sky_move_axis_rate_locked(axis, rate),
                                               /*anchor_model=*/true);
                 } catch (const MotionSupersededError&) {
-                    // Slewing stays true for a newer MoveAxis that still waits for its axis.
+                    // A newer MoveAxis that still waits for its axis has the flags, and Slewing stays true for it.
                     if (!jog_waits_locked(0) && !jog_waits_locked(1)) {
                         clear_ended_goto_flags_locked();
                     }
@@ -3136,8 +3136,9 @@ public:
                     throw;  // a newer command owns the axis
                 } catch (...) {
                     if (ends_goto && goto_ended_by_jog_) {
-                        if (jog_has_axis_locked(1 - axis)) {
-                            // The MoveAxis on the other axis runs on. Its end stops this axis too.
+                        if (jog_waits_locked(1 - axis) ||
+                            (manual_axis_slewing_[1 - axis] && cmd_axis_rate_deg_s_[1 - axis] != 0.0)) {
+                            // The MoveAxis on the other axis runs on. Its end, not yet sent, stops this axis too.
                             leftover_ =
                                 motion_owner_.observe(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
                             leftover_since_ = clock_.now();
@@ -3147,13 +3148,19 @@ public:
                             // read at rest, with Slewing true.
                             clear_ended_goto_flags_locked();
                             if (!stop_axes_after_refused_start_locked() && connected_) {
-                                start_deadline_stop_check(lock);
+                                start_ended_motion_stop_check(lock);
                             }
                         }
+                    } else if (axis == 0 && ended_goto_left_ra_stopped_ && !jog_has_axis_locked(1)) {
+                        // The Dec MoveAxis that owed the drive has ended meanwhile, and left it to this one (#3903).
+                        drop_lost_tracking_locked();
                     }
                     throw;
                 }
                 manual_axis_slewing_[axis] = true;
+                if (axis == 0) {
+                    ended_goto_left_ra_stopped_ = false;
+                }
                 clear_ended_goto_flags_locked();  // after the flag above, so Slewing never reads false between them
                 started = true;
                 // open-astro#2407, #2651: the dead-man. This call owns the axis until move_axis_time_limit()
@@ -3168,7 +3175,7 @@ public:
                 // exceed 1 s), then restores the previous tracking state per
                 // ASCOM.
                 faulted_stop_locked([&] { wire().stop_motion(channel); });
-                faulted_stop_locked([&] { leftover_stop = stop_leftover_axis_locked(&Wire::stop_motion); });  // #3306
+                faulted_stop_locked([&] { stop_leftover_axis_locked(&Wire::stop_motion); });  // #3306
                 advance_model_anchor_locked();  // keep the motion up to the stop
                 cmd_axis_rate_deg_s_[axis] = 0.0;
                 // The stop is a motion command: take a claim on this axis so
@@ -3206,26 +3213,13 @@ public:
             // No BodyScope here: the helpers it feeds (body_stopped, body_sleep)
             // serve the goto/park/home waits; this body only polls the status
             // and checks ctx directly under mutex_, so it never reads body_ctx_.
-            stop_op(axis).start([this, channel, axis, stop_task_claim, leftover_stop](util::OperationContext& ctx) {
+            stop_op(axis).start([this, channel, axis, stop_task_claim](util::OperationContext& ctx) {
                 const Wire protocol = wire();
-                // Slewing also waits for the other axis of an ended goto, until a newer command takes it (#3903).
-                const auto leftover_runs = [&] {
-                    if (!leftover_stop) {
-                        return false;
-                    }
-                    {
-                        StateLock lock(lock_gate_, StateLock::Mode::State);
-                        if (claim_lost_locked(*leftover_stop)) {
-                            return false;
-                        }
-                    }
-                    return protocol.inquire_status(channel == kAxisRa ? kAxisDec : kAxisRa).running;
-                };
                 auto deadline = clock_.now() + kAxisStopTimeout;
                 bool stopped = false;
                 while (clock_.now() < deadline) {
                     try {
-                        if (!protocol.inquire_status(channel).running && !leftover_runs()) {
+                        if (!protocol.inquire_status(channel).running) {
                             stopped = true;
                             break;
                         }
@@ -3285,14 +3279,18 @@ public:
                 // After a Dec jog: the drive of the goto it ended (#3903), whatever owns Dec by now.
                 const bool restore_ra =
                     channel == kAxisRa ? tracking_effectively_on_locked() && generation_ok : ra_drive_missing_locked();
+                bool restore_dec = channel == kAxisDec && generation_ok;
                 if (!link_faulted_locked() && restore_ra) {
                     try {
-                        set_tracking_locked(lock, true);
+                        set_tracking_locked(lock, true);  // both axes
+                        restore_dec = false;
                     } catch (const std::exception& e) {
                         fail_tracking_restore_locked("MoveAxis stop: failed to restore tracking: ", e);
+                        // A newer command on RA alone leaves the offset to this body (#3903). The locks were released.
+                        restore_dec = restore_dec && connected_ && !claim_lost_locked(stop_task_claim);
                     }
-                } else if (channel == kAxisDec && tracking_effectively_on_locked() && dec_rate_arcsec_per_sec_ != 0.0 &&
-                           generation_ok) {
+                }
+                if (restore_dec && tracking_effectively_on_locked() && dec_rate_arcsec_per_sec_ != 0.0) {
                     // Same restore contract for Dec: a manual nudge must not
                     // silently cancel an active DeclinationRate offset. Not while
                     // a Tracking=false is in flight (the limit guard stops Dec
@@ -3311,6 +3309,9 @@ public:
             // an AlpacaException).
             StateLock lock(lock_gate_);
             manual_axis_slewing_[axis] = false;
+            if (axis == 1) {
+                note_ra_left_stopped_locked(axis);  // nothing restarts the drive of the goto it ended (#3903)
+            }
             throw;
         }
     }
@@ -3413,6 +3414,8 @@ public:
         manual_axis_slewing_[1] = false;
         restore_tracking_after_slew_ = false;
         ended_goto_left_ra_stopped_ = false;
+        ended_goto_unsettled_ = false;
+        ended_motion_axes_ = 0;  // the stop check below has the axes
         tracking_ = false;
         // Keep this read-back eager (open-astro#2068): its refresh runs the board-restart check, which latches a
         // restarted board before the restore gate below; set_tracking_locked reads no position before its start.
@@ -3792,6 +3795,8 @@ private:
         tracking_stop_unconfirmed_ = false;
         restore_tracking_after_slew_ = false;
         ended_goto_left_ra_stopped_ = false;
+        ended_goto_unsettled_ = false;
+        ended_motion_axes_ = 0;
         pulse_axis_active_[0] = false;
         pulse_axis_active_[1] = false;
         pulse_hold_[0].clear();
@@ -4316,8 +4321,8 @@ private:
     // RightAscensionRate offset cancels is a rate of zero, not a loss.
     bool ra_drive_missing_locked() const {
         return ended_goto_left_ra_stopped_ && tracking_effectively_on_locked() && cmd_axis_rate_deg_s_[0] == 0.0 &&
-               effective_ra_rate_locked() != 0.0 && !axis_busy_locked(kAxisRa) && !restoring_tracking_ &&
-               !tracking_write_waits_locked();
+               effective_ra_rate_locked() != 0.0 && !axis_busy_locked(kAxisRa) && !jog_waits_locked(0) &&
+               !restoring_tracking_ && !tracking_write_waits_locked();
     }
 
     // The last poll read RA turning at a speed while the driver commands none and nothing owns the axis.
@@ -4715,6 +4720,10 @@ private:
             !(leftover == util::MotionOwner::kPrimaryAxis ? frame.ra_running : frame.dec_running)) {
             leftover_.reset();
         }
+        if (ended_motion_axes_ != 0 && sampled_at > ended_motion_since_) {  // the same for Slewing (#3903)
+            if (!frame.ra_running) note_axis_at_rest_locked(kAxisRa);
+            if (!frame.dec_running) note_axis_at_rest_locked(kAxisDec);
+        }
         if (snapshot_.publish(token, frame)) {  // false: a write landed since the sample
             adopt_frame_locked(frame, sampled_at, /*force=*/false);
         }
@@ -5077,18 +5086,35 @@ private:
     // cancels it, so the refusal ends. Nothing when there is none. Under mutex_; throws what the stop throws.
     // A goto that the jog ended before its first dispatch had not stopped the drive, so the axis may still have a
     // commanded rate: it ends here, or ra_drive_missing_locked() reads the stopped RA as driven (#3903).
-    // Returns a watch on the stopped axis, which a newer command on it ends.
-    std::optional<util::MotionClaim> stop_leftover_axis_locked(Wire::AxisStop stop) {
+    void stop_leftover_axis_locked(Wire::AxisStop stop) {
         const std::uint8_t axes = leftover_axes_locked();
         if (axes == 0) {
-            return std::nullopt;
+            return;
         }
         const int channel = axes == util::MotionOwner::kPrimaryAxis ? kAxisRa : kAxisDec;
         (wire().*stop)(channel);
         advance_model_anchor_locked();
         cmd_axis_rate_deg_s_[channel - 1] = 0.0;
         motion_owner_.cancel(axes);
-        return motion_owner_.observe(axes);
+    }
+
+    // #3903: a MoveAxis ends a goto or a home sensor search. Slewing reads true until the axes that it drove have been
+    // read at rest, whatever becomes of the MoveAxis. Before the first dispatch of a goto, an axis with a commanded
+    // rate only tracks, and it does not count. A MoveAxis that ends a search stops both axes. Under mutex_.
+    void note_ended_motion_locked(bool search) {
+        ended_motion_axes_ = 0;
+        for (const int axis : {0, 1}) {
+            if (search || cmd_axis_rate_deg_s_[axis] == 0.0) {
+                ended_motion_axes_ |= util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis);
+            }
+        }
+        ended_motion_since_ = clock_.now();
+    }
+
+    // The board read the axis at rest: it no longer runs what a MoveAxis ended (#3903). Under mutex_.
+    void note_axis_at_rest_locked(int channel) {
+        ended_motion_axes_ &=
+            static_cast<std::uint8_t>(~util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, channel - 1));
     }
 
     // A command on `channel` (kAxisRa or kAxisDec) alone: a one-axis claim, which a command on the other axis
@@ -5148,6 +5174,7 @@ private:
             }
             AxisStatus status = protocol.inquire_status(channel);
             if (!status.running) {
+                note_axis_at_rest_locked(channel);
                 return true;
             }
             lock.unlock();
@@ -5622,8 +5649,29 @@ private:
         ALPACA_LOG_WARN("SkyWatcher", std::string(what) + e.what());
         if (connected_ && dynamic_cast<const MotionSupersededError*>(&e) == nullptr && !axis_busy_locked(kAxisRa) &&
             cmd_axis_rate_deg_s_[0] == 0.0) {
-            tracking_ = false;
+            drop_lost_tracking_locked();
         }
+    }
+
+    // RA stands still and nothing is left to start it, so Tracking reads false (#3903). A DeclinationRate offset ends
+    // too, or Dec runs on where a Tracking=false is a no-op. When the stop of Dec fails, Tracking stays true for it.
+    void drop_lost_tracking_locked() {
+        if (dec_offset_running_ && !axis_busy_locked(kAxisDec) && !jog_has_axis_locked(1)) {
+            static_cast<void>(claim_axis_locked(kAxisDec));
+            try {
+                wire().stop_motion(kAxisDec);
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN("SkyWatcher", std::string("Dec offset not stopped with the RA drive: ") + e.what());
+                return;
+            }
+            advance_model_anchor_locked();
+            cmd_axis_rate_deg_s_[1] = 0.0;
+        }
+        dec_offset_running_ = false;
+        ra_duty_rate_deg_s_ = 0.0;
+        dec_duty_rate_deg_s_ = 0.0;
+        ended_goto_left_ra_stopped_ = false;
+        tracking_ = false;
     }
 
     // Counts a Tracking write in `writes` for the life of the object, under mutex_, on every exit.
@@ -6351,14 +6399,12 @@ private:
         if (slew_hold_.active(clock_.now())) {
             return true;
         }
-        const auto frame = served_frame_locked().value;
-        // The other axis of a goto that a MoveAxis ended, until a newer command takes it: the flags still describe that
-        // axis after a model write (#3903).
-        const std::uint8_t leftover = goto_ended_by_jog_ ? leftover_axes_locked() : std::uint8_t{0};
-        if ((leftover == util::MotionOwner::kPrimaryAxis && frame.ra_running && !frame.ra_speed_mode) ||
-            (leftover == util::MotionOwner::kSecondaryAxis && frame.dec_running && !frame.dec_speed_mode)) {
+        // A goto or search that a MoveAxis ended (#3903): that MoveAxis still waits for its axis, or an axis has not
+        // been read at rest since.
+        if (ended_goto_unsettled_ || ended_motion_axes_ != 0) {
             return true;
         }
+        const auto frame = served_frame_locked().value;
         return frame.status_current && frame.goto_running();
     }
 
@@ -7110,10 +7156,11 @@ private:
         return AbortAxes{!tracking_, !(tracking_ && dec_rate_arcsec_per_sec_ != 0.0)};
     }
 
-    void start_abort_verify(const util::MotionClaim& abort_generation) {
+    void start_abort_verify(const util::MotionClaim& abort_generation, bool ended_motion = false) {
         try {
-            abort_verify_.start(
-                [this, abort_generation](util::OperationContext& ctx) { run_abort_verify(ctx, abort_generation); });
+            abort_verify_.start([this, abort_generation, ended_motion](util::OperationContext& ctx) {
+                run_abort_verify(ctx, abort_generation, ended_motion);
+            });
         } catch (const std::exception& e) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
             driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
@@ -7139,23 +7186,31 @@ private:
     // command or stop on an axis (motion_owner_.observe(), #2263), a disconnect or a newer AbortSlew ends the check:
     // every hook then sends and reads nothing (decision 0006 rule 6), and the body never cancels its slot, since a
     // cancel would reach the newer check. Each hook takes the locks for its own step only (decision 0016).
-    void run_abort_verify(util::OperationContext& ctx, const util::MotionClaim& abort_generation) {
+    // `ended_motion` (#3903): the check of start_ended_motion_stop_check(). It has the axes of ended_motion_axes_, each
+    // until it is at rest, whatever command comes meanwhile, and its first stop is still to be sent.
+    void run_abort_verify(util::OperationContext& ctx, const util::MotionClaim& abort_generation, bool ended_motion) {
         const auto owns_locked = [&] {
             return connected_ && ctx.stop_reason() == util::StopReason::None &&
-                   motion_owner_.stop_reason(abort_generation) == util::StopReason::None;
+                   (ended_motion ? ended_motion_axes_ != 0
+                                 : motion_owner_.stop_reason(abort_generation) == util::StopReason::None);
+        };
+        const auto rest_locked = [&] {
+            return ended_motion ? AbortAxes{(ended_motion_axes_ & util::MotionOwner::kPrimaryAxis) != 0,
+                                            (ended_motion_axes_ & util::MotionOwner::kSecondaryAxis) != 0}
+                                : abort_axes_at_rest_locked();
         };
         // The axes to check, or nullopt when the check owns nothing any more.
         const auto axes_at_rest = [&]() -> std::optional<AbortAxes> {
             StateLock lock(lock_gate_, StateLock::Mode::State);
             if (!owns_locked()) return std::nullopt;
-            return abort_axes_at_rest_locked();
+            return rest_locked();
         };
-        bool first_stop_already_sent = true;
+        bool first_stop_already_sent = !ended_motion;
         const auto send_stop = [&] {
             if (std::exchange(first_stop_already_sent, false)) return;
             StateLock lock(lock_gate_);
             if (!owns_locked()) return;
-            const AbortAxes rest = abort_axes_at_rest_locked();
+            const AbortAxes rest = rest_locked();
             ALPACA_LOG_WARN("SkyWatcher", "AbortSlew: the mount still reports motion; sending the stop again");
             for (const int channel : {kAxisRa, kAxisDec}) {
                 if (!rest.at_rest(channel)) continue;
@@ -7180,7 +7235,7 @@ private:
             {
                 StateLock lock(lock_gate_, StateLock::Mode::State);
                 if (!owns_locked()) return std::nullopt;
-                rest = abort_axes_at_rest_locked();
+                rest = rest_locked();
                 ra_cpr = axis_params_[0].counts_per_revolution;
                 dec_cpr = axis_params_[1].counts_per_revolution;
             }
@@ -7339,6 +7394,7 @@ private:
                                jog_has_axis_locked(0) || jog_has_axis_locked(1);
         slew_generation_.bump();
         goto_ended_by_jog_ = false;
+        ended_goto_unsettled_ = false;
         ended_goto_left_ra_stopped_ = false;
         claim = {motion_owner_.claim(util::MotionCommand::Slew), session_generation_};
         supersede_pulse_locked(0);
@@ -7656,6 +7712,18 @@ private:
         abort_braking_watch_ = watch;
         lock.unlock();
         start_abort_verify(watch);
+        lock.lock();
+    }
+
+    // #3903: a MoveAxis that ended a goto or a home sensor search failed, and so did the stop of both axes. The check
+    // sends the stop again to each axis until it is at rest, also under a newer command: that one takes a single axis,
+    // or fails too, and the other axis may still run at the search speed with nothing else to stop it. Slewing reads
+    // true meanwhile. `lock` as in start_deadline_stop_check().
+    void start_ended_motion_stop_check(StateLock& lock) {
+        note_ended_motion_locked(/*search=*/true);  // both axes: a lost reply says nothing of the one just started
+        const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
+        lock.unlock();
+        start_abort_verify(watch, /*ended_motion=*/true);
         lock.lock();
     }
 
@@ -8251,12 +8319,20 @@ private:
     // clears it. A Tracking or rate write also takes an axis claim from a goto, but does not end it: the landing
     // re-gotos.
     bool goto_ended_by_jog_ = false;
-    // #3903: a Dec MoveAxis ended a goto or home sensor search, and none of these has come since, each of which clears
-    // it: a MoveAxis on RA, a Tracking write or restore that reaches set_tracking_locked(), a rate write that stops
-    // and starts RA, AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that turns
-    // Tracking off (its time limit), the next slot claim and a reconnect. A PulseGuide on RA leaves it set, but starts
-    // the drive itself, and a duty burst leaves it set too. Set whether or not the goto had stopped the RA drive:
-    // ra_drive_missing_locked() requires it and also a commanded RA rate of zero.
+    // #3903: that MoveAxis, or a newer one, still waits for its axis, and clears the flags of the goto when it starts
+    // or fails (clear_ended_goto_flags_locked()). The next slot claim, AbortSlew and a reconnect clear it too.
+    bool ended_goto_unsettled_ = false;
+    // #3903: the axes (util::MotionOwner bits) of what a MoveAxis ended that the board has not read at rest since:
+    // Slewing reads true. A stop-wait or a poll sampled after `since` that reads the axis at rest, AbortSlew and a
+    // reconnect clear it, so every start, which follows a stop-wait, finds its axis cleared.
+    std::uint8_t ended_motion_axes_ = 0;
+    std::chrono::steady_clock::time_point ended_motion_since_{};
+    // #3903: a MoveAxis ended a goto or home sensor search, and none of these has come since, each of which clears
+    // it: the start of a MoveAxis on RA, a Tracking write or restore that reaches set_tracking_locked(), a rate write
+    // that stops and starts RA, AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that
+    // turns Tracking off (its time limit), the next slot claim and a reconnect. A PulseGuide on RA leaves it set, but
+    // starts the drive itself, and a duty burst leaves it set too. Set whether or not the goto had stopped the RA
+    // drive: ra_drive_missing_locked() requires it and also a commanded RA rate of zero.
     bool ended_goto_left_ra_stopped_ = false;
     util::AsyncOperation slew_{"SkyWatcher slew", slew_generation_, clock_};
     // Pulse guide, one slot per axis (open-astro#620) with a generation of its
