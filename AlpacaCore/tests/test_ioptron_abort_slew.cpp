@@ -17,8 +17,12 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/lock_gate.h>
+#include <alpacacore/util/motion_policy.h>
+#include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -34,6 +38,7 @@
 #include "concurrency_stress.h"  // settle_connected
 #include "driver_rig.h"          // FakeTaskClock
 #include "fake_ioptron_mount.h"
+#include "send_fault_guard.h"
 
 namespace {
 
@@ -630,4 +635,103 @@ TEST_CASE("iOptron Link - a relink stop the mount ignores is sent again, then Sl
     CHECK(outcome == kStopNotVerified);
     CHECK(mount.count(":Q#") == q_before + 3);
     driver->set_connected(false);
+}
+
+namespace {
+
+namespace io = alpacacore::vendor::ioptron;
+
+// A :Q# that cannot be written while the link stays up.
+alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> unwritable_stop() {
+    return {EHOSTUNREACH, [](const std::string& cmd) { return cmd == ":Q#"; }};
+}
+
+}  // namespace
+
+// #3921: the motion goes on when AbortSlew's :Q# cannot be written, so its deadline must still stop it.
+TEST_CASE("iOptron AbortSlew - a stop that cannot be written leaves the motion its deadline",
+          "[ioptron][telescope][abort][unit][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = io::create_ioptron_telescope(0, endpoint(mount.port()), clock);
+    alpacacore::test::MotionWorker watchdog;
+    io::set_motion_bound_watchdog_spawn_for_testing(*driver, watchdog.spawn());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    std::string bound;
+    SECTION("a GOTO") {
+        driver->slew_to_coordinates_async(6.0, 45.0);
+        REQUIRE(wait_for_command(mount, ":MS1#", 1));
+        bound = "The slew did not end within";
+    }
+    SECTION("a Park") {
+        driver->park();
+        bound = "The park did not end within";
+    }
+    SECTION("a FindHome") {
+        driver->find_home();
+        bound = "The FindHome did not end within";
+    }
+    mount.set_status_on_command(":Q#", 0);  // the stop ends the motion
+    mount.set_system_status(2);             // which never ends by itself
+    REQUIRE(watchdog.parked(clock));
+
+    {
+        auto fault = unwritable_stop();
+        fault.arm();
+        alpacacore::test::require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+        REQUIRE(fault.failed() == 1);
+    }
+    CHECK(driver->get_slewing());
+    REQUIRE(mount.count(":Q#") == 0);
+    // No longer than the first stop: a jump during its check would end that check unverified.
+    const auto end = clock.now() + alpacacore::util::kMaxSlewDuration + std::chrono::seconds(5);
+    while (mount.count(":Q#") == 0 && clock.now() < end) {
+        alpacacore::test::advance_polling(clock, std::chrono::seconds(5));
+    }
+    CHECK(alpacacore::test::wait_until([&] { return mount.count(":Q#") >= 1; }, std::chrono::seconds(5)));
+    CHECK(slewing_error(*driver).find(bound) != std::string::npos);
+    driver->set_connected(false);
+}
+
+// #3921: only a stop that went out acts on a stored failure.
+TEST_CASE("iOptron AbortSlew - a stop that cannot be written keeps the stored slew error",
+          "[ioptron][telescope][abort][unit][goto-safety]") {
+    RunningMount rig;
+    rig.mount.ignore_stops(10);
+    rig.start_and_abort();
+    advance_verify_for(rig.clock, std::chrono::seconds(6));
+    REQUIRE(slewing_error(*rig.driver) == kStopNotVerified);
+
+    auto fault = unwritable_stop();
+    fault.arm();
+    alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(fault.failed() == 1);
+    CHECK(slewing_error(*rig.driver) == kStopNotVerified);
+    rig.driver->set_connected(false);
+}
+
+// #3921: the second AbortSlew ends the first one's stop check before it finds that it cannot send its own stop.
+TEST_CASE("iOptron AbortSlew - a stop that cannot be written keeps the check of the stop before it",
+          "[ioptron][telescope][abort][unit][goto-safety]") {
+    RunningMount rig;
+    rig.mount.ignore_stops(1);
+    rig.start_and_abort();
+    rig.check.state->id = std::thread::id{};
+    {
+        auto fault = unwritable_stop();
+        fault.arm();
+        alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); },
+                                               alpacacore::AlpacaError::DriverException);
+        REQUIRE(fault.failed() == 1);
+    }
+    REQUIRE(rig.mount.moving());
+    CHECK(rig.check.parked(rig.clock));
+    CHECK(advance_verify_until(rig.clock, [&] { return !rig.mount.moving(); }));
+    CHECK(rig.stops() == 2);
+    advance_verify_for(rig.clock, std::chrono::seconds(4));
+    CHECK(rig.stops() == 2);  // verified: no third stop
+    CHECK(slewing_error(*rig.driver).empty());
+    rig.driver->set_connected(false);
 }
