@@ -41,6 +41,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -2407,4 +2408,26 @@ TEST_CASE("WandererAstro Rotator Driver - a state cleared by a Disconnect is nev
     CHECK(driver->get_position() == 100.0);
     CHECK(driver->get_target_position() == 0.0);  // no move was recorded
     driver->set_connected(false);
+}
+
+// Issue #3912: the system can refuse a new thread. A move whose monitor cannot start is not sent, so the motor stays
+// still and IsMoving does not read true for a move nothing will end.
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a refused monitor thread fails the move with the motor still",
+          "[wandererastro][rotator][serial][unit][issue3912]") {
+    alpacacore::test::FakeWandererRotator rotator;
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(rotator.slave_path()));
+    wrapper.set_monitor_spawn_for_testing([](const std::function<void()>&) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK(alpaca_error_message([&] { wrapper.move_relative(20.0); }, alpacacore::AlpacaError::DriverException)
+              .find("no move was sent") != std::string::npos);
+    CHECK_FALSE(wrapper.get_state().moving);
+
+    wrapper.set_monitor_spawn_for_testing({});
+    wrapper.move_relative(20.0);
+    REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(10)));
+    CHECK(wrapper.get_state().mechanical_angle == 20.0);
+    CHECK(rotator.moves() == 1);  // the refused one never reached the wire
+    wrapper.disconnect();
 }

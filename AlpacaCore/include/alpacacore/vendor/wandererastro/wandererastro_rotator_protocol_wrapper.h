@@ -18,10 +18,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace alpacacore::vendor::wandererastro {
@@ -200,7 +202,8 @@ public:
      * @brief Start a relative move (fire-and-forget on the wire).
      *
      * Sends "(delta_degrees * 1142) + 1000000" and starts the completion
-     * monitor. Throws InvalidOperation if a move is already in flight.
+     * monitor. Throws InvalidOperation if a move is already in flight, and
+     * DriverException with nothing sent if the monitor thread cannot start.
      *
      * @param delta_degrees Signed mechanical offset in degrees
      */
@@ -223,6 +226,10 @@ public:
 
     /** @brief Declare the current position as mechanical zero. Command "1500002". */
     void set_zero();
+
+    /// Test seam: starts the thread a move's monitor runs on, so a case can refuse it; null restores std::thread. Set
+    /// it while no move starts.
+    void set_monitor_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn);
 
 private:
     class Impl;

@@ -27,12 +27,16 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
+#include <functional>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "wandererastro_serial_scan.h"
 
@@ -533,10 +537,34 @@ public:
             return;  // sub-step request — nothing the hardware can do
         }
         const std::string cmd = std::to_string(steps + 1000000);
-        tcflush(serial_link_.fd(), TCIFLUSH);  // stale completion bytes would fake an instant arrival
-        write_command_locked(cmd, /*terminator=*/false);
-
         const double commanded = static_cast<double>(steps) / kRotatorMiniStepsPerDegree;
+
+        // The monitor thread exists before the command goes out, so a refused thread leaves the motor still (issue
+        // #3912). It waits here until the write has gone, and ends without a read when it has not.
+        std::promise<bool> written;
+        monitor_running_.store(true);
+        try {
+            std::function<void()> body = [this, commanded, go = written.get_future().share()] {
+                if (go.get()) {
+                    monitor_move(commanded);
+                }
+            };
+            monitor_thread_ = monitor_spawn_ ? monitor_spawn_(std::move(body)) : std::thread(std::move(body));
+        } catch (const std::exception& error) {
+            monitor_running_.store(false);
+            throw AlpacaException(
+                std::string("WandererRotator could not start the move's monitor thread, so no move was sent: ") +
+                    error.what(),
+                AlpacaError::DriverException);
+        }
+        try {
+            tcflush(serial_link_.fd(), TCIFLUSH);  // stale completion bytes would fake an instant arrival
+            write_command_locked(cmd, /*terminator=*/false);
+        } catch (...) {
+            written.set_value(false);
+            stop_monitor();
+            throw;
+        }
         {
             std::lock_guard<std::mutex> state_lock(state_mutex_);
             move_start_angle_ = state_.mechanical_angle;
@@ -544,9 +572,12 @@ public:
             move_start_time_ = std::chrono::steady_clock::now();
             state_.moving = true;
         }
-        monitor_running_.store(true);
         monitor_reading_ = true;  // under io_mutex_, before the monitor can read the fd
-        monitor_thread_ = std::thread([this, commanded] { monitor_move(commanded); });
+        written.set_value(true);
+    }
+
+    void set_monitor_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        monitor_spawn_ = std::move(spawn);
     }
 
     // Acknowledge a missing completion report (Sync does this: the client has
@@ -933,6 +964,7 @@ private:
 
     std::atomic<bool> monitor_running_{false};
     std::thread monitor_thread_;
+    std::function<std::thread(std::function<void()>)> monitor_spawn_;  // test seam; empty in production
     // True from a move's start until its monitor's exit takes io_mutex_
     // (guarded by io_mutex_): a write that meets a loss in that span leaves the
     // close to the monitor, which still reads the fd (issue #1989).
@@ -981,6 +1013,11 @@ void WandererRotatorProtocolWrapper::set_reverse(bool reverse) { impl_->set_reve
 void WandererRotatorProtocolWrapper::set_backlash(double degrees) { impl_->set_backlash(degrees); }
 
 void WandererRotatorProtocolWrapper::set_zero() { impl_->set_zero(); }
+
+void WandererRotatorProtocolWrapper::set_monitor_spawn_for_testing(
+    std::function<std::thread(std::function<void()>)> spawn) {
+    impl_->set_monitor_spawn(std::move(spawn));
+}
 
 const std::vector<std::string>& wanderer_rotator_usb_tokens() {
     static const std::vector<std::string> tokens{"1a86", "CH340", "CH341", "USB_Serial"};
