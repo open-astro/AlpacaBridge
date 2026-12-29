@@ -511,6 +511,17 @@ inline bool step_until_disconnected(FakeTaskClock& clock, const alpacacore::Alpa
                       {.step = step, .limit = std::chrono::seconds(10), .rendezvous = std::chrono::seconds(5)});
 }
 
+/// Whether a motion is over: Slewing reads false, or raises the failure the motion ended with. One read tells both:
+/// with two (`!error().empty() || !get_slewing()`), a motion that fails between them throws out of the stepping
+/// predicate.
+inline bool slewing_over(const alpacacore::TelescopeDriver& driver) {
+    try {
+        return !driver.get_slewing();
+    } catch (const alpacacore::AlpacaException&) {
+        return true;
+    }
+}
+
 /// #3907: after a stop, Slewing reads true until the driver's stop check has verified it, then false. Steps the clock
 /// until then; a stop that never verifies throws from Slewing.
 inline bool slewing_ends_verified(alpacacore::TelescopeDriver& driver, FakeTaskClock& clock) {
