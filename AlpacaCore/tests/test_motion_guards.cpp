@@ -145,6 +145,22 @@ TEST_CASE("StopVerifier - reads 499 ms apart do not verify, 500 ms apart do", "[
     CHECK(verifier.feed(at(600ms), status_at(600ms, false), read_at(600ms, 1.0, 10.0)) == StopStep::Verified);
 }
 
+// A driver whose mount brakes for longer than kStopVerifyBudget passes its own budget: a round lasts budget / 3.
+// Falsified by: StopVerifier ignoring its budget (Resend at 1 s with a 9 s budget, Wait at 3 s with a 3 s one), or
+// computing the round from kStopVerifyBudget instead of the one it was given.
+TEST_CASE("StopVerifier - a custom budget sets the round, budget / kStopResendRounds", "[motion-guards]") {
+    StopVerifier verifier(at(0ms), 9000ms);
+    CHECK(verifier.feed(at(1000ms), status_at(1000ms, true), read_at(1000ms, 1.0, 10.0)) == StopStep::Wait);
+    CHECK(verifier.feed(at(2999ms), status_at(2999ms, true), read_at(2999ms, 1.0, 10.0)) == StopStep::Wait);
+    CHECK(verifier.feed(at(3000ms), status_at(3000ms, true), read_at(3000ms, 1.0, 10.0)) == StopStep::Resend);
+    verifier.stop_resent(at(3000ms));
+    CHECK(verifier.feed(at(5999ms), status_at(5999ms, true), read_at(5999ms, 1.0, 10.0)) == StopStep::Wait);
+    CHECK(verifier.feed(at(6000ms), status_at(6000ms, true), read_at(6000ms, 1.0, 10.0)) == StopStep::Resend);
+    verifier.stop_resent(at(6000ms));
+    CHECK(verifier.feed(at(8999ms), status_at(8999ms, true), read_at(8999ms, 1.0, 10.0)) == StopStep::Wait);
+    CHECK(verifier.feed(at(9000ms), status_at(9000ms, true), read_at(9000ms, 1.0, 10.0)) == StopStep::Failed);
+}
+
 TEST_CASE("StopVerifier - within 30 arcsec is still, beyond it is motion, on either axis", "[motion-guards]") {
     SECTION("Dec") {
         StopVerifier verifier(at(0ms));
@@ -321,6 +337,46 @@ TEST_CASE("run_verified_stop - a mount that never stops fails after exactly 3 st
     CHECK(std::string(kStopNotVerifiedText) == *failure);
     CHECK(mount.stops == 3);
     CHECK(ended == at(3000ms));
+}
+
+// run_verified_stop() passes its budget to the verifier: a mount that brakes for 5 s is verified with a 9 s budget (the
+// default 3 s fails it), and one that never stops fails after exactly 9 s.
+// Falsified by: run_verified_stop() building its StopVerifier without the budget (the first section fails at 3 s, the
+// second ends at 3 s).
+TEST_CASE("run_verified_stop - a custom budget lets a slow mount finish and bounds one that never stops",
+          "[motion-guards]") {
+    FakeTaskClock clock;
+    ScriptedMount mount{clock};
+    SECTION("moving until 5 s: verified") {
+        mount.moving = [&](int) { return clock.now() < at(5000ms); };
+        mount.position = [](int, MotionTime now) {
+            const double t = std::chrono::duration<double>(now.time_since_epoch()).count();
+            return MountPosition{1.0, t < 5.0 ? 10.0 + t * 240 * kArcsecToDegrees : 11.0};
+        };
+        std::optional<bool> verified;
+        const auto failure = run_in_slot(
+            clock, [&](OperationContext& ctx) { verified = run_verified_stop(ctx, clock, mount.hooks(), 9000ms); });
+        CHECK_FALSE(failure.has_value());
+        REQUIRE(verified.has_value());
+        CHECK(*verified);
+        CHECK(mount.stops == 2);  // one resend, at 3 s
+    }
+    SECTION("never stops: three stops and a failure at 9 s") {
+        mount.moving = [](int) { return true; };
+        MotionTime ended{};
+        const auto failure = run_in_slot(clock, [&](OperationContext& ctx) {
+            try {
+                run_verified_stop(ctx, clock, mount.hooks(), 9000ms);
+            } catch (...) {
+                ended = clock.now();
+                throw;
+            }
+        });
+        REQUIRE(failure.has_value());
+        CHECK(*failure == kStopNotVerifiedText);
+        CHECK(mount.stops == 3);
+        CHECK(ended == at(9000ms));
+    }
 }
 
 TEST_CASE("run_verified_stop - status stopped while the position drifts fails with the AbortSlew text",

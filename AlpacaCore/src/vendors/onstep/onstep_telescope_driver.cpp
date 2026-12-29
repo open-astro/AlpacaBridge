@@ -530,6 +530,14 @@ constexpr auto kParkHomeBoundCap = std::chrono::hours(24);
 // 0.5 deg/s base flipping at the slowest preset (720 s), and a GOTO still running after it is a fault on any mount.
 constexpr double kGotoTravelSeconds = kParkHomeTravelSeconds / 2.0;
 constexpr auto kGotoBoundCap = std::chrono::minutes(20);
+// The verified stop's budget (util::kStopVerifyBudget, 3 s) is too short for a slow mount: OnStepX brakes over
+// SLEW_ACCELERATION_DIST (5 degrees by default, Config.defaults.h:903; a build can change it), so from full slew a stop
+// takes up to 2 x 5 degrees / the base slew rate (6.7 s at 1.5 deg/s, a DIY OnStepX 10.30h controller, 2026-12: the
+// MoveAxis cap logged "the stop failed" while the axis was still decelerating). The budget is that time with a
+// kStopBrakingMargin, never under the default, and at most kStopBudgetCap.
+constexpr double kStopBrakingDegrees = 2.0 * 5.0;
+constexpr double kStopBrakingMargin = 1.5;
+constexpr auto kStopBudgetCap = std::chrono::seconds(60);
 
 }  // namespace
 
@@ -3043,6 +3051,7 @@ private:
         body.hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); };
         body.outcome = std::bind_front(&OnStepTelescopeDriver::keep_move_axis_cap_outcome, this, axis);
         body.emergency_stop = [this, axis, ticket] { return stop_refused_cap(axis, ticket); };
+        body.stop_budget = [this] { return stop_budget(); };
         move_axis_cap_.start(ticket, body);
     }
 
@@ -4090,6 +4099,7 @@ private:
         finish_slew_claim_locked();
         park_home_bound_ = kParkHomeBoundFloor;
         goto_bound_ = kGotoBoundFloor;
+        stop_budget_ms_ = std::chrono::milliseconds(util::kStopVerifyBudget).count();
         home_moves_one_axis_.reset();
         switch_home_seen_ = false;
         warned_stop_code_ = 0;
@@ -4495,6 +4505,12 @@ private:
         if (!base) {
             return;
         }
+        const double stop_seconds =
+            std::min(kStopBrakingMargin * kStopBrakingDegrees / *base,
+                     std::chrono::duration<double>(kStopBudgetCap).count());  // capped in double before the cast
+        stop_budget_ms_ = std::max(std::chrono::milliseconds(util::kStopVerifyBudget),
+                                   std::chrono::milliseconds(static_cast<long long>(std::ceil(stop_seconds * 1000.0))))
+                              .count();
         // Capped in double before the cast, so a tiny rate cannot overflow it; the floor is applied after.
         const auto bound = [&](double travel_seconds, std::chrono::seconds floor, std::chrono::seconds cap) {
             const double travel = std::min(travel_seconds / *base, static_cast<double>(cap.count()));
@@ -5890,7 +5906,8 @@ private:
                             if (!owns_locked()) return std::nullopt;
                             const Position position = wire().get_position();
                             return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
-                        }})) {
+                        }},
+                    stop_budget())) {
                 ALPACA_LOG_DEBUG("OnStep", "AbortSlew: the stop is verified");
                 seams_.abort_verify("verified");
                 StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -6525,6 +6542,11 @@ private:
     // #3755: the GOTO bound a new :MS# takes (seed_motion_bounds_locked(), from the same base slew rate;
     // kGotoBoundFloor until then). Under mutex_.
     std::chrono::seconds goto_bound_{kGotoBoundFloor};
+    // The verified stop's budget (seed_motion_bounds_locked(), from the same base slew rate; util::kStopVerifyBudget
+    // until then), in ms. Atomic: the stop check and the MoveAxis cap read it on their own threads.
+    std::atomic<std::chrono::milliseconds::rep> stop_budget_ms_{
+        std::chrono::milliseconds(util::kStopVerifyBudget).count()};
+    std::chrono::milliseconds stop_budget() const { return std::chrono::milliseconds(stop_budget_ms_.load()); }
     // #2296: whether this mount's FindHome centres a tangent arm or a sector gear (read_home_geometry_locked()), so a
     // home is not watched; read at connect (#3630: the bare-digit reads wait out their timeout, which over Wi-Fi put
     // FindHome past its 1 s target), and unknown after a connect that could not read it until a FindHome that sends a

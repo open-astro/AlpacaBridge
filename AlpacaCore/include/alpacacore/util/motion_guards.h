@@ -146,12 +146,15 @@ inline constexpr const char* kStopNotVerifiedText = "AbortSlew: the mount still 
  * verified. Each round lasts kStopVerifyBudget / kStopResendRounds; a round that ends unverified asks for a resend,
  * and the round after the kStopResendRounds-th stop fails. A round that ends while this round's status reads stopped
  * and the last position read agreed with the kept one waits for the next read instead, until kStillPairGrace after
- * the kept read: only the spacing between the two is missing (slow reads, kStillPairGrace).
+ * the kept read: only the spacing between the two is missing (slow reads, kStillPairGrace). A driver whose mount
+ * decelerates for longer than kStopVerifyBudget passes its own `budget` (OnStep, from its base slew rate); a round then
+ * lasts budget / kStopResendRounds.
  */
 class StopVerifier {
 public:
-    /// `first_stop_sent`: when the first stop went out.
-    explicit StopVerifier(MotionTime first_stop_sent) : round_started_(first_stop_sent), still_(first_stop_sent) {}
+    /// `first_stop_sent`: when the first stop went out. `budget`: the whole check, kStopResendRounds rounds.
+    explicit StopVerifier(MotionTime first_stop_sent, std::chrono::milliseconds budget = kStopVerifyBudget)
+        : round_started_(first_stop_sent), still_(first_stop_sent), round_(budget / kStopResendRounds) {}
 
     StopStep feed(MotionTime now, const std::optional<MotionStatusReading>& status,
                   const std::optional<PositionReading>& position) {
@@ -161,7 +164,7 @@ public:
             return StopStep::Verified;
         }
         // In milliseconds: seconds divided by a round count would truncate (4 s / 3 is 1 s in whole seconds).
-        if (now - round_started_ < std::chrono::milliseconds(kStopVerifyBudget) / kStopResendRounds) {
+        if (now - round_started_ < round_) {
             return StopStep::Wait;
         }
         if (status_stopped && still_.last_read_agreed() && now - still_.anchor_measured_at() < kStillPairGrace) {
@@ -182,6 +185,7 @@ public:
 private:
     MotionTime round_started_;
     StillnessCheck still_;
+    std::chrono::milliseconds round_;
     int stops_sent_ = 1;
 };
 
@@ -249,13 +253,15 @@ inline bool send_stop_logged(const StopVerifyHooks& hooks) {
  * when the stop is verified. Returns false, sending nothing more, as soon as the body is cancelled or superseded: the
  * canceller (AbortSlew, Disconnect) or the newer owner owns the mount from then on (decision 0006 rule 6). Throws
  * AlpacaException(DriverException, kStopNotVerifiedText) when the stop did not verify; the driver keeps it for Slewing.
+ * `budget` is StopVerifier's (default kStopVerifyBudget, so every other vendor is unchanged).
  */
-inline bool run_verified_stop(OperationContext& ctx, TaskClock& clock, const StopVerifyHooks& hooks) {
+inline bool run_verified_stop(OperationContext& ctx, TaskClock& clock, const StopVerifyHooks& hooks,
+                              std::chrono::milliseconds budget = kStopVerifyBudget) {
     if (ctx.stop_reason() != StopReason::None) {
         return false;
     }
     bool stop_went_out = detail::send_stop_logged(hooks);
-    StopVerifier verifier(clock.now());
+    StopVerifier verifier(clock.now(), budget);
     while (true) {
         if (!ctx.wait_for(kStopVerifyPollInterval)) {
             return false;
@@ -332,11 +338,12 @@ inline std::chrono::nanoseconds validate_move_axis_time_limit(double seconds) {
  * body was cancelled or superseded during the stop (run_verified_stop()).
  */
 inline bool enforce_motion_deadline(OperationContext& ctx, TaskClock& clock, HoldWindow deadline,
-                                    const StopVerifyHooks& hooks, const std::string& expired_text) {
+                                    const StopVerifyHooks& hooks, const std::string& expired_text,
+                                    std::chrono::milliseconds stop_budget = kStopVerifyBudget) {
     if (deadline.active(clock.now())) {
         return true;
     }
-    if (!run_verified_stop(ctx, clock, hooks)) {
+    if (!run_verified_stop(ctx, clock, hooks, stop_budget)) {
         return false;
     }
     throw AlpacaException(expired_text, AlpacaError::DriverException);
