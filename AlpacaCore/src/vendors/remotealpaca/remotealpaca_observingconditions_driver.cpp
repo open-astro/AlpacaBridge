@@ -192,7 +192,7 @@ public:
         proxy_.require_connected();
         if (caller_hook_) caller_hook_();
         proxy_.run_command([this, period](util::OperationContext& ctx) {
-            proxy_.client().put("averageperiod", {{"AveragePeriod", detail::number_text(period)}});
+            proxy_.checked_put("averageperiod", {{"AveragePeriod", detail::number_text(period)}});
             if (command_hook_) command_hook_();
             // Write-through (decision 0010 rule 2): the next read sees the period before the next poll. A superseded
             // body writes nothing (decision 0006 rule 6): the newer command's value stands. Nor does a body whose
@@ -254,7 +254,7 @@ public:
     void refresh() override {
         proxy_.require_connected();
         proxy_.run_command([this](util::OperationContext& ctx) {
-            proxy_.client().put("refresh");
+            proxy_.checked_put("refresh");
             if (command_hook_) command_hook_();
             // A superseded body sends nothing more and publishes nothing (decision 0006 rule 6), also when the
             // supersede lands during the measurement.
@@ -296,6 +296,10 @@ public:
 
     // Set while no command runs; a caller that waits for an earlier command calls it first.
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+
+    // Set while no Disconnect runs; a Disconnect calls it once no command but a stop can send, before it joins the
+    // slot.
+    void set_disconnect_hook(std::function<void()> hook) { proxy_.set_disconnect_hook(std::move(hook)); }
 
 private:
     // A sensor the upstream lacks answers the upstream's own error from the Connect's probe (NotImplemented). A stale
@@ -429,6 +433,12 @@ void set_command_done_hook_for_testing(ObservingConditionsDriver& driver, std::f
 void set_command_waiting_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaObservingConditionsDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
+    }
+}
+
+void set_disconnect_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaObservingConditionsDriver*>(&driver)) {
+        remote->set_disconnect_hook(std::move(hook));
     }
 }
 

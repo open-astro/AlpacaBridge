@@ -1,0 +1,5 @@
+### Fixed
+- **Remote Alpaca: a command that waits behind another is not sent after a Disconnect** (AlpacaCore, issue #3918): a command that waited for an earlier one was still sent to the other server when a Disconnect came first, so a focuser move, a cover opening or an exposure could start after its client had left. Such a command now fails with `NotConnected` and nothing is sent, also when a new Connect came before it ran. This holds for the camera, the cover and flat panel, the filter wheel, the focuser, the weather device, the rotator, the switch and the telescope; the dome and most telescope motion commands did so already. A stop is always sent: `Halt`, `HaltCover`, `AbortSlew`, `MoveAxis` with rate 0, `AbortExposure` and `StopExposure`. A stop that arrives while a Disconnect waits for a running command no longer fails with `InvalidOperation`; it waits and is then sent. Tested against a simulated server only, not with hardware.
+
+### Added (tests)
+- **Remote Alpaca cases** (issue #3918): every command of every Remote Alpaca device type against a Disconnect and against the Connect after it, and a stop during a Disconnect.

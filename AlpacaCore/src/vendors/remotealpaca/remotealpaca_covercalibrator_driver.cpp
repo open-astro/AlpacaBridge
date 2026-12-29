@@ -253,7 +253,7 @@ public:
         require_frame();
         run([this, brightness](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("calibratoron", {{"Brightness", std::to_string(brightness)}});
+            proxy_.checked_put("calibratoron", {{"Brightness", std::to_string(brightness)}});
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members, brightness](Frame& frame) {
                 frame.calibrator_state = {static_cast<int>(CalibratorState::NotReady), 0, {}};
@@ -271,7 +271,7 @@ public:
         require_frame();
         run([this](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("calibratoroff");
+            proxy_.checked_put("calibratoroff");
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members](Frame& frame) {
                 frame.calibrator_state = {static_cast<int>(CalibratorState::NotReady), 0, {}};
@@ -290,6 +290,10 @@ public:
 
     // Set while no command runs; a caller that waits for an earlier command calls it first.
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+
+    // Set while no Disconnect runs; a Disconnect calls it once no command but a stop can send, before it joins the
+    // slot.
+    void set_disconnect_hook(std::function<void()> hook) { proxy_.set_disconnect_hook(std::move(hook)); }
 
 private:
     // The frame, or nothing while a fault is latched; a lost link, or no frame, still throws NotConnected. Only the
@@ -351,7 +355,7 @@ private:
         require_frame();
         run([this, path](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put(path);
+            proxy_.checked_put(path);
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members](Frame& frame) {
                 frame.cover_state = {static_cast<int>(CoverState::Moving), 0, {}};
@@ -470,6 +474,12 @@ void set_command_hook_for_testing(CoverCalibratorDriver& driver, std::function<v
 void set_command_waiting_hook_for_testing(CoverCalibratorDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaCoverCalibratorDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
+    }
+}
+
+void set_disconnect_hook_for_testing(CoverCalibratorDriver& driver, std::function<void()> hook) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaCoverCalibratorDriver*>(&driver)) {
+        remote->set_disconnect_hook(std::move(hook));
     }
 }
 

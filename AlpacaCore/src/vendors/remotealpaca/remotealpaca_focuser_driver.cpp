@@ -174,7 +174,7 @@ public:
         (void)proxy_.with_connected([](const Proxy::State& state) { return state.served().measured_at; });
         proxy_.run_command([this, temp_comp](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("tempcomp", {{"TempComp", temp_comp ? "True" : "False"}});
+            proxy_.checked_put("tempcomp", {{"TempComp", temp_comp ? "True" : "False"}});
             write_through(ctx, [temp_comp](Frame& frame) { frame.temp_comp = {temp_comp, 0, {}}; });
         });
     }
@@ -211,7 +211,7 @@ public:
         const bool moves = seen.absolute || target != 0;
         proxy_.run_command([this, target, moves](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("move", {{"Position", std::to_string(target)}});
+            proxy_.checked_put("move", {{"Position", std::to_string(target)}});
             // IsMoving reads true right after a Move; Position stays the measured one until the next poll, which also
             // drops any sample taken before the command (decision 0010 rule 4). A relative step of 0 writes nothing: an
             // earlier move may still run, so the polled IsMoving stands.
@@ -230,6 +230,10 @@ public:
 
     // Set while no command runs; a command's caller that waits for an earlier command calls it first.
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+
+    // Set while no Disconnect runs; a Disconnect calls it once no command but a stop can send, before it joins the
+    // slot.
+    void set_disconnect_hook(std::function<void()> hook) { proxy_.set_disconnect_hook(std::move(hook)); }
 
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
@@ -325,6 +329,12 @@ void set_command_hook_for_testing(FocuserDriver& driver, std::function<void()> h
 void set_command_waiting_hook_for_testing(FocuserDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaFocuserDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
+    }
+}
+
+void set_disconnect_hook_for_testing(FocuserDriver& driver, std::function<void()> hook) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaFocuserDriver*>(&driver)) {
+        remote->set_disconnect_hook(std::move(hook));
     }
 }
 

@@ -390,7 +390,7 @@ public:
         require_frame();
         run([this, seconds, light](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("startexposure", {{"Duration", number_text(seconds)}, {"Light", bool_text(light)}});
+            proxy_.checked_put("startexposure", {{"Duration", number_text(seconds)}, {"Light", bool_text(light)}});
             proxy_.with_state([this, &ctx](Proxy::State& state) {
                 if (ctx.stop_reason() == util::StopReason::Superseded || !get_connected()) return;
                 ++exposure_serial_;
@@ -425,8 +425,8 @@ public:
         require_frame();
         run([this, direction, duration](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("pulseguide",
-                                {{"Direction", std::to_string(direction)}, {"Duration", std::to_string(duration)}});
+            proxy_.checked_put("pulseguide",
+                               {{"Direction", std::to_string(direction)}, {"Duration", std::to_string(duration)}});
             write_frame(ctx, [](Frame& frame) { frame.is_pulse_guiding = {true, 0, {}}; });
         });
     }
@@ -482,7 +482,7 @@ public:
         require_frame();
         run([this, fast](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("fastreadout", {{"FastReadout", bool_text(fast)}});
+            proxy_.checked_put("fastreadout", {{"FastReadout", bool_text(fast)}});
             write_held(ctx, [fast](Held& held) { held.settings.fast_readout = {fast, 0, {}}; });
         });
     }
@@ -492,7 +492,7 @@ public:
         require_frame();
         run([this, on](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("cooleron", {{"CoolerOn", bool_text(on)}});
+            proxy_.checked_put("cooleron", {{"CoolerOn", bool_text(on)}});
             write_held(ctx, [on](Held& held) { held.settings.cooler_on = {on, 0, {}}; });
         });
     }
@@ -519,6 +519,10 @@ public:
 
     // Set while no command runs; a caller that waits for an earlier command calls it first.
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+
+    // Set while no Disconnect runs; a Disconnect calls it once no command but a stop can send, before it joins the
+    // slot.
+    void set_disconnect_hook(std::function<void()> hook) { proxy_.set_disconnect_hook(std::move(hook)); }
 
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
@@ -623,7 +627,7 @@ private:
         run([this, member, parameter, bin, field](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
             RemoteAlpacaClient& client = proxy_.client();
-            client.put(member, {{parameter, std::to_string(bin)}});
+            proxy_.checked_put(member, {{parameter, std::to_string(bin)}});
             write_held(ctx, [bin, field](Held& held) { held.settings.*field = {bin, 0, {}}; });
             static constexpr std::pair<const char*, Answer<int> Settings::*> kGeometry[] = {
                 {"binx", &Settings::bin_x}, {"biny", &Settings::bin_y},     {"numx", &Settings::num_x},
@@ -650,8 +654,7 @@ private:
         require_frame();
         run([this, member, parameter, value, field, follows_gain](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            RemoteAlpacaClient& client = proxy_.client();
-            client.put(member, {{parameter, std::to_string(value)}});
+            proxy_.checked_put(member, {{parameter, std::to_string(value)}});
             write_held(ctx, [value, field](Held& held) { held.settings.*field = {value, 0, {}}; });
             if (follows_gain) read_gain_figures(ctx);
         });
@@ -664,7 +667,7 @@ private:
         require_frame();
         run([this, member, parameter, value, field](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put(member, {{parameter, number_text(value)}});
+            proxy_.checked_put(member, {{parameter, number_text(value)}});
             write_held(ctx, [value, field](Held& held) { held.settings.*field = {value, 0, {}}; });
         });
     }
@@ -919,6 +922,12 @@ void set_command_hook_for_testing(CameraDriver& driver, std::function<void()> ho
 void set_command_waiting_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaCameraDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
+    }
+}
+
+void set_disconnect_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaCameraDriver*>(&driver)) {
+        remote->set_disconnect_hook(std::move(hook));
     }
 }
 

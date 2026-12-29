@@ -268,16 +268,12 @@ public:
         if (connected && get_connected()) {
             return;  // idempotent: connected, and the poll is running
         }
-        // Under transition_mutex_, so no other set_connected() sees the flag; cleared on every way out.
-        struct ClearDisconnecting {
-            std::atomic<bool>& flag;
-            ~ClearDisconnecting() { flag.store(false); }
-        } clear_disconnecting{disconnecting_};
+        std::optional<Proxy::DisconnectScope> disconnecting;
         if (!connected) {
-            // From here no motion body sends its PUT (owned_motion() refuses it), and the jog stops queue behind any
+            // From here no command but a stop sends its PUT (checked_put()), and the jog stops queue behind any
             // move already running (they are a command), so a move that raced this Disconnect is stopped too; the caps
             // are joined after the stops, so a cap such a move started is joined as well.
-            disconnecting_.store(true);
+            disconnecting.emplace(proxy_);
             stop_jogs_before_disconnect();
         }
         // The caps of the session that ends: a cap's stop runs as a command, which no Connect or Disconnect waits for
@@ -389,7 +385,7 @@ public:
         }
         proxy_.require_connected();
         run([this, seconds](util::OperationContext& ctx) {
-            proxy_.client().put("slewsettletime", {{"SlewSettleTime", std::to_string(seconds)}});
+            proxy_.checked_put("slewsettletime", {{"SlewSettleTime", std::to_string(seconds)}});
             store(ctx, [seconds](Settings& s) { s.slew_settle_time = set_to(seconds); });
         });
     }
@@ -465,10 +461,10 @@ public:
         util::check_guide_rate_arguments(kLimits, util::GuideRateAxis::Declination, rate.dec);
         require_frame();
         run([this, rate](util::OperationContext& ctx) {
-            RemoteAlpacaClient& client = proxy_.client();
-            client.put("guideraterightascension", {{"GuideRateRightAscension", number_text(rate.ra)}});
+            proxy_.checked_put("guideraterightascension", {{"GuideRateRightAscension", number_text(rate.ra)}});
             store(ctx, [rate](Settings& s) { s.guide_rate_right_ascension = set_to(rate.ra); });
-            client.put("guideratedeclination", {{"GuideRateDeclination", number_text(rate.dec)}});
+            // The second half of a command the upstream has begun to take: not checked again.
+            proxy_.client().put("guideratedeclination", {{"GuideRateDeclination", number_text(rate.dec)}});
             store(ctx, [rate](Settings& s) { s.guide_rate_declination = set_to(rate.dec); });
         });
     }
@@ -553,7 +549,7 @@ public:
     void set_utc_date(TimePoint utc) override {
         require_frame();
         run([this, utc](util::OperationContext& ctx) {
-            proxy_.client().put("utcdate", {{"UTCDate", device_state_timestamp(utc)}});
+            proxy_.checked_put("utcdate", {{"UTCDate", device_state_timestamp(utc)}});
             util::UtcOffset offset;
             offset.set(utc, proxy_.clock().now());
             write_frame(ctx, [offset](Frame& frame) { frame.utc_date = set_to(offset); });
@@ -563,7 +559,7 @@ public:
     void set_tracking(bool tracking) override {
         require_frame();
         run([this, tracking](util::OperationContext& ctx) {
-            proxy_.client().put("tracking", {{"Tracking", on_off(tracking)}});
+            proxy_.checked_put("tracking", {{"Tracking", on_off(tracking)}});
             drop_offset_model();  // first: a read between the two never extrapolates the old frame as tracking
             write_frame(ctx, [tracking](Frame& frame) { frame.tracking = set_to(tracking); });
         });
@@ -589,6 +585,7 @@ public:
         int side = -1;
         auto* self = const_cast<RemoteAlpacaTelescopeDriver*>(this);
         self->run([self, ra, dec, &side](util::OperationContext&) {
+            self->proxy_.require_sendable();
             side = self->proxy_.client().get_int(
                 "destinationsideofpier", {{"RightAscension", number_text(ra)}, {"Declination", number_text(dec)}});
         });
@@ -663,8 +660,8 @@ public:
         util::check_pulse_guide_arguments(kLimits, direction, duration);
         require_frame();
         run([this, direction, duration](util::OperationContext& ctx) {
-            proxy_.client().put("pulseguide",
-                                {{"Direction", std::to_string(direction)}, {"Duration", std::to_string(duration)}});
+            proxy_.checked_put("pulseguide",
+                               {{"Direction", std::to_string(direction)}, {"Duration", std::to_string(duration)}});
             write_frame(ctx, [](Frame& frame) { frame.is_pulse_guiding = set_to(true); });
             drop_offset_model();
         });
@@ -735,14 +732,14 @@ public:
     void unpark() override {
         require_frame();
         run([this](util::OperationContext& ctx) {
-            proxy_.client().put("unpark");
+            proxy_.checked_put("unpark");
             write_frame(ctx, [](Frame& frame) { frame.at_park = set_to(false); });
         });
     }
 
     void set_park() override {
         require_frame();
-        run([this](util::OperationContext&) { proxy_.client().put("setpark"); });
+        run([this](util::OperationContext&) { proxy_.checked_put("setpark"); });
     }
 
     // The upstream keeps the pointing model: no sync bound here. The synced position is written through.
@@ -750,8 +747,8 @@ public:
         util::check_sync_arguments(ra, dec, "SyncToCoordinates");
         require_frame();
         run([this, ra, dec](util::OperationContext& ctx) {
-            proxy_.client().put("synctocoordinates",
-                                {{"RightAscension", number_text(ra)}, {"Declination", number_text(dec)}});
+            proxy_.checked_put("synctocoordinates",
+                               {{"RightAscension", number_text(ra)}, {"Declination", number_text(dec)}});
             write_through(ctx, [this, ra, dec](Proxy::State& state) {
                 state.write([ra, dec](Frame& frame) {
                     frame.right_ascension = set_to(ra);
@@ -767,7 +764,7 @@ public:
     void sync_to_target() override {
         require_frame();
         run([this](util::OperationContext& ctx) {
-            proxy_.client().put("synctotarget");
+            proxy_.checked_put("synctotarget");
             write_through(ctx, [this](Proxy::State& state) {
                 const Answer<double> ra = settings_.target_right_ascension;
                 const Answer<double> dec = settings_.target_declination;
@@ -788,8 +785,7 @@ public:
         util::check_alt_az_arguments(kLimits, altitude, azimuth, "SyncToAltAz");
         require_frame();
         run([this, altitude, azimuth](util::OperationContext& ctx) {
-            proxy_.client().put("synctoaltaz",
-                                {{"Altitude", number_text(altitude)}, {"Azimuth", number_text(azimuth)}});
+            proxy_.checked_put("synctoaltaz", {{"Altitude", number_text(altitude)}, {"Azimuth", number_text(azimuth)}});
             write_frame(ctx, [altitude, azimuth](Frame& frame) {
                 frame.altitude = set_to(altitude);
                 frame.azimuth = set_to(azimuth);
@@ -805,6 +801,10 @@ public:
 
     // Set while no command runs; a caller that waits for an earlier command calls it first.
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+
+    // Set while no Disconnect runs; a Disconnect calls it once no command but a stop can send, before it joins the
+    // slot.
+    void set_disconnect_hook(std::function<void()> hook) { proxy_.set_disconnect_hook(std::move(hook)); }
 
     void set_command_spawn(std::function<std::thread(std::function<void()>)> spawn) {
         proxy_.set_command_spawn_for_testing(std::move(spawn));
@@ -1001,7 +1001,7 @@ private:
     // refused in its caller, before it queues: the Disconnect's own stops then wait for the commands already queued
     // only, never for a stream of new ones.
     void run(std::function<void(util::OperationContext&)> body, bool stop = false) {
-        if (!stop && disconnecting_.load()) {
+        if (!stop && proxy_.disconnecting()) {
             throw AlpacaException("Device not connected: a Disconnect is in progress", AlpacaError::NotConnected);
         }
         proxy_.run_command([this, body = std::move(body)](util::OperationContext& ctx) {
@@ -1015,7 +1015,7 @@ private:
     void write_setting(const char* member, RemoteParams params, Apply apply) {
         require_frame();
         run([this, member, params = std::move(params), apply = std::move(apply)](util::OperationContext& ctx) {
-            proxy_.client().put(member, params);
+            proxy_.checked_put(member, params);
             store(ctx, apply);
         });
     }
@@ -1026,7 +1026,7 @@ private:
         require_frame();
         run([this, member, params = std::move(params), apply = std::move(apply)](util::OperationContext& ctx) {
             reanchor_offset_model();
-            proxy_.client().put(member, params);
+            proxy_.checked_put(member, params);
             store(ctx, apply);
         });
     }
@@ -1062,20 +1062,13 @@ private:
         write_frame(ctx, [](Frame& frame) { frame.slewing = set_to(true); });
     }
 
-    // For a motion body: a Disconnect in progress (its jog stops may already have gone out) or done: the move would run
-    // unwatched.
-    void require_no_disconnect() const {
-        if (disconnecting_.load() || !get_connected()) {
-            throw AlpacaException("Device not connected: a Disconnect is in progress", AlpacaError::NotConnected);
-        }
-    }
-
     // A motion PUT (a GoTo, Park, FindHome, flip or MoveAxis): this server owns the motion from before the PUT, so a
     // PUT with no usable reply (the upstream may have acted) still owes the relink stop if the link is lost. Only an
     // upstream error answer (it refused the motion) gives the ownership back as it was.
     template <class Put>
     void owned_motion(Put&& put) {
-        require_no_disconnect();
+        // A Disconnect in progress (its jog stops may already have gone out) or done: the move would run unwatched.
+        proxy_.require_sendable();
         const bool before = proxy_.with_state([this](Proxy::State&) {
             ++motion_seq_;
             return std::exchange(driver_motion_, true);
@@ -1097,7 +1090,8 @@ private:
     // later command for that. No stop is confirmed then, so the jog ends only when the upstream takes the command.
     template <class Put>
     void replacing_motion(Put&& put) {
-        require_no_disconnect();
+        // First: a command from before a reconnect never stops a jog of the new session.
+        proxy_.require_sendable();
         std::exception_ptr refused;
         for (int axis = 0; axis < kAxes; ++axis) {
             if (!axis_moving(axis)) continue;
@@ -1539,8 +1533,6 @@ private:
     std::uint64_t motion_seq_ = 0;
     // This server's MoveAxis per axis, until end_jog_locked() or the end of the session.
     std::array<bool, kAxes> axis_moving_{false, false, false};
-    // Set by set_connected(false) for the length of the Disconnect: a motion body refuses its PUT (owned_motion()).
-    std::atomic<bool> disconnecting_{false};
     std::string motion_error_;  // a MoveAxis cap's outcome, raised by Slewing
     // The rate-offset model's anchor and floor (#2923): dropped by this server's motion, re-anchored before an offset
     // write, cleared at Connect and Disconnect.
@@ -1591,6 +1583,12 @@ void set_command_hook_for_testing(TelescopeDriver& driver, std::function<void()>
 void set_command_waiting_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
+    }
+}
+
+void set_disconnect_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
+        remote->set_disconnect_hook(std::move(hook));
     }
 }
 
