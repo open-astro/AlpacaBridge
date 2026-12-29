@@ -10978,8 +10978,8 @@ TEST_CASE("SkyWatcher async - after a jog, a pulse is accepted once the goto on 
 }
 
 // #3306: the same for FindHome. A pulse on Dec after a jog took RA is refused and sends Dec nothing. On the fake this
-// holds on main too: the AutoHome body keeps running after the jog (its re-dispatch claims both axes again), so
-// slew_running() refuses it; the jog's leftover record refuses it in the gap before that claim.
+// holds on main too. The jog ends the home sensor search and stops Dec (#3903), and its leftover record refuses the
+// pulse until a poll reads Dec at rest.
 TEST_CASE("SkyWatcher async - after a jog takes RA from FindHome, a pulse on Dec is refused (#3306)",
           "[skywatcher][async][pulseguide][motion-owner][goto-safety]") {
     FakeTaskClock clock;
@@ -11469,6 +11469,177 @@ TEST_CASE("SkyWatcher async - Tracking reads false when the restart after a GoTo
     REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
     CHECK(rig.driver->get_tracking());
     CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+namespace {
+
+// A FindHome that searches for the home index sensors, on the rig of the goto cases: RA starts below its sensor and Dec
+// above, so the search runs every phase but the second.
+struct HomeRig : GotoRig {
+    enum class Moment { StepOff, Detect, RaLatched, BackOff, BetweenPhases };
+    HomeRig() {
+        mount.set_home_index_degrees(1, 8.0);
+        mount.set_home_index_degrees(2, 8.0);
+    }
+    void search_until(Moment moment) {
+        driver->find_home();
+        const auto gotos = [&] { return mount.axis_in_goto(1) && mount.axis_in_goto(2); };
+        REQUIRE(until(gotos));
+        if (moment == Moment::StepOff) return;
+        REQUIRE(until([&] { return ra_tracks() && mount.axis_running(2) && !mount.axis_in_goto(2); }));
+        if (moment == Moment::Detect) return;
+        REQUIRE(until([&] { return !mount.axis_running(1); }));
+        if (moment == Moment::RaLatched) return;
+        REQUIRE(until(gotos));
+        if (moment == Moment::BackOff) return;
+        REQUIRE(until([&] { return !mount.axis_running(1) && !mount.axis_running(2); }));
+    }
+    // The jog on this thread with the clock at rest, so that the search cannot send its next phase first. The axes stop
+    // at once.
+    int jog_now(int axis, double rate) {
+        mount.set_stop_ramp_ms(0);
+        return alpacacore::test::error_code_of([&] { driver->move_axis(axis, rate); });
+    }
+    int starts() { return mount.start_count(1) + mount.start_count(2); }
+    // The search is over: nothing drives Dec, and RA only tracks, when `tracking` says so.
+    void check_search_is_over(bool tracking) {
+        const int targets = mount.frames_seen('S');
+        REQUIRE(until([&] { return !driver->get_slewing(); }, 5s));  // and it raises nothing
+        run_for(1s);
+        const int before = starts();
+        run_for(15s);
+        CHECK(starts() == before);
+        CHECK(mount.frames_seen('S') == targets);
+        CHECK_FALSE(mount.axis_running(2));
+        CHECK(driver->get_tracking() == tracking);
+        CHECK(ra_tracks() == tracking);
+        CHECK_FALSE(driver->get_at_home());
+    }
+    void check_next_search_homes() {
+        driver->find_home();
+        CHECK(until([&] { return driver->get_at_home(); }, 200s));
+        CHECK_FALSE(driver->get_slewing());
+        CHECK(std::abs(mount.physical_degrees(1) - 8.0) < 0.2);
+        CHECK(std::abs(mount.physical_degrees(2) - 8.0) < 0.2);
+    }
+};
+
+}  // namespace
+
+// #3903: a jog took its axis from the home sensor search, and the next phase of the search drove both axes again, also
+// after the client had stopped the jog. The jog ends the search now, as it ends a goto, and stops its other axis.
+TEST_CASE("SkyWatcher async - a FindHome sensor search that a MoveAxis ended does not go on (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    using Moment = HomeRig::Moment;
+    const auto moment =
+        GENERATE(Moment::StepOff, Moment::Detect, Moment::RaLatched, Moment::BackOff, Moment::BetweenPhases);
+    const int axis = GENERATE(0, 1);
+    const bool tracking = GENERATE(true, false);
+    CAPTURE(static_cast<int>(moment), axis, tracking);
+    HomeRig rig;
+    if (!tracking) REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    rig.search_until(moment);
+    if (moment == Moment::BetweenPhases) {
+        REQUIRE(rig.jog_now(axis, 0.5) == 0);
+    } else {
+        rig.mount.set_stop_ramp_ms(1000);  // the search's body wakes while the jog waits for its axis
+        REQUIRE(rig.jog(axis, 0.5) == 0);
+    }
+    rig.run_for(1s);
+    const int starts = rig.starts();
+    rig.run_for(3s);
+    CHECK(rig.starts() == starts);
+    CHECK(rig.mount.axis_running(axis + 1));
+    CHECK_FALSE(rig.mount.axis_running(2 - axis));  // no search is left to stop it at its sensor
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    rig.check_search_is_over(tracking);
+    rig.check_next_search_homes();
+    rig.driver->set_connected(false);
+}
+
+// #3903: the jog arrives between the start of the search and its body.
+TEST_CASE("SkyWatcher async - a FindHome sensor search that a MoveAxis ended before its body ran is never sent (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    alpacacore::test::Latch bodies;  // before the driver, which joins the held bodies
+    HomeRig rig;
+    sw::set_slew_spawn_for_testing(*rig.driver, [&](std::function<void()> run) {
+        return std::thread([&bodies, run = std::move(run)] {
+            bodies.block();
+            run();
+        });
+    });
+    std::future<int> waiting;
+    const GotoRig::Drain drain{rig.clock, waiting};
+    SECTION("the body is held") { rig.driver->find_home(); }
+    SECTION("the search waits for a place in the slot") {
+        for (std::size_t i = 0; i <= alpacacore::util::AsyncOperation::kMaxStaleBodies; ++i) rig.start_goto();
+        waiting = std::async(std::launch::async,
+                             [&] { return alpacacore::test::worker_code_of([&] { rig.driver->find_home(); }); });
+        REQUIRE(rig.clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));
+    }
+    const int targets = rig.mount.frames_seen('S');
+    rig.mount.set_stop_ramp_ms(0);
+    rig.driver->move_axis(axis, 0.5);
+    bodies.release();
+    if (waiting.valid()) REQUIRE(waiting.get() == 0);
+    rig.run_for(3s);
+    CHECK(rig.mount.frames_seen('S') == targets);
+    CHECK(rig.mount.axis_running(axis + 1));
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    rig.check_search_is_over(true);
+    rig.check_next_search_homes();
+    rig.driver->set_connected(false);
+}
+
+// #3903: the board refuses the jog. The search is over, and no jog's end is left to stop an axis.
+TEST_CASE("SkyWatcher async - a MoveAxis the board refuses during a FindHome sensor search stops both axes (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    using Moment = HomeRig::Moment;
+    const auto moment = GENERATE(Moment::StepOff, Moment::Detect, Moment::BetweenPhases);
+    const int axis = GENERATE(0, 1);
+    CAPTURE(static_cast<int>(moment), axis);
+    HomeRig rig;
+    rig.search_until(moment);
+    rig.mount.reject_start_motion(axis + 1, 1);
+    CHECK(rig.jog_now(axis, 0.5) != 0);
+    rig.check_search_is_over(false);
+    rig.check_next_search_homes();
+    rig.driver->set_connected(false);
+}
+
+// #3903: the time limit ends the jog and restores no tracking.
+TEST_CASE("SkyWatcher async - a FindHome sensor search does not go on after the time limit of a MoveAxis (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    HomeRig rig;
+    rig.driver->set_move_axis_time_limit(5s);
+    rig.search_until(HomeRig::Moment::Detect);
+    REQUIRE(rig.jog(axis, 0.5) == 0);
+    REQUIRE(rig.until([&] { return rig.slewing_raises(); }, 15s));  // the error of the time limit, as for any jog
+    REQUIRE(rig.jog(axis, 0.0) == 0);                               // clears it
+    rig.check_search_is_over(false);
+    rig.check_next_search_homes();
+    rig.driver->set_connected(false);
+}
+
+// #3903: Tracking reads false during the search already, and the client's Tracking=false there still counts.
+TEST_CASE("SkyWatcher async - Tracking=false during a FindHome sensor search holds after a MoveAxis (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    HomeRig rig;
+    rig.search_until(HomeRig::Moment::Detect);
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    REQUIRE(rig.jog(axis, 0.5) == 0);
+    rig.run_for(1s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    rig.check_search_is_over(false);
     rig.driver->set_connected(false);
 }
 

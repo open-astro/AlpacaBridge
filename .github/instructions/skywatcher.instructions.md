@@ -451,8 +451,12 @@ datagrams before each send so replies cannot get off-by-one.
   starts the drive itself (below), so the predicate then fails on the commanded rate. The predicate
   also requires a commanded RA rate of zero. `stop_leftover_axis_locked()` sets it to zero, because a goto that the
   jog ended before its first dispatch had not stopped the drive. With no goto, tracking on and an RA rate of zero
-  mean only that a MoveAxis start, a rate write or a duty burst waits for RA to stop. A FindHome is not ended
-  this way: its search goes on after a jog. Tests: `the end of a Dec MoveAxis leaves an RA MoveAxis start alone (#3903)`,
+  mean only that a MoveAxis start, a rate write or a duty burst waits for RA to stop. It ends a home
+  sensor search (AutoHome) the same way, because the next phase of the search drove both axes again after the jog. The
+  search has no target on the other axis, so the jog also stops that one, and Tracking reads again what it read before
+  the FindHome (`tracking_before_home_`), unless the client wrote `Tracking=false` since: the end of the jog restores
+  the drive, as after a goto. AtHome stays false and nothing is raised. The count-frame FindHome (no home sensors) is
+  not ended: its GOTO is one leg, and its body fails as short of home (#2552). Tests: `[goto-safety]`, `the end of a Dec MoveAxis leaves an RA MoveAxis start alone (#3903)`,
   `the time limit of a Dec MoveAxis leaves Tracking on under an RA MoveAxis start (#3903)`,
   `[motion-owner]`, and `SkyWatcher async - a pulse on the other axis does not supersede a MoveAxis
   stop-wait (#2067)`.
@@ -479,8 +483,8 @@ datagrams before each send so replies cannot get off-by-one.
   or FindHome does (`fail_async_phase_locked()`). It skips the stop when it was superseded
   or when a newer command (a MoveAxis that commands an axis, AbortSlew, a reconnect) cleared its `slew_error_epoch_`,
   because that command owns the axes. A Park or FindHome body checks no epoch: a MoveAxis is refused while
-  parking and takes no slot claim during a FindHome, so it never supersedes either body, and a FindHome's
-  failure still stops the axes, drops `homing_` and keeps its error (#2552). The rate-0 MoveAxis on an axis with no jog clears a stored failure but starts
+  parking and takes no slot claim during a FindHome, so it never supersedes either body (it cancels a home sensor
+  search, #3903), and a count-frame FindHome's failure still stops the axes, drops `homing_` and keeps its error (#2552). The rate-0 MoveAxis on an axis with no jog clears a stored failure but starts
   no epoch, since it commands nothing. Tests: `SkyWatcher async - a goto that fails after RA started
   stops the axes (#2407)` and its timeout and synchronous siblings, and the `(#2552)` cases in
   `test_skywatcher_async_slew_failure.cpp`.

@@ -1130,6 +1130,8 @@ public:
                 require_site_locked();  // the RA drive direction reads the hemisphere
             } else {
                 check_stop_allowed_locked();  // open-astro#2068: the stop is sent on a faulted link
+                // A MoveAxis that ends the home sensor search leaves Tracking off (#3903).
+                tracking_before_home_ = false;
             }
             // Tracking=false with tracking already off sends nothing, faulted or not (a no-op stop), unless the last
             // poll read RA turning with no command that owns it: then it is the client's only stop short of
@@ -1714,6 +1716,7 @@ public:
             goto_in_progress_ = false;
             restoring_tracking_ = false;
             homing_ = true;
+            tracking_before_home_ = tracking_;
             // open-astro#575: a fresh initiator is a clean start -- a client
             // that calls FindHome after a failed GOTO must not be told the
             // OLD goto failed while it's homing.
@@ -1729,6 +1732,9 @@ public:
                 SlewClaimScope claim_scope(*this, lock, claim.axes);
                 if (claim.session != session_generation_) {
                     return;  // the slot could start after the connection that accepted it closed
+                }
+                if (owns_slew_state_locked(ctx) && goto_ended_by_jog_) {
+                    return;  // a MoveAxis ended this search before its body ran (#3903), and took over its flags
                 }
                 if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
                     if (owns_slew_state_locked(ctx)) {
@@ -3059,7 +3065,10 @@ public:
                 restoring_tracking_ = false;
                 // open-astro#3903: the jog ends the goto it takes an axis from. The cancel wakes the goto's body, which
                 // sends nothing more: it used to read the end of the jog as its landing and slew on to the target.
-                const bool ends_goto = takes_slew && !homing_;
+                // So does a jog during a home sensor search, whose next phase drove both axes again after the jog. The
+                // GOTO of a FindHome with no sensors runs on as before.
+                const bool ends_search = homing_ && has_home_indexer_;
+                const bool ends_goto = takes_slew && (!homing_ || ends_search);
                 if (ends_goto) {
                     goto_ended_by_jog_ = true;
                     slew_.cancel();
@@ -3081,6 +3090,13 @@ public:
                 if (from_rest) {
                     seed_limit_guard_baseline_locked();
                 }
+                if (ends_search) {
+                    ALPACA_LOG_INFO("SkyWatcher", "FindHome ended by a MoveAxis");
+                    homing_ = false;
+                    // The search had turned Tracking off. As after a goto that a jog ended, Tracking reads as it did
+                    // before the operation, and the end of the jog restarts the drive.
+                    tracking_ = tracking_ || tracking_before_home_;
+                }
                 // #2503: a PulseGuide on this axis is refused from the claim below, over the stop-wait that
                 // releases the locks, until the flag is set; the count drops under mutex_ on every exit.
                 const JogPending pending(lock, jog_pending_[axis]);
@@ -3091,6 +3107,13 @@ public:
                     leftover_since_ = clock_.now();
                 }
                 try {
+                    if (ends_search) {
+                        // The search runs the other axis with no target of its own, and nothing is left to stop it.
+                        // It stays the leftover axis until a poll reads it at rest.
+                        wire().stop_motion(axis == 0 ? kAxisDec : kAxisRa);
+                        advance_model_anchor_locked();
+                        cmd_axis_rate_deg_s_[1 - axis] = 0.0;
+                    }
                     start_speed_motion_locked(lock, channel, sky_move_axis_rate_locked(axis, rate),
                                               /*anchor_model=*/true);
                 } catch (const MotionSupersededError&) {
@@ -8171,15 +8194,19 @@ private:
     // the stop's motion claim. Declared after the limit guard, so they are destroyed
     // (and join) before it.
     util::OperationGeneration slew_generation_;
-    // #3903: a MoveAxis ended the newest goto; the claim of the next goto, Park or FindHome clears it. A Tracking or
-    // rate write also takes an axis claim from a goto, but does not end it: the landing re-gotos.
+    // Tracking when the newest FindHome started; a Tracking=false since clears it. Read only when a MoveAxis ends the
+    // home sensor search (#3903).
+    bool tracking_before_home_ = false;
+    // #3903: a MoveAxis ended the newest goto or home sensor search; the claim of the next goto, Park or FindHome
+    // clears it. A Tracking or rate write also takes an axis claim from a goto, but does not end it: the landing
+    // re-gotos.
     bool goto_ended_by_jog_ = false;
-    // #3903: a Dec MoveAxis ended a goto, and none of these has come since, each of which clears it: a MoveAxis on
-    // RA, a Tracking write or restore that reaches set_tracking_locked(), a rate write that starts the missing drive,
-    // AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that turns Tracking off (its time
-    // limit), the next slot claim and a reconnect. A PulseGuide on RA leaves it set, but starts the drive itself, and
-    // a duty burst leaves it set too. Set whether or not the goto had stopped the RA drive: ra_drive_missing_locked()
-    // requires it and also a commanded RA rate of zero.
+    // #3903: a Dec MoveAxis ended a goto or home sensor search, and none of these has come since, each of which clears
+    // it: a MoveAxis on RA, a Tracking write or restore that reaches set_tracking_locked(), a rate write that starts
+    // the missing drive, AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that turns
+    // Tracking off (its time limit), the next slot claim and a reconnect. A PulseGuide on RA leaves it set, but starts
+    // the drive itself, and a duty burst leaves it set too. Set whether or not the goto had stopped the RA drive:
+    // ra_drive_missing_locked() requires it and also a commanded RA rate of zero.
     bool ended_goto_left_ra_stopped_ = false;
     util::AsyncOperation slew_{"SkyWatcher slew", slew_generation_, clock_};
     // Pulse guide, one slot per axis (open-astro#620) with a generation of its
