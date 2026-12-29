@@ -2662,3 +2662,45 @@ TEST_CASE("SynScan Link - a pulse guide that ended before the link was lost owes
     CHECK(d.get_connected());
     CHECK(rig.handset.command_count('M') == stops);
 }
+
+// #3739: a client whose first motion command is a Dec pulse or a Park has made the driver read no tracking mode, but
+// the polled frame knows it. The stop the next Connect owes ends sidereal tracking, so it restores that mode, and it
+// never turns tracking on for a mount that did not track.
+TEST_CASE("SynScan Link - the relink stop restores the tracking mode that only the polled frame knows",
+          "[synscan][telescope][unit][link-lost][goto-safety][tracking]") {
+    const bool tracking = GENERATE(true, false);
+    const bool park = GENERATE(false, true);
+    const bool disconnect_first = GENERATE(false, true);
+    INFO((tracking ? "tracking, " : "not tracking, ") << (park ? "Park" : "Dec pulse")
+                                                      << (disconnect_first ? ", Disconnect first" : ""));
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
+    auto& d = *rig.driver;
+    rig.handset.tracking_mode.store(tracking ? 2 : 0);
+    d.set_connected(true);
+    REQUIRE(d.get_tracking() == tracking);
+    const auto before = rig.handset.command_snapshot();
+    REQUIRE(std::count(before.begin(), before.end(), "t") == 1);  // the connect's poll; the case reads no other
+    if (park) {
+        start_endless(rig, [&] { d.park(); });
+    } else {
+        d.pulse_guide(0, 5000);  // North; its stop body waits out the pulse on the task clock
+        // What a V4 handset answers while the Dec motor runs, whether it tracks or not.
+        rig.handset.tracking_read_override.store(1);
+        alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+        rig.handset.tracking_read_override.store(-1);
+    }
+    rig.server->reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    if (disconnect_first) d.set_connected(false);
+    const int stops = rig.handset.command_count('M');
+    const auto from = rig.handset.command_snapshot().size();
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    CHECK(rig.handset.command_count('M') > stops);
+    const auto commands = rig.handset.command_snapshot();
+    const std::vector<std::string> sent(commands.begin() + static_cast<std::ptrdiff_t>(from), commands.end());
+    CHECK(std::count(sent.begin(), sent.end(), std::string("T\x02")) == (tracking ? 1 : 0));
+    CHECK(std::count_if(sent.begin(), sent.end(), [](const std::string& c) { return c[0] == 'T'; }) ==
+          (tracking ? 1 : 0));
+}

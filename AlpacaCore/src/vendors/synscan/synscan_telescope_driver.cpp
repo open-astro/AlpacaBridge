@@ -1219,6 +1219,7 @@ public:
             }
             // Nothing below refuses: supersede and claim only now, so a refused Park leaves the body and the pulses
             // in flight alone.
+            learn_tracking_mode_before_motion_locked();  // for the relink stop, whose RA stop ends tracking
             const bool pulse_stopped = supersede_pulses_for_slew_locked(lock);
             check_connected();
             displaced = claim_slew_slot_locked() || pulse_stopped;
@@ -1475,6 +1476,8 @@ public:
             }
             if (axis == 0) {
                 refresh_tracking_mode_locked(lock);  // the pulse end restores this mode
+            } else {
+                learn_tracking_mode_before_motion_locked();  // a Dec pulse restores none, but the relink stop does
             }
             const double guide_rate = axis == 1 ? guide_rate_.dec : guide_rate_.ra;
             // RA: West (direction_sign +1) lowers RA, East raises it.
@@ -4833,6 +4836,14 @@ private:
             tracking_mode_cached_ = reading->value.tracking_mode;
             tracking_mode_valid_ = true;
         }
+    }
+
+    // A Dec pulse and a Park start without a mode read, so in a session that has read or written no mode yet the stop
+    // the next Connect owes for them would restore none (#3739). The polled frame knows the mode: taken here, before
+    // the motion starts, with no exchange. Not later: while the Dec motor runs the handset reads tracking on for a
+    // mount that does not track (kTrackingReadSettle). Caller holds mutex_.
+    void learn_tracking_mode_before_motion_locked() const {
+        if (!tracking_mode_valid_) seed_tracking_mode_from_frame_locked();
     }
 
     // After refresh_tracking_mode_locked(), which leaves the cache valid or throws.
