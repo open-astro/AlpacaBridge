@@ -21,9 +21,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <exception>
 #include <functional>
 #include <stdexcept>
+#include <thread>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -621,9 +625,15 @@ TEST_CASE("Gemini PDH Switch Driver - a mode change drops the DEW output value w
     CHECK(driver->get_switch_value(output) == 1.0);  // the frame's enable flag
     CHECK(driver->get_switch(output));
     CHECK(driver->get_switch_value(other) == 70.0);  // the other heater keeps its value
+    driver->set_switch_value(mode, 1.0);
+    CHECK(driver->get_switch_value(output) == 55.0);  // the 80 % does not come back with its mode
 
+    driver->set_switch_value(mode, on_off_mode);
     driver->set_switch_value(output, 0.0);
     CHECK(driver->get_switch_value(output) == 0.0);
+    driver->set_switch_value(mode, 2.0 - on_off_mode);  // the other on/off mode
+    CHECK(driver->get_switch_value(output) == 1.0);
+    driver->set_switch_value(output, 0.0);
     driver->set_switch_value(mode, 1.0);  // Manual again: the frame's PWM percent
     CHECK(driver->get_max_switch_value(output) == 100.0);
     CHECK(driver->get_switch_value(output) == 55.0);
@@ -654,6 +664,73 @@ TEST_CASE("Gemini PDH Switch Driver - a DEW output stays inside its range when t
     hub.push_unsolicited(dew_frame("D1M2D1M2B0C0"));  // both heaters now in Switch mode, enabled
     REQUIRE(wait_until([&] { return driver->get_max_switch_value(output) == 1.0; }));
     CHECK(driver->get_switch_value(output) == 1.0);
+}
+
+TEST_CASE(
+    "Gemini PDH Switch Driver - a DEW value written in one scale is not served in the other after the hub's change",
+    "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const int heater = GENERATE(0, 1);
+    CAPTURE(heater);
+    const int output = 11 + heater;
+    hub.set_reply_override(">G#", dew_frame("D1M2D1M2B55C55"));  // Switch mode, enabled
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);  // only the pushed frames land from here
+    driver->set_switch_value(output, 1.0);
+    hub.push_unsolicited(dew_frame("D1M1D1M1B55C55"));  // the hub goes to Manual itself
+    REQUIRE(wait_until([&] { return driver->get_max_switch_value(output) == 100.0; }));
+    CHECK(driver->get_switch_value(output) == 55.0);  // not the "on" as 1 %
+
+    driver->set_switch_value(output, 1.0);  // 1 %
+    CHECK(driver->get_switch_value(output) == 1.0);
+    hub.push_unsolicited(dew_frame("D0M2D0M2B1C1"));  // Switch mode again, both off
+    REQUIRE(wait_until([&] { return driver->get_max_switch_value(output) == 1.0; }));
+    CHECK(driver->get_switch_value(output) == 0.0);  // not the 1 % as "on"
+}
+
+TEST_CASE("Gemini PDH Switch Driver - a read beside a mode change is the old value or the new mode's",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    // The frame's PWM of 55 % is never what a client may read while a written 80 % stands or DEW6 is in Switch mode.
+    hub.set_reply_override(">G#", dew_frame("D1M1D1M1B55C55"));
+    auto driver = connect_fake_hub(hub);
+    std::atomic<int> phase{0};  // of three: 0 Manual mode is on its way, 1 a written 80 % stands, 2 Switch mode is set
+    std::atomic<bool> stop{false};
+    std::atomic<int> torn{0};
+    std::vector<std::thread> readers;
+    readers.reserve(3);
+    for (int i = 0; i < 3; ++i) {
+        readers.emplace_back([&] {
+            while (!stop) {
+                const int before = phase;
+                double value = 0.0;
+                try {
+                    value = driver->get_switch_value(11);
+                } catch (const std::exception&) {
+                    continue;  // a link fault on a stalled host is not this case's subject
+                }
+                const int after = phase;
+                if (before % 3 == 1 && after - before <= 1 && value != 80.0 && value != 1.0) ++torn;
+            }
+        });
+    }
+    std::exception_ptr failure;
+    try {
+        for (int round = 0; round < 400; ++round) {
+            driver->set_switch_value(13, 1.0);  // Manual
+            driver->set_switch_value(11, 80.0);
+            ++phase;
+            driver->set_switch_value(13, 2.0);  // Switch
+            ++phase;
+            ++phase;
+        }
+    } catch (...) {
+        failure = std::current_exception();
+    }
+    stop = true;
+    for (auto& reader : readers) reader.join();
+    if (failure) std::rethrow_exception(failure);
+    CHECK(torn == 0);
 }
 
 TEST_CASE("Gemini PDH Switch Driver - Reconnect reads each dew channel from the hub frame",
