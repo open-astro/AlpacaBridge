@@ -38,6 +38,8 @@ namespace sv = alpacacore::vendor::svbony;
 using alpacacore::test::alpaca_error_message;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::test::write_einval;
+using alpacacore::test::WriteSeam;
 using Fake = alpacacore::test::FakeSvbonySv242;
 using namespace std::chrono_literals;
 
@@ -291,6 +293,12 @@ TEST_CASE("SVBONY SV242 Driver - a lost reply may be a running motor, a refusal 
         rig.fake().set_refuse_moves(true);
         require_alpaca_error([&] { rig.driver().move(2000); }, AlpacaError::DriverException);
     }
+    SECTION("not sent") {
+        const WriteSeam seam(write_einval);
+        CHECK(alpaca_error_message([&] { rig.driver().move(2000); }, AlpacaError::DriverException) ==
+              "Could not send command 12 to the SV242");
+        CHECK(rig.driver().get_connected());
+    }
     SECTION("answered with an error frame") {
         rig.fake().set_refuse_moves(true);
         rig.fake().fail(0x0C);
@@ -313,6 +321,11 @@ TEST_CASE("SVBONY SV242 Driver - Temperature follows the sensor", "[svbony][focu
         CHECK(rig.driver().get_temperature() == Catch::Approx(23.5));  // one missed read
         rig.tick(static_cast<int>(alpacacore::util::kLinkStalenessBound / kTick) + 1);
         require_alpaca_error([&] { (void)rig.driver().get_temperature(); }, AlpacaError::DriverException);
+    }
+    SECTION("a reading that is cut short") {
+        rig.fake().shorten(0x09);
+        rig.tick(8);
+        CHECK(rig.driver().get_temperature() == Catch::Approx(23.5));  // the last whole reading
     }
     CHECK(rig.driver().get_position() == 1000);
 }
@@ -439,6 +452,7 @@ TEST_CASE("SVBONY SV242 auto-detect - refusals", "[svbony][focuser][unit]") {
                              AlpacaError::InvalidValue);
     }
     require_alpaca_error([] { (void)sv::create_svbony_sv242_focuser_deferred(0, {}); }, AlpacaError::InvalidValue);
+    CHECK_FALSE(sv::probe_sv242_port(kAbsentPort));  // a port that does not open
 }
 
 namespace {

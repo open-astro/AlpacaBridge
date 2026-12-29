@@ -97,6 +97,10 @@ public:
     void fail(std::uint8_t command) {
         edit([&] { failing_.insert(command); });
     }
+    // The command's reply comes one byte short, in a good frame.
+    void shorten(std::uint8_t command) {
+        edit([&] { short_.insert(command); });
+    }
     // These bytes go out ahead of every reply.
     void set_noise(std::string noise) {
         edit([&] { noise_ = std::move(noise); });
@@ -202,6 +206,7 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             requests_.push_back({command, data});
             if (muted_.load() || silent_.count(command) != 0) return;
+            if (short_.count(command) != 0 && !reply.empty()) reply.pop_back();
             out = noise_ + (failing_.count(command) != 0 ? frame(0xEE, {}) : frame(command, reply));
         }
         if (const int hold = hold_ms_.exchange(0); hold > 0) connect_hold(std::chrono::milliseconds(hold));
@@ -222,6 +227,7 @@ private:
     std::vector<Request> requests_;
     std::set<std::uint8_t> silent_;
     std::set<std::uint8_t> failing_;
+    std::set<std::uint8_t> short_;
     std::string noise_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> muted_{false};

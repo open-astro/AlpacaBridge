@@ -56,6 +56,8 @@ using alpacacore::test::alpaca_error_message;
 using alpacacore::test::FakeSvbonySv241;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::test::write_einval;
+using alpacacore::test::WriteSeam;
 namespace sv = alpacacore::vendor::svbony;
 using namespace std::chrono_literals;
 
@@ -75,26 +77,6 @@ constexpr int kAmbient = 12;
 constexpr int kHumidity = 13;
 constexpr int kDewPoint = 14;
 constexpr int kLens = 15;
-
-// serial_link.h's test seam for the write() under SerialLink::write_all(), installed until the scope ends. A pty's
-// write() fails only once the far end is gone, so a write error the link survives has no test without it.
-class WriteSeam {
-public:
-    explicit WriteSeam(alpacacore::util::TtyWriteFn fn)
-        : saved_(alpacacore::util::tty_write_syscall_for_testing().exchange(fn)) {}
-    ~WriteSeam() { alpacacore::util::tty_write_syscall_for_testing().store(saved_); }
-    WriteSeam(const WriteSeam&) = delete;
-    WriteSeam& operator=(const WriteSeam&) = delete;
-
-private:
-    alpacacore::util::TtyWriteFn saved_;
-};
-
-// EINVAL is no loss errno (is_serial_loss_errno()): the write fails and the link stays.
-ssize_t write_einval(int, const void*, std::size_t) {
-    errno = EINVAL;
-    return -1;
-}
 
 // The next g_writes_left writes go through, then each fails with EIO, a pulled cable's errno.
 std::atomic<int> g_writes_left{0};

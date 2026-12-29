@@ -63,8 +63,9 @@ void configure_tty(struct termios& tty) {
     tty.c_cflag &= ~static_cast<tcflag_t>(HUPCL);  // a close sends the focuser no line edge
 }
 
-util::SerialLink open_link(const std::string& port_path, util::SerialClaimKind kind, std::string* error) {
-    util::SerialLink link = util::SerialLink::open(port_path, kind, kOwner, configure_tty, error);
+// open_link()'s second half. The link is a by-value parameter: a local returned by NRVO leaves its exception cleanup
+// alone on the closing brace, which gcov counts as a line no test runs (#2896).
+util::SerialLink drop_modem_lines(util::SerialLink link, const std::string& port_path) {
     if (!link) return link;
     // Linux raises DTR and RTS at the open; the vendor driver runs with both low. On the SV241 both high holds its
     // ESP32 in reset. One request, so the focuser never sees one line without the other. A pty has no modem lines.
@@ -74,6 +75,10 @@ util::SerialLink open_link(const std::string& port_path, util::SerialClaimKind k
         ALPACA_LOG_DEBUG(kOwner, "Could not drop DTR/RTS on " + port_path + ": " + util::errno_string(errno));
     }
     return link;
+}
+
+util::SerialLink open_link(const std::string& port_path, util::SerialClaimKind kind, std::string* error) {
+    return drop_modem_lines(util::SerialLink::open(port_path, kind, kOwner, configure_tty, error), port_path);
 }
 
 enum class Outcome : std::uint8_t { Ok, Rejected, NoReply, WriteFailed };
@@ -133,15 +138,13 @@ std::string sv242_request(Sv242Command command, const std::string& data) {
     frame += static_cast<char>(kMinFrame + data.size());
     frame += static_cast<char>(command);
     frame += data;
-    frame += static_cast<char>(checksum(frame, frame.size()));
-    return frame;
+    return frame + static_cast<char>(checksum(frame, frame.size()));  // a temporary, as drop_modem_lines() explains
 }
 
 std::string sv242_int32(std::int32_t value) {
     const auto bits = static_cast<std::uint32_t>(value);
-    std::string out;
-    for (int shift = 24; shift >= 0; shift -= 8) out += static_cast<char>((bits >> shift) & 0xFFU);
-    return out;
+    return {static_cast<char>(bits >> 24), static_cast<char>(bits >> 16), static_cast<char>(bits >> 8),
+            static_cast<char>(bits)};
 }
 
 std::size_t sv242_take_frame(std::string& buffer, Sv242Frame& out) {
