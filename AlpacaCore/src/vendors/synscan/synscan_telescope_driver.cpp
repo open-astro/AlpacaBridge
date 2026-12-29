@@ -48,6 +48,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <ctime>
 #include <exception>
 #include <functional>
@@ -87,7 +88,10 @@ struct PolledFrame {
     bool equatorial_known = false;
     double az_degrees = 0.0;
     double alt_degrees = 0.0;
-    bool altaz_known = false;
+    // Getters serve the last sample between slow polls. Only a sample in the current alignment
+    // can establish how far a Park travelled (#4224).
+    enum class AltAz : std::uint8_t { Unknown, BeforeSync, Current };
+    AltAz altaz = AltAz::Unknown;
     bool slewing = false;
     int side_of_pier = -1;    // ASCOM value, -1 (pierUnknown) when the handset's state maps to neither side
     bool pier_known = false;  // the handset has answered 'p' at least once
@@ -1338,7 +1342,7 @@ public:
                         return {};  // a newer operation owns the state; the flow abandons
                     }
                     const PolledFrame landed = decode_sample_locked(raw, use_precise_commands_, PolledFrame{});
-                    if (park_altaz && !landed.altaz_known) {
+                    if (park_altaz && landed.altaz == PolledFrame::AltAz::Unknown) {
                         return "Park: the mount did not report its altitude and azimuth";
                     }
                     const double miss_arcsec =
@@ -2035,10 +2039,13 @@ public:
         guide_position_dec_degrees_ = dec;
         guide_position_valid_ = true;
         position_override_until_ = clock_.now() + std::chrono::seconds(10);
-        // Write-through: the poll in flight sampled before the sync and is dropped.
+        // Sync changes both coordinate pairs but supplies only RA and Dec. A Park cannot use the
+        // old horizontal position to justify a repeat before the next successful alt/az read (#4224).
+        // The write also drops a poll in flight, which sampled before the Sync (decision 0010).
         polled_.write([ra, dec](PolledFrame& frame) {
             frame.ra_hours = ra;
             frame.dec_degrees = dec;
+            if (frame.altaz == PolledFrame::AltAz::Current) frame.altaz = PolledFrame::AltAz::BeforeSync;
             frame.equatorial_known = true;
         });
     }
@@ -4331,7 +4338,7 @@ private:
         if (raw.altaz) {
             frame.az_degrees = util::wrap_degrees(decode_angle(raw.altaz->first, bits));
             frame.alt_degrees = decode_angle(raw.altaz->second, bits);
-            frame.altaz_known = true;
+            frame.altaz = PolledFrame::AltAz::Current;
         }
         if (raw.pier) {
             frame.side_of_pier = map_pointing_state_to_side(*raw.pier);  // -1 (pierUnknown) is an answer too
@@ -4363,7 +4370,7 @@ private:
     // {azimuth, altitude}
     std::pair<double, double> served_altaz_locked() const {
         const auto frame = served_frame_locked();
-        if (!frame.value.altaz_known) {
+        if (frame.value.altaz == PolledFrame::AltAz::Unknown) {
             throw AlpacaException("SynScan mount alt/az is not available: the last read failed",
                                   AlpacaError::DriverException);
         }
@@ -4388,7 +4395,7 @@ private:
         if (!frame || (frame->stale && !motion_end_fresh)) {
             return;
         }
-        if (altaz && frame->value.altaz_known) {
+        if (altaz && frame->value.altaz == PolledFrame::AltAz::Current) {
             goto_origin_ = {frame->value.az_degrees, frame->value.alt_degrees};
         } else if (!altaz && frame->value.equatorial_known) {
             goto_origin_ = {frame->value.ra_hours, frame->value.dec_degrees};
@@ -4507,7 +4514,7 @@ private:
             motion_end_measured_at_.reset();
             polled_.write([](PolledFrame& frame) {
                 frame.equatorial_known = false;
-                frame.altaz_known = false;
+                frame.altaz = PolledFrame::AltAz::Unknown;
             });
             // Fixed text: the exchange error can carry handset reply bytes (CWE-117).
             ALPACA_LOG_WARN("SynScan",
