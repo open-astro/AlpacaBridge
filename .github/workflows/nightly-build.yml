@@ -426,19 +426,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - request_parse
-          - discovery_probe
-          - celestron_aux_beacon
-          - remote_alpaca_reply
-          - skywatcher_udp_reply
-          - ioptron_reply
-          - zwo_mount_reply
-          - jackery_message
-          - celestron_frame
-          - weewx_reply
-          - openweather_reply
-          - allsky_image
+        include:
+          - target: request_parse
+            input_timeout_seconds: 10
+          - target: discovery_probe
+            input_timeout_seconds: 10
+          - target: celestron_aux_beacon
+            input_timeout_seconds: 10
+          - target: remote_alpaca_reply
+            input_timeout_seconds: 10
+          - target: skywatcher_udp_reply
+            input_timeout_seconds: 10
+          - target: ioptron_reply
+            input_timeout_seconds: 10
+          - target: zwo_mount_reply
+            input_timeout_seconds: 10
+          - target: jackery_message
+            input_timeout_seconds: 10
+          - target: celestron_frame
+            input_timeout_seconds: 10
+          - target: weewx_reply
+            input_timeout_seconds: 10
+          - target: openweather_reply
+            input_timeout_seconds: 10
+          # The largest accepted frames take 10 to 25 s per input under sanitizers (#4235).
+          - target: allsky_image
+            input_timeout_seconds: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -465,9 +478,7 @@ jobs:
       - name: Fuzz the parser for five minutes
         env:
           TARGET: ${{ matrix.target }}
-          # Seconds for one input. The allsky driver accepts frames up to 25 MP and 16 scans of that size, and the
-          # sanitizer build needs 10 to 25 s for the largest ones (#4235); a normal build needs under 2 s.
-          INPUT_TIMEOUT: ${{ matrix.target == 'allsky_image' && 60 || 10 }}
+          INPUT_TIMEOUT: ${{ matrix.input_timeout_seconds }}
         run: |
           cp -a Alpaca*/fuzz/corpus/"${TARGET}" "${RUNNER_TEMP}/fuzz-corpus"
           mkdir -p "${RUNNER_TEMP}/fuzz-findings"
