@@ -1041,6 +1041,7 @@ private:
     void note_client_tracking_write_locked(bool tracking) {
         ++client_tracking_writes_;
         client_tracking_ = tracking;
+        tracking_to_restore_ = tracking;  // a restore still under way is not sent then (write_tracking())
         bool held = false;
         for (int axis = 0; axis < 2; ++axis) {
             if (manual_axis_slewing_[axis] && manual_axis_tracking_restore_[axis].has_value()) {
@@ -1590,6 +1591,7 @@ public:
                     slew_hold_.clear();
                     home_stopped_ = true;
                 }
+                begin_tracking_restore_locked(restore_tracking);
                 write_frame_locked();
             }
             initiator_lock.unlock();
@@ -1611,7 +1613,10 @@ public:
             const int other = 1 - axis;
             if (!manual_axis_slewing_[axis] &&
                 !(manual_axis_slewing_[other] && manual_axis_tracking_restore_[other].has_value())) {
-                if (tracking_state_valid_) {
+                // #3921: while the end of an earlier jog still puts Tracking back, the cache is what that jog dropped.
+                if (tracking_restores_pending_ != 0) {
+                    tracking_before_move = tracking_to_restore_;
+                } else if (tracking_state_valid_) {
                     tracking_before_move = tracking_state_cached_;
                 }
             }
@@ -1752,10 +1757,27 @@ public:
         }
     }
 
-    // Tracking can be dropped by stop/abort commands after manual motion: puts back the state the jog saved.
+    // #3921: the stop of a jog took the state `saved` out of it and puts it back once the caller has released its
+    // locks (restore_tracking_after_jog()). Until then a new MoveAxis saves this state, not the cached Tracking. Under
+    // mutex_, in the section that ends the jog.
+    void begin_tracking_restore_locked(const std::optional<bool>& saved) {
+        if (!saved.has_value()) return;
+        ++tracking_restores_pending_;
+        tracking_to_restore_ = *saved;
+    }
+
+    // Tracking can be dropped by stop/abort commands after manual motion: puts back the state the jog saved, after
+    // begin_tracking_restore_locked() and with no driver lock held.
     // `client_writes` is the client write count when the stop took that state (write_tracking()).
     void restore_tracking_after_jog(const std::optional<bool>& saved, std::uint64_t client_writes) {
         if (!saved.has_value()) return;
+        struct EndRestore {
+            ZWOTelescopeDriver& driver;
+            ~EndRestore() {
+                std::lock_guard<std::mutex> lock(driver.mutex_);
+                --driver.tracking_restores_pending_;
+            }
+        } end_restore{*this};
         try {
             write_tracking(*saved, TrackingWriter::JogEnd, client_writes);
         } catch (const std::exception& ex) {
@@ -2863,9 +2885,9 @@ public:
         } catch (const std::exception&) {
             return;
         }
-        // Held until Tracking is back: a MoveAxis that comes meanwhile would save the Tracking that this jog dropped as
-        // the state to put back. One that came first has moved the epoch once it releases the lock.
-        const std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
+        // A MoveAxis that came first has moved the epoch once it releases the lock; one that comes after it finds the
+        // state to put back (begin_tracking_restore_locked()).
+        std::unique_lock<std::mutex> initiator_lock(initiator_mutex_);
         std::optional<bool> restore_tracking;
         std::uint64_t client_tracking_writes = 0;
         {
@@ -2874,6 +2896,7 @@ public:
             // A cap stop already past its gate is waited for first, with the caps left alone: a PulseGuide that comes
             // during the wait owns the axes, and the jog it leaves keeps its cap. The caps end with the flags, in one
             // section, so a cap body that reaches its gate later finds no jog and sends nothing.
+            if (cap_stops_in_flight_ != 0 && initiator_hook_) initiator_hook_("Sync waits");  // test seam, under mutex_
             pulse_send_cv_.wait(lock, [this] { return cap_stops_in_flight_ == 0; });
             if (slew_error_epoch_ != sync_epoch) return;  // a PulseGuide came during the wait
             move_axis_cap_.cancel(0);
@@ -2887,9 +2910,12 @@ public:
             for (auto& saved : manual_axis_tracking_restore_) {
                 if (saved.has_value()) restore_tracking = std::exchange(saved, std::nullopt);
             }
+            begin_tracking_restore_locked(restore_tracking);
             slew_hold_.clear();
             write_frame_locked();
         }
+        initiator_lock.unlock();
+        if (initiator_hook_) initiator_hook_("Sync stopped");
         restore_tracking_after_jog(restore_tracking, client_tracking_writes);
     }
 
@@ -4718,6 +4744,10 @@ private:
 
     std::array<bool, 2> manual_axis_slewing_;
     std::array<std::optional<bool>, 2> manual_axis_tracking_restore_;
+    // #3921, under mutex_: the jog ends that still put Tracking back (begin_tracking_restore_locked()) and the state
+    // the newest of them, or a client Tracking write since, leaves behind.
+    int tracking_restores_pending_ = 0;
+    bool tracking_to_restore_ = false;
     // The Slewing force window (decision 0022, util::HoldWindow): armed for 2 s / 5 s by the initiators, read by
     // get_slewing() and the frame, and by park/GOTO completion only until the mount's status shows motion (#3329).
     // Under mutex_.
@@ -4824,7 +4854,7 @@ private:
     std::condition_variable pulse_send_cv_;
     // Orders initiators (open-astro#2073): SlewAsync holds it across the claim and goto_slot_.start(); Park, FindHome,
     // MoveAxis and AbortSlew from before fence_goto() until their own command is sent, so no GOTO claims in between.
-    // A Sync whose ":Q" stopped a jog holds it while it ends that jog and puts Tracking back (#3905).
+    // A Sync whose ":Q" stopped a jog holds it while it ends that jog (#3905).
     // Lock order: first, then pulse_start_mutex_, target_write_mutex_, pulse_mutex_, the protocol mutex and mutex_
     // last (the leaf). Not a state lock: no getter takes it, so it may be held across wire I/O, including the
     // pulse-send wait in end_pulses(). Never taken by a body, fence_goto(), a getter or set_connected(), except the

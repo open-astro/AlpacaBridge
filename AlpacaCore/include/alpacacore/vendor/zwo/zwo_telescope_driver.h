@@ -51,7 +51,9 @@ void set_goto_send_hook_for_testing(TelescopeDriver& driver, std::function<void(
 /// fence and before its first wire command (a MoveAxis also calls it with "MoveAxis fenced" right after its fence,
 /// before it claims its axis), and with "<name> sent" ("Park sent", "FindHome sent", "MoveAxis sent" for
 /// a jog, "Unpark sent") right after that command; with "MoveAxis stopped" after a MoveAxis(axis, 0) recorded its stop
-/// and released its locks, before it puts Tracking back; with "PulseGuideQueue" after a PulseGuide's checks and before
+/// and released its locks, before it puts Tracking back, and with "Sync stopped" where a Sync whose ":Q" ended a jog
+/// does the same; with "Sync waits", under the driver's state mutex (so it may only signal), before that Sync waits for
+/// a MoveAxis cap stop in flight; with "PulseGuideQueue" after a PulseGuide's checks and before
 /// it queues its pulse, and with "PulseGuide" after it decided to start the pulse drain and before it starts it; and
 /// with "Slew start" once a slew has the pair it goes to and before its checks (call before connecting).
 void set_initiator_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook);
