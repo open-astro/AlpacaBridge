@@ -1341,6 +1341,18 @@ TEST_CASE("Astroasis Focuser Driver - a Move racing a Disconnect is never sent t
     CHECK(state->move_target == 30000);
 }
 
+TEST_CASE("Astroasis Focuser Driver - a Move that comes during a Halt reads moving", "[astroasis][focuser][unit]") {
+    AstroasisRig rig;
+    REQUIRE(rig.connect());
+    alpacacore::test::move_during_halt(
+        rig.driver(),
+        [&](std::function<void()> hook) {
+            alpacacore::vendor::astroasis::set_focuser_halt_sent_hook_for_testing(rig.driver(), std::move(hook));
+        },
+        20000);
+    CHECK(rig.driver().get_is_moving());
+}
+
 // Falsified by: astroasis_focuser_driver.cpp:273 the upper clamp assigns 42 instead of max_step.
 TEST_CASE("Astroasis Focuser Driver - a Move above MaxStep sends MaxStep", "[astroasis][focuser][unit]") {
     AstroasisRig rig;

@@ -925,6 +925,20 @@ TEST_CASE("Celestron Focuser Driver - a stop or a Move behind a poll that times 
     REQUIRE(rig.clock().wait_for_waiters(1, kBound));
 }
 
+TEST_CASE("Celestron Focuser Driver - a Move that comes during a Halt reads moving",
+          "[celestron][focuser][unit][fake]") {
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    alpacacore::test::move_during_halt(
+        rig.driver(),
+        [&](std::function<void()> hook) {
+            alpacacore::vendor::celestron::set_focuser_halt_sent_hook_for_testing(rig.driver(), std::move(hook));
+        },
+        5000);
+    CHECK(rig.driver().get_is_moving());
+}
+
 TEST_CASE("Celestron Focuser Driver - a silent motor faults the link and a reply restores it",
           "[celestron][focuser][unit][fake]") {
     CelestronRig rig;

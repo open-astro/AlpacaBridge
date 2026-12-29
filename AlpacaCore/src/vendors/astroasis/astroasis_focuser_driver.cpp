@@ -114,6 +114,7 @@ public:
     }
 
     void set_move_race_hook(std::function<void(FocuserMoveRaceStep)> hook) { move_race_hook_ = std::move(hook); }
+    void set_halt_sent_hook(std::function<void()> hook) { halt_sent_hook_ = std::move(hook); }
 
     void set_connected(bool connected) override {
         // Serializes whole transitions against each other (AsyncConnectable
@@ -266,12 +267,15 @@ public:
         // serialises the exchange. The write drops a poll in flight whatever the
         // outcome: a halt whose reply was lost may still have stopped the device,
         // and the next poll measures which.
+        // Held over the send and the write, as in move(): the state then shows the command that went out last (#3922).
+        std::lock_guard<std::mutex> command(command_mutex_);
         try {
             protocol_.stop_move();
         } catch (...) {
             state_.write([](StateFrame&) {});
             throw;
         }
+        if (halt_sent_hook_) halt_sent_hook_();
         // Write-through (decision 0010, point 3): IsMoving reads false now, not after the next poll.
         state_.write([](StateFrame& frame) { frame.moving = false; });
     }
@@ -287,6 +291,7 @@ public:
         } else if (position > max_step) {
             position = max_step;
         }
+        std::lock_guard<std::mutex> command(command_mutex_);  // see halt()
         try {
             protocol_.move_to(position);
         } catch (...) {
@@ -388,6 +393,8 @@ private:
     // limit would send that Move to position 0. Every reader checks the connection first.
     std::atomic<int> max_step_{0};
     std::function<void(FocuserMoveRaceStep)> move_race_hook_;  // test seam; empty in production
+    std::function<void()> halt_sent_hook_;                     // test seam; empty in production
+    std::mutex command_mutex_;  // halt() and move(): the command and its state write; taken before the wrapper's
     util::OperationGeneration state_poll_generation_;
     // Position, motion and temperature served to the getters (open-astro#1327).
     // Declared after clock_ and protocol_: it is destroyed first and joins its
@@ -420,6 +427,10 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
 
 void set_focuser_move_race_hook_for_testing(FocuserDriver& driver, std::function<void(FocuserMoveRaceStep)> hook) {
     dynamic_cast<AstroasisFocuserDriver&>(driver).set_move_race_hook(std::move(hook));
+}
+
+void set_focuser_halt_sent_hook_for_testing(FocuserDriver& driver, std::function<void()> hook) {
+    dynamic_cast<AstroasisFocuserDriver&>(driver).set_halt_sent_hook(std::move(hook));
 }
 
 std::unique_ptr<FocuserDriver> create_astroasis_focuser_deferred(int device_number,

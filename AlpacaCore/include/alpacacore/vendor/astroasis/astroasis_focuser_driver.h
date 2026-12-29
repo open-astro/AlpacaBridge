@@ -55,6 +55,10 @@ enum class FocuserMoveRaceStep : std::uint8_t { MoveChecked, TeardownBeforeClose
 /// std::bad_cast).
 void set_focuser_move_race_hook_for_testing(FocuserDriver& driver, std::function<void(FocuserMoveRaceStep)> hook);
 
+/// Test seam, install it while no halt() runs: called in halt(), after the stop went out and before the driver state is
+/// written, with command_mutex_ held. `driver` must come from the factories here (anything else throws std::bad_cast).
+void set_focuser_halt_sent_hook_for_testing(FocuserDriver& driver, std::function<void()> hook);
+
 /**
  * @brief Create an Astroasis Oasis Focuser driver by auto-detecting the USB HID device.
  *
