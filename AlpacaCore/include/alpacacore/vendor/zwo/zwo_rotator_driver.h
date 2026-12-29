@@ -16,6 +16,7 @@
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/zwo/zwo_caa_sdk.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -54,6 +55,18 @@ std::unique_ptr<RotatorDriver> create_zwo_caa_rotator(int device_number, int rot
  */
 std::unique_ptr<RotatorDriver> create_zwo_caa_rotator_by_index(int device_number, int rotator_index, ZWOCAASDK& sdk,
                                                                util::TaskClock& clock = util::default_task_clock());
+
+/// Test hooks of the CAA (issue #3922). Empty in production. None runs with the I/O lock or the state lock held.
+struct ZWOCAARotatorHooks {
+    /// On a set_reverse() thread between the SDK's Reverse change and the drop of the cached frame.
+    std::function<void()> reverse_before_invalidate{};
+    /// On a move's thread after its angle is worked out and before the SDK move asks for the I/O lock.
+    std::function<void()> move_before_send{};
+};
+
+/// Test seam: replaces the rotator's hooks. Set them with no call in flight. `driver` must come from the factories
+/// above (anything else throws std::bad_cast).
+void set_zwo_caa_hooks_for_testing(RotatorDriver& driver, ZWOCAARotatorHooks hooks);
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).

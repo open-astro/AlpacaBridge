@@ -1631,3 +1631,61 @@ TEST_CASE("iOptron iFR focuser - a lost link is stamped once on the task clock a
     CHECK_FALSE(ifr::consume_ifr_focuser_link_lost_at_for_testing(*driver).has_value());
     ifr::reset_ifr_link_registry_for_testing();
 }
+
+// Issue #3922: the iFR rotator's rule (#3913) for the focuser.
+// Falsified by: ioptron_ifr_focuser_driver.cpp move() dropping its motion_generation_ check, reading the generation
+// after initiator_mutex_, or halt() or teardown_locked() not counting it up (:FM goes out).
+TEST_CASE("iOptron iFR Focuser Driver - a Halt or a Disconnect cancels a move that was not sent yet",
+          "[ioptron][ifr][focuser][unit][halt-race]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto driver = connected_focuser(fake, clock);
+    auto rotator = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+    rotator->set_connected(true);  // keeps the session open, so only the focuser's own check can stop the move
+    SECTION("Halt while the move waits for another move") {
+        ifr::set_ifr_focuser_hooks_for_testing(*driver, {.move_before_lock = [&] { driver->halt(); }});
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Halt before the move has the wire") {
+        ifr::set_ifr_focuser_hooks_for_testing(*driver, {.move_before_send = [&] { driver->halt(); }});
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Disconnect") {
+        ifr::set_ifr_focuser_hooks_for_testing(*driver, {.move_before_send = [&] { driver->set_connected(false); }});
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::NotConnected);
+    }
+    SECTION("Disconnect and Connect") {
+        ifr::set_ifr_focuser_hooks_for_testing(*driver, {.move_before_send = [&] {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        }});
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+    }
+    CHECK(fake.count(":FM") == 0);
+
+    ifr::set_ifr_focuser_hooks_for_testing(*driver, {});
+    if (!driver->get_connected()) driver->set_connected(true);
+    driver->move(5000);  // the next move is not affected
+    CHECK(fake.count(":FM0005000#") == 1);
+}
+
+// Falsified by: ioptron_ifr_focuser_driver.cpp move() clearing the hold for a move that never armed it (IsMoving reads
+// false before the newer move has started).
+TEST_CASE("iOptron iFR Focuser Driver - a cancelled move leaves the hold of a newer move alone",
+          "[ioptron][ifr][focuser][unit][halt-race]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_start_delay_polls(1 << 20);  // the unit reads stopped, so only the hold answers IsMoving
+    auto driver = connected_focuser(fake, clock);
+    ifr::set_ifr_focuser_hooks_for_testing(*driver, {.move_before_lock = [&] {
+        if (fake.count(":FQ#") != 0) return;  // the newer move, below
+        driver->halt();
+        driver->move(6000);
+    }});
+    require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+    CHECK(fake.count(":FM") == 1);
+    CHECK(fake.count(":FM0006000#") == 1);
+    CHECK(driver->get_is_moving());
+}

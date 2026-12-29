@@ -501,6 +501,9 @@ TEST_CASE("Sky-Watcher SynLink Switch Driver - a poll lost before any Connect is
     config.power_on_state = alpacacore::util::PowerOnState::Off;
     Rig rig(0, config);
     rig.driver->apply_power_on_state(true);
+    // The power-on opened the wrapper and spawned its poll: wait for it to park, or a loaded runner takes every step
+    // below before the poll waits, the loss never latches and the Connect takes the silent wrapper over.
+    REQUIRE(rig.clock.wait_for_waiters(1, kBound));
     rig.sysfs.set("/sys/bus/iio/devices/iio:device0/in_voltage_scale", "abc");
     for (int i = 0; i < 60; ++i) {
         rig.clock.advance(std::chrono::seconds(1));

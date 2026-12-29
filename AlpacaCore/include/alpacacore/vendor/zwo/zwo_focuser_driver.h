@@ -16,6 +16,7 @@
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/zwo/zwo_eaf_sdk.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -61,6 +62,11 @@ std::unique_ptr<FocuserDriver> create_zwo_eaf_focuser(int device_number, int foc
 std::unique_ptr<FocuserDriver> create_zwo_eaf_focuser_by_index(int device_number, int focuser_index, ZWOEAFSDK& sdk,
                                                                std::optional<int> max_step = std::nullopt,
                                                                util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam (issue #3922): @p hook runs on a move()'s thread before the SDK move asks for the I/O lock, with no driver
+/// lock held. Null clears it. Set it with no move in flight; `driver` must come from the factories above (anything else
+/// throws std::bad_cast).
+void set_zwo_eaf_move_hook_for_testing(FocuserDriver& driver, std::function<void()> hook);
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
