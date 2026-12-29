@@ -130,6 +130,7 @@ on:
       - "AlpacaCore/tests/fake_playerone_sdk.h"
       - "AlpacaCore/tests/fake_svbony_sdk.h"
       - "AlpacaCore/tests/fake_svbony_sv241.h"
+      - "AlpacaCore/tests/fake_svbony_sv242.h"
       - "AlpacaCore/tests/conformu_rotator_factories.h"
       - "AlpacaCore/tests/conformu_covercalibrator_factories.h"
       - "AlpacaCore/tests/conformu_dome_factories.h"

@@ -69,6 +69,7 @@ void register_svbony_factory(DeviceCatalog& catalog);
 // (defined in svbony_catalog.cpp, so only with ALPACACORE_ENABLE_SVBONY).
 void register_svbony_camera_factory(DeviceCatalog& catalog, vendor::svbony::SVBSDK& sdk);
 void register_svbony_power_factory(DeviceCatalog& catalog);
+void register_svbony_focuser_factory(DeviceCatalog& catalog);
 void register_gphoto_schema(DeviceCatalog& catalog);
 void register_gphoto_factory(DeviceCatalog& catalog);
 void register_playerone_schema(DeviceCatalog& catalog);

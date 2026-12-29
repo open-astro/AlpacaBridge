@@ -113,3 +113,18 @@ if(ALPACACORE_ENABLE_SVBONY_POWER)
     find_package(Threads REQUIRED)
     target_link_libraries(alpacacore_svbony_power PRIVATE Threads::Threads)
 endif()
+
+# The SV242 focuser: a binary serial protocol over USB, no SDK, as above.
+if(ALPACACORE_ENABLE_SVBONY_FOCUSER)
+    message(STATUS "Building SVBONY SV242 focuser support")
+
+    add_library(alpacacore_svbony_focuser STATIC
+        svbony_sv242_protocol_wrapper.cpp
+        svbony_sv242_focuser_driver.cpp
+        svbony_sv242_catalog.cpp
+    )
+    target_include_directories(alpacacore_svbony_focuser PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    target_link_libraries(alpacacore_svbony_focuser PRIVATE alpacacore)
+    find_package(Threads REQUIRED)
+    target_link_libraries(alpacacore_svbony_focuser PRIVATE Threads::Threads)
+endif()

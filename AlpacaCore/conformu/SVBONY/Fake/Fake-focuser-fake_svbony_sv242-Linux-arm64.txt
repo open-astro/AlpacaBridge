@@ -1,0 +1,87 @@
+FAKE REPORT: ConformU against FakeSvbonySv242 (simulated SV242 over a pseudo-terminal), not hardware. Not hardware validation.
+18:03:14.587 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 08:09:42          
+18:03:14.587                                              
+18:03:14.587 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+18:03:14.587                                              
+18:03:14.587 Alpaca device:  (127.0.0.1:11391 Focuser/0)          
+18:03:14.587                                              
+18:03:14.588 CreateDevice                        INFO     Creating Alpaca device: IP address: 127.0.0.1, IP Port: 11391, Alpaca device number: 0
+18:03:14.591 CreateDevice                        INFO     Alpaca device created OK
+18:03:14.591 CreateDevice                        INFO     Successfully created driver
+18:03:15.622 CreateDevice                        OK       Found a valid interface version: 4
+18:03:15.622 CreateDevice                        OK       Driver instance created successfully
+18:03:15.622                                              
+18:03:15.622 Connect to device                            
+18:03:15.687 Connected                           OK       Connected to device successfully using Connected = True
+18:03:16.240 Connected                           OK       Disconnected from device successfully using Connected = False
+18:03:16.243 Connect                             OK       Connected to device successfully using Connect()
+18:03:16.243                                              
+18:03:16.244 Common Driver Methods                        
+18:03:16.244 InterfaceVersion                    OK       4
+18:03:16.244 Connected                           OK       True
+18:03:16.245 Description                         OK       SVBONY SV242 electronic focuser
+18:03:16.245 DriverInfo                          OK       AlpacaCore SVBONY SV242 Focuser Driver
+18:03:16.246 DriverVersion                       OK       7.0.0
+18:03:16.246 Name                                OK       SVBONY SV242
+18:03:16.246                                              
+18:03:16.247 SupportedActions                    OK       Driver returned an empty action list
+18:03:16.247 Action                              INFO     Conform cannot test the Action method
+18:03:16.247                                              
+18:03:16.249 DeviceState                         OK       Received 4 operational state properties.
+18:03:16.249 DeviceState                         OK         IsMoving = False
+18:03:16.249 DeviceState                         OK         Position = 1000
+18:03:16.249 DeviceState                         OK         Temperature = 23.5
+18:03:16.249 DeviceState                         OK         TimeStamp = 12/29/2026 01:03:16
+18:03:16.250 DeviceState                         OK       Found all expected operational properties
+18:03:16.250                                              
+18:03:16.250 Properties                                   
+18:03:16.250 Absolute                            OK       True
+18:03:16.250 IsMoving                            OK       False
+18:03:16.251 MaxStep                             OK       60000
+18:03:16.251 MaxIncrement                        OK       60000
+18:03:16.252 Position                            OK       1000
+18:03:16.256 StepSize                            OK       Optional member returned a NotImplementedException error.
+18:03:16.258 TempCompAvailable                   OK       False
+18:03:16.258 TempComp Read                       OK       False
+18:03:16.259 TempComp Write                      OK       Temperature compensation is not available and a NotImplementedException error was generated as expected
+18:03:16.262 Temperature                         OK       23.5
+18:03:16.264                                              
+18:03:16.264 Methods                                      
+18:03:16.266 Halt                                OK       Focuser halted OK
+18:03:17.770 Move - TempComp False               OK       Absolute move OK
+18:03:19.273                                              
+18:03:19.273 Disconnect from device                       
+18:03:19.285 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+18:03:19.285                                              
+18:03:19.285 Conformance test has finished                
+18:03:19.285                                              
+18:03:19.285 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+18:03:19.286                                     
+18:03:19.286 Timing Summary                               See Help for further information.
+18:03:19.286 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+18:03:19.286 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+18:03:19.286 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+18:03:19.286 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+18:03:19.286                                              
+18:03:19.286 Connect                                      At 18:03:16.241 Connect                  0.001 seconds. ✓ (STANDARD)
+18:03:19.286 InterfaceVersion                             At 18:03:16.244 InterfaceVersion         0.000 seconds. ✓ (FAST)
+18:03:19.286 Connected                                    At 18:03:16.244 Connected                0.000 seconds. ✓ (FAST)
+18:03:19.286 Description                                  At 18:03:16.245 Description              0.001 seconds. ✓ (FAST)
+18:03:19.286 DriverInfo                                   At 18:03:16.245 DriverInfo               0.000 seconds. ✓ (FAST)
+18:03:19.286 DriverVersion                                At 18:03:16.246 DriverVersion            0.000 seconds. ✓ (FAST)
+18:03:19.286 Name                                         At 18:03:16.246 Name                     0.000 seconds. ✓ (FAST)
+18:03:19.286 SupportedActions                             At 18:03:16.247 SupportedActions         0.001 seconds. ✓ (FAST)
+18:03:19.286 DeviceState                                  At 18:03:16.249 DeviceState              0.002 seconds. ✓ (FAST)
+18:03:19.286 Absolute                                     At 18:03:16.250 Absolute                 0.000 seconds. ✓ (FAST)
+18:03:19.286 IsMoving                                     At 18:03:16.250 IsMoving                 0.000 seconds. ✓ (FAST)
+18:03:19.286 MaxStep                                      At 18:03:16.251 MaxStep                  0.001 seconds. ✓ (FAST)
+18:03:19.286 MaxIncrement                                 At 18:03:16.251 MaxIncrement             0.000 seconds. ✓ (FAST)
+18:03:19.286 Position                                     At 18:03:16.252 Position                 0.000 seconds. ✓ (FAST)
+18:03:19.286 TempCompAvailable                            At 18:03:16.258 TempCompAvailable        0.000 seconds. ✓ (FAST)
+18:03:19.286 TempComp Read                                At 18:03:16.258 TempComp Read            0.000 seconds. ✓ (FAST)
+18:03:19.286 Temperature                                  At 18:03:16.262 Temperature              0.001 seconds. ✓ (FAST)
+18:03:19.286 Halt                                         At 18:03:16.265 Halt                     0.001 seconds. ✓ (STANDARD)
+18:03:19.286 Move to 7000                                 At 18:03:16.267 Move to 7000             0.000 seconds. ✓ (STANDARD)
+18:03:19.286 Disconnect                                   At 18:03:19.275 Disconnect               0.001 seconds. ✓ (STANDARD)
+18:03:19.286                                              
+18:03:19.286 Congratulations, all members returned within their target response times!!          

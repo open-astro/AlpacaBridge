@@ -34,9 +34,10 @@ option(ALPACACORE_ENABLE_ALLSKY "Enable the allsky camera cloud cover (Observing
 option(ALPACACORE_ENABLE_REMOTEALPACA "Enable the remotealpaca upstream Alpaca client (decision 0023)" OFF)
 option(ALPACACORE_ENABLE_GEMINI "Enable Gemini vendor support (focuser, flat panel)" OFF)
 option(ALPACACORE_ENABLE_SVBONY "Enable SVBONY vendor support" OFF)
-# The SV241 power box speaks a serial protocol and needs no SDK, so it builds on any Linux, apart from the
-# arm64-only camera SDK above.
+# The SV241 power box and the SV242 focuser speak a serial protocol and need no SDK, so they build on any Linux,
+# apart from the arm64-only camera SDK above.
 option(ALPACACORE_ENABLE_SVBONY_POWER "Enable SVBONY SV241 power box (Switch) support" OFF)
+option(ALPACACORE_ENABLE_SVBONY_FOCUSER "Enable SVBONY SV242 focuser support" OFF)
 option(ALPACACORE_ENABLE_CELESTRON "Enable Celestron NexStar vendor support" OFF)
 option(ALPACACORE_ENABLE_BISQUE "Enable Bisque/Paramount (TheSkyX) telescope support" OFF)
 option(ALPACACORE_ENABLE_TOUPTEK "Enable ToupTek vendor support" OFF)
@@ -85,6 +86,7 @@ if(ALPACACORE_ENABLE_ALL_VENDORS)
     set(ALPACACORE_ENABLE_GEMINI ON)
     set(ALPACACORE_ENABLE_SVBONY ON)
     set(ALPACACORE_ENABLE_SVBONY_POWER ON)
+    set(ALPACACORE_ENABLE_SVBONY_FOCUSER ON)
     set(ALPACACORE_ENABLE_CELESTRON ON)
     set(ALPACACORE_ENABLE_BISQUE ON)
     set(ALPACACORE_ENABLE_TOUPTEK ON)
@@ -331,7 +333,7 @@ if(ALPACACORE_ENABLE_WANDERERASTRO)
     endif()
 endif()
 
-if(ALPACACORE_ENABLE_SVBONY OR ALPACACORE_ENABLE_SVBONY_POWER)
+if(ALPACACORE_ENABLE_SVBONY OR ALPACACORE_ENABLE_SVBONY_POWER OR ALPACACORE_ENABLE_SVBONY_FOCUSER)
     add_subdirectory(src/vendors/svbony)
     if(TARGET alpacacore_svbony)
         target_link_libraries(alpacacore_builtins PRIVATE alpacacore_svbony)
@@ -342,6 +344,11 @@ if(ALPACACORE_ENABLE_SVBONY OR ALPACACORE_ENABLE_SVBONY_POWER)
         target_link_libraries(alpacacore_builtins PRIVATE alpacacore_svbony_power)
         # register_builtin_factories() guards its SV241 factory behind this macro.
         target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_SVBONY_POWER)
+    endif()
+    if(TARGET alpacacore_svbony_focuser)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_svbony_focuser)
+        # register_builtin_factories() guards its SV242 factory behind this macro.
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_SVBONY_FOCUSER)
     endif()
 endif()
 
@@ -671,6 +678,15 @@ endif()
 
 if(ALPACACORE_ENABLE_SVBONY_POWER AND TARGET alpacacore_svbony_power)
     install(TARGETS alpacacore_svbony_power
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
+if(ALPACACORE_ENABLE_SVBONY_FOCUSER AND TARGET alpacacore_svbony_focuser)
+    install(TARGETS alpacacore_svbony_focuser
         EXPORT AlpacaCoreTargets
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib

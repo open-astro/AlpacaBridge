@@ -767,6 +767,18 @@
   },
   {
     "vendor": "svbony",
+    "deviceType": "focuser",
+    "displayName": "SVBONY SV242 Focuser",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_SVBONY_FOCUSER",
+    "fields": [
+      {"key": "connectionType", "type": "string", "default": "auto", "required": false, "secret": false, "role": "Discriminator"},
+      {"key": "portPath", "type": "string", "default": "", "required": false, "secret": false, "role": "PortPath", "appliesWhen": {"key": "connectionType", "value": "serial"}},
+      {"key": "sv242Index", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex", "range": {"min": 0, "max": 2147483647}}
+    ]
+  },
+  {
+    "vendor": "svbony",
     "deviceType": "switch",
     "displayName": "SVBONY SV241 Pro Power Box",
     "available": true,

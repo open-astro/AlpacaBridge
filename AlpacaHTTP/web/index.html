@@ -1811,7 +1811,7 @@
 
                 </div>
 
-                <!-- SVBONY Camera and SV241 Power Box Configuration -->
+                <!-- SVBONY Camera, SV241 Power Box and SV242 Focuser Configuration -->
                 <div id="svbony-config" data-vendor="svbony" class="vendor-config" style="display: none;">
                   <div id="svbony-camera-config" data-device-type="camera">
                     <h3>SVBONY Camera Configuration</h3>
@@ -1847,6 +1847,35 @@
                         <div class="form-group">
                             <label for="svbony-sv241-port-path">Serial Port:</label>
                             <input type="text" id="svbony-sv241-port-path" name="svbonySv241PortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
+                            <small>USB serial port path (e.g., /dev/ttyUSB0 on Linux).</small>
+                        </div>
+                    </div>
+                  </div>
+
+                  <div id="svbony-sv242-config" data-device-type="focuser" style="display: none;">
+                    <h3>SVBONY SV242 Focuser Configuration</h3>
+                    <small style="color: var(--form-note-text);">The SV242 electronic focuser over USB. Its travel limit, direction, backlash and other settings stay as you set them in the SVBONY software: this driver does not change them.</small>
+
+                    <div class="form-group">
+                        <label for="svbony-sv242-connection-type">Connection Type:</label>
+                        <select id="svbony-sv242-connection-type" name="svbonySv242ConnectionType" data-config-key="connectionType" data-config-blank="default">
+                            <option value="auto">Auto-Detect (Recommended)</option>
+                            <option value="serial">Serial Port</option>
+                        </select>
+                    </div>
+
+                    <div id="svbony-sv242-auto-config">
+                        <div class="form-group">
+                            <label for="svbony-sv242-index">SV242 Index:</label>
+                            <input type="number" id="svbony-sv242-index" name="svbonySv242Index" data-config-key="sv242Index" value="0" min="0" data-config-save="manual">
+                            <small>0-based index when more than one SV242 is plugged in.</small>
+                        </div>
+                    </div>
+
+                    <div id="svbony-sv242-serial-config" style="display: none;">
+                        <div class="form-group">
+                            <label for="svbony-sv242-port-path">Serial Port:</label>
+                            <input type="text" id="svbony-sv242-port-path" name="svbonySv242PortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
                             <small>USB serial port path (e.g., /dev/ttyUSB0 on Linux).</small>
                         </div>
                     </div>

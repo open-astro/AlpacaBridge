@@ -29,7 +29,7 @@ void run_catalog_and_attached_devices() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 70);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 71);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build
@@ -113,15 +113,17 @@ void run_catalog_and_attached_devices() {
 #endif
             }
             if (entry.value("vendor", "") == "svbony") {
-                // The cameras follow the SVBONY option, the SV241 power box (Switch) its own.
-                const bool sv241 = entry.value("deviceType", "") == "switch";
-#ifdef ALPACACORE_ENABLE_SVBONY
-                entry["available"] = !sv241;
-#else
+                // The cameras follow the SVBONY option; the SV241 power box (Switch) and the SV242 focuser their own.
+                const std::string type = entry.value("deviceType", "");
                 entry["available"] = false;
+#ifdef ALPACACORE_ENABLE_SVBONY
+                if (type == "camera") entry["available"] = true;
 #endif
 #ifdef ALPACACORE_ENABLE_SVBONY_POWER
-                if (sv241) entry["available"] = true;
+                if (type == "switch") entry["available"] = true;
+#endif
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+                if (type == "focuser") entry["available"] = true;
 #endif
             }
             if (entry.value("vendor", "") == "ifr") {

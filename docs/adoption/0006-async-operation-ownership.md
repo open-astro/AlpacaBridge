@@ -42,6 +42,7 @@ Symbol: `AsyncOperation`
 | WeeWX observing conditions | | `AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp` | adopted | #2085 | feed poll body |
 | PrimaLuceLab ECCO2 observing conditions | | `AlpacaCore/src/vendors/primalucelab/primalucelab_ecco_driver.cpp` | adopted |  | poll body; `Refresh` reads on the caller's thread under the I/O lock the poll takes |
 | SVBONY SV241 switch | | `AlpacaCore/src/vendors/svbony/svbony_sv241_switch_driver.cpp` | adopted |  | poll body; writes run on the caller's thread under the I/O lock the poll takes |
+| SVBONY SV242 focuser | `PolledState` | `AlpacaCore/src/vendors/svbony/svbony_sv242_focuser_driver.cpp` | adopted |  | poll body |
 | OpenWeather observing conditions | | `AlpacaCore/src/vendors/openweather/openweather_observingconditions_driver.cpp` | adopted | #3195 | reply poll body |
 | Allsky camera observing conditions | | `AlpacaCore/src/vendors/allsky/allsky_observingconditions_driver.cpp` | adopted | #3761 | image poll body: a conditional GET per poll interval, and one per `Refresh`, which wakes the body (`wake()`); a Disconnect aborts a download in flight |
 | Conditions safety monitor | | `AlpacaCore/src/vendors/conditions/conditions_safetymonitor_driver.cpp` | adopted | #3631 | source poll body: re-reads the sources once per poll interval and moves the verdict and the hold-off; it never connects a source (decision 0009 rule 4) |

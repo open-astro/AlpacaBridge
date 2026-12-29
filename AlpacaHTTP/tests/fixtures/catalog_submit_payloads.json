@@ -240,6 +240,11 @@
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "svbony", "connectionType": null, "cameraIndex": 0},
     "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "svbony", "connectionType": null, "cameraIndex": 27.5}
   },
+  "svbony/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "svbony", "connectionType": "auto", "sv242Index": 0},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "svbony", "connectionType": "auto", "sv242Index": 27.5},
+    "connectionType=serial": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "svbony", "connectionType": "serial", "portPath": "Example"}
+  },
   "svbony/switch": {
     "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "svbony", "connectionType": "auto", "sv241Index": 0},
     "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "svbony", "connectionType": "auto", "sv241Index": 27.5},
