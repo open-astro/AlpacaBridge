@@ -675,6 +675,7 @@ TEST_CASE("iOptron AbortSlew - a stop that cannot be written leaves the motion i
     io::set_motion_bound_watchdog_spawn_for_testing(*driver, watchdog.spawn());
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);  // a poll that is not parked misses the steps below: the frame ages out
     std::string bound;
     SECTION("a GOTO") {
         driver->slew_to_coordinates_async(6.0, 45.0);
