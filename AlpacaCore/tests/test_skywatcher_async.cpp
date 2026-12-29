@@ -11993,7 +11993,7 @@ TEST_CASE("SkyWatcher async - Slewing stays true until the other axis of an ende
     rig.driver->set_connected(false);
 }
 
-// #3903: that wait is over once a newer command has the other axis: here a MoveAxis runs on there.
+// #3903: that wait is over once a newer command has the other axis: here a MoveAxis that waits for it.
 TEST_CASE("SkyWatcher async - the stop of a MoveAxis does not wait for a newer one on the other axis (#3903)",
           "[skywatcher][async][moveaxis][goto-safety]") {
     GotoRig rig;
@@ -12003,13 +12003,14 @@ TEST_CASE("SkyWatcher async - the stop of a MoveAxis does not wait for a newer o
     rig.run_for(1s);
     REQUIRE(rig.mount.axis_in_goto(1));
     rig.mount.set_axis_running(2, false);
-    rig.mount.set_stop_ramp_ms(500);
+    rig.mount.set_stop_ramp_ms(2000);
     const int dec_starts = rig.mount.start_count(2);
     rig.driver->move_axis(1, 0.0);
-    REQUIRE(rig.jog(0, 1.0) == 0);
-    rig.run_for(1s);
+    InFlight newer(rig, [&] { rig.driver->move_axis(0, 1.0); });
+    rig.run_for(500ms);
+    REQUIRE_FALSE(newer.ready());                       // RA still ramps down
     CHECK(rig.mount.start_count(2) == dec_starts + 1);  // the DeclinationRate offset is back
-    CHECK(rig.mount.axis_running(1));
+    CHECK(newer.code() == 0);
     rig.driver->abort_slew();
     rig.driver->set_connected(false);
 }
