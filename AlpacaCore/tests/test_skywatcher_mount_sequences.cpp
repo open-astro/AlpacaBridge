@@ -190,6 +190,7 @@ TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit
     alpacacore::test::MountScenarios::run(
         [] { return std::make_unique<SkyWatcherSequence>(); },
         {.skips = {
+             {Scenario::TrackingAtDisconnect, "Disconnect stops both motors, including the RA tracking drive"},
              {Scenario::RelinkStopsGoToTrackingOff, "the board lands its GOTO before the driver finds the link lost"},
              {Scenario::JogOverHome, "a MoveAxis fails the AutoHome it interrupts, and Slewing raises that (#3903)"},
              {Scenario::LostJogReply, "the driver sends a frame with no reply again, so one lost reply fails no start"},

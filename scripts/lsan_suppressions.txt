@@ -28,12 +28,14 @@
 # The call returns a count into the caller's array, so there is nothing for us
 # to free. Check at each ToupTek SDK update whether the line is still needed.
 #
-# We cannot fix these libraries here; a leak reached from our own code must
-# never be suppressed -- fix the code instead. `leak:` matches any frame of the
-# allocation stack, so each line hides only leaks allocated inside that
-# library function (the wrapper's own ToupcamApi::EnumV2 frame does not match
-# `Toupcam_EnumV2`). Our own gp_port_info_list_new() list stays checked: a
-# list the wrapper failed to free is still a direct leak from that call.
+# `leak:` matches any frame on the allocation stack. The test fake in
+# AlpacaCore/tests/fake_toupcam_c_api.cpp also defines Toupcam_EnumV2, so
+# this rule can hide leaks in fake::enum_v2. Keep the function name because
+# matching all of libtoupcam would also hide camera handles we fail to close.
+# The rule does not match our ToupcamApi::EnumV2 wrapper.
+#
+# Fix leaks in our own code. A GPPortInfoList we allocate with
+# gp_port_info_list_new() and fail to free stays visible to LeakSanitizer.
 leak:gp_port_usb_find_device
 leak:gp_port_info_list_load
 leak:Toupcam_EnumV2

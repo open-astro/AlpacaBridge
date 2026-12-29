@@ -546,16 +546,22 @@ TEST_CASE("Celestron FindHome - invalid home-status replies persist through Slew
     alpacacore::vendor::celestron::poll_status_now_for_testing(*driver);
     CHECK(driver->get_slewing());  // the second consecutive failure still keeps homing in progress
     alpacacore::vendor::celestron::poll_status_now_for_testing(*driver);
-    try {
-        static_cast<void>(driver->get_at_home());
-        FAIL("AtHome returned normally after three consecutive completion polls failed");
-    } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-        CHECK(std::string(ex.what()).find("FindHome completion polling failed") != std::string::npos);
-    }
+    const auto at_home = [&] { (void)driver->get_at_home(); };
+    const auto fault = driver->get_link_fault();
+    REQUIRE_FALSE(fault.empty());
+    const auto [code, message] = alpacacore::test::thrown_by(at_home);
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(message == "Celestron mount communications compromised: " + fault);
     CHECK(st->home_status_polls.load() == 3);
     CHECK(st->cancel_goto_count.load() == 1);
     CHECK(read_slewing_error(*driver));
+
+    st->invalid_home_status.store(false);
+    REQUIRE(alpacacore::vendor::celestron::poll_status_now_for_testing(*driver));
+    REQUIRE(driver->get_link_fault().empty());
+    const auto [kept_code, kept] = alpacacore::test::thrown_by(at_home);
+    CHECK(kept_code == alpacacore::AlpacaError::DriverException);
+    CHECK(kept.find("FindHome completion polling failed") != std::string::npos);
     driver->set_connected(false);
 }
 

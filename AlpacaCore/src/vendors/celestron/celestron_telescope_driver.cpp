@@ -536,13 +536,11 @@ public:
     bool get_at_home() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected();
-        // AtHome is affected only by FindHome failures. A failed goto or Park
-        // still surfaces through Slewing without making this independent flag
-        // unreadable. The FindHome failure names the failed operation, so it precedes the link fault.
+        throw_if_link_faulted();
+        // Once the link answers, AtHome raises only a FindHome failure. Slewing also reports GOTO and Park failures.
         if (!last_home_error_.empty()) {
             throw AlpacaException(last_home_error_);
         }
-        throw_if_link_faulted();
         // The status poll checks a FindHome for completion; the getter serves its result.
         return at_home_;
     }

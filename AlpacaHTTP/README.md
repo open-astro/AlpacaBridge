@@ -86,6 +86,9 @@ AlpacaHTTP/build-fuzz/fuzz_request_parse -max_total_time=300 -timeout=10 \
   -artifact_prefix=AlpacaHTTP/build-fuzz/artifacts/ AlpacaHTTP/build-fuzz/corpus
 ```
 
+For `fuzz_allsky_image`, use `-timeout=60` as in the Nightly Build. Large JPEG
+frames can take more than 10 seconds per input under sanitizers.
+
 The nightly workflow uploads failing inputs of each target under `<name>-fuzz-findings`.
 Reproduce the failure locally with the input file as the only argument to the
 fuzzer. Add the input to its `corpus/<name>/` directory in the fix PR
