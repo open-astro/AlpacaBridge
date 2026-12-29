@@ -2934,8 +2934,8 @@ private:
     // body has not ended (#3739), and a stop or a GOTO that ended unverified or unanswered. A stop already owed counts
     // too, so that the record takes the tracking mode of now (#3739). Kept out of motion_under_way_locked(), which
     // AbortSlew's "was moving" and the clock re-sync also read. A pulse that ended normally owes nothing once the
-    // handset has answered again. mutex_ held.
-    bool relink_motion_locked() const {
+    // handset has answered again. noexcept: destructors read it (without_lock()'s Relock). mutex_ held.
+    bool relink_motion_locked() const noexcept {
         return motion_under_way_locked() || pulse_ops_[0].running() || pulse_ops_[1].running() ||
                unverified_stop_.stop_owed() || relink_stop_.stop_owed() || blind_stop_unanswered_;
     }
@@ -2963,8 +2963,9 @@ private:
 
     // Records the stop the next Connect owes `moving` (decision 0009, #2412). Called after every exchange, because a
     // body or a command that meets the lost link drops its motion state next, long before that Connect (#3709). A
-    // body that is joined by the teardown still counts; a handshake's exchanges (connected_ false) do not. mutex_ held.
-    void note_motion_on_lost_link_locked(bool moving) const {
+    // body that is joined by the teardown still counts; a handshake's exchanges (connected_ false) do not. noexcept: it
+    // runs in destructors, also while an exchange's exception unwinds. mutex_ held.
+    void note_motion_on_lost_link_locked(bool moving) const noexcept {
         if (!moving || !connected_ || !link_lost()) {
             return;
         }
