@@ -39,6 +39,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -151,9 +152,11 @@ public:
         alpacacore::logging::set_log_sink([this](LogLevel level, std::string_view, std::string_view message) {
             const std::string text(message);
             bool hit = false;
+            std::function<void()> hook;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 lines_.emplace_back(level, text);
+                if (hook_ && text.rfind(hook_prefix_, 0) == 0) hook = std::exchange(hook_, nullptr);
                 for (auto it = throw_on_.begin(); it != throw_on_.end() && !hit; ++it) {
                     if (text.rfind(*it, 0) == 0) {
                         hit = true;
@@ -162,6 +165,7 @@ public:
                     }
                 }
             }
+            if (hook) hook();
             if (hit) throw std::runtime_error("test sink refused: " + text.substr(0, 40));
         });
     }
@@ -172,6 +176,12 @@ public:
     CaseSink(const CaseSink&) = delete;
     CaseSink& operator=(const CaseSink&) = delete;
 
+    // Runs `hook` once, on the thread that logs the next line that starts with `prefix`.
+    void on_line(std::string prefix, std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        hook_prefix_ = std::move(prefix);
+        hook_ = std::move(hook);
+    }
     // The level of the first line that starts with `prefix`, if one was logged.
     std::optional<LogLevel> level_of(std::string_view prefix) const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -194,6 +204,8 @@ private:
     LogLevel level_ = alpacacore::logging::get_log_level();
     alpacacore::logging::LogSink sink_ = alpacacore::logging::get_log_sink();
     std::vector<std::string> throw_on_;
+    std::string hook_prefix_;
+    std::function<void()> hook_;
     mutable std::mutex mutex_;
     std::vector<std::pair<LogLevel, std::string>> lines_;
 };
@@ -326,35 +338,73 @@ catalog::Schema uuu_schema(DeviceType type) {
     return schema;
 }
 
-// The server of the device edit cases (issues #3922, #4021): a "uuu" focuser catalog in a directory of its own, with a
-// hook in the destructor of the next focuser that is destroyed.
+// The server of the device edit cases (issues #3922, #4021): a "uuu" focuser and telescope catalog in a directory of
+// its own, with a hook in the next registration and one in the destructor of the next focuser that is destroyed.
 struct EditRig {
+    using Learn = std::function<void(const catalog::DeviceConfig&)>;
+    // Each runs once.
     struct Hooks {
-        std::function<void()> on_destroyed;  // runs once
+        std::function<void()> on_bind;        // before the driver is built; a throw refuses the config
+        std::function<void()> on_disconnect;  // on the thread that disconnects a focuser
+        // `learn` stores what a Connect learned.
+        std::function<void(const Learn& learn)> on_destroyed;
     };
     class Focuser final : public ProbeDriver {
     public:
-        Focuser(int number, std::shared_ptr<Hooks> hooks)
-            : ProbeDriver(DeviceType::Focuser, number), hooks_(std::move(hooks)) {}
+        Focuser(int number, std::shared_ptr<Hooks> hooks, Learn learn)
+            : ProbeDriver(DeviceType::Focuser, number), hooks_(std::move(hooks)), learn_(std::move(learn)) {}
         ~Focuser() override {
-            if (auto hook = std::exchange(hooks_->on_destroyed, nullptr)) hook();
+            if (auto hook = std::exchange(hooks_->on_destroyed, nullptr)) hook(learn_);
+        }
+        // A Connect that goes on until a Disconnect.
+        void connect() override { connecting_ = true; }
+        bool get_connecting() const override {
+            if (connecting_) connect_seen_ = true;
+            return connecting_;
+        }
+        void disconnect() override {
+            if (auto hook = std::exchange(hooks_->on_disconnect, nullptr)) hook();
+            connecting_ = false;
+        }
+        void end_connect() { connecting_ = false; }
+        // Waits until a request waits for the Connect; that request holds the op mutex.
+        void wait_connect_seen() const {
+            while (!connect_seen_) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
 
     private:
         std::shared_ptr<Hooks> hooks_;
+        Learn learn_;
+        std::atomic<bool> connecting_{false};
+        mutable std::atomic<bool> connect_seen_{false};
     };
+
+    inline static const catalog::Field<std::string> kSerial{.key = "serial", .default_value = ""};
 
     explicit EditRig(const std::string& name)
         : cwd(name), router([hooks = hooks](catalog::DeviceCatalog& c) {
               static const catalog::Field<std::string> kToken{
                   .key = "token", .default_value = "", .role = catalog::Role::Secret};
-              static const std::vector<catalog::FieldRef> fields{kToken.ref()};
-              catalog::Schema schema = uuu_schema(DeviceType::Focuser);
-              schema.fields = fields;
-              c.add(std::move(schema));
-              c.add(catalog::Factory{{"uuu", DeviceType::Focuser}, [hooks](const catalog::DeviceConfig&, int n) {
-                                         return std::make_unique<Focuser>(n, hooks);
-                                     }});
+              static const std::vector<catalog::FieldRef> fields{kToken.ref(), kSerial.ref()};
+              for (const DeviceType type : {DeviceType::Focuser, DeviceType::Telescope}) {
+                  catalog::Schema schema = uuu_schema(type);
+                  schema.fields = fields;
+                  c.add(std::move(schema));
+                  catalog::Factory factory;
+                  factory.key = {"uuu", type};
+                  factory.bind = [hooks, type](const catalog::DeviceConfig&, int n,
+                                               const catalog::BindContext& context) {
+                      if (auto hook = std::exchange(hooks->on_bind, nullptr)) hook();
+                      catalog::BindResult result;
+                      if (type == DeviceType::Focuser) {
+                          result.driver = std::make_unique<Focuser>(n, hooks, context.learned_at_connect);
+                      } else {
+                          result.driver = std::make_unique<ProbeTelescope>(n);
+                      }
+                      return result;
+                  };
+                  c.add(std::move(factory));
+              }
           }) {}
     ~EditRig() { alpacacore::management::DeviceRegistry::instance().clear(); }
     EditRig(const EditRig&) = delete;
@@ -370,6 +420,10 @@ struct EditRig {
         body["vendor"] = "uuu";
         body.update(more);
         return body.dump();
+    }
+    // The field with which a configuredevice names the device it replaces.
+    static nlohmann::json replaces(const std::string& type, int number) {
+        return {{"replaces", nlohmann::json::parse(device(type, number))}};
     }
     int post(const std::string& call, const std::string& body) {
         return error_number(route(router, "POST", "/management/v1/" + call, body));
@@ -421,6 +475,8 @@ struct EditRig {
 
     // Lets a call that does not wait finish. No case needs it to: a shorter pause can only hide a defect.
     static constexpr std::chrono::milliseconds kMeanwhile{300};
+    // Ends the case, instead of the run, when a call never answers.
+    static constexpr std::chrono::milliseconds kLong{120000};
 
     ScratchCwd cwd;
     std::shared_ptr<Hooks> hooks = std::make_shared<Hooks>();
@@ -1298,7 +1354,7 @@ int main() {
         EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750, {{"token", "old-key"}})) == 0);
         const std::string id = EditRig::agreed_id("focuser", 9750);
         std::optional<EditRig::Other> add;
-        rig.hooks->on_destroyed = [&] {
+        rig.hooks->on_destroyed = [&](const EditRig::Learn&) {
             add.emplace(rig, "configuredevice",
                         EditRig::config("focuser", 9750, {{"token", "new-key"}, {"uniqueId", id}}));
             add->answered(EditRig::kMeanwhile);
@@ -1308,6 +1364,161 @@ int main() {
         EXPECT(!id.empty() && EditRig::agreed_id("focuser", 9750) == id);
         EXPECT(read_text("config/secrets.json").find("new-key") != std::string::npos);
         EXPECT(read_text("config/secrets.json").find("old-key") == std::string::npos);
+    }
+
+    {
+        // case: a removedevice sent while configuredevice adds the device leaves it in no list (#4021)
+        EditRig rig("remove_during_add");
+        std::optional<EditRig::Other> removal;
+        // The new driver is in the registry and its entry is not stored yet.
+        rig.sink.on_line("Registered Uuu focuser", [&] {
+            removal.emplace(rig, "removedevice", EditRig::device("focuser", 9750));
+            removal->answered(EditRig::kMeanwhile);
+        });
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        EXPECT(removal->answer() == 0);
+        EXPECT(EditRig::agreed_id("focuser", 9750).empty());
+    }
+
+    {
+        // case: a removal that waits for the old driver of an edit does not take out the new one alone (#4021)
+        EditRig rig("remove_and_edit");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        const std::weak_ptr<EditRig::Focuser> old = std::dynamic_pointer_cast<EditRig::Focuser>(
+            alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Focuser, 9750));
+        const auto put_connected = [&rig](const std::string& value) {
+            static_cast<void>(route(rig.router, "PUT", "/api/v1/focuser/9750/connected", "Connected=" + value));
+        };
+        // Behind a slow Connect wait, in this order: the edit, a Disconnect of the old driver and the removal. The
+        // Disconnect keeps the removal waiting until the edit has registered the new driver.
+        std::thread connect(put_connected, "true");
+        old.lock()->wait_connect_seen();
+        std::promise<void> registered;
+        rig.hooks->on_disconnect = [&registered] { registered.get_future().wait_for(EditRig::kMeanwhile); };
+        std::optional<EditRig::Other> removal;
+        rig.sink.on_line("Registered Uuu focuser", [&] {
+            registered.set_value();
+            removal->answered(EditRig::kMeanwhile);
+        });
+        EditRig::Other edit(rig, "configuredevice",
+                            EditRig::config("focuser", 9750, EditRig::replaces("focuser", 9750)));
+        edit.answered(EditRig::kMeanwhile);
+        std::thread disconnect(put_connected, "false");
+        std::this_thread::sleep_for(EditRig::kMeanwhile);
+        removal.emplace(rig, "removedevice", EditRig::device("focuser", 9750));
+        removal->answered(EditRig::kMeanwhile);
+        old.lock()->end_connect();
+        connect.join();
+        disconnect.join();
+        EXPECT(edit.answer() == 0 && removal->answer() == 0);
+        static_cast<void>(EditRig::agreed_id("focuser", 9750));  // empty, unless the removal ran first
+        EXPECT(old.expired());
+    }
+
+    {
+        // case: a device added at the number of an edit in progress is refused when the refused edit keeps it (#4021)
+        EditRig rig("add_during_refused_edit");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        const std::string id = EditRig::agreed_id("focuser", 9750);
+        std::optional<EditRig::Other> add;
+        // The old driver is out of the registry while the new one is built.
+        rig.hooks->on_bind = [&] {
+            add.emplace(rig, "configuredevice", EditRig::config("focuser", 9750));
+            add->answered(EditRig::kMeanwhile);
+            throw std::runtime_error("factory refused");
+        };
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9751, EditRig::replaces("focuser", 9750))) != 0);
+        EXPECT(add->answer() == 0x401);
+        EXPECT(!id.empty() && EditRig::agreed_id("focuser", 9750) == id);
+        EXPECT(EditRig::agreed_id("focuser", 9751).empty());
+    }
+
+    {
+        // case: an updatedevice sent while an edit replaces the telescope is kept in the new entry (#4021)
+        EditRig rig("update_during_edit");
+        EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+        std::optional<EditRig::Other> update;
+        rig.sink.on_line("Registered Uuu telescope", [&] {
+            update.emplace(rig, "updatedevice", R"({"deviceType":"telescope","deviceNumber":9750,"focalLength":0.5})");
+            update->answered(EditRig::kMeanwhile);
+        });
+        EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750, EditRig::replaces("telescope", 9750))) ==
+               0);
+        EXPECT(update->answer() == 0);
+        EXPECT(!EditRig::agreed_id("telescope", 9750).empty());
+        EXPECT(EditRig::stored("telescope", 9750).value("focalLength", 0.0) == 0.5);
+    }
+
+    {
+        // case: edits that wait for a slow Connect do not stop another device's edit and end at a server stop (#4021)
+        EditRig rig("slow_connect");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9751)) == 0);
+        rig.router.set_connect_wait_limit(std::chrono::minutes(30));
+        std::string connect_error;
+        std::thread client([&] {
+            connect_error = error_message(route(rig.router, "PUT", "/api/v1/focuser/9750/connected", "Connected=true"));
+        });
+        std::dynamic_pointer_cast<EditRig::Focuser>(
+            alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Focuser, 9750))
+            ->wait_connect_seen();
+        EditRig::Other removal(rig, "removedevice", EditRig::device("focuser", 9750));
+        EditRig::Other edit(rig, "configuredevice",
+                            EditRig::config("focuser", 9750, EditRig::replaces("focuser", 9750)));
+        EXPECT(!removal.answered(EditRig::kMeanwhile) && !edit.answered(EditRig::kMeanwhile));
+        EditRig::Other other(rig, "configuredevice",
+                             EditRig::config("focuser", 9752, EditRig::replaces("focuser", 9751)));
+        EXPECT(other.answered(EditRig::kLong));
+        EXPECT(other.answer() == 0);
+        EXPECT(!EditRig::agreed_id("focuser", 9752).empty());
+        rig.router.set_stopping(true);
+        client.join();
+        EXPECT(connect_error == "Probe: the server is stopping; the connect was abandoned");
+        EXPECT(removal.answered(EditRig::kLong) && edit.answered(EditRig::kLong));
+        EXPECT(removal.answer() == 0 && edit.answer() == 0);
+        static_cast<void>(EditRig::agreed_id("focuser", 9750));  // either one may run first
+        // After a restart the device can be edited again: no hold is left.
+        rig.router.set_stopping(false);
+        EditRig::Other again(rig, "configuredevice",
+                             EditRig::config("focuser", 9753, EditRig::replaces("focuser", 9750)));
+        EXPECT(again.answered(EditRig::kLong));
+        EXPECT(again.answer() == 0);
+        EXPECT(!EditRig::agreed_id("focuser", 9753).empty() && EditRig::agreed_id("focuser", 9750).empty());
+    }
+
+    {
+        // case: what an old driver learns while an edit destroys it is not stored for the new unit (#4021)
+        // An asynchronous Connect in progress ends in the destructor and reports the serial number of the old unit.
+        EditRig rig("learned_at_teardown");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        const std::string id = EditRig::agreed_id("focuser", 9750);
+        std::optional<EditRig::Other> next;
+        rig.hooks->on_destroyed = [&](const EditRig::Learn& learn) {
+            catalog::DeviceConfig learned;
+            learned.set(EditRig::kSerial.key, std::string("old unit"));
+            learn(learned);
+            next.emplace(rig, "configuredevice",
+                         EditRig::config("focuser", 9751,
+                                         {{"serial", "newest"},
+                                          {"uniqueId", id},
+                                          {"replaces", {{"deviceType", "focuser"}, {"deviceNumber", 9750}}}}));
+            next->answered(EditRig::kMeanwhile);
+        };
+        nlohmann::json more = EditRig::replaces("focuser", 9750);
+        more["serial"] = "new unit";
+        more["uniqueId"] = id;
+        std::string stored_serial;
+        rig.sink.on_line("Registered Uuu focuser", [&] {
+            // The next registration is that of `next`, so the entry of this edit is stored.
+            rig.sink.on_line("Registered Uuu focuser",
+                             [&] { stored_serial = EditRig::stored("focuser", 9750).value("serial", ""); });
+        });
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750, more)) == 0);
+        EXPECT(next->answer() == 0);
+        EXPECT(stored_serial == "new unit");
+        EXPECT(EditRig::agreed_id("focuser", 9750).empty());
+        EXPECT(EditRig::agreed_id("focuser", 9751) == id);
+        EXPECT(EditRig::stored("focuser", 9751).value("serial", "") == "newest");
     }
 
     {
