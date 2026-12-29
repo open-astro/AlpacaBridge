@@ -1219,7 +1219,7 @@ public:
             }
             // Nothing below refuses: supersede and claim only now, so a refused Park leaves the body and the pulses
             // in flight alone.
-            learn_tracking_mode_before_motion_locked();  // for the relink stop, whose RA stop ends tracking
+            note_mode_before_motion_locked();  // for the relink stop, whose RA stop ends tracking
             const bool pulse_stopped = supersede_pulses_for_slew_locked(lock);
             check_connected();
             displaced = claim_slew_slot_locked() || pulse_stopped;
@@ -1477,7 +1477,7 @@ public:
             if (axis == 0) {
                 refresh_tracking_mode_locked(lock);  // the pulse end restores this mode
             } else {
-                learn_tracking_mode_before_motion_locked();  // a Dec pulse restores none, but the relink stop does
+                note_mode_before_motion_locked();  // a Dec pulse restores none, but the relink stop does
             }
             const double guide_rate = axis == 1 ? guide_rate_.dec : guide_rate_.ra;
             // RA: West (direction_sign +1) lowers RA, East raises it.
@@ -2788,6 +2788,7 @@ private:
         manual_axis_slewing_[1] = false;
         ra_stop_unconfirmed_ = false;
         clear_unverified_stops_locked();
+        mode_before_motion_.reset();
         utc_offset_.clear();  // decision 0014: cleared on disconnect as well as connect
         client_disagreement_warned_ = false;
         last_site_info_attempt_ = util::TaskClock::clock::time_point::min();
@@ -2807,7 +2808,7 @@ private:
             ra = manual_axis_slewing_[0];
             dec = manual_axis_slewing_[1];
             mode = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
-            if (relink_stop_.stop_owed()) relink_tracking_mode_ = mode;  // #4029: the mode the client has now
+            if (relink_stop_.stop_owed()) relink_tracking_mode_ = mode_to_relink_locked();  // #4029: the mode of now
         }
         if (!ra && !dec) return;
         try {
@@ -2816,7 +2817,7 @@ private:
             ALPACA_LOG_WARN("SynScan", std::string("Disconnect: stopping MoveAxis failed: ") + e.what());
             std::lock_guard<std::mutex> lock(mutex_);
             relink_stop_.note_link_lost(true);
-            relink_tracking_mode_ = mode;
+            relink_tracking_mode_ = mode_to_relink_locked();
         }
     }
 
@@ -2970,7 +2971,7 @@ private:
             return;
         }
         relink_stop_.note_link_lost(true);
-        relink_tracking_mode_ = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
+        relink_tracking_mode_ = mode_to_relink_locked();
     }
 
     // A command that ends or replaces a motion drops that motion's state before it sends. When its exchange meets the
@@ -3290,7 +3291,7 @@ private:
         });
         // The superseded body may have returned by now, and the slew's own state is not written yet, so nothing else
         // shows the axis this stop was for. Over a lost link the next Connect owes it (#3739).
-        note_motion_on_lost_link_locked(true);
+        note_blind_stop_locked();
         for (std::size_t axis = 0; axis < errors.size(); ++axis) {
             if (!errors[axis].empty()) {
                 ALPACA_LOG_ERROR("SynScan", "stop of a pulse superseded by a slew failed on axis " +
@@ -4448,6 +4449,7 @@ private:
     // starts no settle.
     void write_tracking_mode_locked(int mode) const {
         tracking_mode_cached_ = mode;
+        mode_before_motion_.reset();
         ++tracking_mode_generation_;
         polled_.write([mode](PolledFrame& frame) { frame.tracking_mode = mode; });
     }
@@ -4893,6 +4895,7 @@ private:
                 tracking_mode_cached_ = mode;
             }
         }
+        mode_before_motion_.reset();
         tracking_mode_valid_ = true;
     }
 
@@ -4904,12 +4907,23 @@ private:
         }
     }
 
-    // A Dec pulse and a Park start without a mode read, so in a session that has read or written no mode yet the stop
-    // the next Connect owes for them would restore none (#3739). The polled frame knows the mode: taken here, before
-    // the motion starts, with no exchange. Not later: while the Dec motor runs the handset reads tracking on for a
-    // mount that does not track (kTrackingReadSettle). Caller holds mutex_.
-    void learn_tracking_mode_before_motion_locked() const {
-        if (!tracking_mode_valid_) seed_tracking_mode_from_frame_locked();
+    // A Dec pulse and a Park start without a mode read, so the cache can be unset, or older than a change made at the
+    // hand controller, when the next Connect owes their stop (#3739). The polled frame knows the mode: taken here,
+    // before the motion starts, with no exchange. Not later: while the Dec motor runs the handset reads tracking on for
+    // a mount that does not track (kTrackingReadSettle). Kept out of the cache, which a stop over a working link
+    // restores. A motion that already runs captured its mode in the cache. Caller holds mutex_.
+    void note_mode_before_motion_locked() {
+        mode_before_motion_.reset();
+        if (tracking_mode_valid_ && (ra_stop_unconfirmed_ || motion_under_way_locked() || pulse_ops_[0].running())) {
+            return;
+        }
+        const auto reading = polled_.read();
+        if (reading && reading->value.tracking_mode >= 0) mode_before_motion_ = reading->value.tracking_mode;
+    }
+
+    // The mode the relink stop restores after its RA stop, 0 for none. Caller holds mutex_.
+    int mode_to_relink_locked() const {
+        return mode_before_motion_.value_or(tracking_mode_valid_ ? tracking_mode_cached_ : 0);
     }
 
     // After refresh_tracking_mode_locked(), which leaves the cache valid or throws.
@@ -5912,6 +5926,8 @@ private:
     // answered. The epoch counts the stops, so a poll that began before the newest one ends nothing. Under mutex_.
     bool blind_stop_unanswered_ = false;
     std::uint64_t blind_stop_epoch_ = 0;
+    // #3739: note_mode_before_motion_locked(). Until the driver reads or writes the mode. Under mutex_.
+    mutable std::optional<int> mode_before_motion_;
     // The tracking mode the relink stop restores after its RA stop, as AbortSlew does (taken with the record).
     mutable int relink_tracking_mode_ = 0;
     std::string mount_firmware_version_;

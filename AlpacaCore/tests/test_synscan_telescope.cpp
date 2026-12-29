@@ -2971,3 +2971,70 @@ TEST_CASE("SynScan Telescope Driver - an AbortSlew restores a mode that was firs
     CHECK(rig.handset.command_count('T') > modes);
     CHECK(rig.handset.tracking_mode.load() == 2);
 }
+
+// #3739: the mode taken before a Dec pulse is the mount's at that moment only. An operator can change it at the hand
+// controller, and nothing but the poll sees that.
+TEST_CASE("SynScan Link - a mode taken before a Dec pulse is not kept once the hand controller changes it",
+          "[synscan][telescope][unit][link-lost][goto-safety][tracking]") {
+    enum class Case : std::uint8_t { AbortedPark, LostPulse, LostPulseAfterWrite };
+    const auto kind = GENERATE(Case::AbortedPark, Case::LostPulse, Case::LostPulseAfterWrite);
+    const bool tracking = GENERATE(false, true);  // the mode the operator changes to
+    CAPTURE(kind, tracking);
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
+    auto& d = *rig.driver;
+    rig.handset.tracking_mode.store(tracking ? 0 : 2);
+    d.set_connected(true);
+    if (kind == Case::LostPulseAfterWrite) {
+        d.set_tracking(!tracking);
+    } else {
+        const alpacacore::test::MotionWorker body;
+        alpacacore::vendor::synscan::set_pulse_spawn_for_testing(d, body.spawn());
+        d.pulse_guide(0, 500);
+        REQUIRE(advance_until(rig.clock, [&] { return body.state->exited && !d.get_is_pulse_guiding(); }));
+    }
+    REQUIRE(d.get_tracking() != tracking);
+    rig.handset.tracking_mode.store(tracking ? 2 : 0);
+    rig.clock.advance(std::chrono::seconds(5));  // past the time the handset's mode is not believed after a motion
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+    REQUIRE(d.get_tracking() == tracking);
+    const int modes = rig.handset.command_count('T');
+    if (kind == Case::AbortedPark) {  // over a working link
+        start_endless(rig, [&] { d.park(); });
+        alpacacore::test::abort_slew_stepping(rig.clock, d);
+    } else {
+        d.pulse_guide(0, 5000);
+        rig.server->reset_connections();
+        alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+        REQUIRE_FALSE(d.get_connected());
+        alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+        REQUIRE(d.get_connected());
+    }
+    CHECK((rig.handset.command_count('T') > modes) == tracking);
+    CHECK(d.get_tracking() == tracking);
+}
+
+// #3739: after an RA stop whose tracking restore failed the handset reads tracking off, but the driver still owes the
+// mode. The polled frame is not what a Dec pulse then takes.
+TEST_CASE("SynScan Link - the relink stop restores the tracking mode that a failed restore still owes",
+          "[synscan][telescope][unit][link-lost][goto-safety][tracking]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    d.move_axis(0, 1.0);
+    rig.handset.reject_tracking.store(true);
+    CHECK_THROWS(d.move_axis(0, 0.0));
+    rig.handset.reject_tracking.store(false);
+    rig.handset.tracking_mode.store(0);
+    rig.clock.advance(std::chrono::seconds(5));  // past the time the handset's mode is not believed after a stop
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_tracking());
+    d.pulse_guide(0, 5000);
+    rig.server->reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    const int modes = rig.handset.command_count('T');
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    CHECK(rig.handset.command_count('T') == modes + 1);
+    CHECK(rig.handset.tracking_mode.load() == 2);
+}
