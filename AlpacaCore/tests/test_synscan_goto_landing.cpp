@@ -1815,6 +1815,50 @@ TEST_CASE("SynScan GOTO landing - Tracking reads false while an RA landing move 
     n.driver->set_connected(false);
 }
 
+// The stop that ends a move whose own stop failed restores tracking, so Tracking reads true again (#3921). It used to
+// stay false, and slews were refused, on a mount that tracked.
+TEST_CASE("SynScan GOTO landing - the time limit after a failed RA landing stop gives Tracking back",
+          "[synscan][goto-landing][send-fault]") {
+    LongRaNudge n;
+    std::atomic<int> failures{3};
+    SynScanSendFault fault(EHOSTUNREACH, [&](const auto& c) { return c[0] == 'T' && failures.fetch_sub(1) > 0; });
+    fault.arm();
+    const std::string message = slew_failure(n.clock, *n.driver);
+    REQUIRE(message.find("Landing move stop failed on axis 0") != std::string::npos);
+    REQUIRE_FALSE(n.driver->get_tracking());
+    CHECK(step_far_until(n.clock, [&] { return n.driver->get_tracking(); }));
+    CHECK(n.st->ra_motor_speed() == kSiderealArcsecPerSec);
+    CHECK(slewing_error(*n.driver) == message);
+    n.driver->set_connected(false);
+}
+
+TEST_CASE("SynScan MoveAxis - the stop after a failed MoveAxis(0, 0) gives Tracking back",
+          "[synscan][telescope][goto-landing][send-fault]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->set_tracking(true));
+    REQUIRE_NOTHROW(driver->move_axis(0, 0.5));
+    SECTION("the time limit stops it") {}
+    SECTION("the time limit cannot start, so the stop goes out at once") {
+        alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(*driver, no_thread);
+    }
+    std::atomic<int> failures{1};
+    SynScanSendFault fault(EHOSTUNREACH, [&](const auto& c) {
+        return is_ra_rate(c) && !is_ra_rate_start(c) && failures.fetch_sub(1) > 0;
+    });
+    fault.arm();
+    CHECK_THROWS_AS(driver->move_axis(0, 0.0), alpacacore::AlpacaException);
+    REQUIRE(fault.failed() == 1);
+    CHECK(step_far_until(clock, [&] { return driver->get_tracking(); }));
+    CHECK(st->ra_motor_speed() == kSiderealArcsecPerSec);
+    driver->set_connected(false);
+}
+
 // A Disconnect sends the stop that a landing move did not get, before the close, as for a MoveAxis (#3904, #3921).
 TEST_CASE("SynScan GOTO landing - a Disconnect stops an axis that a landing move left running",
           "[synscan][goto-landing][send-fault]") {

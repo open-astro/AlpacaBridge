@@ -3190,9 +3190,9 @@ struct MoveAxisBoundRig {
     // In 250 ms steps, polling the handset after each one: the status poll is paused, and a frame older than the
     // snapshot bound would read as a lost link. Steps that short let the bound's verified stop (#2412) read inside
     // its rounds.
-    void advance(std::chrono::seconds by) {
+    void advance(std::chrono::milliseconds by) {
         const auto step = std::chrono::milliseconds(250);
-        for (auto left = std::chrono::duration_cast<std::chrono::milliseconds>(by); left.count() > 0; left -= step) {
+        for (auto left = by; left.count() > 0; left -= step) {
             clock.advance(step);
             REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(10)));
             sc_bound::poll_status_now_for_testing(*driver);
@@ -3249,6 +3249,22 @@ constexpr int kRaMotor = 16;
 constexpr int kDecMotor = 17;
 
 }  // namespace
+
+// The time limit's stop restores the tracking mode, and its check then takes some seconds. A Tracking write in that
+// time is newer than that mode, so the end of the check keeps it (#3921).
+TEST_CASE("SynScan MoveAxis - Tracking switched off during the time limit's stop check stays off",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.start_move(0);
+    for (int step = 0; rig.stops(kRaMotor) == 0 && step < 250; ++step) rig.advance(std::chrono::milliseconds(250));
+    REQUIRE(rig.stops(kRaMotor) == kStopCommands);
+    REQUIRE(read_slewing(*rig.driver) == SlewingRead::True);  // the check runs
+    REQUIRE_NOTHROW(rig.driver->set_tracking(false));
+    CHECK_FALSE(rig.driver->get_tracking());
+    rig.advance(std::chrono::seconds(1));
+    REQUIRE(read_slewing(*rig.driver) == SlewingRead::Threw);  // the check has ended
+    CHECK_FALSE(rig.driver->get_tracking());
+}
 
 TEST_CASE("SynScan MoveAxis - a MoveAxis not renewed for 60 s is stopped and Slewing raises it",
           "[synscan][telescope][goto-safety]") {
