@@ -14,3 +14,4 @@
 - **iFR newer-move cases** (issue #3922): on both axes, a move that a Halt cancelled does not end the start wait of a newer move.
 - **ZWO CAA halt and Reverse cases** (issue #3922): a Halt, a Disconnect, and a Disconnect with a new Connect while each kind of move waits, and a mechanical position read during a Reverse change.
 - **ZWO EAF and iOptron iEAF halt cases** (issue #3922): a Halt, a Disconnect, and a Disconnect with a new Connect while a move waits.
+- **Sky-Watcher SynLink: a lost-poll test no longer fails on a busy CI machine**: the case stepped the clock before the poll that the power-on started was waiting for it. It now waits for the poll first.
