@@ -2936,3 +2936,38 @@ TEST_CASE("SynScan Link - a poll that began before an axis stop does not count a
     REQUIRE(stopped->load());
     check_reconnect(rig, AfterFailure::LostThenConnect, true);
 }
+
+// While the slot of a Park still runs, AbortSlew asks the handset for no mode: the polled one is what it restores.
+TEST_CASE("SynScan Telescope Driver - an AbortSlew restores a mode that was first read after the Park began",
+          "[synscan][telescope][unit][goto-safety]") {
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
+    auto& d = *rig.driver;
+    rig.handset.tracking_mode.store(2);
+    rig.handset.reject_tracking_read.store(true);
+    d.set_connected(true);
+    CHECK_THROWS(d.get_tracking());  // no mode is known
+    start_endless(rig, [&] { d.park(); });
+    rig.handset.reject_tracking_read.store(false);
+    REQUIRE(advance_until(rig.clock,
+                          [&] { return alpacacore::test::error_code_of([&] { (void)d.get_tracking(); }) == 0; }));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(d, true);  // every `t` from here is AbortSlew's
+    // The body that AbortSlew ends keeps its slot until the first stop, which goes out after the mode was read.
+    auto stopped = std::make_shared<std::promise<void>>();
+    const std::shared_future<void> first_stop = stopped->get_future().share();
+    alpacacore::vendor::synscan::set_slew_body_exit_hook_for_testing(
+        d, [first_stop] { (void)first_stop.wait_for(std::chrono::seconds(10)); });
+    {
+        const std::lock_guard<std::mutex> lock(rig.handset.before_reply_mutex);
+        rig.handset.before_reply = [stopped, once = std::make_shared<std::atomic<bool>>(false)](const std::string& c) {
+            if (c == "M" && !once->exchange(true)) stopped->set_value();
+        };
+    }
+    const int modes = rig.handset.command_count('T');
+    const std::size_t from = rig.handset.command_snapshot().size();
+    alpacacore::test::abort_slew_stepping(rig.clock, d);
+    const auto commands = rig.handset.command_snapshot();
+    REQUIRE(commands.size() > from);
+    CHECK(commands[from] == "M");  // no `t` before the stop
+    CHECK(rig.handset.command_count('T') > modes);
+    CHECK(rig.handset.tracking_mode.load() == 2);
+}
