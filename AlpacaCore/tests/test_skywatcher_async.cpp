@@ -41,6 +41,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <future>
 #include <memory>
@@ -11046,8 +11047,12 @@ struct GotoRig {
         FakeTaskClock& clock;
         const std::future<int>& result;
         ~Drain() {
-            clock.drain_until([&] { return !result.valid() || result.wait_for(0s) == std::future_status::ready; },
-                              kClockStep, 20s);
+            try {
+                clock.drain_until([&] { return !result.valid() || result.wait_for(0s) == std::future_status::ready; },
+                                  kClockStep, 20s);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "GotoRig::Drain: %s\n", e.what());
+            }
         }
     };
     // Runs a driver call that may wait on the clock, and returns its Alpaca error code (0 for none).
@@ -11477,7 +11482,7 @@ namespace {
 // A FindHome that searches for the home index sensors, on the rig of the goto cases: RA starts below its sensor and Dec
 // above, so the search runs every phase but the second.
 struct HomeRig : GotoRig {
-    enum class Moment { StepOff, Detect, RaLatched, BackOff, BetweenPhases };
+    enum class Moment : std::uint8_t { StepOff, Detect, RaLatched, BackOff, BetweenPhases };
     HomeRig() {
         mount.set_home_index_degrees(1, 8.0);
         mount.set_home_index_degrees(2, 8.0);
