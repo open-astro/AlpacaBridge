@@ -2618,7 +2618,7 @@ public:
                 // other command out until its stops are sent.
                 parking_ = false;
                 claim_slew_slot_locked();
-                motion_owner_.cancel(util::MotionOwner::kBothAxes);
+                cancel_axes_keep_leftover_locked();
                 stop_error = stop_park_slew(lock, [] { return true; });
             }
         }
@@ -3485,8 +3485,9 @@ private:
         return leftover_ && !lost_locked(leftover_->watch) ? leftover_->watch.axes : std::uint8_t{0};
     }
 
-    // The cancel of AbortSlew and of a MoveAxis stop of both axes, before their stops go out. The motion that leftover_
-    // watches is over only once the mount answered them (#3905), so the watch outlives this cancel: a MoveAxis cap that
+    // The cancel of AbortSlew, Unpark during a Park and a MoveAxis stop of both axes, before their stops go out, and of
+    // a refused start after its stops. The motion that leftover_ watches is over only once the mount answered them
+    // (#3905), so the watch outlives this cancel: a MoveAxis cap that
     // comes due while the stops fail still stops both axes. The caller resets leftover_ after an answered stop. Under
     // mutex_.
     void cancel_axes_keep_leftover_locked() {
@@ -3617,7 +3618,7 @@ private:
         }
         homing_ = false;
         parking_ = false;
-        motion_owner_.cancel(util::MotionOwner::kBothAxes);
+        cancel_axes_keep_leftover_locked();
         slew_hold_.clear();
         if (!stop_error.empty()) start_stop_check(lock, "Refused start", stop_error);
     }

@@ -475,7 +475,7 @@ std::thread::id jog_capped(NexstarRig& rig, int axis, std::chrono::seconds limit
 // Steps the clock until `pred` holds, each time once `body` (of a cap, slew or Park) waits on it: under load a body
 // still in its exchanges must not see the steps go by.
 bool step_body_until(NexstarRig& rig, std::thread::id body, const std::function<bool()>& pred) {
-    for (int i = 0; i < 60 && !pred(); ++i) {
+    for (int i = 0; i < 160 && !pred(); ++i) {
         if (!rig.clock.wait_for_waiter_thread(body, 5s)) break;
         rig.clock.advance(250ms);
         rig.clock.wait_for_woken_settled(2s);
@@ -1174,6 +1174,45 @@ TEST_CASE("Celestron motion owner - a MoveAxis limit after an AbortSlew that fai
         return slewing_error(*rig.driver).find("the longest allowed; the driver stopped it") != std::string::npos;
     }));
     CHECK_NOTHROW(rig.driver->set_site_latitude(10.0));
+}
+
+// #3921: a MoveAxis took axis 0 from a FindHome, which drives axis 1 on, and a slew or Park waits to replace both. The
+// stop that ends the waiting command fails, and so do its resends, so only the limit of the MoveAxis is left. It must
+// stop both axes, because nothing else watches the home search.
+TEST_CASE(
+    "Celestron motion owner - a failed stop of a waiting slew or Park keeps the watch on the older FindHome (#3921)",
+    "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    const bool unpark = GENERATE(true, false);
+    CAPTURE(unpark);
+    alpacacore::test::Latch body;
+    NexstarRig rig(200, kKnownModel);
+    const ReleaseOnExit release_body{body};
+    rig.st->hold_home.store(true);
+    rig.driver->find_home();
+    const auto cap = jog_capped(rig, 0, 30s);
+    hold_slew_bodies(rig, body);
+    (unpark ? kPark : kSlewAsync)(*rig.driver);
+    REQUIRE(body.wait_entered());
+    rig.lose_cancels = 1000;
+    rig.lose_rate_stops = 1000;
+    if (unpark) {
+        require_alpaca_error([&] { rig.driver->unpark(); }, alpacacore::AlpacaError::DriverException);
+    } else {
+        refuse_slew_bodies(rig);
+        require_alpaca_error([&] { rig.driver->park(); }, alpacacore::AlpacaError::DriverException);
+    }
+    body.release();
+    CHECK_FALSE(pulse_accepted(rig, 0));  // the home search drives Dec on
+    REQUIRE(step_body_until(rig, cap, [&] {
+        return slewing_error(*rig.driver).find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
+    }));
+    rig.lose_cancels = 0;
+    rig.lose_rate_stops = 0;
+    const int dec_stops = zero_rate_stops(*rig.st, 1);
+    CHECK(step_body_until(rig, cap, [&] {
+        return slewing_error(*rig.driver).find("the longest allowed; the driver stopped it") != std::string::npos;
+    }));
+    CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);
 }
 
 // #3905: a stop ends the pulse chain on its axis before it sends anything, so no guide command follows even when the
