@@ -2154,13 +2154,11 @@ public:
                                 return;  // superseded or cancelled: the newer command owns this axis
                             }
                         } catch (const std::exception& e) {
-                            // Each MC_AUX_GUIDE chunk is hardware-timed, so a
-                            // failed re-arm just ends the pulse early (no runaway).
-                            ALPACA_LOG_WARN("Celestron", std::string("Pulse-guide chunk chain aborted: ") + e.what());
-                            break;
+                            fail_pulse(ctx, claim, axis, std::string("Pulse-guide chunk chain aborted: ") + e.what());
+                            return;
                         } catch (...) {
-                            ALPACA_LOG_WARN("Celestron", "Pulse-guide chunk chain aborted");
-                            break;
+                            fail_pulse(ctx, claim, axis, "Pulse-guide chunk chain aborted");
+                            return;
                         }
                         left -= chunk;
                         if (left > 0 && !ctx.wait_for(std::chrono::milliseconds(chunk * 10))) {
@@ -3581,6 +3579,20 @@ private:
         for (auto& window : pg_correction_) {
             window.clear();
         }
+    }
+
+    // A later chunk of a pulse failed (#3907). The mount did not get the whole pulse, so RA and Dec serve the measured
+    // position again, not the one the whole pulse would have reached. The IsPulseGuiding window and the other axis's
+    // position hold keep their ends, as in 7.0.0: a chunk whose reply was lost can still run on the mount (each
+    // MC_AUX_GUIDE chunk is hardware-timed, so it stops by itself). main also ends those two windows here; 7.0.1 does
+    // not change when IsPulseGuiding reads false. A newer command that took the axis owns that state. Call without
+    // mutex_.
+    void fail_pulse(const util::OperationContext& ctx, const util::MotionClaim& claim, int axis,
+                    const std::string& error) {
+        ALPACA_LOG_WARN("Celestron", error);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!pulse_owns_locked(ctx, claim)) return;
+        pg_correction_[axis == 1 ? 1 : 0].clear();
     }
 
     // A park in flight (parking_) gates the same members as a completed park:

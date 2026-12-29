@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <future>
@@ -293,6 +294,36 @@ TEST_CASE("Celestron motion owner - a failed pulse rearm sends no later guide ch
     CHECK(rig.st->guide_command_count(0) == 1);
     CHECK(warnings.load() == 1);
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+}
+
+// #3907: a chunk that fails after a newer pulse took its axis ends nothing: the correction is the newer pulse's.
+TEST_CASE("Celestron motion owner - a failed chunk of a replaced pulse keeps the newer pulse's RA correction",
+          "[celestron][telescope][pulseguiding][motion-owner]") {
+    std::atomic<bool> chain_done{false};
+    std::atomic<int> newer_code{-2};
+    NexstarRig rig;
+    cel::set_pulse_spawn_for_testing(*rig.driver, [&chain_done](std::function<void()> body) {
+        return std::thread([body = std::move(body), &chain_done] {
+            body();
+            chain_done.store(true);
+        });
+    });
+    cel::set_pulse_chunk_hook_for_testing(*rig.driver, [&] {
+        // One chunk: no chain of its own, so no start() on this slot. It takes RA from the pulse this body runs.
+        newer_code.store(alpacacore::test::worker_code_of([&] { rig.driver->pulse_guide(3, 1000); }));
+        throw std::runtime_error("failed rearm");
+    });
+    REQUIRE(rig.clock.wait_for_waiters(1, 5s));
+    const auto idle = rig.clock.waiter_count();
+    const double measured = rig.driver->get_right_ascension();
+    rig.driver->pulse_guide(3, 5000);
+    REQUIRE(rig.clock.wait_for_waiters(idle + 1, 5s));
+    step_virtual(rig.clock, 2750ms);
+    REQUIRE(wait_until([&] { return chain_done.load(); }, 5s));
+    REQUIRE(newer_code.load() == 0);
+    // The fake mount does not move for a guide command, so only the newer pulse's correction moves the served RA.
+    CHECK(std::abs(rig.driver->get_right_ascension() - measured) > 1e-5);
+    CHECK(rig.driver->get_is_pulse_guiding());
 }
 
 // #3306: MoveAxis on one axis takes the slew claim, but the GOTO or FindHome still drives the other axis.
