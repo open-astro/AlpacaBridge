@@ -17,6 +17,7 @@
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/gemini/gemini_protocol_wrapper.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -70,5 +71,9 @@ std::unique_ptr<FocuserDriver> create_gemini_focuser_by_index(int device_number,
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
+
+/// Test seam, install it while no halt() runs: called in halt(), after the stop went out and before the driver state is
+/// written, with command_mutex_ held. `driver` must come from the factories above (anything else throws std::bad_cast).
+void set_focuser_halt_sent_hook_for_testing(FocuserDriver& driver, std::function<void()> hook);
 
 } // namespace alpacacore::vendor::gemini

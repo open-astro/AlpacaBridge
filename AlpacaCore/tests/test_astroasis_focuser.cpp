@@ -1313,6 +1313,46 @@ TEST_CASE("Astroasis Focuser Driver - Halt on a closed driver or a lost link is 
     CHECK(state->halts == halts_before);
 }
 
+// A Move that has passed its connection check races a Disconnect that has cleared the driver state and not yet closed
+// the device (#3922): the target sent is the one the client asked for, never 0.
+TEST_CASE("Astroasis Focuser Driver - a Move racing a Disconnect is never sent to position 0",
+          "[astroasis][focuser][unit]") {
+    using alpacacore::vendor::astroasis::FocuserMoveRaceStep;
+    alpacacore::test::Latch before_close;  // outlives the driver, which can still call the hook as it is destroyed
+    std::thread disconnect;
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    alpacacore::vendor::astroasis::set_focuser_move_race_hook_for_testing(rig.driver(), [&](FocuserMoveRaceStep step) {
+        if (step == FocuserMoveRaceStep::TeardownBeforeClose) {
+            before_close.block();
+            return;
+        }
+        disconnect = std::thread([&] { rig.driver().set_connected(false); });
+        CHECK(before_close.wait_entered());
+    });
+    REQUIRE(rig.connect());
+    const int code = alpacacore::test::error_code_of([&] { rig.driver().move(30000); });
+    before_close.release();
+    disconnect.join();
+    CHECK(code == 0);
+    CHECK_FALSE(rig.driver().get_connected());
+    std::lock_guard<std::mutex> lock(state->mutex);
+    CHECK(state->moves == 1);
+    CHECK(state->move_target == 30000);
+}
+
+TEST_CASE("Astroasis Focuser Driver - a Move that comes during a Halt reads moving", "[astroasis][focuser][unit]") {
+    AstroasisRig rig;
+    REQUIRE(rig.connect());
+    alpacacore::test::move_during_halt(
+        rig.driver(),
+        [&](std::function<void()> hook) {
+            alpacacore::vendor::astroasis::set_focuser_halt_sent_hook_for_testing(rig.driver(), std::move(hook));
+        },
+        20000);
+    CHECK(rig.driver().get_is_moving());
+}
+
 // Falsified by: astroasis_focuser_driver.cpp:273 the upper clamp assigns 42 instead of max_step.
 TEST_CASE("Astroasis Focuser Driver - a Move above MaxStep sends MaxStep", "[astroasis][focuser][unit]") {
     AstroasisRig rig;
