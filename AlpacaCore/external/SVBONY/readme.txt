@@ -482,3 +482,13 @@ Date: 2025-01-21
 Version: v1.13.4
 Date: 2025-02-05
 1. Fixed the problem that SV305MPRO cannot be opened normally in v1.13.0 and later versions
+
+
+##########################################################
+版本:v1.13.5
+日期:2026-03-07
+1. 优化坏点修正算法，减少图像中的异常点
+
+Version: v1.13.5
+Date: 2026-03-07
+1. Optimize the bad pixel correction algorithm to reduce anomalies in images

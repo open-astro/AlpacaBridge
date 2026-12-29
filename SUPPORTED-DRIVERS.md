@@ -178,7 +178,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 <details>
 <summary><strong>SVBONY Driver Notes</strong></summary>
 
-- **SDK**: SVBONY Camera SDK v1.13.4 (build target) 
+- **SDK**: SVBONY Camera SDK v1.13.5 (build target) 
 - **Connection**: USB (requires udev rules `90-ckusb.rules`)
 - **SC715C backend**: the SC715C is a rebadged **ToupTek G3M715C** (same sensor/hardware) and is NOT recognized by the SVBONY SDK. It is served by the ToupTek camera driver (ToupTek toupcamsdk) and needs the `ALPACACORE_ENABLE_TOUPTEK` build flag — select vendor **ToupTek**, not SVBONY, in the web UI; the ToupTek SDK enumerates it under its native name `G3M715C`. Same rebadge pattern as the iOptron iCAM cameras above (rebadged Player One hardware), except that the router aliases vendor `ioptron` + camera onto the Player One driver, so iCAM owners still select `ioptron`. SVBONY has its own driver and no such alias, which is why the SC715C must be configured as ToupTek.
 - **SC715C validated**: ConformU 4.5.1 on Linux arm64, 2026-09-11: 0 errors, 0 issues, 0 timing issues. (Note: ConformU 4.5.0 on arm64 has a known timing-report bug unrelated to any driver — see General Notes above.)
