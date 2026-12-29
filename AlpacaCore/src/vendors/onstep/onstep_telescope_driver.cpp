@@ -5566,8 +5566,8 @@ private:
                 polled_.lose_link();
                 throw AlpacaException("OnStep link lost", AlpacaError::NotConnected);
             }
-            const auto previous = polled_.read();
             token = polled_.begin_poll();
+            const auto previous = polled_.read();
             try {
                 frame = sample_locked(previous ? previous->value : PolledFrame{}, full);
             } catch (const std::exception& ex) {
@@ -6122,16 +6122,10 @@ private:
     void send_mount_time_locked(std::chrono::system_clock::time_point utc) const {
         std::time_t utc_time_t = std::chrono::system_clock::to_time_t(utc);
 
-        // Send UTC itself as the mount's "local" time with a 0 offset,
-        // rather than converting to the host's local time/DST — confirmed
-        // against real hardware: with a non-zero offset, the mount's
-        // internal sidereal-time (:GS#) calculation came out ~85 minutes
-        // wrong (not a clean ±1h double-application of the offset either,
-        // so this is a genuine firmware quirk, not just a sign error like
-        // the longitude one above). Skipping the offset entirely — long
-        // established practice for LX200-family mounts precisely to dodge
-        // per-firmware timezone/DST bugs like this — made :GS# match the
-        // correct GMST-based value to within a second.
+        // Send UTC itself as the mount's "local" time with a 0 offset: simple, and it skips the firmware's own zone
+        // and DST handling. An early hardware run saw a ~85-minute :GS# error with a non-zero offset; it was not
+        // reproduced on OnStepX 10.30h (2026-12-28) or on 10.23a (2026-12-29), offset +05 in both write orders, once
+        // #4082 made :SG# go first.
         std::tm utc_tm{};
         gmtime_r(&utc_time_t, &utc_tm);  // reentrant: the re-sync body and a client's UTCDate write both land here
         TimeInfo info;

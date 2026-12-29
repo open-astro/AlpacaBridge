@@ -15,6 +15,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 
 #include <algorithm>
 #include <atomic>
@@ -40,6 +41,7 @@ using alpacacore::test::onstep_telescope::connect_rates;
 using alpacacore::test::onstep_telescope::contains;
 using alpacacore::test::onstep_telescope::elapse;
 using alpacacore::test::onstep_telescope::LevelCounter;
+using alpacacore::test::onstep_telescope::LineCount;
 using alpacacore::test::onstep_telescope::lose_and_relink;
 using alpacacore::test::onstep_telescope::Rig;
 using alpacacore::test::onstep_telescope::show;
@@ -785,6 +787,32 @@ TEST_CASE("OnStep park - a park refused in standby right after a boot enables th
         CHECK(rig.mount->count(":Td#") == 0);
         CHECK(rig.mount->count(":hP#") == 1);
     }
+}
+
+// shows_other_home_locked() is also true during this driver's own FindHome once park_home_request_ clears, since a home
+// this driver took directly sets no request. That is safe because begin_motion_command_locked() already dropped the
+// GOTO state the FindHome superseded, so end_goto_for_other_home_locked() has nothing to end: no "someone else" INFO
+// line, Slewing follows the 'h' of the search, and AtHome reads after it.
+// Falsified by: begin_motion_command_locked() keeping goto_target_ and the GOTO bound for a FindHome (the INFO line
+// appears at the first 'h' frame).
+TEST_CASE("OnStep home watch - this driver's own FindHome after a GOTO is not a home someone else started",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    const LineCount someone_else(alpacacore::logging::LogLevel::Info, "A home that someone else started");
+    rig.driver->slew_to_coordinates_async(12.0, 45.0);
+    REQUIRE(rig.driver->get_slewing());  // the GOTO is under way: no frame has shown it yet
+    rig.driver->find_home();             // a mount with switches: :hC#, then 'h' frames
+    rig.clock.advance(seconds(3));       // the request window is over
+    show(rig, "NphgEW180#");
+    CHECK(rig.driver->get_slewing());
+    elapse(rig, seconds(60));
+    CHECK(rig.driver->get_slewing());
+    show(rig, "NpHEo180#");
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.driver->get_at_home());
+    CHECK(someone_else.count() == 0);
 }
 
 // OnStep 4.x: a pulse guide shows 'g' with 'G', which is no home (get_slewing_locked()). A FindHome that has shown

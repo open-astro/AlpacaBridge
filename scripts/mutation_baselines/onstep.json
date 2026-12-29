@@ -6134,11 +6134,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 3994,
+    "at": 4287,
     "mutator": "cxx_replace_scalar_call_zr",
-    "line": "return digit_refused(who, RefusedCommand::Goto, reply.empty() ? '?' : reply[0], reply, command, parking);",
+    "line": "return digit_refused(who, RefusedCommand::Goto, reply.empty() ? '?' : reply[0], reply, command, parking,",
     "classification": "equivalent",
-    "reason": "Empty reply means the substituted reply[0] is the string's zero terminator instead of '?'. Neither is a case in digit_refused. Both choose the unknown reason and the message prints the original empty reply."
+    "reason": "Unreachable: send_goto_locked() throws on an empty reply before it calls slew_refused(), so the empty-reply branch never runs."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",

@@ -604,12 +604,11 @@ command channel. Nothing scans the network; the host is typed in.
   with the ASCOM sign gave a large, systematic LST error; negating it gave an exact match to the
   second. `format_longitude()` negates on write, `get_site_info()` negates on read.
 - **Local time is sent as UTC directly, with offset=0.0**: `:SG#`/`:SL#`/`:SC#` accept a "local
-  time + UTC offset" pair, but combining a nonzero offset with local time produced a further,
-  not-cleanly-explained ~85-minute LST error on real hardware (not a clean multiple of the
-  offset). Fixed pragmatically — an established pattern for LX200-family mounts — by always
-  computing UTC via `gmtime_r()` and sending it as "local" time with `offset_hours=0.0`,
-  sidestepping the firmware's own timezone/DST handling entirely. Verified via hardware:
-  offset=0 + longitude=0 gave a GMST match within 6 seconds.
+  time + UTC offset" pair, but the driver computes UTC via `gmtime_r()` and sends it as "local" time with
+  `offset_hours=0.0`: simple, and it skips the firmware's own timezone/DST handling. An early hardware run
+  saw a ~85-minute LST error with a non-zero offset; it was not reproduced on OnStepX 10.30h (a DIY
+  controller, 2026-12-28) or on 10.23a (an HM-17, 2026-12-29), offset +05 in both write orders, once #4082
+  made `:SG#` go first. Verified via hardware: offset=0 + longitude=0 gave a GMST match within 6 seconds.
 - **`:SG#` (UTC offset) parser is strict integer-hour ± optional fixed minutes**: accepts
   `sHH#` or `sHH:MM#` with `MM` restricted to `{00,30,45}` (`atoi2()`-based parser) — a decimal
   form like `"+01.0"` is rejected outright. `set_time()` builds whole-hour + nearest-of-{00,30,45}
