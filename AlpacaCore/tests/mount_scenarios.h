@@ -1235,6 +1235,15 @@ private:
                  // Away from the park position first: a fake can read parked from where its axes are.
                  m.run(0, "GoTo");
                  REQUIRE(m.until([&] { return stopped(m); }, std::chrono::minutes(1)));
+                 // Sync immediately before Park (#4224). Use the current position so the direct-drive
+                 // fake still recognizes its physical park position. The handset test uses an offset.
+                 const bool sync_first = GENERATE(false, true);
+                 CAPTURE(sync_first);
+                 if (sync_first) {
+                     auto& driver = m.driver();
+                     m.call(
+                         [&] { driver.sync_to_coordinates(driver.get_right_ascension(), driver.get_declination()); });
+                 }
                  m.start_park();
                  m.poll();
                  REQUIRE(MountSequence::slewing(m.state()));

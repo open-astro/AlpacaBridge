@@ -2479,6 +2479,48 @@ TEST_CASE("SynScan - an alt-az park GOTO the handset ends 49 arcmin off in azimu
     driver->set_connected(false);
 }
 
+// The handset fake uses the same counts for equatorial and horizontal reads. A Sync moves the
+// reported start from 0 to 4.21875 degrees. A 49 arcmin miss is within a quarter of the old
+// distance to 5.625 degrees, but outside a quarter of the new distance.
+TEST_CASE("SynScan - an alt-az Park after Sync cannot repeat from the old position",
+          "[park][synscan][goto-safety][4224]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->model_id.store(128);
+    st->set_position("04000000,00000000#");
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread body;
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_park();
+    st->set_position("00000000,00000000#");
+    REQUIRE(advance_until(clock, [&] { return std::abs(driver->get_azimuth()) < 0.01; }));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    const bool fresh = GENERATE(false, true);
+    driver->sync_to_coordinates(4.21875 / 15.0, 0.0);
+    st->set_position("03000000,00000000#");
+    CHECK(std::abs(driver->get_azimuth()) < 0.01);  // getters keep the last sample between polls
+    if (fresh) {
+        // A full read after a second Sync back to zero establishes a legitimate start again.
+        driver->sync_to_coordinates(0.0, 0.0);
+        st->set_position("00000000,00000000#");
+        alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    }
+    st->miss_gotos.store(1);
+    body.install(*driver);
+    driver->park();
+    REQUIRE(body.finish(clock));
+    CHECK(st->goto_count.load() == (fresh ? 2 : 1));
+    CHECK(driver->get_at_park() == fresh);
+    if (!fresh) {
+        const auto [code, message] = alpacacore::test::thrown_by([&] { driver->get_slewing(); });
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(message.find("not repeated") != std::string::npos);
+    }
+    driver->set_connected(false);
+}
+
 // A repeat that is refused when the mount covered less than three quarters of the way: the miss is judged against the
 // distance from the Park's start to its target, with RA in degrees on both sides.
 TEST_CASE("SynScan - a park GOTO that stops 0.5 degrees short of 1.5 is not repeated", "[park][synscan][goto-safety]") {
