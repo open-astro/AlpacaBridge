@@ -8006,3 +8006,25 @@ TEST_CASE("Bisque FindHome - an error stored before the command went out ends wi
     CHECK(contains(slewing_failure(*rig.driver), text) == jog);
     rig.mount.fail_move_stop = false;
 }
+
+// Review of #4312: MoveAxis fails when its time limit cannot start, so the HTTP layer notes no stop in the lease book.
+TEST_CASE("Bisque MoveAxis - the stop of a move whose time limit cannot start ends it in the lease book",
+          "[bisque][telescope][goto-safety][moveaxis][taskclock][move-axis-lease]") {
+    ClockedBisque rig;
+    auto& book = rig.driver->move_axis_leases();
+    const auto now = std::chrono::steady_clock::now();
+    rig.move(0, 0.5);
+    book.note_move_axis("client-1", 0, 0.5, now, book.generation());
+    rig.move(1, 0.5);
+    book.note_move_axis("client-1", 1, 0.5, now, book.generation());
+    alpacacore::vendor::bisque::set_move_axis_cap_spawn_for_testing(
+        *rig.driver, [](const std::function<void()>&) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    require_alpaca_error([&] { rig.driver->move_axis(0, 0.5); }, alpacacore::AlpacaError::DriverException);
+    CHECK(rig.mount.move_stops.load() == 1);
+    CHECK(book.move_axis_running());  // axis 1 keeps its flag and its time limit, so its entry stays too
+    CHECK_NOTHROW(rig.driver->move_axis(1, 0.0));
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(book.move_axis_running());
+}

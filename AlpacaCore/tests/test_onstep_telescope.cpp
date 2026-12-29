@@ -5365,6 +5365,35 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis cap stop ends that MoveAxis in t
     driver->set_connected(false);
 }
 
+// Review of #4312: a refused renewal fails its MoveAxis, so the HTTP layer notes no stop in the lease book.
+TEST_CASE("OnStep Telescope Driver - the stop of a refused MoveAxis renewal ends that MoveAxis in the lease book",
+          "[onstep][telescope][unit][goto-safety][move-axis-lease]") {
+    MoveAxisFake fake(true);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    const bool cap = GENERATE(false, true);         // which body cannot start: the time limit's or the re-send's
+    const bool stop_fails = GENERATE(false, true);  // the axis may still move, so its entry stays
+    CAPTURE(cap, stop_fails);
+    auto& book = driver->move_axis_leases();
+    fake.guide_active->store(true);
+    fake.start_move(*driver, 0, 1.0);
+    book.note_move_axis("client-1", 0, 1.0, std::chrono::steady_clock::now(), book.generation());
+    const auto refuse = [&fake, stop_fails](const std::function<void()>&) -> std::thread {
+        if (stop_fails) (void)fake.server.drop_connections();
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    };
+    if (cap) {
+        alpacacore::vendor::onstep::set_move_axis_cap_spawn_for_testing(*driver, refuse);
+    } else {
+        alpacacore::vendor::onstep::set_move_axis_resend_spawn_for_testing(*driver, refuse);
+    }
+    require_alpaca_error([&] { driver->move_axis(0, 1.0); }, alpacacore::AlpacaError::DriverException);
+    CHECK(book.move_axis_running() == stop_fails);
+    fake.guide_active->store(false);
+    driver->set_connected(false);
+}
+
 // #2651 (decision 0006 rules 3 and 6): a MoveAxis renewal claims its axis before its rate command, so the cap of the
 // move it renews sends no stop while the renewal holds the wire, even when the first move's 60 s passes then.
 TEST_CASE("OnStep Telescope Driver - a renewal that lands as the cap fires is not stopped by the old cap",

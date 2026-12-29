@@ -1286,6 +1286,7 @@ public:
             clear_home_error_locked();
             motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
             manual_axis_slewing_[axis] = false;
+            move_axis_leases().note_axis_stopped(axis);  // also when the driver sent it: a time limit that cannot start
             // DoCommand(10) stopped both axes, but only this axis's stop is the client's; the cap of the other axis
             // finds its own flag still set and stops (and verifies) as before.
             move_axis_cap_.cancel(axis);
