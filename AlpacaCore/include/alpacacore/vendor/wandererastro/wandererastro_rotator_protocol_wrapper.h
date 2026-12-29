@@ -70,13 +70,14 @@ struct RotatorPortInfo {
  * so position reads never block on serial I/O.
  */
 struct RotatorState {
-    bool valid = false;             // true once the handshake has been parsed
-    std::string model;              // handshake token, e.g. "WandererRotatorMini"
-    int firmware_version = 0;       // YYYYMMDD
-    double mechanical_angle = 0.0;  // mechanical angle in degrees (device-reported or extrapolated)
-    double backlash = 0.0;          // on-device backlash compensation (degrees, 0-3)
-    bool reverse = false;           // hardware reverse flag
-    bool moving = false;            // a move is in flight
+    bool valid = false;        // true once the handshake has been parsed
+    std::string model;         // handshake token, e.g. "WandererRotatorMini"
+    int firmware_version = 0;  // YYYYMMDD
+    double mechanical_angle =
+        0.0;                // degrees from the unit's zero (device-reported or extrapolated), signed, over turns
+    double backlash = 0.0;  // on-device backlash compensation (degrees, 0-3)
+    bool reverse = false;   // hardware reverse flag
+    bool moving = false;    // a move is in flight
     // The last move's completion report never arrived inside the budget (the
     // classic cause is missing DC power). mechanical_angle then stays at the
     // move start. Cleared by the next move, Halt, Sync or reconnect.

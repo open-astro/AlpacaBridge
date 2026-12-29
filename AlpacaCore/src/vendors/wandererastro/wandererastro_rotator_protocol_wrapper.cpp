@@ -157,7 +157,7 @@ std::optional<std::string> read_handshake_section(int fd, int timeout_ms) {
 struct HandshakeResult {
     std::string model;
     int firmware = 0;
-    double mechanical_angle = 0.0;  // degrees
+    double mechanical_angle = 0.0;  // degrees, signed, over every turn
     double backlash = 0.0;          // degrees
     bool reverse = false;
 };
@@ -204,6 +204,9 @@ std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, int resets_l
         }
         result.firmware = std::stoi(*firmware);
         const double raw_angle = std::stod(*angle);
+        if (!std::isfinite(raw_angle)) {
+            return std::nullopt;  // "nan" and "inf" parse as numbers
+        }
         // Angle field format differs by firmware generation (verified on real
         // Mini V2 hardware, ConformU 2026-07-23): V1 firmware reports
         // (degrees * 1000) as a bare integer (the INDI convention); V2 reports
@@ -228,7 +231,7 @@ std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, int resets_l
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             return do_handshake(fd, timeout_ms, resets_left - 1);
         }
-        result.mechanical_angle = decimal_degrees ? std::fabs(raw_angle) : std::fabs(raw_angle) / 1000.0;
+        result.mechanical_angle = decimal_degrees ? raw_angle : raw_angle / 1000.0;
         result.backlash = std::stod(*backlash);
         result.reverse = (std::stod(*reverse) != 0.0);
     } catch (const std::exception&) {
@@ -843,8 +846,9 @@ private:
             if (token.has_value() && !token->empty()) {
                 ALPACA_LOG_TRACE("WandererAstro", "Rotator move report token: " + *token);
                 try {
-                    (void)std::stod(*token);  // keep only numeric tokens
-                    last_token = *token;
+                    if (std::isfinite(std::stod(*token))) {  // keep only numeric tokens; "nan" and "inf" parse too
+                        last_token = *token;
+                    }
                 } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a non-numeric token is skipped
                     // non-numeric garbage on the wire — skip the token and keep
                     // listening for the real completion report.
@@ -885,8 +889,8 @@ private:
         } else if (last_token.has_value()) {
             // Completion-report semantics differ by firmware generation
             // (verified on real Mini V2 hardware, ConformU 2026-07-23):
-            //   - V1 (INDI convention): ABSOLUTE accumulated angle as a bare
-            //     integer of (degrees * 1000).
+            //   - V1 (INDI convention): ABSOLUTE accumulated angle, signed, as
+            //     a bare integer of (degrees * 1000).
             //   - V2: RELATIVE distance travelled in decimal degrees (the
             //     token contains a '.'), reported as a magnitude.
             // Distinguish by the token text, exactly like the handshake parse.
@@ -894,7 +898,7 @@ private:
             if (last_token->find('.') != std::string::npos) {
                 state_.mechanical_angle = move_start_angle_ + std::copysign(std::fabs(value), move_delta_);
             } else {
-                state_.mechanical_angle = std::fabs(value) / 1000.0;
+                state_.mechanical_angle = value / 1000.0;  // its sign is part of the angle (issue #3912)
             }
         } else if (monitor_running_.load()) {
             // No report inside the budget: the classic cause is missing DC power

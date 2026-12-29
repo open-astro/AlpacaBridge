@@ -1616,6 +1616,22 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - an out-of-range angle is res
     CHECK(resets.load() == 1);
 }
 
+// "nan" and "inf" parse as numbers. Position was NaN after the first, and the second had the unit's count reset.
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a handshake angle that is no number fails the connect",
+          "[wandererastro][rotator][serial][unit][issue3912]") {
+    const std::string angle = GENERATE("nan", "inf", "-inf");
+    std::atomic<int> resets{0};
+    alpacacore::test::PtyResponder tty([&](const std::string& chunk) -> std::string {
+        if (chunk.find("1500002") != std::string::npos) ++resets;
+        return chunk.find("1500001") != std::string::npos ? handshake_reply("20250101", angle) : "";
+    });
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    CHECK(alpaca_error_message([&] { wrapper.connect(rotator_config(tty.slave_path())); },
+                               alpacacore::AlpacaError::NotConnected) ==
+          "No WandererRotator detected on " + tty.slave_path());
+    CHECK(resets == 0);
+}
+
 // Falsified by: wandererastro_rotator_protocol_wrapper.cpp do_handshake re-handshaking after a reset write that
 // failed.
 TEST_CASE("WandererAstro Rotator Protocol Wrapper - a reset that cannot be written fails the connect",
@@ -1807,7 +1823,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - handshake retains boundary a
     CHECK(state.valid);
     CHECK(state.model == "WandererRotatorMini");
     CHECK(state.firmware_version == 20251231);
-    CHECK(state.mechanical_angle == 400.0);
+    CHECK(state.mechanical_angle == -400.0);
     CHECK(state.backlash == 1.5);
     CHECK(state.reverse);
     CHECK(resets == 0);
@@ -1888,8 +1904,8 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - garbage before the completio
           "[wandererastro][rotator][serial][unit]") {
     alpacacore::test::PtyResponder tty([](const std::string& chunk) -> std::string {
         if (chunk.find("1500001") != std::string::npos) return handshake_reply();
-        // A non-numeric token, then a run longer than any token, then the report.
-        return is_move_command(chunk) ? "xyzA" + std::string(65, 'B') + "12000A" : "";
+        // A non-numeric token, then a run longer than any token, then the report, then tokens that only parse.
+        return is_move_command(chunk) ? "xyzA" + std::string(65, 'B') + "12000AnanAinfA" : "";
     });
     wanderer::WandererRotatorProtocolWrapper wrapper;
     wrapper.connect(rotator_config(tty.slave_path()));
@@ -2430,4 +2446,47 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a refused monitor thread fai
     CHECK(wrapper.get_state().mechanical_angle == 20.0);
     CHECK(rotator.moves() == 1);  // the refused one never reached the wire
     wrapper.disconnect();
+}
+
+namespace {
+
+void wait_rotator_idle(alpacacore::RotatorDriver& driver) {
+    REQUIRE(wait_until([&] { return !driver.get_is_moving(); }, std::chrono::seconds(10)));
+}
+
+// Degrees between two angles on the circle, so 359.999 and 0 agree.
+double angle_gap(double a, double b) { return std::fabs(std::remainder(a - b, 360.0)); }
+
+// The V2 report has two decimals, and a move is cut to whole steps.
+constexpr double kAngleTolerance = 0.02;
+
+}  // namespace
+
+// Issue #3912: the unit's count goes below zero. Without its sign -10 degrees read as 10, not 350, so the next move
+// went to the wrong place.
+TEST_CASE("WandererAstro Rotator Driver - an angle below zero keeps its sign after a move and after a reconnect",
+          "[wandererastro][rotator][unit][issue3912]") {
+    const bool v2 = GENERATE(false, true);
+    CAPTURE(v2);
+    alpacacore::test::TempSyncOffsetDir dir;
+    alpacacore::test::FakeWandererRotator rotator(0.0, {.v2 = v2});
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+
+    driver->move_absolute(350.0);  // from 0: -10 degrees
+    wait_rotator_idle(*driver);
+    CHECK(angle_gap(driver->get_position(), 350.0) < kAngleTolerance);
+    CHECK(angle_gap(driver->get_mechanical_position(), 350.0) < kAngleTolerance);
+
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(angle_gap(driver->get_position(), 350.0) < kAngleTolerance);
+
+    // The next move turns the other way by the same steps, back to where it started.
+    driver->move_absolute(0.0);
+    wait_rotator_idle(*driver);
+    CHECK(angle_gap(driver->get_position(), 0.0) < kAngleTolerance);
+    CHECK(rotator.count("988580") == 1);
+    CHECK(rotator.count("1011420") + rotator.count("1011419") + rotator.count("1011418") == 1);
+    driver->set_connected(false);
 }
