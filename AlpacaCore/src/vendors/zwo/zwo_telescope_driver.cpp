@@ -914,7 +914,9 @@ public:
         check_connected();
         const std::string checked = util::checked_raw_command(util::RawCommandProtocol::ZwoAm, util::kCommandBoolMember,
                                                               command, allow_raw_motion_commands());
-        const std::string response = send_raw_command(checked);
+        // A command with no reply (":Q#") gives an empty response; one that could not be sent throws and is not noted.
+        const std::string response = protocol_.send_command(checked, false);
+        note_raw_command(checked);
         if (response.empty()) {
             return false;
         }
@@ -926,7 +928,9 @@ public:
         check_connected();
         const std::string checked = util::checked_raw_command(
             util::RawCommandProtocol::ZwoAm, util::kCommandStringMember, command, allow_raw_motion_commands());
-        return send_raw_command(checked);
+        std::string response = protocol_.send_command(checked, false);
+        note_raw_command(checked);
+        return response;
     }
 
     AlignmentMode get_alignment_mode() const override {
@@ -3818,14 +3822,6 @@ private:
         if (util::allowed_raw_read(util::RawCommandProtocol::ZwoAm, checked)) return;
         std::lock_guard<std::mutex> lock(mutex_);
         home_stopped_ = true;
-    }
-
-    // CommandBool's and CommandString's exchange. A command with no reply (":Q#") gives an empty response, not a throw;
-    // a command that could not be sent throws and is not noted.
-    std::string send_raw_command(const std::string& checked) {
-        std::string response = protocol_.send_command(checked, false);
-        note_raw_command(checked);
-        return response;
     }
 
     // #3907: whether the FindHome of the record still waits for the mount's Home flag on this status sample. The wait
