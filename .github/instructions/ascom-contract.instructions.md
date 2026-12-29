@@ -580,9 +580,9 @@ notes carry only the pin map and per-board deltas.
   ([decision 0021](../../docs/decisions/0021-power-port-power-on-state.md)):
   `powerOnState` = `leave` (default) / `restore` / `off`, applied by
   `apply_power_on_state()` from the router's start; `off` only on the first start of a
-  boot. Every successful write saves through `util::PowerPortStateStore`, and `write_port()` holds
-  `write_mutex_` over the port write and its save, so of two concurrent writes the last one on the port is
-  the one reported and saved (#3922). Lines a start
+  boot. Every successful write saves through `util::PowerPortStateStore`. `write_mutex_`
+  is held over the port write and its save, so of two concurrent writes the last one on the port is the one
+  reported and saved, and a client's write checks the connection again under it (#3922). Lines a start
   drove stay claimed with `Connected` false; a driver's `get_connected()` is its own
   flag, never the wrapper's `is_open()`. A new GPIO power-port driver implements all of it.
 - **Never power-cycle on disconnect**: `close()` releases the lines without driving a
