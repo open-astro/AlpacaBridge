@@ -236,8 +236,10 @@ public:
                 if (!wrapper_.is_open()) {
                     wrapper_.open();
                 }
-                wrapper_.set_value(i, *plan[i]);
-                save_port_state(static_cast<int>(i), *plan[i]);
+                {
+                    std::lock_guard<std::mutex> write(write_mutex_);
+                    write_port_locked(static_cast<int>(i), *plan[i]);
+                }
                 ALPACA_LOG_INFO(profile_.log_category,
                                 profile_.ports[i].name + " set to " + std::to_string(*plan[i]) + " at server start");
             }
@@ -308,8 +310,9 @@ public:
         }
         ensure_connected();
         ensure_writable(id);
-        wrapper_.set_value(static_cast<std::size_t>(id), static_cast<int>(rounded));
-        save_port_state(id, static_cast<int>(rounded));
+        std::lock_guard<std::mutex> write(write_mutex_);
+        ensure_connected();  // a Disconnect may have ended the session while this write waited for another one
+        write_port_locked(id, static_cast<int>(rounded));
     }
 
     void set_async_value(int id, double /*value*/) override {
@@ -359,6 +362,13 @@ public:
 
 private:
     const PowerPortProfilePort& port(int id) const { return profile_.ports[static_cast<std::size_t>(id)]; }
+
+    // Sets a port and saves its state as one step, so of two concurrent writes the last one on the port is also the
+    // one the wrapper reports and the store keeps. Caller holds write_mutex_.
+    void write_port_locked(int id, int value) {
+        wrapper_.set_value(static_cast<std::size_t>(id), value);
+        save_port_state(id, value);
+    }
 
     // Remembers what a client set, for a start that restores it (decision 0021).
     // A failed save is logged by the store; the port was still set.
@@ -412,6 +422,8 @@ private:
     // Guards set_connected() against a concurrent set_connected() only (#528),
     // and against apply_power_on_state().
     std::mutex transition_mutex_;
+    // Held across a port write and its save. Taken under transition_mutex_ at the server start; no getter takes it.
+    std::mutex write_mutex_;
     std::atomic<bool> connected_{false};
     std::vector<std::string> switch_names_;
 };
