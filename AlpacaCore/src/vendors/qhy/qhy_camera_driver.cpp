@@ -103,6 +103,9 @@ static_assert(util::all_texts_set(kRequestTexts), "every frame-request text is s
 
 class QHYCameraDriver : public CameraDriver, protected alpacacore::AsyncConnectable {
     enum class CoolerOffState : uint8_t { None, Pending, Issued };
+    // A PWM-zero write that fails is sent again, inside the 2 s a Disconnect waits for the body (#3911).
+    static constexpr int kCoolerOffAttempts = 3;
+    static constexpr std::chrono::milliseconds kCoolerOffRetryDelay{250};
     struct CachedInt {
         std::optional<int> value;
         std::exception_ptr error;
@@ -190,8 +193,7 @@ public:
           start_y_(0),
           bits_(16),
           target_temp_(0.0),
-          cooler_on_(true),
-          pulse_guiding_end_{} {
+          cooler_on_(std::make_shared<std::atomic<bool>>(true)) {
         // Deliberately NO SDK touch here (the old construction-time
         // try_preload_camera_info is gone): libqhyccd's first entry point
         // spawns its PnP listener thread, which segfaults the whole process
@@ -497,7 +499,7 @@ private:
                 try {
                     if (sdk_.is_control_available(id, control::CURTEMP)) {
                         temperature = sdk_.get_param(id, control::CURTEMP);
-                        temp_valid = true;
+                        temp_valid = temperature != kParamReadError;  // a failed read is no reading (#3924)
                     }
                 } catch (const std::exception& e) {
                     ALPACA_LOG_DEBUG("QHY", "Connect-time CURTEMP seed failed: " + std::string(e.what()));
@@ -533,7 +535,7 @@ private:
             link_.publish_open();
             generation = ++connection_generation_;
             has_cooler = camera_info_.has_cooler;
-            cooler_on = cooler_on_;
+            cooler_on = cooler_on_->load();
             cooler_on_request = cooler_on_requests_;
         } catch (...) {
             try {
@@ -558,7 +560,7 @@ private:
                     ALPACA_LOG_ERROR("QHY", "Failed to start temperature control: " + std::string(e.what()));
                     std::lock_guard<std::mutex> state_lock(mutex_);
                     if (generation == connection_generation_ && cooler_on_request == cooler_on_requests_) {
-                        cooler_on_ = false;  // as for CoolerOn=true: a refused start regulates nothing
+                        cooler_on_->store(false);  // as for CoolerOn=true: a refused start regulates nothing
                     }
                 }
             }
@@ -712,7 +714,7 @@ public:
         if (!camera_info_valid_ || !camera_info_.has_cooler) {
             throw AlpacaException("This QHY camera has no cooler", AlpacaError::PropertyNotImplemented);
         }
-        return cooler_on_;
+        return cooler_on_->load();
     }
 
     void set_cooler_on(bool cooler_on) override {
@@ -726,7 +728,7 @@ public:
                 if (camera_info_valid_ && !camera_info_.has_cooler) {
                     throw AlpacaException("This QHY camera has no cooler", AlpacaError::PropertyNotImplemented);
                 }
-                cooler_on_ = true;
+                cooler_on_->store(true);
                 request = ++cooler_on_requests_;
                 auto pending = CoolerOffState::Pending;
                 cooler_off_request_->compare_exchange_strong(pending, CoolerOffState::None);
@@ -742,7 +744,7 @@ public:
                 std::lock_guard<std::mutex> lock(mutex_);
                 // A newer ON reports its own start; undo only this request.
                 if (generation == connection_generation_ && request == cooler_on_requests_) {
-                    cooler_on_ = false;  // a refused start regulates nothing
+                    cooler_on_->store(false);  // a refused start regulates nothing
                 }
                 throw;
             }
@@ -756,7 +758,7 @@ public:
             if (camera_info_valid_ && !camera_info_.has_cooler) {
                 throw AlpacaException("This QHY camera has no cooler", AlpacaError::PropertyNotImplemented);
             }
-            cooler_on_ = false;
+            cooler_on_->store(false);
             // Even a coalesced OFF must stop a worker started by an intervening ON.
             stop_temp_control_locked();
             if (!cooler_off_running_->load() || cooler_off_request_->load() != CoolerOffState::Issued) {
@@ -917,16 +919,11 @@ public:
     // (#3831).
     bool get_is_pulse_guiding() const override {
         ensure_connected();
-        // Expiry check and clear under ONE mutex_ hold: an unlocked
-        // store(false) after the check could overwrite a concurrent
-        // pulse_guide's fresh flag/end-time write and falsely report
-        // "not guiding" mid-pulse (Player One camera, PR #119 round 4).
+        // Only the end of a guide call ends a pulse: one that waits behind a readout or a cooler step has not run yet
+        // (#3910).
         std::lock_guard<std::mutex> lock(mutex_);
-        if (pulse_guiding_.load()) {
-            if (clock_.now() < pulse_guiding_end_) {
-                return true;
-            }
-            pulse_guiding_.store(false);
+        if (pulses_pending_ > 0) {
+            return true;
         }
         if (pulse_failure_) {
             throw AlpacaException(pulse_failure_->second, pulse_failure_->first);
@@ -1281,27 +1278,22 @@ public:
         static_assert(kDefaultMaxPulseGuideMs <= 65535, "the QHY SDK takes a 16-bit pulse length");
         const auto dur_ms = static_cast<uint16_t>(duration);
         std::string cam_id = camera_id_value();
-        const auto link_word = link_.load();
 
-        // End timestamp BEFORE the flag, both under one mutex_ hold: a reader
-        // that observes the flag as true must never see a stale (epoch) end
-        // time, or the self-clearing getter would clear the pulse immediately
-        // (same shape as the Player One camera, PR #119).
         // One initiator at a time, so a refused pulse's hand-back below is
         // exact even when two pulses are refused together. No body takes it.
         std::lock_guard<std::mutex> initiator_lock(pulse_initiator_mutex_);
+        util::LostLinkLatch::Word link_word = 0;
+        uint64_t session = 0;
         uint64_t pulse = 0;
-        std::chrono::steady_clock::time_point previous_end;
-        bool previous_flag = false;
         std::optional<std::pair<int, std::string>> previous_failure;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
-            previous_end = pulse_guiding_end_;
-            previous_flag = pulse_guiding_.load();
+            if (disconnecting_) throw AlpacaException("Camera is disconnecting", AlpacaError::NotConnected);
+            link_word = link_.load();
+            session = pulse_session_;
             previous_failure = std::exchange(pulse_failure_, std::nullopt);
-            pulse_guiding_end_ = clock_.now() + std::chrono::milliseconds(duration);
-            pulse_guiding_.store(true);
+            ++pulses_pending_;
             pulse = ++pulse_count_;
         }
 
@@ -1313,12 +1305,18 @@ public:
         // returns immediately; the flag then clears exactly when the physical
         // pulse completes. The destructor joins the body (issue #1736).
         // The body ignores its context on purpose: a superseded pulse is still a
-        // pulse the client asked for, so it guides once the SDK call lock frees.
+        // pulse the client asked for, so it guides once the SDK call lock frees,
+        // unless its connection has ended by then: a Disconnect does not wait for it (#3910).
         try {
-            pulse_slot_.start([this, cam_id, qhy_dir, dur_ms, pulse, link_word](util::OperationContext&) {
+            pulse_slot_.start([this, cam_id, qhy_dir, dur_ms, session, pulse, link_word](util::OperationContext&) {
                 std::optional<std::pair<int, std::string>> failure;
                 try {
-                    on_link(link_word, cam_id, [&] { sdk_.guide(cam_id, qhy_dir, dur_ms); });
+                    on_link(link_word, cam_id, [&] {
+                        if (!sdk_.guide(cam_id, qhy_dir, dur_ms,
+                                        [&] { return !disconnecting_ && link_.load() == link_word; })) {
+                            ALPACA_LOG_DEBUG("QHY", "PulseGuide not sent: its connection has ended");
+                        }
+                    });
                 } catch (const AlpacaException& e) {
                     failure.emplace(e.error_code(), e.what());
                 } catch (const std::exception& e) {
@@ -1329,21 +1327,15 @@ public:
                 if (failure) {
                     ALPACA_LOG_WARN("QHY", "PulseGuide worker failed: " + failure->second);
                 }
-                end_pulse(pulse, std::move(failure));
+                end_pulse(session, pulse, std::move(failure));
             });
         } catch (...) {
-            // Hand the flag and end time back to the newest older pulse, so a
-            // stale-bound refusal (older pulses still run) does not hold the flag
-            // until this pulse's end. A refusal with nothing older guiding (a
-            // refused thread, a drain) puts the flag back down.
+            // Older pulses still count; the kept failure goes back.
             std::lock_guard<std::mutex> lock(mutex_);
-            if (pulse == pulse_count_) {
-                pulse_guiding_end_ = previous_end;
-                pulse_failure_ = std::move(previous_failure);
+            if (session == pulse_session_) {
+                --pulses_pending_;
                 --pulse_count_;
-                if (!previous_flag) {
-                    pulse_guiding_.store(false);
-                }
+                pulse_failure_ = std::move(previous_failure);
             }
             throw;
         }
@@ -1675,14 +1667,26 @@ private:
         // Caught like every other SDK call in the body (#2292): the wrapper throws NotConnected once the handle is
         // closed; the session keeps its text as the failure.
         std::string frame_error;
+        // Asked right before the read starts (#3910): a stop since the last poll cancelled nothing, so the read would
+        // block with no frame coming.
+        bool stopped = false;
+        const auto still_wanted = [&] {
+            stopped = c.stop_reason() != util::StopReason::None || stop_token_ == c.token();
+            return !stopped;
+        };
         try {
-            ok = sdk_.get_single_frame(request.id, buffer.data(), frame.width, frame.height, frame.bpp, frame.channels);
+            ok = sdk_.get_single_frame(request.id, buffer.data(), frame.width, frame.height, frame.bpp, frame.channels,
+                                       still_wanted);
         } catch (const std::exception& e) {
             frame_error = e.what();
             ALPACA_LOG_WARN("QHY", "get_single_frame failed: " + frame_error);
             if (const std::string lost = settled_loss_evidence(c, link_word, request.id, &e); !lost.empty()) {
                 frame_error = lost;
             }
+        }
+        if (stopped) {
+            cancel_sdk_exposure(request.id, "after a stop before the readout");
+            return;
         }
         ALPACA_LOG_DEBUG("QHY", "exposure body: get_single_frame returned ok=" + std::string(ok ? "true" : "false"));
         if (!ok) {
@@ -1852,7 +1856,8 @@ private:
     int bits_; // active bit depth (8 or 16)
 
     double target_temp_;
-    bool cooler_on_;
+    // Written under the state lock; shared with the cooler-off body, which captures no driver.
+    std::shared_ptr<std::atomic<bool>> cooler_on_;
 
     // Connected, the loss reason and the loss stamp as one value (decision 0009, issue #3254).
     mutable util::LostLinkLatch link_;
@@ -1870,14 +1875,15 @@ private:
     uint64_t connection_generation_{0};  // state lock; rejects obsolete worker-start tails
     // Guarded by mutex_. Test seam (set_readout_mode_io_wait_hook_for_testing); empty in production.
     std::function<void()> readout_mode_io_wait_hook_;
-    bool disconnecting_{false};
+    std::atomic<bool> disconnecting_{false};  // written under the state lock; a queued pulse reads it without
 
     QHYControlRange exposure_range_{};  // Refreshed outside acquisitions; validation must not queue behind download.
     bool exposure_range_valid_{false};
     std::atomic<bool> mode_change_active_{false};  // Polling pauses only for the transaction, not a failed range.
     // The session token of the exposure an AbortExposure or a disconnect stopped (CaptureSession::begin_stop()), so
-    // its body publishes nothing after the stop. State lock.
-    std::uint64_t stop_token_{0};
+    // its body publishes nothing after the stop. Written under the state lock; the body also reads it inside the SDK
+    // wrapper, right before the frame read starts, where it may take no driver lock.
+    std::atomic<std::uint64_t> stop_token_{0};
     mutable std::mutex test_hook_mutex_;
     std::function<void()> disconnect_stop_hook_;  // test-only, guarded by test_hook_mutex_
 
@@ -1902,7 +1908,7 @@ private:
     std::shared_ptr<std::atomic<bool>> cooler_off_warned_{std::make_shared<std::atomic<bool>>(false)};
     std::shared_ptr<std::atomic<CoolerOffState>> cooler_off_request_{
         std::make_shared<std::atomic<CoolerOffState>>(CoolerOffState::None)};
-    // OFF acceptance and a cancelled worker's claim/retirement are indivisible.
+    // OFF acceptance and a cancelled or failed worker's claim/retirement are indivisible.
     std::shared_ptr<std::mutex> cooler_off_request_mutex_{std::make_shared<std::mutex>()};
 
     // Telemetry (non-blocking cached temperature / cooler power), polled by telemetry_slot_.
@@ -1913,12 +1919,12 @@ private:
     bool telemetry_temp_unsupported_{false};
     bool telemetry_power_valid_{false};
 
-    // Pulse guide. The body clears the flag only for its own pulse
-    // (pulse_count_, state lock); the getter self-clears from the end time.
-    // pulse_failure_ (state lock) is the newest pulse's failure, raised by IsPulseGuiding.
-    mutable std::atomic<bool> pulse_guiding_{false};  // the const getter self-clears it
-    std::chrono::steady_clock::time_point pulse_guiding_end_;
+    // Pulse guide (state lock). pulses_pending_ counts the pulses of this session whose guide call has not returned,
+    // queued ones included: IsPulseGuiding is true above 0. pulse_count_ numbers them; pulse_failure_ is the newest
+    // one's failure. pulse_session_ moves on with each connection, so a pulse of an old one changes none of them.
+    int pulses_pending_{0};
     uint64_t pulse_count_{0};
+    uint64_t pulse_session_{0};
     std::optional<std::pair<int, std::string>> pulse_failure_;
     std::mutex pulse_initiator_mutex_;  // pulse_guide() callers; before mutex_
 
@@ -2194,14 +2200,12 @@ private:
 
     // The exposure state itself lives in session_; disconnect_and_join() clears it.
     void reset_exposure_state_locked() {
-        // A disconnect racing an in-flight pulse must not leave
-        // IsPulseGuiding=true for a freshly reconnected client.
-        pulse_guiding_.store(false);
-        pulse_guiding_end_ = {};
+        // A disconnect racing an in-flight pulse must not leave IsPulseGuiding=true for a freshly reconnected client.
+        // The Disconnect does not join the pulse slot: a body of the old session still inside its guide call neither
+        // counts here nor leaves its failure (#3591).
+        ++pulse_session_;
+        pulses_pending_ = 0;
         pulse_failure_.reset();
-        // The Disconnect does not join the pulse slot: a body of the old session still inside its guide call is no
-        // longer the newest pulse, so it can neither clear a new pulse's flag nor leave its failure here (#3591).
-        ++pulse_count_;
     }
 
     // Caller holds cooler_off_lifecycle_mutex_; the body never accesses the driver.
@@ -2220,11 +2224,12 @@ private:
         }
         try {
             auto action = sdk_.prepare_cooler_off(id, running);
-            // Not cancellable: an accepted OFF owns its PWM-zero attempt, so the
+            // Not cancellable: an accepted OFF owns its PWM-zero write, so the
             // body ignores its context and the destructor waits for it.
             cooler_off_slot_.start([action = std::move(action), running, temp_calls = temp_calls_in_flight_, warned,
-                                    request = cooler_off_request_, request_mutex = cooler_off_request_mutex_,
-                                    hook = on_worker_start_, clock = &clock_](util::OperationContext&) mutable {
+                                    cooler_on = cooler_on_, request = cooler_off_request_,
+                                    request_mutex = cooler_off_request_mutex_, hook = on_worker_start_,
+                                    clock = &clock_](util::OperationContext&) mutable {
                 // Declared before the guard: a failed claim releases the action
                 // and clears running before another OFF can publish Pending.
                 std::unique_lock<std::mutex> request_lock(*request_mutex, std::defer_lock);
@@ -2236,6 +2241,12 @@ private:
                         flag->store(false);
                     }
                 } guard{std::move(action), running};
+                // Ends this OFF with the request lock held until running is cleared, so an OFF accepted now starts its
+                // own worker instead of joining this one.
+                const auto retire = [&] {
+                    if (!request_lock.owns_lock()) request_lock.lock();
+                    request->store(CoolerOffState::None);
+                };
                 try {
                     if (hook) hook(QHYWorker::CoolerOff);
                     // shortcut: a permanently wedged PID retains this handle; use cancellation if QHY adds it.
@@ -2244,20 +2255,24 @@ private:
                     request_lock.lock();
                     if (!request->compare_exchange_strong(pending, CoolerOffState::Issued)) return;
                     request_lock.unlock();
-                    const auto started = clock->now();
-                    ALPACA_LOG_INFO("QHY", "Calling SetQHYCCDParam(MANULPWM,0)...");
-                    try {
-                        guard.action();
-                        const auto ms =
-                            std::chrono::duration_cast<std::chrono::milliseconds>(clock->now() - started).count();
-                        ALPACA_LOG_INFO("QHY",
-                                        "SetQHYCCDParam(MANULPWM,0) returned OK after " + std::to_string(ms) + "ms");
-                    } catch (const std::exception& e) {
-                        logging::log(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn, "QHY",
-                                     "SetQHYCCDParam(MANULPWM,0) failed: " + std::string(e.what()));
-                    } catch (...) {
-                        logging::log(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn, "QHY",
-                                     "SetQHYCCDParam(MANULPWM,0) failed: unknown exception");
+                    for (int attempt = 1;; ++attempt) {
+                        const auto failure = write_pwm_zero(guard.action, *clock);
+                        if (!failure) return;
+                        const std::string text = "SetQHYCCDParam(MANULPWM,0) failed: " + failure->reason;
+                        if (failure->camera_gone || attempt == kCoolerOffAttempts) {
+                            logging::log(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn,
+                                         "QHY", text);
+                            retire();
+                            return;
+                        }
+                        ALPACA_LOG_DEBUG("QHY", text + "; trying again");
+                        clock->sleep_for(kCoolerOffRetryDelay);
+                        request_lock.lock();
+                        if (cooler_on->load()) {  // a CoolerOn=true has replaced this OFF
+                            retire();
+                            return;
+                        }
+                        request_lock.unlock();
                     }
                 } catch (const std::exception& e) {
                     ALPACA_LOG_ERROR("QHY", "Cooler OFF cleanup failed: " + std::string(e.what()));
@@ -2269,6 +2284,27 @@ private:
             running->store(false);
             throw;
         }
+    }
+
+    struct PwmZeroFailure {
+        std::string reason;
+        bool camera_gone{false};
+    };
+
+    // One MANULPWM=0 write; empty when the camera took it.
+    static std::optional<PwmZeroFailure> write_pwm_zero(const std::function<void()>& action, util::TaskClock& clock) {
+        const auto started = clock.now();
+        ALPACA_LOG_INFO("QHY", "Calling SetQHYCCDParam(MANULPWM,0)...");
+        try {
+            action();
+        } catch (const std::exception& e) {
+            return PwmZeroFailure{e.what(), util::is_link_loss(e)};
+        } catch (...) {
+            return PwmZeroFailure{"unknown exception"};
+        }
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(clock.now() - started).count();
+        ALPACA_LOG_INFO("QHY", "SetQHYCCDParam(MANULPWM,0) returned OK after " + std::to_string(ms) + "ms");
+        return std::nullopt;
     }
 
     // Bounded wait for OFF cleanup; never joins or detaches (issue #1736).
@@ -2300,12 +2336,15 @@ private:
         temp_slot_.cancel();
     }
 
-    // The newest pulse owns the flag and the kept failure: when it finishes it clears the flag and keeps its
-    // result, even while older pulses still queue on the SDK call lock.
-    void end_pulse(uint64_t pulse, std::optional<std::pair<int, std::string>> failure) {
+    // A guide call returned, or its pulse was not sent. The newest pulse's result is kept, even while older pulses
+    // still queue on the SDK call lock.
+    void end_pulse(uint64_t session, uint64_t pulse, std::optional<std::pair<int, std::string>> failure) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (session != pulse_session_) {
+            return;
+        }
+        --pulses_pending_;
         if (pulse == pulse_count_) {
-            pulse_guiding_.store(false);
             pulse_failure_ = std::move(failure);
         }
     }
@@ -2317,6 +2356,7 @@ private:
         bool stop_exposure = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            disconnecting_ = true;  // a queued pulse is not sent any more (#3910)
             const std::uint64_t token = stop_or_abort_exposure_locked();
             stop_exposure = token != 0 || session_.busy();
             exposure_id = camera_id_.value_or("");
@@ -2345,7 +2385,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             link_word = link_.load();
-            if (!link_.is_open() || disconnecting_ || !cooler_on_ || temp_active_ ||
+            if (!link_.is_open() || disconnecting_ || !cooler_on_->load() || temp_active_ ||
                 generation != connection_generation_) {
                 return;
             }
@@ -2366,7 +2406,7 @@ private:
                         std::lock_guard<std::mutex> lk(mutex_);
                         // A stop or a newer start that lands before the slot holds
                         // this body is caught here (issue #510).
-                        if (ctx.stop_reason() != util::StopReason::None || !cooler_on_ || !link_.is_open() ||
+                        if (ctx.stop_reason() != util::StopReason::None || !cooler_on_->load() || !link_.is_open() ||
                             disconnecting_ || generation != connection_generation_) {
                             return;
                         }
@@ -2500,8 +2540,8 @@ private:
                         if (sdk_.is_control_available(id, control::CURTEMP)) {
                             list_checks_left = kUnsupportedListChecks;
                             temp_c = sdk_.get_param(id, control::CURTEMP);
-                            have_temp = true;
-                            if (temp_c == kParamReadError) {  // the SDK's failed-read answer: a pull or a bad read
+                            have_temp = temp_c != kParamReadError;
+                            if (!have_temp) {  // the SDK's failed-read answer: a pull or a bad read
                                 (void)loss_evidence(link_word, id, nullptr);
                             }
                         } else {
