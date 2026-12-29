@@ -913,11 +913,7 @@ public:
                 throw;
             }
             sent_at = clock_.now();
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (motion_owner_.stop_reason(claim) == util::StopReason::None) {
-                motion_sent_at_ = sent_at;
-                slew_stop_owed_ = false;  // TheSkyX took a new motion
-            }
+            end_replaced_slew(claim, sent_at);
         }
         // ITelescopeV4: Park returns at once (#2809); the slot polls IsParked, and AtPark, Slewing and a kept error
         // report the outcome. The poll runs without initiator_mutex_, so AbortSlew never waits for it.
@@ -1840,6 +1836,24 @@ private:
         }
     }
 
+    // #3921: TheSkyX took a Park or FindHome (`claim`) at `sent_at`, so the slew it replaced is over: neither its
+    // deadline nor its landing is judged any more. Called under the initiator_mutex_ hold of the send. A command that
+    // TheSkyX refused or did not answer leaves the slew, its time limit and the stop it owes a lost link untouched.
+    void end_replaced_slew(const util::MotionClaim& claim, util::MotionTime sent_at) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (motion_owner_.stop_reason(claim) != util::StopReason::None) return;  // a disconnect, during the send
+        motion_sent_at_ = sent_at;
+        slew_stop_owed_ = false;  // TheSkyX took a new motion
+        replaced_slew_ = std::exchange(slew_claim_, {});
+        slew_hold_.clear();
+        slew_poll_error_.clear();
+        // Cleared before the send too. One stored since is of that slew, or of a MoveAxis that may still run.
+        if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) motion_error_.clear();
+        rest_unpublished_ = rest_unpublished_ || slewing_cached_;  // the held frame may show it moving (#2719)
+        slewing_cached_ = false;
+        drop_poll_in_flight_locked();
+    }
+
     // One sample, taken without mutex_ (the protocol wrapper serialises each exchange). The position is
     // mandatory, so a failed read throws and the tick ends there; the other fields keep the last value when
     // their own read fails. An explicit unavailable UTC mode clears its anchor. `previous` is the frame refined.
@@ -2247,6 +2261,10 @@ private:
                         drop_poll_in_flight_locked();
                         throw AlpacaException(motion_error_, AlpacaError::DriverException);
                     }
+                } else if (outcome == util::Landing::FarMiss && replaced_slew_.generation == claim.generation) {
+                    // #3921: a Park or FindHome took the mount, so only this call fails; Slewing does not raise it.
+                    throw AlpacaException(far_miss_text("SlewToCoordinates", reading->position, target),
+                                          AlpacaError::DriverException);
                 }
                 if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
                     lock.unlock();
@@ -2936,9 +2954,7 @@ private:
                 }
                 try {
                     protocol.find_home(session);
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    motion_sent_at_ = clock_.now();
-                    slew_stop_owed_ = false;  // TheSkyX took a new motion
+                    end_replaced_slew(claim, clock_.now());
                 } catch (const std::exception& e) {
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (!motion_sent_at_) throw;
@@ -3289,6 +3305,7 @@ private:
     // Under mutex_; the claim of the slew whose flag slewing_cached_ is. Set by a slew start, put back by a refused
     // SlewToRaDec, emptied by AbortSlew; a SlewToCoordinates wait lowers Slewing only while it is its own.
     util::MotionClaim slew_claim_;
+    util::MotionClaim replaced_slew_;  // under mutex_; the last slew a Park or FindHome ended (#3921)
     util::HoldWindow slew_hold_;  // under mutex_; Slewing's 8 s hold after a slew command (decision 0022)
     mutable bool manual_axis_slewing_[2] = {false, false};
     // #3350, under mutex_: each axis's latest MoveAxis cap ticket, set by move_axis_under_initiator().

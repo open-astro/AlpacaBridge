@@ -7868,3 +7868,141 @@ TEST_CASE("Bisque MoveAxis - rate 0 stops the axis while a communication fault i
     REQUIRE(poll_now(*rig.driver));  // TheSkyX answers again
     CHECK_FALSE(rig.driver->get_slewing());
 }
+
+// ── #3921: a Park or FindHome over a GOTO ────────────────────────────────────────────────────────────────────────
+namespace {
+
+// Starts a Park or a FindHome over whatever runs, and waits until its poll body waits on the clock.
+void park_or_home(ClockedBisque& rig, bool park) { park ? start_long_park(rig) : start_long_home(rig); }
+
+// A blocking slew that waits for TheSkyX. The future's own destructor joins it.
+std::future<void> blocking_slew(ClockedBisque& rig, double ra, double dec) {
+    auto slewed = std::async(std::launch::async, [&rig, ra, dec] { rig.driver->slew_to_coordinates(ra, dec); });
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));
+    return slewed;
+}
+
+}  // namespace
+
+// The replaced slew kept its deadline, whose Abort() then stopped the Park or FindHome.
+TEST_CASE("Bisque Park and FindHome - the deadline of a slew they replaced sends no Abort (#3921)",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    const bool park = GENERATE(true, false);
+    const bool blocking = GENERATE(true, false);
+    CAPTURE(park, blocking);
+    rig.mount.slew_polls_needed = 100000;
+    std::future<void> slewed;
+    if (blocking) {
+        slewed = blocking_slew(rig, 5.5, 20.0);
+    } else {
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    }
+    rig.clock.advance(std::chrono::seconds(10));
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    park_or_home(rig, park);
+    // 305 s after the slew started, past its deadline (120 s blocking, 300 s async); the Park's own is at 310 s.
+    rig.clock.advance(std::chrono::seconds(295));
+    if (blocking) {
+        CHECK(wait_real([&] { return ready(slewed); }));
+        std::string message;
+        CHECK(error_code_of([&] { slewed.get(); }, &message) == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "Slew timed out after 120 seconds"));
+    }
+    poll_now(*rig.driver);  // the tick that starts the stop of an async slew
+    CHECK_FALSE(wait_real([&] { return rig.mount.abort_commands.load() != 0; }, std::chrono::milliseconds(200)));
+    CHECK(rig.driver->get_slewing());
+}
+
+// The poll went on to judge the replaced slew's landing, so Slewing raised a miss after a good Park.
+TEST_CASE("Bisque Park and FindHome - a slew they replaced is not judged for its landing (#3921)",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    const bool park = GENERATE(true, false);
+    CAPTURE(park);
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(9.0, 40.0));  // the fake stays at RA 5.5, Dec 20
+    rig.mount.slewing = false;                                          // the Park or FindHome takes the mount
+    REQUIRE_NOTHROW(park ? rig.driver->park() : rig.driver->find_home());
+    REQUIRE(wait_real([&] { return park ? rig.driver->get_at_park() : rig.driver->get_at_home(); }));
+    for (int i = 0; i < 12; ++i) {  // past the slew's start grace and its landing gate
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// The SlewToCoordinates that waited still tells its caller that the mount is not at the target, as before.
+TEST_CASE("Bisque Park and FindHome - a blocking slew they replaced fails, and Slewing does not raise it (#3921)",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    const bool park = GENERATE(true, false);
+    CAPTURE(park);
+    rig.mount.slew_polls_needed = 100000;
+    auto slewed = blocking_slew(rig, 9.0, 40.0);  // the fake stays at RA 5.5, Dec 20
+    rig.mount.slewing = false;
+    REQUIRE_NOTHROW(park ? rig.driver->park() : rig.driver->find_home());
+    REQUIRE(wait_real([&] { return park ? rig.driver->get_at_park() : rig.driver->get_at_home(); }));
+    CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
+    std::string message;
+    CHECK(error_code_of([&] { slewed.get(); }, &message) == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "SlewToCoordinates: the mount came to rest"));
+    CHECK(slewing_failure(*rig.driver).empty());
+}
+
+// TheSkyX refused the command, so the slew runs on and keeps its claim and its deadline.
+TEST_CASE("Bisque Park and FindHome - a refused one leaves the slew running, and bounded (#3921)",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    const bool park = GENERATE(true, false);
+    CAPTURE(park);
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.reject_park = true;
+    rig.mount.fail_find_home = 1;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    if (park) {
+        CHECK_THROWS_AS(rig.driver->park(), alpacacore::AlpacaException);
+        CHECK(rig.driver->get_slewing());
+    } else {
+        REQUIRE_NOTHROW(rig.driver->find_home());
+        REQUIRE(wait_real([&] { return motion_failed(*rig.driver); }));
+    }
+    rig.clock.advance(std::chrono::seconds(305));
+    poll_now(*rig.driver);
+    CHECK(wait_real([&] { return rig.mount.abort_commands.load() == 1; }));
+    rig.settle_slew_stop();
+    CHECK_FALSE(rig.mount.slewing.load());
+}
+
+// An error stored while the FindHome waited to go out goes with the slew it is about, and stays with a MoveAxis.
+TEST_CASE("Bisque FindHome - an error stored before the command went out ends with the slew it is about (#3921)",
+          "[bisque][telescope][findhome][goto-safety][moveaxis][taskclock]") {
+    ClockedBisque rig;
+    const bool jog = GENERATE(false, true);
+    CAPTURE(jog);
+    const char* const text = jog ? "the longest allowed; the stop failed" : "the mount came to rest";
+    if (jog) {
+        rig.move(0, 0.5);
+        rig.mount.fail_move_stop = true;
+    } else {
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(9.0, 40.0));  // the fake stays at RA 5.5, Dec 20
+    }
+    rig.mount.find_home_ms = 100000000;
+    alpacacore::vendor::bisque::set_motion_start_hook_for_testing(*rig.driver, [&] {
+        if (jog) rig.advance_caps(std::chrono::seconds(61));
+        for (int i = 0; !jog && i < 12; ++i) {  // past the slew's start grace and its landing gate
+            rig.clock.advance(std::chrono::seconds(1));
+            poll_now(*rig.driver);
+        }
+        CHECK(contains(slewing_failure(*rig.driver), text));
+        CHECK(rig.mount.find_home_commands.load() == 0);
+    });
+    const auto waits = rig.clock.wait_count();
+    REQUIRE_NOTHROW(rig.driver->find_home());
+    alpacacore::vendor::bisque::set_motion_start_hook_for_testing(*rig.driver, nullptr);
+    REQUIRE(wait_real([&] { return rig.mount.find_home_commands.load() == 1; }));
+    REQUIRE(wait_real([&] { return rig.clock.wait_count() > waits; }));
+    CHECK(contains(slewing_failure(*rig.driver), text) == jog);
+    rig.mount.fail_move_stop = false;
+}
