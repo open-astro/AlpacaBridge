@@ -2481,7 +2481,8 @@ TEST_CASE("SynScan - an alt-az park GOTO the handset ends 49 arcmin off in azimu
 
 // The handset fake uses the same counts for equatorial and horizontal reads. A Sync moves the
 // reported start from 0 to 4.21875 degrees. A 49 arcmin miss is within a quarter of the old
-// distance to 5.625 degrees, but outside a quarter of the new distance.
+// distance to 5.625 degrees, so the old start would permit a repeat. With no read since the Sync the
+// Park has no start at all and does not repeat.
 TEST_CASE("SynScan - an alt-az Park after Sync cannot repeat from the old position",
           "[park][synscan][goto-safety][4224]") {
     alpacacore::test::FakeTaskClock clock;

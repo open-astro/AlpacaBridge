@@ -48,6 +48,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <ctime>
 #include <exception>
 #include <functional>
@@ -89,7 +90,7 @@ struct PolledFrame {
     double alt_degrees = 0.0;
     // Getters serve the last sample between slow polls. Only a sample in the current alignment
     // can establish how far a Park travelled (#4224).
-    enum class AltAz { Unknown, BeforeSync, Current };
+    enum class AltAz : std::uint8_t { Unknown, BeforeSync, Current };
     AltAz altaz = AltAz::Unknown;
     bool slewing = false;
     int side_of_pier = -1;    // ASCOM value, -1 (pierUnknown) when the handset's state maps to neither side
@@ -2040,6 +2041,7 @@ public:
         position_override_until_ = clock_.now() + std::chrono::seconds(10);
         // Sync changes both coordinate pairs but supplies only RA and Dec. A Park cannot use the
         // old horizontal position to justify a repeat before the next successful alt/az read (#4224).
+        // The write also drops a poll in flight, which sampled before the Sync (decision 0010).
         polled_.write([ra, dec](PolledFrame& frame) {
             frame.ra_hours = ra;
             frame.dec_degrees = dec;

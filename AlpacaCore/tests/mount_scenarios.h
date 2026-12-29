@@ -1290,7 +1290,7 @@ private:
                  // fake still recognizes its physical park position. The handset test uses an offset.
                  const bool sync_first = GENERATE(false, true);
                  CAPTURE(sync_first);
-                 if (sync_first) {
+                 if (sync_first && m.driver().get_can_sync()) {
                      auto& driver = m.driver();
                      m.call(
                          [&] { driver.sync_to_coordinates(driver.get_right_ascension(), driver.get_declination()); });
