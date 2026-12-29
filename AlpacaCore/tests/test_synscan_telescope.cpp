@@ -2803,3 +2803,20 @@ TEST_CASE("SynScan Link - a GOTO without an answer owes no relink stop once poll
     }
     check_reconnect(rig, AfterFailure::LostThenConnect, then == Then::EarlyPolls);
 }
+
+// #3739: a stop already on record when the link goes. Only a Disconnect took the tracking mode for it before.
+TEST_CASE("SynScan Link - a stop owed before the link was lost restores the tracking mode at a direct Connect",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    start_endless(rig, [&] { d.slew_to_coordinates_async(2.0, 46.0); });
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(d, true);
+    rig.handset.ignore_cancels.store(100);
+    d.abort_slew();
+    REQUIRE(
+        advance_until(rig.clock, [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }) != 0; }));
+    rig.handset.ignore_cancels.store(0);
+    REQUIRE(d.get_connected());  // the stop check has given up on a working link
+    check_reconnect(rig, AfterFailure::LostThenConnect, true);
+}

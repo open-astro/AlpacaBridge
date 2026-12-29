@@ -2910,12 +2910,12 @@ private:
     bool motion_under_way_locked() const { return slew_.running() || slewing_by_driver_state_locked(); }
 
     // What a link lost now leaves the next Connect to stop: motion_under_way_locked(), and a pulse guide whose stop
-    // body has not ended (#3739), and a stop or a GOTO that ended unverified or unanswered. Kept out of
-    // motion_under_way_locked(), which AbortSlew's "was moving" and the clock re-sync also read. A pulse that ended
-    // normally owes nothing. mutex_ held.
+    // body has not ended (#3739), and a stop or a GOTO that ended unverified or unanswered. A stop already owed counts
+    // too, so that the record takes the tracking mode of now (#3739). Kept out of motion_under_way_locked(), which
+    // AbortSlew's "was moving" and the clock re-sync also read. A pulse that ended normally owes nothing. mutex_ held.
     bool relink_motion_locked() const {
         return motion_under_way_locked() || pulse_ops_[0].running() || pulse_ops_[1].running() ||
-               unverified_stop_.stop_owed();
+               unverified_stop_.stop_owed() || relink_stop_.stop_owed();
     }
 
     // A stop that was not verified (#3739): the driver drops the motion state, but the mount may still move. A silent
