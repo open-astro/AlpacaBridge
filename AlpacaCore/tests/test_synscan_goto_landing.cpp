@@ -1645,6 +1645,89 @@ TEST_CASE("SynScan GOTO landing - a landing move whose stop never goes out is tr
     n.driver->set_connected(false);
 }
 
+// #3739: the axis of that move may still run at the guide rate. The next Connect stops it when the link is lost, and
+// sends nothing new over a working link. The guide rate is slower than the poll's still tolerance, so polls end the
+// record only once a stop has gone out.
+TEST_CASE("SynScan GOTO landing - a landing move whose stop failed owes the relink stop only when the link is lost",
+          "[synscan][goto-landing][link-lost][goto-safety][send-fault]") {
+    using SynScanSendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    enum class Then : std::uint8_t { Lost, PolledThenLost, AbortedThenLost, WorkingLink };
+    const auto then = GENERATE(Then::Lost, Then::PolledThenLost, Then::AbortedThenLost, Then::WorkingLink);
+    CAPTURE(then);
+    LongDecNudge n;
+    {
+        SynScanSendFault fault(EHOSTUNREACH, is_dec_rate_stop);
+        fault.arm();
+        const auto deadline = Clock::now() + kRealLimit;
+        while (alpacacore::test::error_code_of([&] { (void)n.driver->get_slewing(); }) == 0 &&
+               Clock::now() < deadline) {
+            step_virtual(n.clock);
+        }
+        REQUIRE(fault.failed() == 3);
+    }
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*n.driver, true);
+    if (then == Then::AbortedThenLost) {
+        alpacacore::test::abort_slew_stepping(n.clock, *n.driver);
+    }
+    if (then == Then::PolledThenLost || then == Then::AbortedThenLost) {
+        for (int i = 0; i < 3; ++i) {
+            n.clock.advance(std::chrono::seconds(1));
+            alpacacore::vendor::synscan::poll_status_now_for_testing(*n.driver);
+        }
+    }
+    if (then == Then::WorkingLink) {
+        n.driver->set_connected(false);
+    } else {
+        n.server->reset_connections();
+        alpacacore::vendor::synscan::poll_status_now_for_testing(*n.driver);
+        REQUIRE_FALSE(n.driver->get_connected());
+    }
+    const auto cancels = [&] {
+        const auto wire = n.st->wire_log();
+        return std::count(wire.begin(), wire.end(), "M");
+    };
+    const auto before = cancels();
+    alpacacore::test::call_stepping(n.clock, [&] { n.driver->set_connected(true); });
+    REQUIRE(n.driver->get_connected());
+    CHECK((cancels() > before) == (then == Then::Lost || then == Then::PolledThenLost));
+    n.driver->set_connected(false);
+}
+
+// #3739: the handset goes silent during that move. The stop needs no answer, so it counts as sent, and the slew fails
+// at its next read. The axis may still run.
+TEST_CASE("SynScan GOTO landing - a landing move that a silent handset did not stop is stopped by the next Connect",
+          "[synscan][goto-landing][link-lost][goto-safety][send-fault]") {
+    using SynScanSendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    LongDecNudge n;
+    // Paused, so that only the slew meets the silence: a fault that the poll latches would end the loop below early.
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*n.driver, true);
+    {
+        SynScanSendFault silent(EHOSTUNREACH,
+                                [](const std::string& command) { return !command.empty() && command[0] != 'P'; });
+        silent.arm();
+        const auto deadline = Clock::now() + kRealLimit;
+        while (alpacacore::test::error_code_of([&] { (void)n.driver->get_slewing(); }) == 0 &&
+               Clock::now() < deadline) {
+            step_virtual(n.clock);
+        }
+        REQUIRE(alpacacore::test::error_code_of([&] { (void)n.driver->get_slewing(); }) != 0);
+        REQUIRE(silent.failed() > 0);
+        REQUIRE(n.driver->get_connected());
+    }
+    n.server->reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*n.driver);
+    REQUIRE_FALSE(n.driver->get_connected());
+    const auto cancels = [&] {
+        const auto wire = n.st->wire_log();
+        return std::count(wire.begin(), wire.end(), "M");
+    };
+    const auto before = cancels();
+    alpacacore::test::call_stepping(n.clock, [&] { n.driver->set_connected(true); });
+    REQUIRE(n.driver->get_connected());
+    CHECK(cancels() == before + 1);
+    n.driver->set_connected(false);
+}
+
 TEST_CASE("SynScan initiator supersede - AbortSlew during a long landing move waits for its stop only",
           "[synscan][initiator-supersede][goto-landing]") {
     LongDecNudge n;

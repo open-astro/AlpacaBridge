@@ -5561,6 +5561,7 @@ public:
         });
     }
     std::thread::id id() const { return id_.load(); }
+    bool finished() const { return finished_.load(); }
     bool on_body_thread() const { return std::this_thread::get_id() == id_.load(); }
     bool waiting(alpacacore::test::FakeTaskClock& clock) const {
         return finished_.load() || clock.wait_for_waiter_thread(id_.load(), 10ms);
@@ -5588,6 +5589,40 @@ private:
 };
 
 }  // namespace
+
+// #3739: that GOTO may still move the mount, although the handset reported it done and the driver has given up on it.
+TEST_CASE("SynScan V3 - a 16-bit GOTO that never came to rest is stopped by the next Connect after a lost link",
+          "[synscan][telescope][async][link-lost][goto-safety]") {
+    const bool lost = GENERATE(true, false);  // else a Disconnect and Connect over the working link
+    CAPTURE(lost);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_v3_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    st->drift_counts.store(4);  // about 79 arcsec per 16-bit read: the mount never holds still
+    SlewBodyThread body;
+    body.install(*driver);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(body.step_until(
+        clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, std::chrono::milliseconds(250)));
+    REQUIRE(read_slewing(*driver) == SlewingRead::Threw);
+    st->drift_counts.store(0);
+    if (lost) {
+        server.reset_connections();
+        alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+        REQUIRE_FALSE(driver->get_connected());
+    } else {
+        driver->set_connected(false);
+    }
+    const int stops = st->command_count('M');
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+    REQUIRE(driver->get_connected());
+    CHECK(st->command_count('M') == stops + (lost ? 1 : 0));
+    driver->set_connected(false);
+}
 
 // The deadline stop's tracking restore is written through to the frame, so a poll that sampled the handset's mode
 // during the RA stop (0) cannot leave Tracking false. The restore sends the mode the driver held at its turn.
@@ -7081,6 +7116,42 @@ TEST_CASE("SynScan V3 - a blocking slew ends at once when its landing read finds
     CHECK(ended);
     rig.run_until_done();
     CHECK(rig.code.load() == alpacacore::AlpacaError::NotConnected);
+}
+
+// #3739: the poll finds the link lost while the landing sleeps between two reads, so the slew meets the loss with no
+// exchange of its own. The mount had not come to rest: the next Connect stops it.
+TEST_CASE("SynScan V3 - a slew whose landing wait wakes on a lost link is stopped by the next Connect",
+          "[synscan][telescope][link-lost][goto-safety]") {
+    const bool blocking = GENERATE(true, false);
+    CAPTURE(blocking);
+    BlockingSlewRig rig(true);
+    rig.st->drift_counts.store(4);  // about 79 arcsec per 16-bit read: the mount never holds still
+    SlewBodyThread body;
+    if (blocking) {
+        rig.start(5.5, 20.0);
+        REQUIRE(rig.run_until([&] { return rig.st->drift_reads.load() >= 3; }));
+        REQUIRE(rig.parked(5s));
+    } else {
+        body.install(*rig.driver);
+        rig.driver->slew_to_coordinates_async(5.5, 20.0);
+        REQUIRE(body.step_until(rig.clock, [&] { return rig.st->drift_reads.load() >= 3; }));
+        REQUIRE(rig.clock.wait_for_waiter_thread(body.id(), 5s));
+    }
+    rig.server.reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*rig.driver);
+    REQUIRE_FALSE(rig.driver->get_connected());
+    if (blocking) {
+        rig.run_until_done();
+        CHECK(rig.code.load() == alpacacore::AlpacaError::NotConnected);
+    } else {
+        REQUIRE(body.step_until(rig.clock, [&] { return body.finished(); }));
+    }
+    rig.st->drift_counts.store(0);
+    const int stops = rig.st->command_count('M');
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
+    REQUIRE(rig.driver->get_connected());
+    CHECK(rig.st->command_count('M') == stops + 1);
+    rig.driver->set_connected(false);
 }
 
 // A Disconnect while the landing waits between two reads: the wake answers NotConnected, not the supersede error.
