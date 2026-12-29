@@ -469,9 +469,10 @@ the driver's own `move_axis(axis, 0)`, one ERROR line naming the device, axis an
   watchdog's own stop drops every entry noted before the stop started, and a MoveAxis noted while the stop runs keeps
   its running flag and lease (#2922), but only when AbortSlew returned or every axis stop did: one axis stop alone
   proves nothing, because it is a no-op on an axis with no MoveAxis, so the entries stay for the retry (#3921). After an
-  AbortSlew that threw the watchdog probes `Slewing` again and repeats the stop while it reads true and the clients stay
-  silent; and a driver's MoveAxis cap, where it clears its own jog flag under its state lock, drops that axis
-  (`note_axis_stopped()`), so a later slew no route started gets the configured silence interval.
+  AbortSlew that threw the watchdog probes `Slewing` again on the next tick, with the interval that tripped, and repeats
+  the stop while it reads true and the clients stay silent; a probe that throws sends no stop. And a driver's MoveAxis
+  cap, where it clears its own jog flag under its state lock, drops that axis (`note_axis_stopped()`), so a later slew no
+  route started gets the configured silence interval.
 - **The timer.** The server's 1 s timer calls `TelescopeDriver::stop_expired_move_axis_leases()` for every telescope
   in `Router::run_motion_watchdogs()`, before and whatever the silence interval is: a lease runs with
   `motion_watchdog_seconds` 0. A stop that throws is logged; the 60 s MoveAxis cap and the silence watchdog stand behind it.
