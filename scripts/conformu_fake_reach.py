@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -117,7 +118,7 @@ class Row:
 def parse_rows(text):
     lines = (line for line in text.splitlines() if line.strip() and not line.startswith("#"))
     return [Row(r["vendor"], r["deviceType"], r["fakeHeader"], r["status"], r["reportPath"])
-            for r in csv.DictReader(lines, delimiter="\t")]
+            for r in csv.DictReader(lines, delimiter="\t", quoting=csv.QUOTE_NONE)]
 
 
 def path_filter(workflow):
@@ -210,6 +211,16 @@ def check(rows, patterns, tracked):
     return sorted(errors)
 
 
+def matrix_output(rows, patterns, runner_temp, read):
+    """The GITHUB_OUTPUT line for the files in changed.txt under runner_temp (None when it is not set)."""
+    changed = None
+    if runner_temp is not None:
+        listing = Path(runner_temp) / "changed.txt"
+        if listing.exists():
+            changed = listing.read_text(encoding="utf-8").splitlines()
+    return "rows=" + json.dumps(select_rows(rows, patterns, changed, read))
+
+
 def show(rev, path):
     result = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True, text=True)
     return result.stdout if result.returncode == 0 else None
@@ -287,6 +298,27 @@ on:
         if actual != expected:
             failures.append(f"{paths}: expected {expected}, got {actual}")
 
+    # The listing file main() reads, down to the one line GITHUB_OUTPUT takes. None: no changed.txt.
+    astro_file = SOURCES + "astroasis/driver.cpp\n"
+    listings = [(None, all_keys), ("", []), (astro_file, astro), ("\n", []), ("\n" + astro_file + "  \n\n", astro)]
+    with tempfile.TemporaryDirectory() as temp:
+        outputs = [("RUNNER_TEMP not set", matrix_output(rows, patterns, None, read), all_keys)]
+        for text, expected in listings:
+            if text is not None:
+                (Path(temp) / "changed.txt").write_text(text, encoding="utf-8")
+            outputs.append((f"changed.txt {text!r}", matrix_output(rows, patterns, temp, read), expected))
+    for name, output, expected in outputs:
+        prefix, _, value = output.partition("=")
+        if prefix != "rows" or "\n" in output or [entry["key"] for entry in json.loads(value)] != expected:
+            failures.append(f"{name}: expected one rows= line with {expected}, got {output!r}")
+
+    # A cell that starts with a quote must not take in the rows after it.
+    quoted = parse_rows("vendor\tdeviceType\tfakeHeader\tstatus\treportPath\treason\n"
+                        "one\tfocuser\tfake_one.h\tpending\t-\t\"open quote\n"
+                        "two\tfocuser\tfake_two.h\trun\treport.txt\t-\n")
+    if [row.vendor for row in quoted] != ["one", "two"]:
+        failures.append(f"A cell that starts with a quote hides rows: {quoted}")
+
     # A single broken checkout must report every kind of drift, even when other tables are incomplete.
     tracked = {SOURCES + "astroasis/a.cpp", HEADERS + "astroasis/b.h", TESTS + "fake_unknown.h",
                TESTS + "fake_rainbowastro_mount.h", TESTS + "fake_astroasis_hid.h", rows[0].report}
@@ -302,7 +334,7 @@ on:
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(f"Fake ConformU reach OK ({len(cases)} selection cases and repository drift checks)")
+    print(f"Fake ConformU reach OK ({len(cases)} selection cases, {len(outputs)} output cases, quoting and repository drift checks)")
     return 0
 
 
@@ -322,12 +354,7 @@ def main():
         for error in errors:
             print(error, file=sys.stderr)
         return int(bool(errors))
-    changed = None
-    if "RUNNER_TEMP" in os.environ:
-        listing = Path(os.environ["RUNNER_TEMP"]) / "changed.txt"
-        if listing.exists():
-            changed = listing.read_text(encoding="utf-8").splitlines()
-    print("rows=" + json.dumps(select_rows(rows, patterns, changed, show)))
+    print(matrix_output(rows, patterns, os.environ.get("RUNNER_TEMP"), show))
     return 0
 
 
