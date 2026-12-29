@@ -3585,6 +3585,43 @@ TEST_CASE("QHY Camera Driver - PulseGuide during a Disconnect is NotConnected", 
     alpacacore::vendor::qhy::set_disconnect_stop_hook_for_testing(*driver, {});
 }
 
+// Falsified by: qhy_camera_driver.cpp run_exposure() calling get_single_frame() without its StillWanted check: a stop
+// after the last poll has nothing to cancel, and the read then blocks with no frame coming.
+TEST_CASE("QHY Camera Driver - a stop between the last exposure poll and the readout never starts the readout",
+          "[qhy][camera][unit][taskclock][issue3910]") {
+    const std::string step = GENERATE("get_exposure_remaining", "get_mem_length", "wait for get_single_frame");
+    const bool disconnect = GENERATE(false, true);
+    CAPTURE(step, disconnect);
+    FakeTaskClock clock;
+    SdkGate gate;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    gate.arm(fake, step);
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &gate};
+    driver->set_connected(true);
+    driver->start_exposure(0.05, true);
+    REQUIRE(wait_until([&] { return gate.entered.load(); }));
+
+    if (disconnect) {
+        std::thread stopper([&] { driver->set_connected(false); });
+        JoinPumped joiner{clock, stopper, &gate};
+        REQUIRE(wait_until([&] { return fake.call_count("cancel_exposure") >= 1; }));
+        gate.release = true;
+        ClockPump pump(clock);
+        stopper.join();
+    } else {
+        driver->abort_exposure();
+        gate.release = true;
+        // The abort's cancel, then the body's own as it gives the read up.
+        CHECK(wait_until([&] { return fake.call_count("cancel_exposure") == 2; }));
+        CHECK_FALSE(driver->get_image_ready());
+        disconnect_stepping(clock, *driver);
+    }
+    CHECK(fake.call_count("get_single_frame") == 0);
+}
+
 TEST_CASE("QHY Camera Driver - disconnect clears an active guide pulse before the clock epoch",
           "[qhy][camera][unit][taskclock]") {
     // A monotonic clock need not start at the epoch, so no zero time may stand for "no pulse".

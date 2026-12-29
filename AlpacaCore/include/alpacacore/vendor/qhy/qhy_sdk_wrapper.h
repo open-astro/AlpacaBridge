@@ -294,10 +294,11 @@ public:
      * @brief Blocking call that waits for a single frame and copies it into buffer.
      *
      * buffer must be pre-allocated to at least get_mem_length() bytes.
-     * @return true on success, false on failure
+     * @param still_wanted  see StillWanted: false never starts the read
+     * @return true on success, false on failure or when the read was not started
      */
     virtual bool get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
-                                  uint32_t& bpp, uint32_t& channels) = 0;
+                                  uint32_t& bpp, uint32_t& channels, const StillWanted& still_wanted = nullptr) = 0;
 
     /**
      * @brief Cancel the current exposure (and discard the frame).
@@ -422,7 +423,7 @@ public:
     bool start_single_frame(const std::string& camera_id) override;
     uint32_t get_exposure_remaining(const std::string& camera_id) override;
     bool get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
-                          uint32_t& bpp, uint32_t& channels) override;
+                          uint32_t& bpp, uint32_t& channels, const StillWanted& still_wanted = nullptr) override;
     void cancel_exposure(const std::string& camera_id) override;
 
     bool guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,

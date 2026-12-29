@@ -761,10 +761,8 @@ uint32_t QHYSDKWrapper::get_exposure_remaining(const std::string& camera_id) {
     return GetQHYCCDExposureRemaining(ref.handle.get());
 }
 
-bool QHYSDKWrapper::get_single_frame(const std::string& camera_id,
-                                     uint8_t* buffer,
-                                     uint32_t& width, uint32_t& height,
-                                     uint32_t& bpp, uint32_t& channels) {
+bool QHYSDKWrapper::get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
+                                     uint32_t& bpp, uint32_t& channels, const StillWanted& still_wanted) {
     // NOTE: This is the long blocking call the per-handle call_mutex exists
     // for (see the SharedHandle comment) -- every other call on this camera
     // now queues behind it instead of racing it and wedging. cancel_exposure()
@@ -774,6 +772,11 @@ bool QHYSDKWrapper::get_single_frame(const std::string& camera_id,
     ALPACA_LOG_DEBUG("QHY", "get_single_frame: acquiring call_mutex...");
     auto ref = pimpl_->get_handle_ref(camera_id);
     std::lock_guard<std::mutex> call_lock(*ref.call_mutex);
+    // After the wait for the mutex: a stop that arrived during it cancelled nothing, so the read must not start
+    // (#3910).
+    if (still_wanted && !still_wanted()) {
+        return false;
+    }
     ALPACA_LOG_DEBUG("QHY", "get_single_frame: call_mutex acquired, calling GetQHYCCDSingleFrame...");
     // #3878: as a HandleCall, but an unplug also cancels the download, or the SDK's teardown would wait it out.
     const auto frame = unplug().gate.enter_frame(ref.usb);

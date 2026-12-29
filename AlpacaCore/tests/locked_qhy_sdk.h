@@ -165,8 +165,10 @@ public:
         return locked([&] { return inner_.get_exposure_remaining(camera_id); });
     }
     bool get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
-                          uint32_t& bpp, uint32_t& channels) override {
-        return locked([&] { return inner_.get_single_frame(camera_id, buffer, width, height, bpp, channels); });
+                          uint32_t& bpp, uint32_t& channels,
+                          const vendor::qhy::StillWanted& still_wanted = nullptr) override {
+        return locked(
+            [&] { return inner_.get_single_frame(camera_id, buffer, width, height, bpp, channels, still_wanted); });
     }
     void cancel_exposure(const std::string& camera_id) override {
         // open-astro#339: its OWN mutex, not the shared one.

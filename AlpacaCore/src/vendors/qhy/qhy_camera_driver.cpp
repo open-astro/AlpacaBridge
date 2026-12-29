@@ -1664,14 +1664,26 @@ private:
         // Caught like every other SDK call in the body (#2292): the wrapper throws NotConnected once the handle is
         // closed; the session keeps its text as the failure.
         std::string frame_error;
+        // Asked right before the read starts (#3910): a stop since the last poll cancelled nothing, so the read would
+        // block with no frame coming.
+        bool stopped = false;
+        const auto still_wanted = [&] {
+            stopped = c.stop_reason() != util::StopReason::None || stop_token_ == c.token();
+            return !stopped;
+        };
         try {
-            ok = sdk_.get_single_frame(request.id, buffer.data(), frame.width, frame.height, frame.bpp, frame.channels);
+            ok = sdk_.get_single_frame(request.id, buffer.data(), frame.width, frame.height, frame.bpp, frame.channels,
+                                       still_wanted);
         } catch (const std::exception& e) {
             frame_error = e.what();
             ALPACA_LOG_WARN("QHY", "get_single_frame failed: " + frame_error);
             if (const std::string lost = settled_loss_evidence(c, link_word, request.id, &e); !lost.empty()) {
                 frame_error = lost;
             }
+        }
+        if (stopped) {
+            cancel_sdk_exposure(request.id, "after a stop before the readout");
+            return;
         }
         ALPACA_LOG_DEBUG("QHY", "exposure body: get_single_frame returned ok=" + std::string(ok ? "true" : "false"));
         if (!ok) {
@@ -1865,8 +1877,9 @@ private:
     bool exposure_range_valid_{false};
     std::atomic<bool> mode_change_active_{false};  // Polling pauses only for the transaction, not a failed range.
     // The session token of the exposure an AbortExposure or a disconnect stopped (CaptureSession::begin_stop()), so
-    // its body publishes nothing after the stop. State lock.
-    std::uint64_t stop_token_{0};
+    // its body publishes nothing after the stop. Written under the state lock; the body also reads it inside the SDK
+    // wrapper, right before the frame read starts, where it may take no driver lock.
+    std::atomic<std::uint64_t> stop_token_{0};
     mutable std::mutex test_hook_mutex_;
     std::function<void()> disconnect_stop_hook_;  // test-only, guarded by test_hook_mutex_
 
