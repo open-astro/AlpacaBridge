@@ -3032,7 +3032,8 @@ private:
         bool restored = false;
     };
 
-    // Starts the cap body of `cap`. With no driver mutex; the MoveAxis still holds initiator_mutex_.
+    // Starts the cap body of `cap`. With no driver mutex. A MoveAxis still holds initiator_mutex_; a landing move
+    // (#3921) does not, and the ticket stops its start once a newer command has retired it.
     void start_move_axis_cap(const CapStart& cap) {
         const int axis = cap.ticket.axis;
         const std::uint64_t move_id = cap.move_id;
@@ -3048,8 +3049,9 @@ private:
 
     // The stop of a move whose cap the slot refused (fail closed), as MoveAxis(axis, 0): the axis's rate 0, then RA's
     // tracking mode back, only while the move is still the axis's latest and jogging, so it never follows a newer
-    // command on the wire. The caller's initiator_mutex_ keeps every newer command out meanwhile; the move id checks
-    // the turn as well. A stop that throws leaves the axis reading as moving and throws.
+    // command on the wire. The move id is checked at the turn, and again after the exchange: a landing move's caller
+    // does not hold initiator_mutex_ (#3921), so a newer MoveAxis can take the axis in between and then owns its flags.
+    // A stop that throws leaves the axis reading as moving and throws.
     bool stop_refused_cap(int axis, std::uint64_t move_id) {
         std::unique_lock<std::mutex> lock(mutex_);
         int restore_mode = 0;
@@ -3070,7 +3072,7 @@ private:
                     }
                 }
             });
-        if (!sent) return false;
+        if (!sent || manual_axis_move_id_[axis] != move_id) return sent;
         move_axis_leases().note_axis_stopped(axis);  // #2856: the MoveAxis throws, so no route notes this stop
         manual_axis_slewing_[axis] = false;
         if (!restored) note_blind_stop_locked();
@@ -3087,8 +3089,9 @@ private:
     // #2412: a rate command that threw may still have reached the handset (the write went out and only the reply
     // failed), so the axis may be moving: a start that took effect, or a stop that did not. Fail closed: the axis keeps
     // reading as moving and is capped by a new cap body, which stops it once its 60 s run out. Only for this move (a
-    // start's claim is not lost; a stop claims nothing and its caller still holds the initiator lock) and a link still
-    // up: over a lost link the flag is the relink stop's record. Returns the cap to start once mutex_ is released.
+    // start's claim is not lost; a stop claims nothing and its caller still holds the initiator lock; a landing move
+    // passes no claim and checks the axis's move id, #3921) and a link still up: over a lost link the flag is the
+    // relink stop's record. Returns the cap to start once mutex_ is released.
     std::optional<CapStart> bound_unknown_rate_outcome_locked(int axis, const std::optional<util::MotionClaim>& claim) {
         if ((claim && claim_lost_locked(*claim)) || !connected_.load() || link_lost()) {
             return std::nullopt;
@@ -3098,13 +3101,20 @@ private:
         return CapStart{ticket, ++manual_axis_move_id_[axis]};
     }
 
+    // A landing move that no MoveAxis started (#3921). Its cap has no news for Slewing when it stops the axis.
+    std::optional<CapStart> bound_failed_landing_move_locked(int axis) {
+        const std::optional<CapStart> bound = bound_unknown_rate_outcome_locked(axis, std::nullopt);
+        if (bound) cap_explained_move_id_[axis] = bound->move_id;
+        return bound;
+    }
+
     // With no driver mutex. A cap that cannot start adds its own failure to nothing: the caller's exception is the one
     // thrown (the refusal already stopped the axis or tried).
     void start_cap_after_failed_rate(const CapStart& cap) {
         try {
             start_move_axis_cap(cap);
         } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("SynScan", std::string("MoveAxis after a failed rate command: ") + e.what());
+            ALPACA_LOG_WARN("SynScan", std::string("After a failed rate command: ") + e.what());
         }
     }
 
@@ -3198,10 +3208,13 @@ private:
         }
         // #4014: a slew or Park that waits to replace this jog owns Slewing by now.
         const bool replaced = parking_ || refining_locked();
-        if (!replaced) {
-            last_slew_error_ = text;
+        const bool stopped = outcome == util::MoveAxisCap::Outcome::Stopped;
+        // #3921: Slewing already raises why this axis ran on. A stop that is verified adds nothing to that.
+        const bool explained = cap_explained_move_id_[axis] == move_id;
+        if (!replaced && !(stopped && explained)) {
+            last_slew_error_ = explained && !last_slew_error_.empty() ? last_slew_error_ + "; " + text : text;
         }
-        if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
+        if (!stopped) {
             ALPACA_LOG_WARN("SynScan", text);
             return;
         }
@@ -4230,6 +4243,30 @@ private:
                 signed_rate = -signed_rate;
             }
         }
+        const auto move_time = std::chrono::milliseconds(static_cast<int>(seconds * 1000.0));
+        const std::uint64_t move_id = manual_axis_move_id_[axis];
+        try {
+            return run_nudge_locked(lock, axis, signed_rate, move_time, claim, ctx);
+        } catch (...) {
+            // #3921: a start or a stop that failed may leave the axis running, so it is capped as a failed MoveAxis is,
+            // and a Disconnect or a lost link owes it the stop. A lost claim changes nothing: only a MoveAxis on this
+            // axis replaces the move by itself (a slew's GOTO can be lost too), and it takes a new id. mutex_ has been
+            // held since the turn ended, so a command queued behind it finds the axis reading as moving.
+            if (manual_axis_move_id_[axis] == move_id) {
+                if (const std::optional<CapStart> bound = bound_failed_landing_move_locked(axis)) {
+                    without_lock(lock, [&] { start_cap_after_failed_rate(*bound); });
+                }
+            }
+            throw;
+        }
+    }
+
+    // The timed move of nudge_axis_locked(): start, wait and stop in one wire turn. Throws when the axis may still run.
+    bool run_nudge_locked(std::unique_lock<std::mutex>& lock, int axis, double signed_rate,
+                          std::chrono::milliseconds move_time, const util::MotionClaim& claim,
+                          util::OperationContext* ctx) {
+        auto& protocol = SynScanProtocolWrapper::instance();
+        const std::uint64_t move_id = manual_axis_move_id_[axis];
         // The wire turn is kept from the start command to the stop: the move can then never end without its stop, and
         // a newer initiator's commands, queued behind it, follow the stop. A newer initiator claims before it takes
         // its ticket and so wakes the wait below at once (the slot's wait_for() or motion_cv_), which bounds the hold
@@ -4242,7 +4279,6 @@ private:
         }
         without_lock(lock, [&] { protocol.move_axis_variable_rate(axis, signed_rate); });
         bool keep = true;
-        const auto move_time = std::chrono::milliseconds(static_cast<int>(seconds * 1000.0));
         if (ctx != nullptr) {
             lock.unlock();
             keep = ctx->wait_for(move_time);
@@ -4272,7 +4308,10 @@ private:
             }
         }
         if (!stopped) {
-            note_stop_unverified_locked(/*stop_went_out=*/false);
+            // RA runs at the move's rate in place of tracking. A newer MoveAxis on it restores the mode itself.
+            if (axis == 0 && tracking_mode_cached_ > 0 && manual_axis_move_id_[0] == move_id) {
+                ra_stop_unconfirmed_ = true;
+            }
             throw AlpacaException("Landing move stop failed on axis " + std::to_string(axis) + ": " + stop_error);
         }
         if (axis == 1 || tracking_mode_cached_ <= 0) {
@@ -5914,6 +5953,9 @@ private:
     // Bumped by every MoveAxis on the axis: the cap's stop touches the axis flags after its send only while this is
     // the move it stopped (decision 0016 rule 6), so a renewal that lands during that exchange keeps its own flags.
     std::uint64_t manual_axis_move_id_[2] = {0, 0};
+    // #3921: per axis, the move whose cap needs no text of its own when it stops the axis: a landing move, whose slew
+    // has failed with the reason.
+    std::uint64_t cap_explained_move_id_[2] = {0, 0};
     // #2412 (#2396 AB-9): a GOTO, Park, MoveAxis or pulse guide was running when the link dropped. Taken by the
     // exchange that met the loss (#3709) or by a Connect or a Disconnect over the lost link, before the motion flags
     // are cleared, and kept until the stops are sent as the first commands after the next Connect's echo test. A stop
