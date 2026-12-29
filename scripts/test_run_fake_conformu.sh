@@ -60,6 +60,7 @@ done
 if [ "${command}" = conformance ]; then
   if [ "${STUB_FAIL}" = conformance ]; then echo "Your device had 1 issue" > "${log}"; exit 1; fi
   echo "Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!" > "${log}"
+  echo "min pool threads: ${DOTNET_ThreadPool_ForceMinWorkerThreads:-default}" >> "${log}"
 elif [ "${STUB_FAIL}" = alpacaprotocol ]; then
   {
     echo "04:41:30.253 PUT AveragePeriod                   ISSUE    Parameter AveragePeriod (Bad casing) - Expected HTTP status: 400 (BadRequest) but received status: 200 (OK)."
@@ -97,6 +98,8 @@ finding="ISSUE    Parameter AveragePeriod (Bad casing)"
 
 run none focuser
 check "a row with only information messages passes (got ${rc})" [ "${rc}" -eq 0 ]
+check "ConformU starts with 64 pool threads (#4304)" \
+  grep -qx "min pool threads: 40" "${tmp}/out/Stub/Fake/Focuser.txt"
 check "the protocol report starts with the FAKE REPORT line" grep -q "^FAKE REPORT: " <(head -1 "${report}")
 check "a row that is not a cover keeps ConformU's timeout" [ "$(grep -c "timeout\|Timeout" "${report}")" -eq 0 ]
 

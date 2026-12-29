@@ -219,6 +219,8 @@ A full telescope run takes ~22 minutes; Bash tool calls cap at 10 minutes and ki
 ssh astro@<host> 'mkdir -p ~/cu && rm -f ~/cu/done ~/cu/conformu.txt ~/cu/stdout.log && cat > ~/cu/run.sh <<'"'"'EOF'"'"'
 #!/bin/bash
 D=/home/astro/cu
+# Keeps ConformU's camera test from timing its own wait for a .NET thread (#4304; the value is hexadecimal).
+export DOTNET_ThreadPool_ForceMinWorkerThreads=40
 /home/astro/conformu/conformu conformance "http://localhost:6800/api/v1/<type>/<n>" -n "$D/conformu.txt" > "$D/stdout.log" 2>&1 &
 CP=$!
 if [ "<type>" = telescope ] || [ "<type>" = dome ] || [ "<type>" = rotator ]; then
