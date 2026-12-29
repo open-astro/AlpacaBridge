@@ -5085,8 +5085,10 @@ TEST_CASE("QHY Camera Driver - CoolerOn=true between two PWM zero attempts ends 
     driver->set_connected(true);
     REQUIRE(clock.wait_for_waiters(2, seconds(2)));
     driver->set_cooler_on(false);
-    REQUIRE(wait_until([&] { return sdk.pwm_attempts.load() == 1; }));  // the clock stands still: it waits to retry
-    cooler_on_stepping(clock, *driver);
+    REQUIRE(wait_until([&] { return sdk.pwm_attempts.load() == 1; }));
+    // The clock stands still, so the ON always comes inside the pause before the retry; stepping it here could run the
+    // pause out before a slow host gets to the ON.
+    driver->set_cooler_on(true);
     step_until(clock, [&] { return !sdk.off_running->load(); });
     REQUIRE_FALSE(sdk.off_running->load());
     CHECK(sdk.pwm_attempts.load() == 1);
