@@ -59,15 +59,7 @@ WireMount make_mount(FakeTaskClock& clock) {
             .traits = {.jog_rate = 256 * 15.0 / 3600}};
 }
 
-}  // namespace
-
-TEST_CASE("iOptron - seeded commands keep the reported motion consistent with the mount",
-          "[ioptron][telescope][unit][ioptron-sequence]") {
-    alpacacore::test::run_mount_sequences({3547u, 2097u, 2459u, 2362670959u},
-                                          [] { return std::make_unique<WireSequence>(make_mount); });
-}
-
-TEST_CASE("iOptron - shared motion scenarios", "[ioptron][telescope][unit][mount-scenarios]") {
+void run_shared_scenarios(std::size_t half) {
     alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); },
                                           {.skips =
                                                {
@@ -76,7 +68,26 @@ TEST_CASE("iOptron - shared motion scenarios", "[ioptron][telescope][unit][mount
                                                    {Scenario::LostCapStopRaises, kBlind},
                                                    {Scenario::LostJogReply, kBlind},
                                                },
-                                           .one_mount_per_bridge = true});
+                                           .one_mount_per_bridge = true,
+                                           .part = half,
+                                           .parts = 2});
+}
+
+}  // namespace
+
+TEST_CASE("iOptron - seeded commands keep the reported motion consistent with the mount",
+          "[ioptron][telescope][unit][ioptron-sequence]") {
+    alpacacore::test::run_mount_sequences({3547u, 2097u, 2459u, 2362670959u},
+                                          [] { return std::make_unique<WireSequence>(make_mount); });
+}
+
+// Two cases: under the nightly sanitizers the whole set takes about the 900 s that run_all_tests.sh allows one case.
+TEST_CASE("iOptron - shared motion scenarios", "[ioptron][telescope][unit][mount-scenarios]") {
+    run_shared_scenarios(0);
+}
+
+TEST_CASE("iOptron - shared motion scenarios, second half", "[ioptron][telescope][unit][mount-scenarios]") {
+    run_shared_scenarios(1);
 }
 
 // #4029, #4032: the Disconnect ends the Tracking restore of the AbortSlew, and the stop that the next Connect sends for

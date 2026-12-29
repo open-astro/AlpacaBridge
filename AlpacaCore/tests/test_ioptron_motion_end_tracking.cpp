@@ -106,7 +106,7 @@ struct Rig {
         }
     }
     bool stop_check_ends() {
-        return step_until(clock, [&] { return !slewing_error().empty() || !driver->get_slewing(); }, {.limit = 10s});
+        return step_until(clock, [&] { return alpacacore::test::slewing_over(*driver); }, {.limit = 10s});
     }
     // The blocking slew, which fails.
     void failing_slew(const std::function<void()>& slew) {

@@ -140,8 +140,7 @@ struct MovingRig {
     }
 
     std::string ends() {
-        REQUIRE(step_until(clock, [&] { return !slewing_error(*driver).empty() || !driver->get_slewing(); },
-                           {.limit = 120s}));
+        REQUIRE(step_until(clock, [&] { return alpacacore::test::slewing_over(*driver); }, {.limit = 120s}));
         return slewing_error(*driver);
     }
 

@@ -125,6 +125,10 @@ struct ScenarioTable {
     bool one_mount_per_bridge = false;
     /// When not empty, the only scenarios that run: for a second model of a mount that already runs them all.
     std::vector<Scenario> only{};
+    /// Runs every `parts`th scenario from number `part`. A mount whose full set comes near run_all_tests.sh's per-test
+    /// limit under the nightly sanitizers splits it over several cases, one per part.
+    std::size_t part = 0;
+    std::size_t parts = 1;
 };
 
 class MountScenarios {
@@ -134,7 +138,9 @@ public:
     /// Runs every scenario on a new mount from `make`, each in its own section, except those `table` skips.
     static void run(const Make& make, const ScenarioTable& table) {
         const auto& skips = table.skips;
+        std::size_t number = 0;
         for (const auto& [scenario, name, body] : all(make)) {
+            if (number++ % table.parts != table.part) continue;
             if (!table.only.empty() && std::count(table.only.begin(), table.only.end(), scenario) == 0) continue;
             DYNAMIC_SECTION(name) {
                 const auto skip = std::find_if(skips.begin(), skips.end(),

@@ -170,7 +170,9 @@ TEST_CASE("SkyWatcher snapshot - getters and DeviceState make no device transact
         CAPTURE(name);
         // The time shows a read that waits behind a transaction; the count below shows one that sends its own. The
         // mount is slow in every try, so a try that a busy host stopped for longer than kLatency is repeated too.
-        CHECK(returns_within(kGetterBudget, call));
+        // Not kGetterBudget: the sanitizers alone can make DeviceState slower than that, and one transaction takes
+        // kLatency.
+        CHECK(returns_within(kLatency * 3 / 4, call));
     }
     CHECK(mount.transactions_served() == before);
     mount.set_reply_latency(milliseconds(0));
