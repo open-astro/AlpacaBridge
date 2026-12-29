@@ -156,6 +156,26 @@ TEST_CASE("OnStep snapshot - a write is read back at once and a poll that sample
     CHECK(std::abs(rig.driver->get_right_ascension() - 12.0) < 1e-6);  // the mount's own answer again
 }
 
+// OnStepX 10.30h answers :GZ# `360*00:00` at home (a DIY controller): the wrapper wraps the azimuth into [0, 360), so
+// the connect's read, the poll frame and a read after a slew all say 0.
+// Falsified by: get_alt_az() in onstep_protocol_wrapper.cpp passing the parsed azimuth through (Azimuth reads 360).
+TEST_CASE("OnStep snapshot - an azimuth of 360 at home reads 0", "[onstep][telescope][snapshot]") {
+    Rig rig;
+    rig.mount->az_text = "360*00:00#";
+    rig.connect();
+    rig.pause();
+    CHECK(rig.driver->get_azimuth() == 0.0);  // the connect's read
+    rig.mount->az_text = "180*00:00#";
+    REQUIRE(rig.tick());
+    REQUIRE(rig.driver->get_azimuth() == Approx(180.0));
+    rig.mount->az_text = "360*00:00#";
+    REQUIRE(rig.tick());
+    CHECK(rig.driver->get_azimuth() == 0.0);  // the poll frame
+    rig.mount->az_text = "359*59:59#";
+    REQUIRE(rig.tick());
+    CHECK(rig.driver->get_azimuth() == Approx(360.0 - 1.0 / 3600.0).margin(1e-9));  // just under 360 stays
+}
+
 TEST_CASE("OnStep snapshot - DeviceState TimeStamp is when the poll measured, not when it was asked",
           "[onstep][telescope][snapshot]") {
     Rig rig;

@@ -44,7 +44,7 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 | `:GX93#` / `:GXE4#` | base slew period in us/step / axis 1 steps per degree (park and home bound, #2296; GOTO bound, #3755) | `n.nnn#` / `n#` | `#`-terminated, at connect; a reply that does not parse, or `0`, keeps 20 minutes for a park or home and 120 s for a GOTO |
 | `:MNe#` / `:MNw#` | GOTO the current RA/Dec on the east / west side of the pier (the flip, #2179; OnStepX) | one digit, codes as `:MS#` | bare digit, no `#` (suppressFrame, like `:MS#`); `0` accepted; with the flips off the firmware answers the unknown-command `0`, so only a `CanSetPierSide` mount sends it |
 | `:GRa#` / `:GDe#` | RA / Dec | `HH:MM:SS.SSSS#` / `sDD*MM:SS.SSS#` | `#`-terminated. Not in the reference: aliases of `:GRH#`/`:GDH#` (OnStepX `Mount.command.cpp`, the `'a'`/`'e'` parameter) |
-| `:GA#` / `:GZ#` | altitude / azimuth | `sDD*MM#` or `sDD*MM'SS#` / `DDD*MM#` or `DDD*MM'SS#` | `#`-terminated |
+| `:GA#` / `:GZ#` | altitude / azimuth | `sDD*MM#` or `sDD*MM'SS#` / `DDD*MM#` or `DDD*MM'SS#` | `#`-terminated; OnStepX 10.30h answers `360*00:00` at home, so `get_alt_az()` wraps the azimuth into [0, 360) once and every reader sees 0 |
 | `:Gh#` / `:Go#` | horizon / overhead limit (MoveAxis gate, #1378) | `sDD*#` / `DD*#` | `#`-terminated |
 | `:GS#` | sidereal time | `HH:MM:SS#` | `#`-terminated |
 | `:Gt#` / `:Gg#` | latitude / longitude (west-positive on the wire) | `sDD*MM#` / `sDDD*MM#` | `#`-terminated |
@@ -96,7 +96,7 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 `:MS#` refusal digits (OnStepX `Goto.command.cpp`, OnStep `Command.ino`; the same digits follow
 `E` in a `:CM#` failure): `1` below the horizon limit, `2` above the overhead limit, `3` controller
 in standby, `4` parked or parking (OnStepX leaves the park running), `5` GOTO in progress (OnStepX
-also stops the running GOTO), `6` outside limits, `7` hardware fault, `8` already in motion, `9`
+also stops the running GOTO), `6` outside limits (OnStepX answers it for any `Limits::isGotoError()`, `Goto.cpp:448`, `Limits.cpp:273`: an open limit switch, an NV or init error, no date/time; with `:GU#` general error 3 showing, the GOTO refusal names the switch, "outside the limits (:GU# general error 3, at a limit switch)", `send_goto_locked()`), `7` hardware fault, `8` already in motion, `9`
 unspecified.
 
 `:GE#` codes the driver acts on (the full list is in the command reference): `00` none and `25`

@@ -14,6 +14,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/pointing.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
@@ -1015,7 +1016,9 @@ public:
             throw AlpacaException("Invalid OnStep Alt/Az response");
         }
         altaz.altitude_degrees = alt.value();
-        altaz.azimuth_degrees = az.value();
+        // OnStepX 10.30h answers `360*00:00` at home (a DIY controller, 2026-12): Mount.command.cpp:171 normalizes
+        // the azimuth, but the DMS text of a value just under 360 rounds up to 360. Every reader gets [0, 360).
+        altaz.azimuth_degrees = util::wrap_degrees(az.value());
         return altaz;
     }
 

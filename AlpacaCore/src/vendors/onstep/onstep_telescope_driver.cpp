@@ -4242,20 +4242,25 @@ private:
     // `command`: the GOTO command that was refused (:MS#, or :MNe#/:MNw# for the SideOfPier flip; same digits).
     // `parking`: the frame shows a park running, so a '4' is not InvalidWhileParked (#3018: OnStepX refuses a GOTO
     // during a park and the park runs on).
+    // `limit_cause`: appended to the '6' reason. OnStepX answers '6' for any `Limits::isGotoError()` (Goto.cpp:448,
+    // Limits.cpp:273: an open limit switch, an NV or init error, no date/time), not only for a target outside the
+    // limits.
     static AlpacaException slew_refused(const char* who, const std::string& reply, const char* command = ":MS#",
-                                        bool parking = false) {
-        return digit_refused(who, RefusedCommand::Goto, reply.empty() ? '?' : reply[0], reply, command, parking);
+                                        bool parking = false, const std::string& limit_cause = std::string()) {
+        return digit_refused(who, RefusedCommand::Goto, reply.empty() ? '?' : reply[0], reply, command, parking,
+                             limit_cause);
     }
 
     // The :MS# digits, also behind the E of a :CM# refusal (OnStep Command.ino).
     enum class RefusedCommand : std::uint8_t { Goto, Sync };  // :MS# and :CM#
 
     static AlpacaException digit_refused(const char* who, RefusedCommand refused, char code, const std::string& reply,
-                                         const char* goto_command = ":MS#", bool parking = false) {
+                                         const char* goto_command = ":MS#", bool parking = false,
+                                         const std::string& limit_cause = std::string()) {
         const bool is_goto = refused == RefusedCommand::Goto;
         const char* what = is_goto ? "GOTO" : "sync";
         const char* command = is_goto ? goto_command : ":CM#";
-        const char* why = "an unknown reason";
+        std::string why = "an unknown reason";
         switch (code) {
             case '1':
                 why = "the target is below the horizon limit";
@@ -4273,7 +4278,7 @@ private:
                 why = is_goto ? "a GOTO was already running, and the mount stopped it" : "a GOTO is running";
                 break;
             case '6':
-                why = "the target is outside the limits";
+                why = "the target is outside the limits" + limit_cause;
                 break;
             case '7':
                 why = "a hardware fault";
@@ -4618,7 +4623,12 @@ private:
                 throw AlpacaException(std::string(context) + ": no " + command + " reply before the timeout",
                                       AlpacaError::DriverException);
             }
-            throw slew_refused(context, reply, command, frame_status_locked().is_parking);
+            // '6' is also what OnStepX answers while a limit switch is open: the text then names it, as the Tracking
+            // refusal does (only the '6' reason takes the cause).
+            throw slew_refused(context, reply, command, frame_status_locked().is_parking,
+                               limit_switch_open_locked() ? stop_code_suffix(kGeneralErrorLimitSense,
+                                                                             limit_stop_reason(kGeneralErrorLimitSense))
+                                                          : std::string());
         }
         goto_bound_taken_ = goto_bound_;
         goto_deadline_ = clock_.now() + goto_bound_taken_;
