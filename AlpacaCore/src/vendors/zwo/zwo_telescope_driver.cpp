@@ -2805,16 +2805,19 @@ public:
         } catch (const std::exception&) {
             return;
         }
+        // Held until Tracking is back: a MoveAxis that comes meanwhile would save the Tracking that this jog dropped as
+        // the state to put back. One that came first has moved the epoch once it releases the lock.
+        const std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
         std::optional<bool> restore_tracking;
         std::uint64_t client_tracking_writes = 0;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             if (slew_error_epoch_ != sync_epoch) return;
-            // A cap stop already past its gate is waited for first, with the caps left alone: a command that comes
-            // during the wait owns the axes, and a jog it leaves keeps its cap. The caps end with the flags, in one
+            // A cap stop already past its gate is waited for first, with the caps left alone: a PulseGuide that comes
+            // during the wait owns the axes, and the jog it leaves keeps its cap. The caps end with the flags, in one
             // section, so a cap body that reaches its gate later finds no jog and sends nothing.
             pulse_send_cv_.wait(lock, [this] { return cap_stops_in_flight_ == 0; });
-            if (slew_error_epoch_ != sync_epoch) return;  // a command came during the wait
+            if (slew_error_epoch_ != sync_epoch) return;  // a PulseGuide came during the wait
             move_axis_cap_.cancel(0);
             move_axis_cap_.cancel(1);
             for (const int axis : {0, 1}) {  // #2856: no route notes this stop, so the driver ends the book's MoveAxis
@@ -4711,6 +4714,7 @@ private:
     std::condition_variable pulse_send_cv_;
     // Orders initiators (open-astro#2073): SlewAsync holds it across the claim and goto_slot_.start(); Park, FindHome,
     // MoveAxis and AbortSlew from before fence_goto() until their own command is sent, so no GOTO claims in between.
+    // A Sync whose ":Q" stopped a jog holds it while it ends that jog and puts Tracking back (#3905).
     // Lock order: first, then pulse_start_mutex_, target_write_mutex_, pulse_mutex_, the protocol mutex and mutex_
     // last (the leaf). Not a state lock: no getter takes it, so it may be held across wire I/O, including the
     // pulse-send wait in end_pulses(). Never taken by a body, fence_goto(), a getter or set_connected(), except the

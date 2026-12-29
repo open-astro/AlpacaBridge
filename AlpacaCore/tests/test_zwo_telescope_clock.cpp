@@ -3217,6 +3217,47 @@ TEST_CASE("ZWO telescope clock - a Sync whose own stop ends a MoveAxis leaves Sl
     CHECK(rig.mount.tracking());  // the state before the MoveAxis
 }
 
+// #3905: a client can renew its MoveAxis while the Sync puts Tracking back. The renewal must not take the Tracking that
+// the first jog dropped as the state before the MoveAxis.
+TEST_CASE("ZWO telescope clock - a MoveAxis during the Tracking restore of a Sync keeps the saved Tracking (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.mount.set_position(12.0, 45.0);
+    rig.mount.set_tracking(true);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.mount.set_tracking(false);  // as a mount that drops Tracking for a jog
+    rig.await_poll_resumed();
+    rig.advance(250ms);                          // a poll reads it
+    rig.mount.override_reply(":SMMC", "e4", 1);  // the mount refuses a Sync while it moves
+    rig.mount.hold_reply(":Te");
+    auto& sync = rig.call([&] {
+        try {
+            rig.driver->sync_to_coordinates(12.0, 46.0);
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): superseded by the renewal below
+        }
+    });
+    REQUIRE(rig.mount.wait_for_count(":Q", 1, kReal));
+    rig.wait_for_blocked_caller(2);  // the Sync, besides the poll loop and the jog's cap body
+    rig.clock.advance(200ms);
+    REQUIRE(rig.mount.wait_until_held(kReal));  // the restore is on the wire
+    const int jogs = rig.mount.count(":Me");
+    auto& renewal = rig.call([&] { rig.driver->move_axis(0, 1.0); });
+    // Real time for a renewal that does not wait for the restore to read Tracking (a rendezvous, not a driver timer).
+    std::this_thread::sleep_for(300ms);
+    rig.mount.release();
+    REQUIRE(ready(renewal, kReal));
+    renewal.get();
+    CHECK(rig.mount.count(":Me") == jogs + 1);
+    for (int n = 0; n < 40 && !ready(sync, 50ms); ++n) rig.clock.advance(200ms);
+    REQUIRE(ready(sync, kReal));
+    sync.get();
+    REQUIRE(rig.mount.jogging());
+    rig.driver->move_axis(0, 0.0);
+    CHECK_FALSE(rig.mount.jogging());
+    CHECK(rig.mount.tracking());  // the state before the first MoveAxis
+}
+
 // #2856, #3905: the Sync's stop ends the MoveAxis in the lease book too. Else the lease runs out later and stops an
 // axis that only a guide pulse moves.
 TEST_CASE("ZWO telescope clock - a Sync whose own stop ends a MoveAxis ends it in the lease book (#3905)",
