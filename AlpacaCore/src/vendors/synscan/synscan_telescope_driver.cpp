@@ -2371,9 +2371,6 @@ public:
                 // The mount may still be moving: leave Slewing and the rest of the slew state as they were.
                 throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
             }
-            // #3905: only answered stops end the caps. mutex_ has been held since the turn ended, so a cap stop queued
-            // behind it finds its body cancelled.
-            move_axis_cap_.cancel_all();
             hold_tracking_reads_locked();  // the stops went out: the handset reads a moving mode while the axes settle
             if (was_moving) {
                 quiet_polls_after_stop_locked();
@@ -2395,6 +2392,10 @@ public:
                 // body runs and raises the failure it keeps.
                 // A retried AbortSlew clears the earlier failure (#575); the verify stores its own.
                 last_slew_error_.clear();
+                // A jog's cap that has to stop its axis after this has no news for Slewing (#3921).
+                for (const int axis : {0, 1}) {
+                    if (manual_axis_slewing_[axis]) cap_explained_move_id_[axis] = manual_axis_move_id_[axis];
+                }
                 // Taken after the stop's cancel: only a newer command or a later stop ends the check.
                 const util::MotionClaim verify_claim = motion_owner_.observe(util::MotionOwner::kBothAxes);
                 abort_verify_claim_ = verify_claim;  // Slewing holds true until the verify ends
@@ -2424,7 +2425,7 @@ public:
     }
 
     // The AbortSlew state once its stops are verified, or sent with nothing moving: Slewing false and the motion state
-    // clear. mutex_ held.
+    // clear. The handset need not answer the stops, so only here do the jogs' caps end (#3921). mutex_ held.
     void publish_abort_stopped_locked() {
         cancel_motion_locked(util::MotionOwner::kBothAxes);
         set_slewing_locked(false);
@@ -2435,8 +2436,7 @@ public:
         last_slew_error_.clear();
         slew_hold_.clear();
         position_override_until_ = util::TaskClock::clock::time_point::min();
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
+        clear_jogs_locked();
     }
 
     // The slew-slot body of an AbortSlew that stopped a motion (#3202): verifies the stop as abort_slew() did inline
@@ -3187,7 +3187,8 @@ private:
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
         }
         // #4014: a slew or Park that waits to replace this jog owns Slewing by now.
-        const bool replaced = parking_ || refining_locked();
+        // #3921: during an AbortSlew's stop check, that check reports.
+        const bool replaced = parking_ || refining_locked() || abort_verifying_locked();
         const bool stopped = outcome == util::MoveAxisCap::Outcome::Stopped;
         // #3921: Slewing already raises why this axis ran on. A stop that is verified adds nothing to that.
         const bool explained = cap_explained_move_id_[axis] == move_id;
@@ -5927,7 +5928,7 @@ private:
     // the move it stopped (decision 0016 rule 6), so a renewal that lands during that exchange keeps its own flags.
     std::uint64_t manual_axis_move_id_[2] = {0, 0};
     // #3921: per axis, the move whose cap needs no text of its own when it stops the axis: a landing move, whose slew
-    // has failed with the reason.
+    // has failed with the reason, or a move that an AbortSlew was to stop.
     std::uint64_t cap_explained_move_id_[2] = {0, 0};
     // #2412 (#2396 AB-9): a GOTO, Park, MoveAxis or pulse guide was running when the link dropped. Taken by the
     // exchange that met the loss (#3709) or by a Connect or a Disconnect over the lost link, before the motion flags

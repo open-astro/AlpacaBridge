@@ -3250,6 +3250,97 @@ constexpr int kDecMotor = 17;
 
 }  // namespace
 
+// #3921: the handset need not answer the stops of an AbortSlew, so only the stop check can end the time limit. The
+// mount moves on through every stop of the check; AbortSlew sends fixed-rate stops, so the variable-rate ones are the
+// time limit's.
+TEST_CASE("SynScan MoveAxis - an AbortSlew the mount ignores leaves the time limit running",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.start_move(0);
+    rig.st->drift_counts.store(2000);
+    REQUIRE_NOTHROW(rig.call_parked([&] { rig.driver->abort_slew(); }));
+    std::string message;
+    SECTION("until its end") {
+        rig.advance(std::chrono::seconds(20));
+        CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+        CHECK(message == alpacacore::util::kStopNotVerifiedText);
+        CHECK(rig.stops(kRaMotor) == 0);
+        rig.st->drift_counts.store(0);
+        rig.advance(std::chrono::seconds(45));
+        CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+        CHECK(message == alpacacore::util::kStopNotVerifiedText);  // the stop that lands at last has no news
+    }
+    SECTION("also after a newer MoveAxis on the other axis has ended the stop check") {
+        rig.st->drift_counts.store(0);
+        rig.start_move(1);
+        REQUIRE_NOTHROW(rig.driver->move_axis(1, 0.0));
+        CHECK(read_slewing(*rig.driver) == SlewingRead::True);  // the RA axis: no check has verified its stop
+        rig.advance(std::chrono::seconds(65));
+        CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+    }
+    SECTION("also when its own stop fails") {
+        rig.advance(std::chrono::seconds(70));
+        CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+        CHECK(
+            message.starts_with(std::string(alpacacore::util::kStopNotVerifiedText) + "; MoveAxis on axis 0 ran 60 s"));
+    }
+    CHECK(rig.stops(kRaMotor) >= kStopCommands);
+}
+
+// A time limit that ends inside the AbortSlew's stop check stops its axis again, and leaves the outcome to the check:
+// Slewing raises nothing for a stop that lands, nor for one that fails while the check still runs (#3921).
+TEST_CASE("SynScan MoveAxis - a time limit that ends during an AbortSlew's stop check raises nothing",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.start_move(0);
+    SECTION("its stop lands") {
+        rig.start_move(1);
+        rig.advance(std::chrono::seconds(59));
+        rig.st->drift_dec_counts.store(2000);  // RA stands still, so its time limit ends first
+        REQUIRE_NOTHROW(rig.call_parked([&] { rig.driver->abort_slew(); }));
+        for (int second = 0; second < 2; ++second) {  // the check gives up after 3 s
+            rig.advance(std::chrono::seconds(1));
+            CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+        }
+        CHECK(rig.stops(kRaMotor) == kStopCommands);
+        rig.st->drift_dec_counts.store(0);
+    }
+    SECTION("its stop fails") {
+        rig.advance(std::chrono::seconds(59));
+        rig.st->drift_counts.store(2000);
+        rig.advance(std::chrono::seconds(3));  // the time limit has sent its first stop
+        REQUIRE_NOTHROW(rig.call_parked([&] { rig.driver->abort_slew(); }));
+        for (int second = 0; second < 2; ++second) {
+            rig.advance(std::chrono::seconds(1));
+            CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+        }
+        CHECK(rig.stops(kRaMotor) == 3 * kStopCommands);  // the time limit has given up, the check has not
+        rig.st->drift_counts.store(0);
+    }
+    rig.advance(std::chrono::seconds(10));
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+}
+
+// The same with a tracking restore that fails: the AbortSlew's check verifies at 60.25 s and ends the time limit before
+// the limit's own check does, and the RA motor stands still under the cached mode (#3921).
+TEST_CASE(
+    "SynScan MoveAxis - a time limit's stop during an AbortSlew's stop check leaves Tracking false if its restore "
+    "failed",
+    "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.start_move(0);
+    rig.advance(std::chrono::milliseconds(59500));
+    REQUIRE_NOTHROW(rig.call_parked([&] { rig.driver->abort_slew(); }));
+    REQUIRE(rig.driver->get_tracking());
+    rig.st->reject_tracking.store(true);
+    rig.advance(std::chrono::seconds(1));
+    CHECK(rig.stops(kRaMotor) == kStopCommands);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);  // the AbortSlew's check has verified the stop
+    CHECK_FALSE(rig.driver->get_tracking());
+    rig.advance(std::chrono::seconds(10));
+    CHECK_FALSE(rig.driver->get_tracking());
+}
+
 // The time limit's stop restores the tracking mode, and its check then takes some seconds. A Tracking write in that
 // time is newer than that mode, so the end of the check keeps it (#3921).
 TEST_CASE("SynScan MoveAxis - Tracking switched off during the time limit's stop check stays off",
