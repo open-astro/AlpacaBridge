@@ -143,16 +143,17 @@ public:
     bool lose_link_if(const std::function<bool()>& stale, const std::string& reason);
 
     IfrFocuserStatus focuser_status();
-    /// :FM%07u#. The caller range-checks; Refused means the firmware would not move that way.
-    IfrAck focuser_move(std::int32_t position);
+    /// :FM%07u#. The caller range-checks; Refused means the firmware would not move that way. @p before_send runs under
+    /// the I/O lock right before the command goes out, with no wait after it, so what it checks still holds when the
+    /// unit gets the move; when it throws nothing is sent. It must take only leaf locks and must not call back into
+    /// this class.
+    IfrAck focuser_move(std::int32_t position, const std::function<void()>& before_send = {});
     /// :FQ#, on the next wire turn: a stop goes ahead of every other exchange that waits.
     IfrAck focuser_halt();
 
     IfrRotatorStatus rotator_status();
     /// :RM%09u#, the target in synced degrees [0, 360): the firmware applies its own offset and never crosses
-    /// 0/360 of the synced frame. @p before_send runs under the I/O lock right before the command goes out, with no
-    /// wait after it, so what it checks still holds when the unit gets the move; when it throws nothing is sent. It
-    /// must take only leaf locks and must not call back into this class.
+    /// 0/360 of the synced frame. @p before_send as for focuser_move().
     IfrAck rotator_move(double position_deg, const std::function<void()>& before_send = {});
     /// :RQ#, on the next wire turn, as focuser_halt().
     IfrAck rotator_halt();

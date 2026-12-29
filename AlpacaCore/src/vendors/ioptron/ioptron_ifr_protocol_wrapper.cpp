@@ -613,10 +613,10 @@ bool IfrLink::lose_link_if(const std::function<bool()>& stale, const std::string
 
 IfrFocuserStatus IfrLink::focuser_status() { return impl_->focuser_status(); }
 
-IfrAck IfrLink::focuser_move(std::int32_t position) {
+IfrAck IfrLink::focuser_move(std::int32_t position, const std::function<void()>& before_send) {
     char cmd[24];
     std::snprintf(cmd, sizeof(cmd), ":FM%07u#", static_cast<unsigned>(position < 0 ? 0 : position));
-    return impl_->command(cmd);
+    return impl_->command(cmd, before_send);
 }
 
 IfrAck IfrLink::focuser_halt() { return impl_->stop(":FQ#"); }
