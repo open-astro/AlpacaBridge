@@ -52,6 +52,13 @@ namespace alpacacore::util {
  *   returns std::nullopt: the device answered, the module publishes nothing. That
  *   counts as a good probe for the fault latch; the frame's age is then the only loss
  *   evidence, so a probe that never publishes ages the last frame to loss.
+ * - A probe that waits before its sample while its own driver can write the frame
+ *   (the SynScan poll that waits out the quiet window of a stop, #4213) may publish
+ *   under a token it takes after the wait and also return the frame. A write since
+ *   the module took its token (in the wait, or in a sample that the stop interrupted)
+ *   drops the module's publish of that frame; with no such write that publish repeats
+ *   the probe's own. The returned frame counts as a good probe in the two cases
+ *   (decision 0010 rule 7).
  * - `fault_threshold` failed probes in a row latch a fault. A latched fault
  *   refuses the cache (served() throws DriverException) but the probe keeps
  *   running; the next good probe clears it.

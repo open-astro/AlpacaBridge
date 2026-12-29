@@ -1798,6 +1798,15 @@ private:
         if (motion_error_) {
             throw AlpacaException(motion_error_->text, AlpacaError::DriverException);
         }
+        // Each axis keeps its own text until its stop. Join two failures in the order they occurred (#4194).
+        if (last_failed_cap_) {
+            const auto& first = cap_error_[1 - *last_failed_cap_];
+            const auto& last = cap_error_[*last_failed_cap_];
+            if (first && last) {
+                throw AlpacaException(util::MoveAxisCap::report(util::MoveAxisCap::Outcome::StopFailed, *first, *last),
+                                      AlpacaError::DriverException);
+            }
+        }
         for (const auto& text : cap_error_) {
             if (text) {
                 throw AlpacaException(*text, AlpacaError::DriverException);
@@ -4445,6 +4454,7 @@ private:
         if (!jog_owned_locked(axis, claim, &ctx)) return;
         const auto index = static_cast<std::size_t>(axis);
         cap_error_[index] = text;
+        last_failed_cap_ = outcome == util::MoveAxisCap::Outcome::StopFailed ? std::optional{index} : std::nullopt;
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             ALPACA_LOG_ERROR(kLogTag, text);  // the axis may still move: the jog stays in the relink roster
             return;
@@ -4913,6 +4923,7 @@ private:
     std::optional<GotoWatch> goto_watch_;
     std::optional<KeptMotionError> motion_error_;
     std::array<std::optional<std::string>, 2> cap_error_;
+    std::optional<std::size_t> last_failed_cap_;  // only read while both axes have a report
     std::optional<std::string> stop_error_;
     util::HoldWindow slew_hold_;
     util::SlewSettle settle_;  // SlewSettleTime (lock-free) and the settle time a landed GOTO opens (under mutex_)

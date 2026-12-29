@@ -117,6 +117,7 @@ constexpr int kMaxPulseGuideMs = 25500;
 // NexStar's limits for the telescope command gate (#2258); the motion commands run no latched-fault check.
 constexpr util::TelescopeCommandLimits kCommandLimits = [] {
     util::TelescopeCommandLimits limits;
+    limits.clock_range = util::MountClockRange::Local2000To2099;
     limits.pulse_guide_max_ms = kMaxPulseGuideMs;
     limits.pulse_guide_order = util::ParkedFaultOrder::NoFaultCheck;
     limits.move_axis_axes = 2;
@@ -1123,6 +1124,7 @@ private:
 
 public:
     void set_utc_date(std::chrono::system_clock::time_point utc) override {
+        util::check_utc_date_arguments(kCommandLimits, utc);
         std::lock_guard<std::mutex> transition(transition_mutex_);
         std::lock_guard<std::mutex> initiator(initiator_mutex_);
         check_connected();
@@ -1846,7 +1848,7 @@ public:
         const bool replaced = motion_owner_.slew_owns_axes();
         if (!replaced) {
             last_home_error_.clear();
-            last_slew_error_ = text;
+            last_slew_error_ = util::MoveAxisCap::report(outcome, last_slew_error_, text);
         }
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             ALPACA_LOG_WARN("Celestron", text);

@@ -2103,6 +2103,11 @@ function startDeviceStatusPoll() {
     setInterval(renderLinkBanner, 1000);
 }
 
+function showDeviceChange(message, value) {
+    const warning = configureWarning(value);
+    showToast(warning ? message + ' ' + warning : message, warning ? 'warning' : '');
+}
+
 // Delete device
 async function deleteDevice(deviceType, deviceNumber) {
     const normalizedType = normalizeDeviceType(deviceType);
@@ -2134,7 +2139,7 @@ async function deleteDevice(deviceType, deviceNumber) {
         const result = await response.json();
         
         if (result.ErrorNumber === 0) {
-            showToast('Device deleted.');
+            showDeviceChange('Device deleted.', result.Value);
             loadDevices();
         } else {
             showToast('Error deleting device: ' + result.ErrorMessage, 'error');
@@ -5428,8 +5433,7 @@ document.getElementById('device-form').addEventListener('submit', async function
                     showTab('devices');
                 }
             }
-            const warning = configureWarning(result.Value);
-            showToast((isEditing ? 'Changes saved.' : 'Device added.') + (warning ? ' ' + warning : ''), warning ? 'warning' : '');
+            showDeviceChange(isEditing ? 'Changes applied.' : 'Device added.', result.Value);
             loadDevices();
         } else {
             showNotSaved(`Not saved: ${result.ErrorMessage}`);

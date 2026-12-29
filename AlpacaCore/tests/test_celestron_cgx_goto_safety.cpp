@@ -286,7 +286,7 @@ TEST_CASE("Celestron CGX goto safety - a position read that fails during the sto
     };
     REQUIRE(rig.drive([&] { return slewing_error().starts_with("Celestron CGX stop failed: "); }));
     require_unverified_motion(*rig.driver);
-    CHECK(rig.mount.count_command(kDec, 0x24) == 1);
+    CHECK(rig.mount.count_command(kDec, 0x24) == 2);  // the Connect's (#3908) and the AbortSlew's
 }
 
 TEST_CASE("Celestron CGX goto safety - DestinationSideOfPier predicts the side a direct or home-route slew lands on",

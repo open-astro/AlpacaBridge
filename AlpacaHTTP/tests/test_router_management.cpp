@@ -1403,9 +1403,46 @@ int main() {
                    "NOT be saved");
             EXPECT(seen->back() == kSecret);
             EXPECT(!sink.any_contains(kSecret));
+            fs::permissions("config", fs::perms::owner_read | fs::perms::owner_exec);
+            const auto both =
+                route(router, "POST", "/management/v1/configuredevice",
+                      R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9735,"token":")" + kSecret + R"("})");
+            fs::permissions("config", fs::perms::owner_all);
+            EXPECT(error_number(both) == 0);
+            EXPECT(json_of(both).value("Value", "") ==
+                   "Device registered successfully. Warning: its secret settings are in use for this session but could "
+                   "NOT be saved. This change applies to this session but could NOT be written to "
+                   "config/registered_devices.json (see the server log)");
+            unregister(DeviceType::Focuser, 9735);
             unregister(DeviceType::Focuser, 9734);
             fs::remove_all("config/secrets.json", ec);
         }
+    }
+
+    {
+        // case: configuredevice and removedevice warn when the device list cannot be saved
+        EditRig rig("device-save-warning");
+        const auto post = [&](const std::string& call, const std::string& body) {
+            const auto response = route(rig.router, "POST", "/management/v1/" + call, body);
+            EXPECT(error_number(response) == 0);
+            return json_of(response).value("Value", "");
+        };
+        const auto add = EditRig::config("telescope", 9750);
+        const auto remove = EditRig::device("telescope", 9750);
+        EXPECT(post("configuredevice", add) == "Device registered successfully");
+        EXPECT(post("removedevice", remove) == "Device removed successfully");
+
+        fs::permissions("config", fs::perms::owner_read | fs::perms::owner_exec);
+        const auto registered = post("configuredevice", add);
+        EXPECT(EditRig::telescope(9750) != nullptr);
+        const auto removed = post("removedevice", remove);
+        EXPECT(EditRig::telescope(9750) == nullptr);
+        fs::permissions("config", fs::perms::owner_all);
+        const std::string warning =
+            ". Warning: This change applies to this session but could NOT be written to "
+            "config/registered_devices.json (see the server log)";
+        EXPECT(registered == "Device registered successfully" + warning);
+        EXPECT(removed == "Device removed successfully" + warning);
     }
 
     {
@@ -1990,6 +2027,9 @@ int main() {
         const auto unsaved = route(router, "POST", "/management/v1/updatedevice",
                                    R"({"deviceType":"telescope","deviceNumber":9718,"focalLength":0.5})");
         EXPECT(error_number(unsaved) == 0);
+        EXPECT(json_of(unsaved).value("Value", "") ==
+               "Device updated successfully. Warning: This change applies to this session but could NOT be written to "
+               "config/registered_devices.json (see the server log)");
         EXPECT(sink.level_of("Telescope 9718 optics are in use for this session but") == LogLevel::Warn);
         made->set_connected(true);
         const auto site = route(router, "PUT", "/api/v1/telescope/9718/sitelatitude", "SiteLatitude=12.5");

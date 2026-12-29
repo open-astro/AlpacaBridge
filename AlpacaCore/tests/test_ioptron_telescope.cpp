@@ -1792,6 +1792,27 @@ TEST_CASE("iOptron Telescope Driver - configured UTC sync publishes only a succe
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron - UTCDate refuses instants before J2000 without sending SUT",
+          "[ioptron][telescope][unit][utcdate][4171]") {
+    using namespace std::chrono;
+    const auto j2000 = sys_days{year{2000} / January / 1} + hours{12};
+    alpacacore::test::FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_site(0, loopback_endpoint(mount.port()),
+                                                                                  {}, {}, {}, false, clock);
+    const auto too_early = [&] { driver->set_utc_date(j2000 - milliseconds{1}); };
+    require_alpaca_error(too_early, alpacacore::AlpacaError::InvalidValue);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    require_alpaca_error(too_early, alpacacore::AlpacaError::InvalidValue);
+    CHECK(mount.count(":SUT") == 0);
+    driver->set_utc_date(j2000);
+    REQUIRE(wait_until([&] { return mount.count(":SUT0000000000000#") == 1; }));
+    CHECK(mount.count(":SUT") == 1);
+    driver->set_connected(false);
+}
+
 // #1590: the UTCDate readback ages by the driver's TaskClock, not the host's steady clock.
 TEST_CASE("iOptron Telescope Driver - the UTCDate readback after a write moves by the advanced TaskClock time",
           "[ioptron][telescope][unit][taskclock]") {
@@ -1813,7 +1834,7 @@ TEST_CASE("iOptron Telescope Driver - the UTCDate readback after a write moves b
     // util::kLinkStalenessBound) in a race with the UTCDate read below. The case is about the readback, not the poll.
     alpacacore::vendor::ioptron::set_state_poll_paused_for_testing(*driver, true);
 
-    const auto written = std::chrono::system_clock::time_point{} + std::chrono::hours(24 * 365 * 30);
+    const auto written = std::chrono::sys_days{std::chrono::year{2001} / 1 / 1};
     driver->set_utc_date(written);
     CHECK(driver->get_utc_date() == written);
     clock.advance(std::chrono::seconds(90));

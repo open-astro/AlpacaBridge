@@ -29,8 +29,8 @@
 //     (a real search reads searching from its start, #2640), then until the model lands.
 //   - 0x06 / 0x07 rate on RA: a non-zero rate is tracking on (the sky position holds, the RA count advances), zero is
 //     off; on Dec it is acknowledged and moves nothing. 0x24 / 0x25 move at fixed rate 1-9 (the hand control's rates,
-//     positive raising the count) runs the axis until its stop; rate 0 stops it, a GOTO or home in flight included,
-//     and either ends RA tracking.
+//     positive raising the count) runs the axis until its stop and ends RA tracking; rate 0 stops it, a GOTO or home in
+//     flight included, and leaves RA tracking on (#3908, rig 2026-12-28).
 //   - 0x26 guide: the axis moves at the signed percentage of the sidereal rate (positive raising the count) for the
 //     payload's centiseconds; 0x27 reads it active until then.
 //
@@ -126,7 +126,7 @@ public:
             case 0x24:
             case 0x25: {
                 if (payload.size() != 1) return no_reply();
-                if (axis == kRa) model_.set_tracking(false);
+                if (axis == kRa && payload[0] != 0) model_.set_tracking(false);
                 if (payload[0] == 0) {
                     if (model_.slewing()) {
                         goto_target_.reset();

@@ -60,6 +60,12 @@ class MoveAxisCap {
 public:
     enum class Outcome : std::uint8_t { Stopped, StopFailed };
 
+    /// An unverified stop adds to the failure Slewing already reports, in order of occurrence (#4194).
+    /// The driver decides under its own lock whether this cap still owns the report.
+    static std::string report(Outcome outcome, const std::string& previous, const std::string& text) {
+        return outcome == Outcome::StopFailed && !previous.empty() ? previous + "; " + text : text;
+    }
+
     /// One arm of one axis: the token its start() must still hold. A later arm or a cancel of the axis retires it.
     /// Serials start at 1, so a default Ticket is never the latest arm.
     struct Ticket {

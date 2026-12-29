@@ -309,36 +309,10 @@ For **every** Defect, in this order:
    something distinct from the structural fix, and say so in its comment (the parity check and
    count floor there guard against a stray backtick and a broken matcher, which fence-stripping
    does not cover). Never widen to files the PR does not touch.
-5. **Run the exact CI gate for what changed**, not the whole pre-flight and not nothing. Use
-   the same invocation and pass criterion as `scripts/ci_preflight.sh`, which mirrors
-   `.github/workflows/ci.yml`:
-   - C/C++: `git-clang-format --commit "$(git merge-base "origin/$BASE" HEAD)" --diff --extensions c,cc,cpp,cxx,h,hh,hpp,hxx`
-     is green only when it prints exactly `clang-format did not modify any files` or
-     `no modified files to format` (the exit code is not the signal). Never omit
-     `--extensions`: the default list includes `js`, and `AlpacaHTTP/web/app.js` is tracked.
-     Base on `origin/$BASE` deliberately: the pre-flight defaults to the local `main`
-     (`PREFLIGHT_BASE`), which is stale in a long session and the wrong base for a `stable/X.Y` PR;
-     `PREFLIGHT_BASE="origin/$BASE"` makes the two agree.
-   - `scripts/*.py`: run the script itself against the real repo, plus its own probe.
-   - docs / skill / changelog fragment (and every branch, since CI runs these on every PR regardless of
-     what changed): `python3 scripts/check_docs_drift.py --self-test && python3 scripts/check_docs_drift.py`,
-     `python3 .github/scripts/check-unicode.py --self-test && python3 .github/scripts/check-unicode.py`,
-     `python3 scripts/check_stress_registration.py --self-test && python3 scripts/check_stress_registration.py`
-     (the self-test first, as `ci_preflight.sh` and CI both run it),
-     `python3 scripts/check_connect_error_hook.py --self-test && python3 scripts/check_connect_error_hook.py`
-     (the self-test first, same as the stress-registration gate),
-     `python3 scripts/check_layering.py --self-test && python3 scripts/check_layering.py`
-     (self-test first; vendor-include baseline for AlpacaHTTP and the catalog), and on a PR also
-     `python3 scripts/check_conformu_reports.py --self-test && python3 scripts/check_conformu_reports.py "origin/$BASE"`
-     (CI passes `origin/$GITHUB_BASE_REF`;
-     the pre-flight passes the merge base, which differs only when `origin/$BASE` has moved
-     ahead). The exit code is the signal
-     (each prints its own wording, `Docs drift check OK.`, `Unicode scan OK -- ...`, and so on).
-   - shell: `shellcheck <file>`. Workflows: `zizmor --offline .github/workflows/`, resolving
-     the binary the way `ensure_zizmor()` in `ci_preflight.sh` does: `command -v zizmor` if
-     present, else the pinned copy at
-     `${XDG_CACHE_HOME:-$HOME/.cache}/alpacabridge-preflight/zizmor-<ZIZMOR_VER>` (the
-     pre-flight downloads it on first use).
+5. **Run the quick pre-flight on every branch**, including docs, skills and changelog fixes.
+   Use `PREFLIGHT_BASE="origin/$BASE" ./scripts/ci_preflight.sh` so change-scoped gates use the PR's
+   actual base. The script owns the gate list. Its header names the checks left to CI.
+   - `scripts/*.py`: also run the changed script against the real repo and run its own probe.
    - driver code: rebuild with the vendor compiled in **into a build directory of its own**,
      then run the tagged suite:
      `cmake -S AlpacaCore -B AlpacaCore/build-vendors -DALPACACORE_ENABLE_ALL_VENDORS=ON && cmake --build AlpacaCore/build-vendors --target alpacacore_tests`
@@ -382,27 +356,10 @@ git fetch "$REMOTE" "$BRANCH"
 git checkout -B "$BRANCH" "$REMOTE/$BRANCH"
 # ... apply fixes ...
 # Gates then push then poll as ONE background chain (see "Keep looping").
-# run_gates is the step 5 gate set for the files this round touched, written
-# out as a function so a multi-command set chains like a single one. The
-# branch type picks the body, so the block runs as pasted: the five Python
-# gates on a docs/skill-only branch, the quick pre-flight (every no-build gate,
-# shellcheck, javascript and zizmor included) when code, scripts or workflows
-# changed. Add step 5's vendor build to the C++ body when a driver changed;
-# CI runs the full build and test set either way, and the review waits for it.
+# Use the same quick pre-flight for every fix. Add step 5's vendor build
+# to run_gates when a driver changed.
 BASE=$(gh pr view <N> --json baseRefName --jq .baseRefName); : "${BASE:?no base branch read}"
-if git diff "origin/$BASE...HEAD" --name-only | grep -qE '\.(c|cc|cpp|cxx|h|hh|hpp|hxx|js|sh|yml|yaml)$'; then
-  run_gates() { PREFLIGHT_BASE="origin/$BASE" ./scripts/ci_preflight.sh; }
-else
-  run_gates() { python3 scripts/check_docs_drift.py --self-test && python3 scripts/check_docs_drift.py \
-    && python3 .github/scripts/check-unicode.py --self-test && python3 .github/scripts/check-unicode.py \
-    && python3 scripts/check_stress_registration.py --self-test && python3 scripts/check_stress_registration.py \
-    && python3 scripts/check_connect_error_hook.py --self-test \
-    && python3 scripts/check_connect_error_hook.py \
-    && python3 scripts/check_layering.py --self-test \
-    && python3 scripts/check_layering.py \
-    && python3 scripts/check_conformu_reports.py --self-test \
-    && python3 scripts/check_conformu_reports.py "origin/$BASE"; }
-fi
+run_gates() { PREFLIGHT_BASE="origin/$BASE" ./scripts/ci_preflight.sh; }
 run_gates > "$LOG" 2>&1 \
   && git fetch "$REMOTE" "$BRANCH" \
   && [ -z "$(git log --oneline "HEAD..$REMOTE/$BRANCH")" ] \
@@ -410,8 +367,7 @@ run_gates > "$LOG" 2>&1 \
   && <Step 2 poll loop>
 ```
 
-When the gate set is the pre-flight, its summary lines in `$LOG` are indented (`  [PASS] ...`);
-the Python gates each print their own OK line and the exit code is the signal. A red gate is a
+The pre-flight prints indented summary lines in `$LOG` (`  [PASS] ...`). A red gate is a
 hard block ONLY for failures in code this branch touches; see "Keep looping" for the flake rule. A non-empty
 `git log HEAD..$REMOTE/$BRANCH` means the contributor pushed meanwhile: read their diff and
 rebase or adopt before pushing.
@@ -582,12 +538,6 @@ The loop ends only when every PR is merged or a **Hard stop** below applies. In 
   record the flake (test name, failure text, pass rate) in the wrap-up for the user. Two
   consecutive flakes on the same test still push if the isolated runs pass. Only a failure in
   code this branch changes, or a test that fails in isolation every time, blocks the push.
-- **A docs/skill-only branch** (no `.cpp`/`.h`/`.js`/`.sh`/workflow changes; check with
-  `git diff "origin/$BASE...HEAD" --name-only`) does not need even the quick `ci_preflight.sh`: it has
-  nothing for the build and test gates to check, and CI runs them on the PR anyway. Its step 5 gates
-  are the five Python checks (docs drift, unicode, stress registration, connect-error
-  hook, ConformU reports).
-  Run those, commit, push, poll.
 - **A bot round with new findings** is the normal case, not a reason to report back. Fix,
   run the step 5 gates, push, poll, repeat. Report only in the wrap-up, or when a hard stop is hit.
 - **Waiting is never a stopping point.** Every wait (step 5 gates, verdict poll, CI checks,

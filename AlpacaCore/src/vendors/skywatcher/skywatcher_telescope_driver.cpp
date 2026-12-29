@@ -7388,7 +7388,7 @@ private:
         if (!move_axis_cap_owns_locked(axis, owner, ctx)) {
             return;
         }
-        last_slew_error_ = text;
+        last_slew_error_ = util::MoveAxisCap::report(outcome, last_slew_error_, text);
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
             ALPACA_LOG_WARN("SkyWatcher", last_slew_error_);

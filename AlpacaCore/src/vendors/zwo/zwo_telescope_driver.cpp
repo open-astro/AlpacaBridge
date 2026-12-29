@@ -69,6 +69,7 @@ constexpr double kGuideRateReadbackTolerance = 0.02;
 // check, which is on the larger axis, and refuses 0 (#2462).
 constexpr util::TelescopeCommandLimits kCommandLimits = [] {
     util::TelescopeCommandLimits limits;
+    limits.clock_range = util::MountClockRange::Utc2000To2079;
     limits.pulse_guide_order = util::ParkedFaultOrder::FaultFirst;
     limits.pulse_guide_max_ms = kDefaultMaxPulseGuideMs;  // #2292: was a silent clamp to 60 s
     limits.move_axis_axes = 2;
@@ -101,15 +102,6 @@ constexpr auto kPulseGuideHold = std::chrono::milliseconds(500);
 
 // Every Dec offset write takes this bound (#3832): +/-90, as Sync always did; only Sync moves it more than a pulse.
 double bound_dec_offset(double degrees) { return std::clamp(degrees, -90.0, 90.0); }
-
-std::int64_t floor_div(std::int64_t value, std::int64_t divisor) {
-    std::int64_t quotient = value / divisor;
-    const std::int64_t remainder = value % divisor;
-    if (remainder != 0 && ((remainder > 0) != (divisor > 0))) {
-        --quotient;
-    }
-    return quotient;
-}
 
 std::int64_t days_from_civil(int year, unsigned month, unsigned day) {
     year -= month <= 2;
@@ -153,8 +145,8 @@ TimeInfo from_utc_time_point(std::chrono::system_clock::time_point utc, int time
     const auto seconds_since_epoch = std::chrono::duration_cast<std::chrono::seconds>(utc.time_since_epoch()).count();
     const std::int64_t local_seconds = seconds_since_epoch + static_cast<std::int64_t>(timezone_offset_minutes) * 60;
 
-    const std::int64_t day_count = floor_div(local_seconds, 86400);
-    const std::int64_t second_of_day = local_seconds - day_count * 86400;  // floor_div keeps this in [0, 86400)
+    const auto day_count = std::chrono::floor<std::chrono::days>(std::chrono::seconds{local_seconds}).count();
+    const std::int64_t second_of_day = local_seconds - day_count * 86400;  // in [0, 86400)
 
     int year = 1970;
     unsigned month = 1;
@@ -1860,7 +1852,7 @@ public:
                                     const std::string& text) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!move_axis_cap_owns_locked(axis, ctx)) return;  // a newer command, a stop or a disconnect owns the axis
-        last_slew_error_ = text;
+        last_slew_error_ = util::MoveAxisCap::report(outcome, last_slew_error_, text);
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             write_frame_locked();
             ALPACA_LOG_WARN("ZWO", last_slew_error_);
@@ -2016,6 +2008,7 @@ public:
     }
 
     void set_utc_date(std::chrono::system_clock::time_point utc) override {
+        util::check_utc_date_arguments(kCommandLimits, utc);
         check_writable_state();
         refuse_while_moving("UTCDate");
         std::uint64_t session;
