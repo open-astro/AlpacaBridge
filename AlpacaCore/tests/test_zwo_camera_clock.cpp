@@ -297,6 +297,7 @@ TEST_CASE("ZWO camera clock - a slow stop on one camera does not delay another c
     imager->set_connected(true);
     guider->set_connected(true);
     guider->pulse_guide(0, 300);
+    REQUIRE(clock.wait_for_waiters(1, kRendezvous));  // the pulse timer waits before the clock moves
     imager->start_exposure(5.0, true);
     REQUIRE(sdk.wait_for_call_count("get_exposure_status", 1, kRendezvous));
     imager->abort_exposure();
