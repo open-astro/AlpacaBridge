@@ -77,7 +77,7 @@ std::string add_port(alpacacore::test::FakeUsbSerialTree& tree, const std::strin
 speed_t port_speed(const std::string& path, bool park = false) {
     const int fd = ::open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
     REQUIRE(fd >= 0);
-    struct termios tty{};
+    struct termios tty = {};
     REQUIRE(tcgetattr(fd, &tty) == 0);
     if (park) {
         cfsetspeed(&tty, B0);
