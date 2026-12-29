@@ -190,8 +190,7 @@ public:
           start_y_(0),
           bits_(16),
           target_temp_(0.0),
-          cooler_on_(true),
-          pulse_guiding_end_{} {
+          cooler_on_(true) {
         // Deliberately NO SDK touch here (the old construction-time
         // try_preload_camera_info is gone): libqhyccd's first entry point
         // spawns its PnP listener thread, which segfaults the whole process
@@ -917,16 +916,11 @@ public:
     // (#3831).
     bool get_is_pulse_guiding() const override {
         ensure_connected();
-        // Expiry check and clear under ONE mutex_ hold: an unlocked
-        // store(false) after the check could overwrite a concurrent
-        // pulse_guide's fresh flag/end-time write and falsely report
-        // "not guiding" mid-pulse (Player One camera, PR #119 round 4).
+        // Only the end of a guide call ends a pulse: one that waits behind a readout or a cooler step has not run yet
+        // (#3910).
         std::lock_guard<std::mutex> lock(mutex_);
-        if (pulse_guiding_.load()) {
-            if (clock_.now() < pulse_guiding_end_) {
-                return true;
-            }
-            pulse_guiding_.store(false);
+        if (pulses_pending_ > 0) {
+            return true;
         }
         if (pulse_failure_) {
             throw AlpacaException(pulse_failure_->second, pulse_failure_->first);
@@ -1282,28 +1276,21 @@ public:
         const auto dur_ms = static_cast<uint16_t>(duration);
         std::string cam_id = camera_id_value();
 
-        // End timestamp BEFORE the flag, both under one mutex_ hold: a reader
-        // that observes the flag as true must never see a stale (epoch) end
-        // time, or the self-clearing getter would clear the pulse immediately
-        // (same shape as the Player One camera, PR #119).
         // One initiator at a time, so a refused pulse's hand-back below is
         // exact even when two pulses are refused together. No body takes it.
         std::lock_guard<std::mutex> initiator_lock(pulse_initiator_mutex_);
         util::LostLinkLatch::Word link_word = 0;
+        uint64_t session = 0;
         uint64_t pulse = 0;
-        std::chrono::steady_clock::time_point previous_end;
-        bool previous_flag = false;
         std::optional<std::pair<int, std::string>> previous_failure;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
             if (disconnecting_) throw AlpacaException("Camera is disconnecting", AlpacaError::NotConnected);
             link_word = link_.load();
-            previous_end = pulse_guiding_end_;
-            previous_flag = pulse_guiding_.load();
+            session = pulse_session_;
             previous_failure = std::exchange(pulse_failure_, std::nullopt);
-            pulse_guiding_end_ = clock_.now() + std::chrono::milliseconds(duration);
-            pulse_guiding_.store(true);
+            ++pulses_pending_;
             pulse = ++pulse_count_;
         }
 
@@ -1318,7 +1305,7 @@ public:
         // pulse the client asked for, so it guides once the SDK call lock frees,
         // unless its connection has ended by then: a Disconnect does not wait for it (#3910).
         try {
-            pulse_slot_.start([this, cam_id, qhy_dir, dur_ms, pulse, link_word](util::OperationContext&) {
+            pulse_slot_.start([this, cam_id, qhy_dir, dur_ms, session, pulse, link_word](util::OperationContext&) {
                 std::optional<std::pair<int, std::string>> failure;
                 try {
                     on_link(link_word, cam_id, [&] {
@@ -1337,21 +1324,15 @@ public:
                 if (failure) {
                     ALPACA_LOG_WARN("QHY", "PulseGuide worker failed: " + failure->second);
                 }
-                end_pulse(pulse, std::move(failure));
+                end_pulse(session, pulse, std::move(failure));
             });
         } catch (...) {
-            // Hand the flag and end time back to the newest older pulse, so a
-            // stale-bound refusal (older pulses still run) does not hold the flag
-            // until this pulse's end. A refusal with nothing older guiding (a
-            // refused thread, a drain) puts the flag back down.
+            // Older pulses still count; the kept failure goes back.
             std::lock_guard<std::mutex> lock(mutex_);
-            if (pulse == pulse_count_) {
-                pulse_guiding_end_ = previous_end;
-                pulse_failure_ = std::move(previous_failure);
+            if (session == pulse_session_) {
+                --pulses_pending_;
                 --pulse_count_;
-                if (!previous_flag) {
-                    pulse_guiding_.store(false);
-                }
+                pulse_failure_ = std::move(previous_failure);
             }
             throw;
         }
@@ -1921,12 +1902,12 @@ private:
     bool telemetry_temp_unsupported_{false};
     bool telemetry_power_valid_{false};
 
-    // Pulse guide. The body clears the flag only for its own pulse
-    // (pulse_count_, state lock); the getter self-clears from the end time.
-    // pulse_failure_ (state lock) is the newest pulse's failure, raised by IsPulseGuiding.
-    mutable std::atomic<bool> pulse_guiding_{false};  // the const getter self-clears it
-    std::chrono::steady_clock::time_point pulse_guiding_end_;
+    // Pulse guide (state lock). pulses_pending_ counts the pulses of this session whose guide call has not returned,
+    // queued ones included: IsPulseGuiding is true above 0. pulse_count_ numbers them; pulse_failure_ is the newest
+    // one's failure. pulse_session_ moves on with each connection, so a pulse of an old one changes none of them.
+    int pulses_pending_{0};
     uint64_t pulse_count_{0};
+    uint64_t pulse_session_{0};
     std::optional<std::pair<int, std::string>> pulse_failure_;
     std::mutex pulse_initiator_mutex_;  // pulse_guide() callers; before mutex_
 
@@ -2202,14 +2183,12 @@ private:
 
     // The exposure state itself lives in session_; disconnect_and_join() clears it.
     void reset_exposure_state_locked() {
-        // A disconnect racing an in-flight pulse must not leave
-        // IsPulseGuiding=true for a freshly reconnected client.
-        pulse_guiding_.store(false);
-        pulse_guiding_end_ = {};
+        // A disconnect racing an in-flight pulse must not leave IsPulseGuiding=true for a freshly reconnected client.
+        // The Disconnect does not join the pulse slot: a body of the old session still inside its guide call neither
+        // counts here nor leaves its failure (#3591).
+        ++pulse_session_;
+        pulses_pending_ = 0;
         pulse_failure_.reset();
-        // The Disconnect does not join the pulse slot: a body of the old session still inside its guide call is no
-        // longer the newest pulse, so it can neither clear a new pulse's flag nor leave its failure here (#3591).
-        ++pulse_count_;
     }
 
     // Caller holds cooler_off_lifecycle_mutex_; the body never accesses the driver.
@@ -2308,12 +2287,15 @@ private:
         temp_slot_.cancel();
     }
 
-    // The newest pulse owns the flag and the kept failure: when it finishes it clears the flag and keeps its
-    // result, even while older pulses still queue on the SDK call lock.
-    void end_pulse(uint64_t pulse, std::optional<std::pair<int, std::string>> failure) {
+    // A guide call returned, or its pulse was not sent. The newest pulse's result is kept, even while older pulses
+    // still queue on the SDK call lock.
+    void end_pulse(uint64_t session, uint64_t pulse, std::optional<std::pair<int, std::string>> failure) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (session != pulse_session_) {
+            return;
+        }
+        --pulses_pending_;
         if (pulse == pulse_count_) {
-            pulse_guiding_.store(false);
             pulse_failure_ = std::move(failure);
         }
     }
