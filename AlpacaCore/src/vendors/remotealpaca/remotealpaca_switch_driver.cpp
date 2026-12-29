@@ -268,7 +268,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("State", state ? "True" : "False");
             if (command_hook_) command_hook_();
-            proxy_.client().put("setswitch", params);
+            proxy_.checked_put("setswitch", params);
             write_through(ctx, [id, state, &i](Frame& frame) {
                 frame.edit(id, [state, &i](SwitchReading& r) {
                     r.on = {state, 0, {}};
@@ -289,7 +289,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("Value", number_text(value));
             if (command_hook_) command_hook_();
-            proxy_.client().put("setswitchvalue", params);
+            proxy_.checked_put("setswitchvalue", params);
             // The value the device takes, on its step (snapped()), not the value as sent.
             const double taken = snapped(i, value);
             write_through(ctx, [id, taken, &i](Frame& frame) {
@@ -310,7 +310,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("State", state ? "True" : "False");
             if (command_hook_) command_hook_();
-            proxy_.client().put("setasync", params);
+            proxy_.checked_put("setasync", params);
             started_through(ctx, id, i);
         });
     }
@@ -322,7 +322,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("Value", number_text(value));
             if (command_hook_) command_hook_();
-            proxy_.client().put("setasyncvalue", params);
+            proxy_.checked_put("setasyncvalue", params);
             started_through(ctx, id, i);
         });
     }
@@ -335,7 +335,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("Name", name);
             if (command_hook_) command_hook_();
-            proxy_.client().put("setswitchname", params);
+            proxy_.checked_put("setswitchname", params);
             proxy_.with_state([this, &ctx, id, &name](Proxy::State&) {
                 if (ctx.stop_reason() == util::StopReason::Superseded || !get_connected()) return;
                 if (static_cast<std::size_t>(id) < limits_.switches.size()) {
@@ -351,6 +351,10 @@ public:
     void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
 
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+
+    // Set while no Disconnect runs; a Disconnect calls it once no command but a stop can send, before it joins the
+    // slot.
+    void set_disconnect_hook(std::function<void()> hook) { proxy_.set_disconnect_hook(std::move(hook)); }
 
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
@@ -578,6 +582,12 @@ void set_command_hook_for_testing(SwitchDriver& driver, std::function<void()> ho
 void set_command_waiting_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaSwitchDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
+    }
+}
+
+void set_disconnect_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaSwitchDriver*>(&driver)) {
+        remote->set_disconnect_hook(std::move(hook));
     }
 }
 

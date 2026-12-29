@@ -180,14 +180,6 @@ public:
             proxy_.connect([this] { return read_limits(); });
             return;
         }
-        // Under transition_mutex_, so no other set_connected() sees the flag; cleared on every way out. From here no
-        // command body but AbortSlew's sends its PUT (checked_put()).
-        struct ClearDisconnecting {
-            std::atomic<bool>& flag;
-            ~ClearDisconnecting() { flag.store(false); }
-        } clear_disconnecting{disconnecting_};
-        disconnecting_.store(true);
-        if (disconnect_hook_) disconnect_hook_();
         proxy_.disconnect();
     }
 
@@ -313,8 +305,9 @@ public:
     // Set while no command runs; a caller that waits for an earlier command calls it first.
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
 
-    // Set while no Disconnect runs; a Disconnect calls it once no command can send, before it joins the slot.
-    void set_disconnect_hook(std::function<void()> hook) { disconnect_hook_ = std::move(hook); }
+    // Set while no Disconnect runs; a Disconnect calls it once no command but a stop can send, before it joins the
+    // slot.
+    void set_disconnect_hook(std::function<void()> hook) { proxy_.set_disconnect_hook(std::move(hook)); }
 
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
@@ -370,15 +363,10 @@ private:
         write_through(ctx, apply);
     }
 
-    // Every command PUT but AbortSlew's, in its body: NotConnected once a Disconnect has begun or ended, so a body
-    // queued behind another, or one whose caller passed its check before the Disconnect, sends nothing after it.
+    // Every command PUT but AbortSlew's.
     void checked_put(const char* member, const RemoteParams& params) {
         if (command_hook_) command_hook_();
-        if (disconnecting_.load()) {
-            throw AlpacaException("Device not connected: a Disconnect is in progress", AlpacaError::NotConnected);
-        }
-        proxy_.require_connected();  // after a Disconnect or a loss; the text says which
-        proxy_.client().put(member, params);
+        proxy_.checked_put(member, params);
     }
 
     void run(std::function<void(util::OperationContext&)> body) { proxy_.run_command(std::move(body)); }
@@ -443,10 +431,7 @@ private:
 
     const int device_number_;
 
-    std::function<void()> command_hook_;     // test seam: set_command_hook_for_testing()
-    std::function<void()> disconnect_hook_;  // test seam: set_disconnect_hook_for_testing()
-    // Set by set_connected(false) for the length of the Disconnect: no command but AbortSlew sends (checked_put()).
-    std::atomic<bool> disconnecting_{false};
+    std::function<void()> command_hook_;  // test seam: set_command_hook_for_testing()
 
     // Under the proxy's state lock (with_connected(), with_state(), the Connect's store, the poll's copy).
     Limits limits_;

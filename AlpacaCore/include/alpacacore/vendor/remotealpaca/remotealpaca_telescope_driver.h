@@ -62,6 +62,10 @@ void set_command_hook_for_testing(TelescopeDriver& driver, std::function<void()>
 // reach the upstream in caller order), so a test knows the caller is waiting. Set it while no command runs.
 void set_command_waiting_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
+// Runs `hook` in a Disconnect once no command but AbortSlew and MoveAxis(axis, 0) can send, before the Disconnect joins
+// the command slot, so a test knows a command body that runs from then on is refused. Set it while no Disconnect runs.
+void set_disconnect_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
 // Test seam: replaces the thread factory of the command slot, so a case can make a command's start fail (a Disconnect's
 // jog stops, for one). Set it while no command runs.
 void set_command_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);

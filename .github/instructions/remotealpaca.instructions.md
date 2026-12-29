@@ -35,7 +35,8 @@ proxied type that has `Connect` is the driver's (`UpstreamProxy::Setup::platform
 - `get_utc_time()` reads the ASCOM `CCYY-MM-DDThh:mm:ss[.fff][Z]` form and refuses a year outside 1678 to 2261
   (the span of the int64 nanosecond `system_clock`, #3215) as any malformed date: a `RemoteTransportError`.
 - The reply's JSON is read by the wrapper's own reader in `remote_alpaca_client.cpp`; no JSON type leaves the wrapper
-  (decision 0013 section 4). The per-call timeout is `kRemoteCallTimeout` (5 s), not a config field.
+  (decision 0013 section 4). The per-call timeout is `kRemoteCallTimeout` (5 s), not a config field; it covers the name
+  lookup too (`CURLOPT_QUICK_EXIT` in `http_client.cpp`, #3918).
 - `get_image_array()` (the Camera, #2703) is the one call that does not hold the client's mutex across its request (rule
   6): it takes its ClientTransactionID under it and then runs beside the other calls, since a full frame can take a
   minute and the poll would wait that long, its frame aging past the loss bound. It GETs `imagearray` with
@@ -85,6 +86,14 @@ Config (`remotealpaca_fields.h`, the same four fields for every proxied device t
   its error unchanged. Commands of every proxied device are serialized in caller order (`UpstreamProxy`'s command order
   mutex, held by the caller across the start and the wait), so a later command never reaches the upstream before an
   earlier one whose body the slot superseded but did not stop. A transport failure there is `DriverException`, or `NotConnected` when the link is lost.
+- **A command that a Disconnect overtook is never sent, a stop always is** (every device, #3918). A body sends its PUT
+  with `UpstreamProxy::checked_put()`, which refuses it (`NotConnected`) from the start of a Disconnect
+  (`DisconnectScope`), and in a later connect session than the one the command came in. A command that needs two PUTs
+  checks before the first only. A query that runs as a command (`ImageArray`, `DestinationSideOfPier`) calls
+  `require_sendable()` before its GET. The stops (HaltCover, Halt, AbortSlew, `MoveAxis(axis, 0)`, AbortExposure and
+  StopExposure) go out through `client()` or `put_stop()` with no such check; one that arrives while a Connect or a
+  Disconnect joins the slot waits for the join (`slot_gate_`) and then goes out. A new command uses `checked_put()`
+  unless it only stops something, and gets a row in `test_remotealpaca_commands_after_disconnect.cpp`.
 - **A stop that nothing repeats later is sent again** (#4013): HaltCover and the Telescope destructor's jog stops use
   `UpstreamProxy::put_stop()`, which sends a stop with no usable reply again, three tries of 2 s in all. A refused
   connection is a lost link and is not tried again. Every other stop is one plain `client().put()`.
@@ -285,9 +294,10 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   have started the mount); only an upstream error answer gives it back. A `MoveAxis` PUT with no reply also gets a
   best-effort stop at once, and stays capped when that stop is refused or gets no reply either.
 - **Disconnect** stops each axis this server's `MoveAxis` still runs, before the forwarded Disconnect. The stops run
-  as a command, so they queue behind a move already sent; from the Disconnect's start a motion body refuses its PUT
-  (`NotConnected`, `require_no_disconnect()`), and the caps are joined after the stops. The first stop with no reply owes
-  the relink stop. `AbortSlew` and `MoveAxis(axis, 0)` cancel a cap only once the upstream took the stop.
+  as a command, so they queue behind a move already sent; from the Disconnect's start every other body refuses
+  its PUT (`checked_put()`, and `require_sendable()` in `owned_motion()` and first in `replacing_motion()`), and the caps
+  are joined after the stops. The first stop with no reply owes the relink stop. `AbortSlew` and `MoveAxis(axis, 0)`
+  cancel a cap only once the upstream took the stop.
 - **Removal and service shutdown** reach the driver only through its destructor (#4013). After it joined the
   connection task, the caps, the poll and the command slot, it stops each axis this server's `MoveAxis` still runs, on
   its own thread and only while connected (a latched fault does not hold the stop back). No Connect follows that could
@@ -416,9 +426,7 @@ bound. No Dome member is missing by version: every one the driver calls is in `I
 - **A link lost mid-slew** never reads `Slewing` false: faulted, the frame is refused (`DriverException`); lost, every
   member is `NotConnected`. The relink's Connect measures a fresh frame before any getter answers, and sends no stop: the
   upstream's own driver runs the motion it was given.
-- **Disconnect.** From its start (`disconnecting_`) no command body but AbortSlew's sends its PUT: each checks before
-  the PUT and answers `NotConnected`, so a command queued behind a running one, or one whose caller passed its check
-  before the Disconnect, never reaches the upstream after it. AbortSlew is still forwarded while a Disconnect runs.
+- **Disconnect.** From its start only AbortSlew is still sent (`UpstreamProxy::checked_put()`, above).
   Nothing is stopped at Disconnect: a Dome has no MoveAxis, and the upstream runs each motion it took to its end.
 - A refused connection on any command is a lost link at once; another call with no reply is `DriverException`.
   Actions and `Command*` are not forwarded.
@@ -435,8 +443,10 @@ bound.
   `NotImplemented` after the connection check, and none of them is asked of the upstream again. A state answered with an
   error counts as present. `MaxBrightness` is the upstream's value or error, served unchanged. All of it is static: it
   keeps answering while the link is faulted.
-- **Members by version.** An `ICoverCalibratorV1` upstream has no `CoverMoving` or `CalibratorChanging`: each answers
-  `NotImplemented` naming the upstream's version, after the connection check, and is never called.
+- **Members by version.** An `ICoverCalibratorV1` upstream has no `CoverMoving` or `CalibratorChanging`: neither is
+  called. This driver is an `ICoverCalibratorV2`, so it answers them from the frame: `CoverMoving` is `CoverState`
+  `Moving`, `CalibratorChanging` is `CalibratorState` `NotReady`, and a state of `Error` or the upstream's own error
+  throws.
 - **Snapshot.** The frame is `CoverState`, `CoverMoving`, `CalibratorState`, `CalibratorChanging` and `Brightness`, each
   a value or the upstream's error (a state number outside the ASCOM enumeration is a `DriverException` answer). A stale
   frame is served, never refused (decision 0010 rule 6): each getter answers the last poll's value until the loss bound.
@@ -464,7 +474,8 @@ drop, HTTP 500, bad JSON and no-ErrorNumber modes) over the real libcurl client,
 counts calls. The device tests (`test_remotealpaca_observingconditions.cpp`, `test_remotealpaca_safetymonitor.cpp`,
 `test_remotealpaca_rotator.cpp`, `test_remotealpaca_filterwheel.cpp`, `test_remotealpaca_switch.cpp`,
 `test_remotealpaca_telescope.cpp` (its `[goto-safety]` cases cover the cap and the relink stop),
-`test_remotealpaca_focuser.cpp`, `test_remotealpaca_covercalibrator.cpp`, `test_remotealpaca_dome.cpp`, `test_remotealpaca_camera.cpp`, the contract sweep and the `[stress]` cases
+`test_remotealpaca_focuser.cpp`, `test_remotealpaca_covercalibrator.cpp`, `test_remotealpaca_dome.cpp`, `test_remotealpaca_camera.cpp`,
+`test_remotealpaca_commands_after_disconnect.cpp` (every command of every type against a Disconnect), the contract sweep and the `[stress]` cases
 in `test_remotealpaca_concurrency_stress.cpp`) answer from `AlpacaUpstreamScript`
 (`AlpacaCore/tests/alpaca_upstream_script.h`, a responder for `FakeHttpClient`; `Kind::SafetyMonitor` scripts a
 SafetyMonitor upstream, `Kind::Rotator` a Rotator whose moves run until `finish_move()` or a Halt, `Kind::FilterWheel`

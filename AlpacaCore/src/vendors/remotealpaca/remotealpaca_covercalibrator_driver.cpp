@@ -14,8 +14,8 @@
 // (upstream_proxy.h), which holds every rule it shares with the other proxied devices. What is the CoverCalibrator's
 // own stays here: the frame (CoverState, CoverMoving, CalibratorState, CalibratorChanging, Brightness), what the
 // Connect reads once (MaxBrightness, and whether the cover and the calibrator are there: a CoverState or
-// CalibratorState of NotPresent), the members an ICoverCalibratorV1 upstream lacks (CoverMoving and
-// CalibratorChanging, by the InterfaceVersion the proxy read), and the commands: OpenCover, CloseCover, HaltCover,
+// CalibratorState of NotPresent), CoverMoving and CalibratorChanging of an ICoverCalibratorV1 upstream, which lacks
+// them (from its states, by the InterfaceVersion the proxy read), and the commands: OpenCover, CloseCover, HaltCover,
 // CalibratorOn and CalibratorOff.
 
 #include <alpacacore/alpaca_errors.h>
@@ -157,13 +157,14 @@ public:
         });
     }
 
-    // From the frame; false with no cover (ICoverCalibratorV2). NotImplemented for an ICoverCalibratorV1 upstream.
+    // From the frame; false with no cover (ICoverCalibratorV2). An ICoverCalibratorV1 upstream has no CoverMoving: it
+    // is that upstream's CoverState Moving.
     bool get_cover_moving() const override {
-        proxy_.require_connected();
-        require_changing_members("CoverMoving");
         return proxy_.with_connected([this](const Proxy::State& state) {
             if (!limits_.cover_present) return false;
-            return state.served().value.cover_moving.get();
+            const auto reading = state.served();
+            if (has_changing_members()) return reading.value.cover_moving.get();
+            return changing_from(reading.value.cover_state, "CoverState", static_cast<int>(CoverState::Moving));
         });
     }
 
@@ -209,13 +210,15 @@ public:
         });
     }
 
-    // From the frame; false with no calibrator (ICoverCalibratorV2). NotImplemented for an ICoverCalibratorV1 upstream.
+    // From the frame; false with no calibrator (ICoverCalibratorV2). An ICoverCalibratorV1 upstream has no
+    // CalibratorChanging: it is that upstream's CalibratorState NotReady.
     bool get_calibrator_changing() const override {
-        proxy_.require_connected();
-        require_changing_members("CalibratorChanging");
         return proxy_.with_connected([this](const Proxy::State& state) {
             if (!limits_.calibrator_present) return false;
-            return state.served().value.calibrator_changing.get();
+            const auto reading = state.served();
+            if (has_changing_members()) return reading.value.calibrator_changing.get();
+            return changing_from(reading.value.calibrator_state, "CalibratorState",
+                                 static_cast<int>(CalibratorState::NotReady));
         });
     }
 
@@ -253,7 +256,7 @@ public:
         require_frame();
         run([this, brightness](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("calibratoron", {{"Brightness", std::to_string(brightness)}});
+            proxy_.checked_put("calibratoron", {{"Brightness", std::to_string(brightness)}});
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members, brightness](Frame& frame) {
                 frame.calibrator_state = {static_cast<int>(CalibratorState::NotReady), 0, {}};
@@ -271,7 +274,7 @@ public:
         require_frame();
         run([this](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put("calibratoroff");
+            proxy_.checked_put("calibratoroff");
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members](Frame& frame) {
                 frame.calibrator_state = {static_cast<int>(CalibratorState::NotReady), 0, {}};
@@ -290,6 +293,10 @@ public:
 
     // Set while no command runs; a caller that waits for an earlier command calls it first.
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+
+    // Set while no Disconnect runs; a Disconnect calls it once no command but a stop can send, before it joins the
+    // slot.
+    void set_disconnect_hook(std::function<void()> hook) { proxy_.set_disconnect_hook(std::move(hook)); }
 
 private:
     // The frame, or nothing while a fault is latched; a lost link, or no frame, still throws NotConnected. Only the
@@ -329,13 +336,15 @@ private:
 
     bool has_changing_members() const { return proxy_.upstream_interface_version() >= kFirstVersionWithChanging; }
 
-    // NotImplemented for a member an ICoverCalibratorV1 upstream lacks: it is never called, so an upstream that answers
-    // an unknown member with HTTP 400 does not read as a failed poll or a lost link.
-    void require_changing_members(const char* member) const {
-        if (has_changing_members()) return;
-        throw AlpacaException(upstream_label() + " is an ICoverCalibratorV" +
-                                  std::to_string(proxy_.upstream_interface_version()) + " and has no " + member,
-                              AlpacaError::NotImplemented);
+    // CoverMoving or CalibratorChanging of an ICoverCalibratorV1 upstream, from the state it has: true while that is
+    // @p changing. An Error state and the upstream's own error throw. The member itself is never asked: an upstream
+    // that answers an unknown member with HTTP 400 would read as a failed poll or a lost link.
+    bool changing_from(const Answer<int>& answer, const char* member, int changing) const {
+        const int state = answer.get();
+        if (state == kLastState) {
+            throw AlpacaException(upstream_label() + " reports " + member + " Error", AlpacaError::DriverException);
+        }
+        return state == changing;
     }
 
     // A command that needs the link: NotConnected, or refused while the link is faulted (decision 0009 rule 1).
@@ -351,7 +360,7 @@ private:
         require_frame();
         run([this, path](util::OperationContext& ctx) {
             if (command_hook_) command_hook_();
-            proxy_.client().put(path);
+            proxy_.checked_put(path);
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members](Frame& frame) {
                 frame.cover_state = {static_cast<int>(CoverState::Moving), 0, {}};
@@ -470,6 +479,12 @@ void set_command_hook_for_testing(CoverCalibratorDriver& driver, std::function<v
 void set_command_waiting_hook_for_testing(CoverCalibratorDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaCoverCalibratorDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
+    }
+}
+
+void set_disconnect_hook_for_testing(CoverCalibratorDriver& driver, std::function<void()> hook) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaCoverCalibratorDriver*>(&driver)) {
+        remote->set_disconnect_hook(std::move(hook));
     }
 }
 
