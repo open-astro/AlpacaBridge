@@ -11016,6 +11016,9 @@ struct GotoRig {
         REQUIRE(mount.ok());
         driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, limits, clock);
         driver->set_connected(true);
+        // The status poll waits on the clock before anything else does. step() accepts any waiter, so a first poll that
+        // was still on the wire let a goto body stand in for it, and the clock ran on with no poll.
+        REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
         mount.jump_axis_degrees(2, 20.0);
         call([&] { driver->set_tracking(true); });
     }
