@@ -531,13 +531,18 @@ constexpr auto kParkHomeBoundCap = std::chrono::hours(24);
 constexpr double kGotoTravelSeconds = kParkHomeTravelSeconds / 2.0;
 constexpr auto kGotoBoundCap = std::chrono::minutes(20);
 // The verified stop's budget (util::kStopVerifyBudget, 3 s) is too short for a slow mount: OnStepX brakes over
-// SLEW_ACCELERATION_DIST (5 degrees by default, Config.defaults.h:903; a build can change it), so from full slew a stop
+// SLEW_ACCELERATION_DIST (5 degrees by default, Config.defaults.h:904; a build can change it), so from full slew a stop
 // takes up to 2 x 5 degrees / the base slew rate (6.7 s at 1.5 deg/s, a DIY OnStepX 10.30h controller, 2026-12: the
 // MoveAxis cap logged "the stop failed" while the axis was still decelerating). The budget is that time with a
-// kStopBrakingMargin, never under the default, and at most kStopBudgetCap.
+// kStopBrakingMargin, never under the default, and at most kStopBudgetCap (15 s). OnStepX keeps the braking distance
+// at every slew preset (Goto.cpp:967-984), so the time is 2 x SLEW_ACCELERATION_DIST / speed: 10 s at the 1.0 deg/s
+// default (SLEW_RATE_BASE_DESIRED, Config.defaults.h:895), times the margin 15 s; a faster base gets less (1.5 deg/s:
+// 10 s; 5 deg/s and up: the 3 s floor). A :Q# of a GOTO brakes over SLEW_RAPID_STOP_DIST (2 degrees, :907), 8 s at the
+// 0.5x preset; a stop of a MoveAxis (Guide.cpp:113/183) over the 5 degrees, 20 s at 0.5x, so only that stop, or a
+// base rate below the default, can report a false "the stop failed". The budget follows the base rate, not the preset.
 constexpr double kStopBrakingDegrees = 2.0 * 5.0;
 constexpr double kStopBrakingMargin = 1.5;
-constexpr auto kStopBudgetCap = std::chrono::seconds(60);
+constexpr auto kStopBudgetCap = std::chrono::seconds(15);
 
 }  // namespace
 
@@ -3305,7 +3310,8 @@ private:
     // (OnStepX and OnStep 4.x have it). True when the mount took it. A
     // refusal a retry may change sets `code` (22 "in motion", or -1 for a
     // park on firmware without :GE#, whose reason is unknown) and returns
-    // false; any other refusal throws InvalidOperation. Without a code a
+    // false; OnStepX's code 17 (standby) on a park goes to park_after_standby_locked() for its retry; any other
+    // refusal throws InvalidOperation. Without a code a
     // home counts as started, as before. A park the mount answers "already
     // parked" (9) is ASCOM's no-op and a home it answers "mount parked" (18)
     // is InvalidWhileParked, as when the call's :GU# read shows it parked: OnStep
@@ -4492,9 +4498,10 @@ private:
 
     // #2296: the park and home bound from the mount's base slew rate (kParkHomeTravelSeconds / deg/s, clamped to
     // [kParkHomeBoundFloor, kParkHomeBoundCap]), and the GOTO bound from the same rate (#3755, kGotoTravelSeconds /
-    // deg/s, clamped to [kGotoBoundFloor, kGotoBoundCap]), read at connect with the operation lock held. A rate
-    // that does not read keeps both floors; a lost link is left to the connect's link check that follows, as for the
-    // other seed reads.
+    // deg/s, clamped to [kGotoBoundFloor, kGotoBoundCap]), and the verified stop's budget (kStopBrakingMargin *
+    // kStopBrakingDegrees / deg/s, never under util::kStopVerifyBudget, at most kStopBudgetCap), read at connect with
+    // the operation lock held. A rate that does not read keeps the floors and the default budget; a lost link is left
+    // to the connect's link check that follows, as for the other seed reads.
     void seed_motion_bounds_locked() {
         std::optional<double> base;
         try {

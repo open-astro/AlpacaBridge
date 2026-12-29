@@ -777,6 +777,28 @@ TEST_CASE("OnStep park - a park refused in standby right after a boot enables th
         CHECK(contains(message, "the mount did not answer after the command"));
         CHECK(rig.mount->count(":Td#") == 0);  // the mount may have taken the park: tracking is left alone
     }
+    SECTION("the second :hP# gets no answer: the AbortSlew's older stop is not repeated by the next Connect") {
+        connect_rates(rig, "10.30h");
+        show(rig, "pEW180#");      // a GOTO runs: the AbortSlew's stop is owed until a check verifies it
+        rig.driver->abort_slew();  // the check parks on the virtual clock, so nothing verifies it
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) == 0) {
+                rig.mount->script(":hP", "0");
+                rig.mount->script(":GE", "");
+                rig.mount->script(":GU", "");
+            }
+        });
+        (void)thrown_by([&] { rig.driver->park(); });
+        rig.mount->set_on_command(nullptr);
+        rig.mount->unscript(":GE");
+        rig.mount->unscript(":GU");
+        rig.driver->set_connected(false);
+        const auto stops = rig.mount->count(":Q#");
+        rig.driver->set_connected(true);
+        CHECK(rig.mount->count(":Q#") == stops);  // the mount may have taken the park: the old stop is not for it
+    }
     SECTION("OnStep 4.x with code 17 sends no :Te#") {
         connect_rates(rig, "4.24s");
         show(rig, "nNpEW180#");
