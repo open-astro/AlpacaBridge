@@ -538,7 +538,9 @@ constexpr auto kGotoBoundCap = std::chrono::minutes(20);
 // (0.5 x base) = 20 / base s: 20 s at the 1.0 deg/s default (SLEW_RATE_BASE_DESIRED, :895). The budget adds kStopSpare
 // for the stillness check, never under the default, at most kStopBudgetCap. AbortSlew of a GOTO uses the 2 degree rapid
 // stop (SLEW_RAPID_STOP_DIST, :907) and is shorter. A base rate under about 0.87 deg/s hits the cap and can still
-// report "the stop failed" at the 0.5x preset while it brakes.
+// report "the stop failed" at the 0.5x preset while it brakes. The stop is sent at 0 s and resent at about 1 s and
+// 2 s as for every driver; the longer budget only lets the check keep watching, without more stops, until the mount is
+// still or the budget ends.
 constexpr double kStopBrakingDegrees = 2.0 * 5.0;
 constexpr double kSlowestPresetFactor = 0.5;
 constexpr auto kStopSpare = std::chrono::seconds(2);

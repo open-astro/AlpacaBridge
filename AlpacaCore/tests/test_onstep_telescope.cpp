@@ -5338,13 +5338,14 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew whose status reads stopped whi
 
 // A slow mount's AbortSlew: the stop check's budget is the slowest stop at the base slew rate read at connect plus 2 s
 // (OnStepX brakes over SLEW_ACCELERATION_DIST, 5 degrees by default, at every slew-speed preset down to 0.5x: 2 x 5 /
-// (0.5 x 1.5) = 13.3 s at 1.5 deg/s, so the budget is 15.33 s, three rounds of 5.11 s). A mount that reads moving until
-// 14 s after the stop is verified with two resends, where the fixed 3 s failed it with "still reports motion after 3
-// stops"; one that never stops fails at 15.33 s. A 0.00025 deg/s base would ask hours: the budget stops at 25 s; a
-// 200 deg/s base asks 2.1 s, and the 3 s floor applies. Falsified by: seed_motion_bounds_locked() not setting
-// stop_budget_ms_, or run_abort_verify() not passing stop_budget() (the 1.5 deg/s sections fail at 3 s), or the
+// (0.5 x 1.5) = 13.3 s at 1.5 deg/s, so the budget is 15.33 s). The stops stay at 0, 1 and 2 s and the check watches
+// on. A mount that reads moving until 14 s after the stop is verified after those three stops, where the fixed 3 s
+// failed it with "still reports motion after 3 stops"; one that never stops fails at 15.33 s. A 0.00025 deg/s base
+// would ask hours: the budget stops at 25 s; a 200 deg/s base asks 2.1 s, and the 3 s floor applies. Falsified by:
+// seed_motion_bounds_locked() not setting stop_budget_ms_, or run_abort_verify() not passing stop_budget() (the 1.5
+// deg/s sections fail at 3 s), or the
 // + kStopSpare dropped (the first section fails at 13.3 s), or the std::min(..., kStopBudgetCap) dropped (the third
-// section is not yet failed at 25.75 s), or the std::max(..., util::kStopVerifyBudget) dropped (the 200 deg/s section
+// section is not yet failed at 25.25 s), or the std::max(..., util::kStopVerifyBudget) dropped (the 200 deg/s section
 // fails at 2.1 s), or the budget not reset on a relink (the last section is not yet failed at 3.25 s).
 TEST_CASE("OnStep Telescope Driver - an AbortSlew's stop check waits for a slow mount, up to 25 s",
           "[onstep][telescope][unit][goto-safety]") {
@@ -5357,8 +5358,12 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew's stop check waits for a slow 
         for (int step = 1; step <= 60; ++step) {
             if (step == 57) rig.mount->set_status("NpEW180#");  // the axis stops 14 s after the first stop
             rig.poll_after(std::chrono::milliseconds(250));
+            if (step == 3) CHECK(rig.mount->count(":Q#") == 1);   // 0.75 s: only the first stop
+            if (step == 5) CHECK(rig.mount->count(":Q#") == 2);   // 1.25 s: resent at 1 s
+            if (step == 9) CHECK(rig.mount->count(":Q#") == 3);   // 2.25 s: resent at 2 s
+            if (step == 40) CHECK(rig.mount->count(":Q#") == 3);  // 10 s: no stop after the third
         }
-        CHECK(rig.mount->count(":Q#") == 3);  // the first stop and the resends at 5.11 s and 10.22 s
+        CHECK(rig.mount->count(":Q#") == 3);  // the first stop and the resends at 1 s and 2 s, none after
         CHECK_NOTHROW((void)rig.driver->get_slewing());
     }
     SECTION("1.5 deg/s: a mount that never stops fails at 15.33 s (seen at 15.75 s), not before") {
@@ -5367,11 +5372,11 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew's stop check waits for a slow 
         rig.mount->set_status("pEW180#");
         observe_slewing(*rig.driver, *rig.mount, rig.clock);
         REQUIRE(rig.start_and_wait_parked([&] { rig.driver->abort_slew(); }));
-        for (int step = 1; step <= 62; ++step) {  // 15.5 s
+        for (int step = 1; step <= 61; ++step) {  // 15.25 s
             rig.poll_after(std::chrono::milliseconds(250));
         }
         CHECK_NOTHROW((void)rig.driver->get_slewing());
-        for (int step = 1; step <= 2; ++step) {  // 16 s
+        for (int step = 1; step <= 2; ++step) {  // 15.75 s
             rig.poll_after(std::chrono::milliseconds(250));
         }
         std::string message;
@@ -5389,11 +5394,11 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew's stop check waits for a slow 
         rig.mount->set_status("pEW180#");
         observe_slewing(*rig.driver, *rig.mount, rig.clock);
         REQUIRE(rig.start_and_wait_parked([&] { rig.driver->abort_slew(); }));
-        for (int step = 1; step <= 101; ++step) {  // 25.25 s
+        for (int step = 1; step <= 99; ++step) {  // 24.75 s
             rig.poll_after(std::chrono::milliseconds(250));
         }
         CHECK_NOTHROW((void)rig.driver->get_slewing());
-        for (int step = 1; step <= 2; ++step) {  // 25.75 s
+        for (int step = 1; step <= 2; ++step) {  // 25.25 s
             rig.poll_after(std::chrono::milliseconds(250));
         }
         std::string message;
@@ -5644,6 +5649,7 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis cap's stop of a slowly braking a
     for (int i = 0; i < 52; ++i) {  // the axis keeps braking until 13 s after the stop
         fake.advance(std::chrono::milliseconds(250));
     }
+    CHECK(fake.count(":Qe#") == 3);  // 0, 1 and 2 s after the cap, none while the axis keeps braking
     fake.guide_active->store(false);
     for (int i = 0; i < 20; ++i) {
         fake.advance(std::chrono::milliseconds(250));

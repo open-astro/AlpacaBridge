@@ -143,18 +143,24 @@ inline constexpr const char* kStopNotVerifiedText = "AbortSlew: the mount still 
 /**
  * The decision of a verified stop, clock-free. Verified when the status read shows no motion and the positions show
  * the mount still (StillnessCheck), all read after the latest stop was sent; a failed, unknown or stale read is never
- * verified. Each round lasts kStopVerifyBudget / kStopResendRounds; a round that ends unverified asks for a resend,
- * and the round after the kStopResendRounds-th stop fails. A round that ends while this round's status reads stopped
- * and the last position read agreed with the kept one waits for the next read instead, until kStillPairGrace after
- * the kept read: only the spacing between the two is missing (slow reads, kStillPairGrace). A driver whose mount
- * decelerates for longer than kStopVerifyBudget passes its own `budget` (OnStep, from its base slew rate); a round then
- * lasts budget / kStopResendRounds.
+ * verified. Each round lasts kStopVerifyBudget / kStopResendRounds, whatever the budget; a round that ends unverified
+ * asks for a resend, until kStopResendRounds stops have gone out. After the last stop nothing more is sent: the check
+ * keeps reading until the mount is verified, and fails when its round and `budget` since the first stop have both
+ * passed. A round end (a resend or the failure) that falls while this round's status reads stopped and the last
+ * position read agreed with the kept one waits for the next read instead, until kStillPairGrace after the kept read:
+ * only the spacing between the two is missing (slow reads, kStillPairGrace). A driver whose mount decelerates for
+ * longer than kStopVerifyBudget passes its own `budget` (OnStep, from its base slew rate): a longer budget only moves
+ * the failure, the stops stay at about 0, 1 and 2 s.
  */
 class StopVerifier {
 public:
-    /// `first_stop_sent`: when the first stop went out. `budget`: the whole check, kStopResendRounds rounds.
+    /// `first_stop_sent`: when the first stop went out. `budget`: how long after it the check may keep watching
+    /// before it fails (never less than the last round).
     explicit StopVerifier(MotionTime first_stop_sent, std::chrono::milliseconds budget = kStopVerifyBudget)
-        : round_started_(first_stop_sent), still_(first_stop_sent), round_(budget / kStopResendRounds) {}
+        : first_stop_sent_(first_stop_sent),
+          round_started_(first_stop_sent),
+          still_(first_stop_sent),
+          budget_(budget) {}
 
     StopStep feed(MotionTime now, const std::optional<MotionStatusReading>& status,
                   const std::optional<PositionReading>& position) {
@@ -164,13 +170,14 @@ public:
             return StopStep::Verified;
         }
         // In milliseconds: seconds divided by a round count would truncate (4 s / 3 is 1 s in whole seconds).
-        if (now - round_started_ < round_) {
+        const bool last_stop = stops_sent_ >= kStopResendRounds;
+        if (now - round_started_ < round_ || (last_stop && now - first_stop_sent_ < budget_)) {
             return StopStep::Wait;
         }
         if (status_stopped && still_.last_read_agreed() && now - still_.anchor_measured_at() < kStillPairGrace) {
             return StopStep::Wait;
         }
-        return stops_sent_ >= kStopResendRounds ? StopStep::Failed : StopStep::Resend;
+        return last_stop ? StopStep::Failed : StopStep::Resend;
     }
 
     /// The stop went out again at `now`: a new round, and reads from before it prove nothing.
@@ -183,9 +190,11 @@ public:
     int stops_sent() const { return stops_sent_; }
 
 private:
+    static constexpr std::chrono::milliseconds round_ = kStopVerifyBudget / kStopResendRounds;
+    MotionTime first_stop_sent_;
     MotionTime round_started_;
     StillnessCheck still_;
-    std::chrono::milliseconds round_;
+    std::chrono::milliseconds budget_;
     int stops_sent_ = 1;
 };
 
@@ -253,7 +262,8 @@ inline bool send_stop_logged(const StopVerifyHooks& hooks) {
  * when the stop is verified. Returns false, sending nothing more, as soon as the body is cancelled or superseded: the
  * canceller (AbortSlew, Disconnect) or the newer owner owns the mount from then on (decision 0006 rule 6). Throws
  * AlpacaException(DriverException, kStopNotVerifiedText) when the stop did not verify; the driver keeps it for Slewing.
- * `budget` is StopVerifier's (default kStopVerifyBudget, so every other vendor is unchanged).
+ * `budget` is StopVerifier's: the stops stay at about 0, 1 and 2 s, and a longer budget only moves the failure (default
+ * kStopVerifyBudget, so every other vendor is unchanged).
  */
 inline bool run_verified_stop(OperationContext& ctx, TaskClock& clock, const StopVerifyHooks& hooks,
                               std::chrono::milliseconds budget = kStopVerifyBudget) {

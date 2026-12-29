@@ -76,10 +76,10 @@ constexpr double kStillToleranceArcsec = 30.0;
 
 // open-astro#2405: the verified stop. The stop is sent, then the mount is read every kStopVerifyPollInterval; a
 // round that has not verified after kStopVerifyBudget / kStopResendRounds sends the stop again, and the stop fails
-// after kStopResendRounds stops (one round each) have not verified it: a stop that does not take within 3 s is a
-// mount the driver no longer controls, and the client must hear that rather than a success. Resending covers a stop
-// lost on the wire. Three rounds within 3 s leave room for a deceleration the status flag reports early (1-2 s on
-// the HAE29C, #2396) while a mount that ignores the stop is reported within seconds.
+// once the budget has passed after kStopResendRounds stops (one round each) have not verified it: a stop that does not
+// take within 3 s is a mount the driver no longer controls, and the client must hear that rather than a success.
+// Resending covers a stop lost on the wire. Three rounds within 3 s leave room for a deceleration the status flag
+// reports early (1-2 s on the HAE29C, #2396) while a mount that ignores the stop is reported within seconds.
 constexpr auto kStopVerifyPollInterval = std::chrono::milliseconds(250);
 constexpr int kStopResendRounds = 3;
 constexpr auto kStopVerifyBudget = std::chrono::seconds(3);
