@@ -386,10 +386,14 @@ private:
         throw_if_faulted();
     }
 
-    void restore_reverse(IfrLink& link) {
-        if (link.rotator_set_reverse(true) != IfrAck::Accepted) {
-            ALPACA_LOG_ERROR("iOptron", "iFR rotator: Reverse could not be restored after Sync; check it");
-        }
+    // The end of a reversed Sync. Throws when the unit is not back in the reversed direction: every later angle would
+    // be the mirrored one. A missing ack is settled by a frame.
+    static void restore_reverse(IfrLink& link) {
+        const IfrAck ack = link.rotator_set_reverse(true);
+        if (ack == IfrAck::Accepted) return;
+        if (ack == IfrAck::Silent && link.rotator_status().reversed) return;
+        throw AlpacaException("The iFR rotator did not go back to Reverse after the Sync; set Reverse again",
+                              AlpacaError::DriverException);
     }
 
     // Every move: @p target_position reads what it needs from the unit and returns the Position to turn to. The read
