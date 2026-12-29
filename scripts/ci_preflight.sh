@@ -396,7 +396,7 @@ self_test() {
     fi
   done
   for n in 'unicode scan' 'stress-test registration' 'falsified-by' 'pr-template' 'ConformU report validation' \
-    'script self-tests' 'script unit tests' 'docs drift check' 'connect-error hook' 'serial port ownership' \
+    'Fake ConformU row reach' 'script self-tests' 'script unit tests' 'docs drift check' 'connect-error hook' 'serial port ownership' \
     'layering gate' 'contract sweep registration' 'vendor binaries' 'beta VERSION split' 'duplication'; do
     if ! printf '%s\n' "${summary}" | grep -qE "^  \[(PASS|SKIP|FAIL)\] ${n}"; then
       st_fail "summary does not list ${n}"
@@ -699,6 +699,13 @@ if python3 scripts/check_conformu_reports.py --self-test && python3 scripts/chec
   record PASS "ConformU report validation"
 else
   record FAIL "ConformU report validation"
+fi
+
+section "Fake ConformU row reach"
+if python3 -I scripts/conformu_fake_reach.py --self-test && python3 -I scripts/conformu_fake_reach.py --check; then
+  record PASS "Fake ConformU row reach"
+else
+  record FAIL "Fake ConformU row reach"
 fi
 
 # --- gate 2d: docs drift check -----------------------------------------

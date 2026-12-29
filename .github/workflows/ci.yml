@@ -1547,6 +1547,12 @@ jobs:
         # tests run in the scripts/tests step above.
         run: python3 scripts/check_vendor_binaries.py
 
+      - name: Check fake ConformU row selection and workflow paths
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I scripts/conformu_fake_reach.py --self-test
+          python3 -I scripts/conformu_fake_reach.py --check
+
       - name: ConformU reports - Self-test the ConformU report checker
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         # main() returns 0 with "nothing to check" whenever the changed-file
