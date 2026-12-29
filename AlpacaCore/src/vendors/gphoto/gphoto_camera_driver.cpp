@@ -1612,6 +1612,21 @@ private:
         close();
     }
 
+    // Sends a shutter-open command. One that throws may still have reached the camera (a lost reply), so `close` goes
+    // out before the failure is rethrown: the shutter is never left open.
+    static void open_or_close(const std::function<void()>& open, const std::function<void()>& close) {
+        try {
+            open();
+        } catch (...) {
+            try {
+                close();
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN(kLogTag, "Shutter close after a failed open also failed: " + std::string(e.what()));
+            }
+            throw;
+        }
+    }
+
     // After the shutter closes, polls for the frame in slices up to bulb_file_wait_for(duration_s). Every pass goes
     // through a zero CaptureControl::wait_for (decision 0020 rule 4): once it is false (a stop, or the watchdog
     // deadline) only the short aborted window is left, to consume the discarded frame.
@@ -1667,16 +1682,19 @@ private:
         // Physical shutter latency is camera-dependent and needs rig measurement.
         c.exposure_started();
         util::TaskClock::clock::time_point held_from;
-        const auto shutter_close = [&] {
-            held_s = std::chrono::duration<double>(clock_.now() - held_from).count();
+        const auto send_close = [&] {
             if (use_remote_release) {
                 sdk.set_choice_value(handle, "eosremoterelease", remote_release_choice_);
             } else {
                 sdk.set_toggle_value(handle, "bulb", false);
             }
         };
+        const auto shutter_close = [&] {
+            held_s = std::chrono::duration<double>(clock_.now() - held_from).count();
+            send_close();
+        };
 
-        shutter_open();
+        open_or_close(shutter_open, send_close);
         // The open command's own round trip (about 80 ms on a Canon EOS 70D, #3201) is not counted as exposure.
         held_from = clock_.now();
         hold_with_events(c, handle,
@@ -1702,11 +1720,11 @@ private:
         const auto press = [&] { sdk.set_choice_value(handle, "eosremoterelease", remote_release_pair_->first); };
         const auto release = [&] { sdk.set_choice_value(handle, "eosremoterelease", remote_release_pair_->second); };
 
-        press();
+        open_or_close(press, release);
         release();  // the mirror is up
         hold_with_events(c, handle, options_.mirror_lockup_settle, false, [] {});
         c.exposure_started();
-        press();
+        open_or_close(press, release);
         const auto held_from = clock_.now();  // the press's round trip is not exposure (#3201)
         if (hold) {
             hold_with_events(c, handle,
