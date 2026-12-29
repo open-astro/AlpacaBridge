@@ -89,7 +89,8 @@ Config (`remotealpaca_fields.h`, the same four fields for every proxied device t
 - **A command that a Disconnect overtook is never sent, a stop always is** (every device, #3918). A body sends its PUT
   with `UpstreamProxy::checked_put()`, which refuses it (`NotConnected`) from the start of a Disconnect
   (`DisconnectScope`), and in a later connect session than the one the command came in. A command that needs two PUTs
-  checks before the first only. The stops (HaltCover, Halt, AbortSlew, `MoveAxis(axis, 0)`, AbortExposure and
+  checks before the first only. A query that runs as a command (`ImageArray`, `DestinationSideOfPier`) calls
+  `require_sendable()` before its GET. The stops (HaltCover, Halt, AbortSlew, `MoveAxis(axis, 0)`, AbortExposure and
   StopExposure) go out through `client()` or `put_stop()` with no such check; one that arrives while a Connect or a
   Disconnect joins the slot waits for the join (`slot_gate_`) and then goes out. A new command uses `checked_put()`
   unless it only stops something, and gets a row in `test_remotealpaca_commands_after_disconnect.cpp`.

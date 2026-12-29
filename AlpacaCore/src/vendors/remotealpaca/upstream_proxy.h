@@ -403,7 +403,7 @@ public:
         client_.put(member, params);
     }
 
-    // checked_put()'s check, for a body that must do something between the check and its call.
+    // checked_put()'s check, for a body that reads (a GET) or must do something between the check and its call.
     void require_sendable() const {
         if (disconnecting() || body_session_.load() != session_.load()) {
             throw AlpacaException("Device not connected: a Disconnect came after this command",

@@ -11,7 +11,8 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Which remotealpaca command still reaches the upstream once a Disconnect has begun (issue #3918): a stop does, no
-// other command does. One table over every command of every proxied device type (a SafetyMonitor has none), on the
+// other command does. One table over every command of every proxied device type (a SafetyMonitor has none), and over
+// the two queries that run as commands (ImageArray, DestinationSideOfPier), on the
 // scripted FakeHttpClient and the fake task clock. Fake evidence only: no socket, no network.
 
 #include <alpacacore/alpaca_errors.h>
@@ -97,11 +98,11 @@ struct Rig {
     Rig& operator=(const Rig&) = delete;
     ~Rig() { driver.reset(); }
 
-    // How often the command went out. A member's GETs are the poll's and the Connect's, except this query's.
+    // How often the command went out. A member's GETs are the poll's and the Connect's, except these two queries'.
     long sent(const std::string& member) const {
         const auto requests = http.requests();
         return std::count_if(requests.begin(), requests.end(), [&member](const auto& request) {
-            if (request.method != "PUT" && member != "destinationsideofpier") return false;
+            if (request.method != "PUT" && member != "destinationsideofpier" && member != "imagearray") return false;
             const std::string path = request.url.substr(0, request.url.find('?'));
             return path.substr(path.rfind('/') + 1) == member;
         });
@@ -234,6 +235,7 @@ TEST_CASE("Remote Alpaca commands - only a stop queued before a Disconnect reach
                            {"cooleron", [](D& d) { d.set_cooler_on(true); }},
                            {"setccdtemperature", [](D& d) { d.set_set_ccd_temperature(-5.0); }},
                            {"subexposureduration", [](D& d) { d.set_sub_exposure_duration(1.0); }},
+                           {"imagearray", [](D& d) { static_cast<void>(d.get_image_array()); }},
                            {"abortexposure", [](D& d) { d.abort_exposure(); }, true},
                            {"stopexposure", [](D& d) { d.stop_exposure(); }, true}});
     }

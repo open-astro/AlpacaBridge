@@ -345,6 +345,7 @@ public:
                     return self.held_.bounds;
                 });
                 if (fetched) return;
+                self.proxy_.require_sendable();  // a reader a Disconnect overtook starts no download
                 fetched = std::make_shared<const ImageArray>(
                     self.proxy_.client().get_image_array(bounds.max_body_bytes, bounds.timeout));
                 self.proxy_.with_state([&self, &ctx, serial, &fetched](Proxy::State&) {
