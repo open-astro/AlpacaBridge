@@ -3186,15 +3186,25 @@ TEST_CASE("ZWO telescope clock - a Sync, SetPark or Unpark during a MoveAxis lea
     rig.await_poll_resumed();
     rig.advance_until([&] { return !rig.mount.jogging(); }, 1s, 75s);
     CHECK_FALSE(rig.mount.jogging());
+    std::string text;
+    for (int n = 0; n < 40 && text.empty(); ++n) {
+        rig.advance(250ms);
+        alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &text);
+    }
+    CHECK(text.find("the longest allowed; the driver stopped it") != std::string::npos);
 }
 
 TEST_CASE("ZWO telescope clock - a Sync whose own stop ends a MoveAxis leaves Slewing false (#3905)",
           "[zwo][telescope][unit][clock][moveaxis]") {
     Rig rig;
     rig.mount.set_position(12.0, 45.0);
+    rig.mount.set_tracking(true);
     rig.connect();
     rig.driver->move_axis(0, 1.0);
     REQUIRE(rig.mount.jogging());
+    rig.mount.set_tracking(false);  // as a mount that drops Tracking for a jog
+    rig.await_poll_resumed();
+    rig.advance(250ms);                          // a poll reads it
     rig.mount.override_reply(":SMMC", "e4", 1);  // the mount refuses a Sync while it moves
     auto& sync = rig.call([&] { rig.driver->sync_to_coordinates(12.0, 46.0); });
     REQUIRE(rig.mount.wait_for_count(":Q", 1, kReal));
@@ -3204,6 +3214,7 @@ TEST_CASE("ZWO telescope clock - a Sync whose own stop ends a MoveAxis leaves Sl
     sync.get();
     CHECK_FALSE(rig.mount.jogging());
     CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.mount.tracking());  // the state before the MoveAxis
 }
 
 // #2856, #3905: the Sync's stop ends the MoveAxis in the lease book too. Else the lease runs out later and stops an
@@ -3337,6 +3348,7 @@ TEST_CASE("ZWO telescope clock - a MoveAxis stop that succeeds keeps no time lim
     rig.connect();
     rig.driver->move_axis(0, 1.0);
     REQUIRE(rig.mount.jogging());
+    rig.mount.set_tracking(false);                  // as a mount that drops Tracking for a jog
     REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
     bool fired = false;
     alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {

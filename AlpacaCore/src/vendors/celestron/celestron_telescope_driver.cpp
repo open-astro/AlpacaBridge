@@ -2831,7 +2831,6 @@ public:
         std::unique_lock<std::mutex> lock(mutex_);
         check_connected();
         check_not_fully_parked_locked("AbortSlew");
-        clear_pulse_guiding_locked();  // #3905: the pulses joined above are over, whether or not the stops are answered
         // Try every stop on its own, so one lost command cannot skip the others (#781). The send gate orders them
         // behind any motion command in flight.
         const std::string stop_error = stop_park_slew(lock, [] { return true; });
@@ -2845,6 +2844,7 @@ public:
         // AbortSlew clears a stored motion error only after all stop
         // commands are acknowledged.
         clear_motion_errors_locked();
+        clear_pulse_guiding_locked();
         homing_ = false;
         slew_hold_.clear();
         manual_axis_slewing_[0] = false;

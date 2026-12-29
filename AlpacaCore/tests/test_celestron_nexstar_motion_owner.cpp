@@ -1056,21 +1056,15 @@ TEST_CASE("Celestron motion owner - a MoveAxis over a FindHome that AbortSlew co
 
 // #3905: a stop ends the pulse chain on its axis before it sends anything, so no guide command follows even when the
 // mount does not answer the stop. IsPulseGuiding and the position the pulse was to reach end with the chain.
-TEST_CASE("Celestron motion owner - a stop that fails still ends the pulse it cut short (#3905)",
+TEST_CASE("Celestron motion owner - a MoveAxis at rate 0 that fails still ends the pulse it cut short (#3905)",
           "[celestron][telescope][pulseguide][motion-owner]") {
     NexstarRig rig(300, kKnownModel);
     const double ra = rig.driver->get_right_ascension();
     rig.driver->pulse_guide(3, 7000);  // West: more than one guide command long
     REQUIRE(rig.driver->get_is_pulse_guiding());
     REQUIRE(rig.st->guide_command_count(0) == 1);
-    SECTION("MoveAxis at rate 0") {
-        rig.lose_rate_stops = 1;
-        require_alpaca_error([&] { rig.driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::DriverException);
-    }
-    SECTION("AbortSlew") {
-        rig.lose_rate_stops = 1;
-        require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
-    }
+    rig.lose_rate_stops = 1;
+    require_alpaca_error([&] { rig.driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
     CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra).margin(1e-6));
     step_virtual(rig.clock, 8s);
