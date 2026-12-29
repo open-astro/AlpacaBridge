@@ -4126,6 +4126,102 @@ TEST_CASE("Celestron CGX USB Telescope Driver - AbortSlew during the last status
     CHECK(rig.driver->get_tracking());
 }
 
+// The stop worker has released the axes and only its return is left (#3621): the write waits for it, and is refused
+// only when it does not come within 100 ms.
+TEST_CASE("Celestron CGX USB Telescope Driver - Tracking waits for an idle stop to publish completion",
+          "[celestron][cgx][telescope][integration][3621]") {
+    using namespace std::chrono_literals;
+    bool returns_in_time = true;
+    SECTION("stop succeeds") {}
+    SECTION("worker does not return in time") { returns_in_time = false; }
+    alpacacore::test::Latch stopped;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    mount.set_auto_complete_motions(true);
+    auto info = test_info();
+    info.port_path = mount.slave_path();
+    alpacacore::test::FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info, clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    driver->set_connected(true);
+    driver->find_home();
+    REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
+    alpacacore::vendor::celestron::set_stop_completion_hook_for_testing(*driver, [&] { stopped.block(); });
+    driver->abort_slew();
+    REQUIRE(stopped.wait_entered());
+
+    const auto writes = mount.count_command(0x10, 0x06);
+    auto tracking = std::async(std::launch::async, [&] { driver->set_tracking(true); });
+    const bool waiting = clock.wait_for_waiters(1, 10s);
+    const auto early_writes = mount.count_command(0x10, 0x06) - writes;
+    if (!returns_in_time) clock.advance(100ms);
+    const bool timed_out = !returns_in_time && tracking.wait_for(10s) == std::future_status::ready;
+    stopped.release();
+    // The stop's return wakes Tracking. Stepping before it has returned would spend Tracking's 100 ms wait for it.
+    if (returns_in_time) CHECK(tracking.wait_for(10s) == std::future_status::ready);
+    alpacacore::test::drain_cgx_clock_task(tracking, clock);
+    CHECK(waiting);
+    CHECK(early_writes == 0);
+    if (returns_in_time) {
+        CHECK_NOTHROW(tracking.get());
+        CHECK(driver->get_tracking());
+        CHECK_FALSE(driver->get_slewing());
+    } else {
+        CHECK(timed_out);
+        require_alpaca_error([&] { tracking.get(); }, alpacacore::AlpacaError::InvalidOperation);
+        CHECK(wait_until([&] { return !driver->get_slewing(); }));
+        CHECK(mount.count_command(0x10, 0x06) == writes);
+        CHECK_FALSE(driver->get_tracking());
+    }
+}
+
+// TrackingRate and Sync reach the same wait through MotionTransition as Tracking (#3621): they write nothing until the
+// idle stop publishes, then succeed.
+TEST_CASE("Celestron CGX USB Telescope Driver - TrackingRate and Sync wait for an idle stop to publish completion",
+          "[celestron][cgx][telescope][integration][3621]") {
+    using namespace std::chrono_literals;
+    bool sync = false;
+    SECTION("TrackingRate") {}
+    SECTION("SyncToCoordinates") { sync = true; }
+    alpacacore::test::Latch stopped;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    mount.set_auto_complete_motions(true);
+    auto info = test_info();
+    info.port_path = mount.slave_path();
+    alpacacore::test::FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info, clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    driver->set_connected(true);
+    driver->find_home();
+    REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
+    alpacacore::vendor::celestron::set_stop_completion_hook_for_testing(*driver, [&] { stopped.block(); });
+    driver->abort_slew();
+    REQUIRE(stopped.wait_entered());
+
+    const auto writes = [&] { return mount.count_command(0x10, 0x04) + mount.count_command(0x10, 0x06); };
+    const auto writes_before = writes();
+    auto write = std::async(std::launch::async, [&] {
+        if (sync)
+            driver->sync_to_coordinates(6.0, 87.0);
+        else
+            driver->set_tracking_rate(0);
+    });
+    const bool waiting = clock.wait_for_waiters(1, 10s);
+    const auto early_writes = writes() - writes_before;
+    stopped.release();
+    // The stop's return wakes the write. Stepping before it has returned would spend the write's 100 ms wait for it.
+    CHECK(write.wait_for(10s) == std::future_status::ready);
+    alpacacore::test::drain_cgx_clock_task(write, clock);
+    CHECK(waiting);
+    CHECK(early_writes == 0);
+    CHECK_NOTHROW(write.get());
+    CHECK(driver->get_tracking_rate() == 0);
+    if (sync) CHECK(std::abs(driver->get_declination() - 87.0) < 0.0001);
+}
+
 TEST_CASE("Celestron CGX USB Telescope Driver - FindHome refuses a stop whose slot is still returning",
           "[celestron][cgx][telescope][integration]") {
     using namespace std::chrono_literals;

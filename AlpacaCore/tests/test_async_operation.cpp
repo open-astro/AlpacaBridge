@@ -282,6 +282,24 @@ ProbePtr probe() { return std::make_shared<Probe>(); }
 
 }  // namespace
 
+TEST_CASE("AsyncOperation - waiting for return does not cancel the body", "[util][async_operation][unit][3621]") {
+    Harness h;
+    auto p = probe();
+    auto gate = h.gate();
+    CHECK(h.op->wait_for_return(0ms));
+    REQUIRE(h.start_within(gated_body(p, gate)));
+    auto result = h.on_helper([&] { return h.op->wait_for_return(100ms); });
+    REQUIRE(h.clock.wait_for_waiters(1, kBound));
+    h.clock.advance(100ms);
+    REQUIRE(result.wait_for(kBound) == std::future_status::ready);
+    CHECK_FALSE(result.get());
+    CHECK(h.op->running());
+    gate->open();
+    REQUIRE(wait_until([&] { return !h.op->running(); }, kBound));
+    CHECK(h.op->wait_for_return(0ms));
+    CHECK(p->reason.load() == StopReason::None);
+}
+
 // Case 1: the three task_wait_for bodies' contract, through the slot.
 TEST_CASE("AsyncOperation - wait contract", "[util][async_operation][unit]") {
     Harness h;
