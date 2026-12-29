@@ -693,6 +693,7 @@ public:
         }
         if (connected_) {
             set_tracking_mode_cached_locked(mode);
+            ++client_tracking_writes_;
             if (!tracking) park_stopped_mode_ = 0;  // the client's request is newer than the mode a Park ended
         }
     }
@@ -4745,13 +4746,17 @@ private:
     // HC doesn't resume tracking automatically, so subsequent pulse-guide
     // tests run against a stopped RA motor and report spurious east drift.
     // The tracking write goes through the send gate, so a slew that lost the mount before the gate sends no `T`. The
-    // cache follows a committed send: the mount was told, whoever owns the slot by now.
+    // cache follows a committed send: the mount was told, whoever owns the slot by now. A client's Tracking write that
+    // lands after the mode was read, also while this waits for the gate, is newer: the old mode is not sent (#3921).
     void restore_tracking_after_slew(std::unique_lock<std::mutex>& lock, const std::function<bool()>& owns) {
+        const std::uint64_t writes = client_tracking_writes_;
         const int mode = tracking_mode_for_control(lock);
         if (mode == 0) {
             return;
         }
-        if (send_motion_locked(lock, owns, [mode] { CelestronProtocolWrapper::instance().set_tracking_mode(mode); })) {
+        const auto still_wanted = [&] { return owns() && client_tracking_writes_ == writes; };
+        if (send_motion_locked(lock, still_wanted,
+                               [mode] { CelestronProtocolWrapper::instance().set_tracking_mode(mode); })) {
             set_tracking_mode_cached_locked(mode);
         }
     }
@@ -5194,6 +5199,7 @@ private:
     mutable bool parking_ = false;  // park task in flight (Slewing true, AtPark false)
     bool park_stopped_tracking_ = false;  // the park in flight sent its tracking stop (#3109)
     int park_stopped_mode_ = 0;           // the mode that stop ends, from its send on; 0 when none
+    std::uint64_t client_tracking_writes_ = 0;  // the Tracking writes that were answered (#3921); mutex_
     double park_ra_hours_ = 0.0;
     double park_dec_degrees_ = 0.0;
     double ra_slew_offset_hours_ = 0.0;
