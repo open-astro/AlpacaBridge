@@ -1077,7 +1077,7 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             if (overtaken_locked()) return;
             if (!tracking) {
-                goto_active_ = false;  // a commanded Tracking=false is off, GOTO or not
+                goto_watch_only_ = true;  // a commanded Tracking=false is off, GOTO or not; its limit runs on (#3921)
             }
             if (const auto frame = fresh_frame_locked(); frame && frame->tracking == tracking) {
                 if (writer == TrackingWriter::Client) note_client_tracking_write_locked(tracking);
@@ -1921,7 +1921,7 @@ public:
             if (slew_hold_.active(now)) {
                 return true;
             }
-            if (goto_active_) return true;
+            if (goto_counts_locked()) return true;
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2458,6 +2458,7 @@ public:
         std::uint64_t claim = 0;
         bool setup_was_pending = false;
         bool goto_was_active = false;
+        bool goto_was_watch_only = false;
         util::HoldWindow hold_before;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2473,9 +2474,11 @@ public:
             goto_send_cv_.notify_all();
             setup_was_pending = goto_setup_pending_;
             goto_was_active = goto_active_;
+            goto_was_watch_only = goto_watch_only_;
             hold_before = slew_hold_;
             slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
             goto_active_ = true;
+            goto_watch_only_ = false;
             goto_setup_pending_ = true;
             // open-astro#575: a fresh initiator is a clean start -- a client
             // that retries a rejected goto must not be told the OLD goto
@@ -2501,6 +2504,7 @@ public:
             if (goto_claim_ == claim) {
                 goto_setup_pending_ = false;
                 goto_active_ = setup_was_pending ? false : goto_was_active;
+                goto_watch_only_ = goto_was_watch_only;
                 if (setup_was_pending) {
                     slew_hold_.clear();
                 } else {
@@ -3039,10 +3043,14 @@ private:
         }
     }
 
+    // #3921: the GOTO as the client sees it: Slewing, the published frame and every refusal use this one. After
+    // Tracking=false only the driver still watches it: its time limit and its relink stop read goto_active_ alone.
+    bool goto_counts_locked() const { return goto_active_ && !goto_watch_only_; }
+
     // Set by slew_to_target_async(); the force window covers the GOTO's start,
     // then the polled ":GU" (no 'N': the mount is slewing) its flight. A
     // rejected GOTO (last_slew_error_) is not in flight.
-    bool own_goto_in_flight_locked() const { return goto_active_ && last_slew_error_.empty(); }
+    bool own_goto_in_flight_locked() const { return goto_counts_locked() && last_slew_error_.empty(); }
 
     // The command gate's state checks in ZWO's words (#2258), called without mutex_. A slew runs them before it
     // writes the target to the mount, which a refused slew must not.
@@ -3321,17 +3329,19 @@ private:
         }
     }
 
-    // A GOTO, a MoveAxis, a Park or a FindHome this driver started is running. Under mutex_.
-    bool own_command_moving_locked() const {
-        return goto_active_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] || park_command_active_ ||
-               home_command_active_;
+    // A MoveAxis, a Park or a FindHome this driver started is running. Under mutex_.
+    bool jog_park_or_home_locked() const {
+        return manual_axis_slewing_[0] || manual_axis_slewing_[1] || park_command_active_ || home_command_active_;
     }
+
+    // The same, or a GOTO, also one that only the driver still watches: what a lost link owes a stop. Under mutex_.
+    bool own_command_moving_locked() const { return goto_active_ || jog_park_or_home_locked(); }
 
     // #2408 (#2396 AB-10): the site and the clock feed the mount's limit and pier maths, so they are not changed under
     // a GOTO, a MoveAxis or a Park/FindHome this driver started.
     void refuse_while_moving(const char* property) const {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (own_command_moving_locked()) {
+        if (goto_counts_locked() || jog_park_or_home_locked()) {
             throw AlpacaException(std::string(property) + " cannot be written while the mount is moving",
                                   AlpacaError::InvalidOperation);
         }
@@ -3436,7 +3446,7 @@ private:
             frame.equatorial = cached_equatorial_;
             frame.tracking = tracking_state_valid_ ? std::optional<bool>(tracking_state_cached_) : std::nullopt;
             frame.parked = park_command_active_ ? std::optional<bool>(false) : park_state_cached_;
-            if (frame.status && (goto_active_ || park_command_active_ || manual_axis_slewing_[0] ||
+            if (frame.status && (goto_counts_locked() || park_command_active_ || manual_axis_slewing_[0] ||
                                  manual_axis_slewing_[1] || slew_hold_.active(clock_.now()))) {
                 frame.status->at_home = false;
                 frame.status->stop_or_tracking = false;
@@ -3516,7 +3526,7 @@ private:
             if (!connected_.load() || token != snapshot_.begin_poll()) return;
             // decision 0022 rules 2 and 3 (#3329): the window covers only the polls before the mount shows motion. A
             // stopped status after motion lands the GOTO or FindHome and clears the window.
-            if (!goto_setup_pending_ && (goto_active_ || home_command_active_)) {
+            if (!goto_setup_pending_ && (goto_counts_locked() || home_command_active_)) {
                 if (!status->stop_or_tracking) {
                     slew_motion_seen_ = true;
                 } else if (slew_motion_seen_) {
@@ -4020,10 +4030,11 @@ private:
 
     // #2408 (#2396 AB-7): the GOTO this driver started came to rest. Farther than util::kLandingFarMissArcsec from its
     // target it failed, and Slewing raises it until the next motion command or a reconnect. The mount is at rest, so
-    // nothing is sent. Under mutex_.
+    // nothing is sent. A GOTO that only the driver still watches is not judged. Under mutex_.
     void note_goto_landed_locked(const EquatorialCoordinates& at) const {
         if (!goto_accepted_at_ || goto_bound_claim_ != goto_claim_) return;
         goto_accepted_at_.reset();
+        if (goto_watch_only_) return;
         const double miss = separation_arcsec(at.ra_hours, at.dec_degrees, goto_bound_ra_, goto_bound_dec_);
         if (miss <= util::kLandingFarMissArcsec || !last_slew_error_.empty()) return;
         last_slew_error_ =
@@ -4621,6 +4632,10 @@ private:
     // A GOTO this driver started may still be in flight (open-astro#1274):
     // see own_goto_in_flight_locked(). Under mutex_.
     mutable bool goto_active_ = false;
+    // mutex_, #3921: the client turned Tracking off since that GOTO started. The GOTO no longer counts for the client
+    // (goto_counts_locked()) and its landing is not judged, but the mount may run on, so the driver still watches it.
+    // Stays set until the next GOTO, also after Tracking=true.
+    bool goto_watch_only_ = false;
     bool goto_setup_pending_ = false;  // mutex_: retries remain setup until MS succeeds
     // #2408: what the poll loop's bounds read (enforce_motion_bounds(), the landing check), all under mutex_. The
     // accepted GOTO's claim, the time ":MS" was accepted (empty while no GOTO bound runs) and its target.

@@ -1,0 +1,2 @@
+### Fixed
+- **ZWO AM: a GOTO keeps its time limit after Tracking is turned off** (AlpacaCore, issue #3921): Tracking=false during a GOTO ended the driver's 15 minute limit of that GOTO, and after a lost link the next Connect did not stop it. The mount can run the GOTO on. Both now hold until the mount is at rest. In a GOTO that ends normally nothing changes: the same reads, the same accepted writes, and no new error. Tested with the mount fake, not on hardware.

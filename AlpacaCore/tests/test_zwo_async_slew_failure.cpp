@@ -1873,6 +1873,53 @@ TEST_CASE("ZWO goto-safety - an async GOTO still running at the slew bound is st
     CHECK(message.find("did not end within 15 min") != std::string::npos);
 }
 
+// #3921: Tracking=false does not stop the GOTO on the mount, so its time limit runs on, also after Tracking=true.
+TEST_CASE("ZWO goto-safety - a GOTO keeps its 15 min limit after Tracking is turned off (#3921)",
+          "[zwo][telescope][async][goto-safety]") {
+    const bool on_again = GENERATE(false, true);
+    CAPTURE(on_again);
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    REQUIRE_NOTHROW(rig.driver->set_tracking(false));
+    if (on_again) REQUIRE_NOTHROW(rig.driver->set_tracking(true));
+    run_polls(rig, 14min + 56s);
+    CHECK(count_exact(rig.mount, ":Q") == 0);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    run_polls(rig, 8s, 250ms);
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+    CHECK_FALSE(rig.mount.slewing());
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("did not end within 15 min") != std::string::npos);
+}
+
+// #3921: the limit is the driver's own. For the client that GOTO is over at Tracking=false, as before: no new refusal
+// and no landing error.
+TEST_CASE("ZWO goto-safety - a GOTO after Tracking is turned off refuses and reports nothing new (#3921)",
+          "[zwo][telescope][async][goto-safety]") {
+    const bool on_again = GENERATE(false, true);
+    CAPTURE(on_again);
+    Rig rig;
+    rig.connect();
+    rig.mount.set_land_short_by(3600.0);  // 1 degree short in Dec, a far miss
+    start_held_goto(rig);
+    REQUIRE_NOTHROW(rig.driver->set_tracking(false));
+    if (on_again) REQUIRE_NOTHROW(rig.driver->set_tracking(true));
+    run_polls(rig, 8s, 1s);  // past the 5 s Slewing window
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    CHECK_NOTHROW(rig.driver->set_site_elevation(100.0));
+    CHECK_NOTHROW(rig.driver->set_site_latitude(10.0));
+    CHECK_NOTHROW(rig.driver->set_site_longitude(10.0));
+    CHECK_NOTHROW(rig.driver->set_utc_date(std::chrono::system_clock::now()));
+    if (on_again) CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+    rig.mount.hold_running(false);
+    run_polls(rig, 3s, 250ms);
+    REQUIRE_FALSE(rig.mount.slewing());
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+    CHECK(count_exact(rig.mount, ":Q") == 0);
+}
+
 // #2824: a Park gets the shared slew budget (util::park_time_budget(), 300 s) on the poll's motion bound, and the
 // stop is verified (util::StopVerifier).
 TEST_CASE("ZWO goto-safety - a Park still running at the 300 s slew budget is stopped and AtPark raises",
@@ -2625,6 +2672,21 @@ TEST_CASE("ZWO goto-safety - a reconnect after a link lost during a GOTO or a Mo
         INFO(*it);
         CHECK((it->rfind(":GV", 0) == 0 || it->rfind(":GMA", 0) == 0));
     }
+}
+
+TEST_CASE("ZWO goto-safety - a reconnect stops a GOTO whose Tracking was turned off before the link was lost (#3921)",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    REQUIRE_NOTHROW(rig.driver->set_tracking(false));
+    REQUIRE(rig.mount.drop_link());
+    for (int i = 0; i < 40 && rig.driver->get_connected(); ++i) rig.tick();
+    REQUIRE_FALSE(rig.driver->get_connected());
+    REQUIRE(count_exact(rig.mount, ":Q") == 0);
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+    CHECK_FALSE(rig.mount.slewing());
 }
 
 TEST_CASE("ZWO goto-safety - a reconnect's :Q is checked and sent again while the mount still moves",
