@@ -42,6 +42,7 @@ using alpacacore::AlpacaException;
 using alpacacore::test::error_code_of;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::FakeZWOSDK;
+using alpacacore::test::wait_until;
 using alpacacore::test::worker_code_of;
 using alpacacore::vendor::zwo::create_zwo_camera;
 namespace AlpacaError = alpacacore::AlpacaError;
@@ -149,6 +150,37 @@ TEST_CASE("ZWO camera clock - IsPulseGuiding ends at the deadline while the turn
     turn_off.release();
     REQUIRE(sdk.wait_for_call_count("pulse_guide_off", 1, kRendezvous));
     camera->set_connected(false);
+}
+
+// Falsified by: shared_open_table.h call_exclusive() running its body with the table's mutex held. Two cameras: one in
+// a slow ASIStopExposure, a guide pulse ending on the other.
+TEST_CASE("ZWO camera clock - a slow stop on one camera does not delay another camera's turn-off",
+          "[zwo][camera][unit][clock][issue3910]") {
+    alpacacore::test::Latch stop;
+    FakeZWOSDK sdk;
+    sdk.set_units({{17, "SERIAL-A"}, {18, "SERIAL-B"}});
+    sdk.inside_stop = [&](int id) {
+        if (id == 17) stop.block();
+    };
+    FakeTaskClock clock;
+    sdk.exposure_clock = &clock;
+    auto imager = create_zwo_camera(0, 17, sdk, clock);
+    auto guider = create_zwo_camera(1, 18, sdk, clock);
+    imager->set_connected(true);
+    guider->set_connected(true);
+    guider->pulse_guide(0, 300);
+    imager->start_exposure(5.0, true);
+    REQUIRE(sdk.wait_for_call_count("get_exposure_status", 1, kRendezvous));
+    imager->abort_exposure();
+    REQUIRE(stop.wait_entered());
+
+    clock.advance(milliseconds(300));
+    CHECK(sdk.wait_for_call_count("pulse_guide_off", 1, kRendezvous));
+    CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::North});
+    CHECK(wait_until([&] { return !guider->get_is_pulse_guiding(); }));
+    stop.release();
+    guider->set_connected(false);
+    imager->set_connected(false);
 }
 
 TEST_CASE("ZWO camera clock - pulse guide turns off after the duration on the task clock",

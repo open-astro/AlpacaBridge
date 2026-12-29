@@ -78,6 +78,9 @@ public:
     std::atomic<bool> pulled{false};
     // The serial the one camera reports, read at every open (a different unit behind the same id changes it).
     std::string serial{"FAKE-ZWO-17"};
+    // Runs inside the SDK's stop, after the table let it start: a case blocks here for a slow ASIStopExposure. Null in
+    // every other test; set it before a driver connects.
+    std::function<void(int camera_id)> inside_stop;
     bool stop_releases_download{true};
     bool auto_complete_exposure{true};
     bool fail_exposure_register_write{false};
@@ -614,6 +617,7 @@ public:
     }
 
     void raw_stop_exposure(int camera_id) {
+        if (inside_stop) inside_stop(camera_id);
         std::chrono::nanoseconds block{0};
         bool early = false;
         if (model_) {
@@ -761,7 +765,7 @@ public:
     }
     void stop_exposure(int camera_id) override {
         hit("stop_exposure");
-        table_.call(camera_id, [&] { raw_stop_exposure(camera_id); });
+        table_.call_exclusive(camera_id, [&] { raw_stop_exposure(camera_id); });
     }
     ExposureStatus get_exposure_status(int camera_id) override {
         hit("get_exposure_status");
