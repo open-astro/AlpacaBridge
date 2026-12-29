@@ -3546,6 +3546,28 @@ TEST_CASE("SynScan MoveAxis - a Tracking write made during an RA jog is what the
     CHECK(rig.st->tracking_mode.load() == 2);  // the cap's rate-0 stop zeroes it, the restore writes the 2 back
 }
 
+// The cap has sent its RA stop and tried to restore tracking. Its verification is still waiting for
+// the next position sample when the client's write lands. Completion must keep that newer mode.
+TEST_CASE("SynScan MoveAxis - a Tracking write during cap verification wins (#4215)",
+          "[synscan][telescope][goto-safety][4215]") {
+    const bool tracking = GENERATE(false, true);
+    MoveAxisBoundRig rig;
+    rig.start_move(0);
+    rig.st->reject_tracking.store(tracking);  // turn on after a failed restore, off after a successful one
+    rig.advance(std::chrono::seconds(60));
+    REQUIRE(rig.stops(kRaMotor) == kStopCommands);
+    REQUIRE(read_slewing(*rig.driver) == SlewingRead::True);
+    REQUIRE(rig.driver->get_tracking() != tracking);
+
+    rig.st->reject_tracking.store(false);
+    rig.driver->set_tracking(tracking);
+    rig.advance(std::chrono::seconds(1));
+    REQUIRE(read_slewing(*rig.driver) == SlewingRead::Threw);
+    CHECK(rig.driver->get_tracking() == tracking);
+    rig.driver->move_axis(0, 0.0);
+    CHECK(rig.st->tracking_mode.load() == (tracking ? 2 : 0));
+}
+
 // The turn's own check, at the moment the write is due: the wrapper stays open, so only the
 // write's connection check keeps it from the other driver's mount.
 TEST_CASE("SynScan - a Tracking or site write is refused when its driver disconnects before the write's turn",
