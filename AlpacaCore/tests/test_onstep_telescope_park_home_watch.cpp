@@ -15,13 +15,16 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <exception>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -38,6 +41,7 @@ using alpacacore::test::onstep_telescope::connect_rates;
 using alpacacore::test::onstep_telescope::contains;
 using alpacacore::test::onstep_telescope::elapse;
 using alpacacore::test::onstep_telescope::LevelCounter;
+using alpacacore::test::onstep_telescope::LineCount;
 using alpacacore::test::onstep_telescope::lose_and_relink;
 using alpacacore::test::onstep_telescope::Rig;
 using alpacacore::test::onstep_telescope::show;
@@ -680,6 +684,157 @@ TEST_CASE("OnStep home watch - a home someone else started right after a GOTO is
     SECTION("synchronous, a home with no switches: 'h' with a GOTO") { synchronous_slew_over("phEW180#"); }
     SECTION("poll, a home on switches: 'h' with no GOTO") { poll_over("NphgEW180#"); }
     SECTION("poll, a home with no switches: 'h' with a GOTO") { poll_over("phEW180#"); }
+}
+
+// OnStepX 10.30h answers :hP# '0' with :GE# 17 (controller in standby) while the mount is not enabled (Park.cpp:111;
+// the axes are off after a boot, Mount.cpp:109-111), and enables it only afterwards (Park.cpp:123). Tracking on enables
+// it (Mount.cpp tracking()), so a Park that meets code 17 sends :Te# and :hP# again, in the same sequence. A second
+// refusal puts tracking back off (:Td#) and names the second code. OnStep 4.x is not asked to.
+// Falsified by: try_park_or_home_locked() not calling park_after_standby_locked() for code 17 (no retry: Park throws
+// "controller in standby"); park_after_standby_locked() sending no :Te# (the second :hP# is refused again);
+// park_after_standby_locked() sending no :Td# before it throws (the second-refusal section); throwing the first code
+// instead of the second (the text); dropping the `onstepx_` test in try_park_or_home_locked() (the 4.x section sends
+// :Te#).
+TEST_CASE("OnStep park - a park refused in standby right after a boot enables the mount with :Te# and goes on",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    const auto commands_from = [&](std::size_t from) {
+        // From the first :hP# (a :GU# status read comes before it).
+        auto all = rig.mount->commands();
+        auto first = all.begin() + static_cast<std::ptrdiff_t>(from);
+        first = std::find(first, all.end(), ":hP#");
+        return std::vector<std::string>(first, all.end());
+    };
+    SECTION("taken after :Te#") {
+        connect_rates(rig, "10.30h");
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) == 0) rig.mount->unscript(":hP");  // tracking on enabled the mount
+        });
+        const auto before = rig.mount->commands().size();
+        CHECK_NOTHROW(rig.driver->park());
+        rig.mount->set_on_command(nullptr);
+        const auto sent = commands_from(before);
+        REQUIRE(sent.size() >= 4);
+        CHECK(sent[0] == ":hP#");
+        CHECK(sent[1] == ":GE#");
+        CHECK(sent[2] == ":Te#");
+        CHECK(sent[3] == ":hP#");
+        CHECK(rig.mount->count(":Td#") == 0);
+        CHECK(rig.driver->get_slewing());  // the park runs
+    }
+    SECTION("refused again: tracking goes back off and the second code is named") {
+        connect_rates(rig, "10.30h");
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) == 0) rig.mount->refuse(":hP", "19#");  // a different refusal the second time
+        });
+        const auto before = rig.mount->commands().size();
+        const auto [code, message] = thrown_by([&] { rig.driver->park(); });
+        rig.mount->set_on_command(nullptr);
+        CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+        CHECK(contains(message, "Park refused by the mount (goto already active)"));
+        const auto sent = commands_from(before);
+        REQUIRE(sent.size() >= 5);
+        CHECK(sent[0] == ":hP#");
+        CHECK(sent[1] == ":GE#");
+        CHECK(sent[2] == ":Te#");
+        CHECK(sent[3] == ":hP#");
+        CHECK(sent[4] == ":GE#");
+        CHECK(rig.mount->count(":Td#") == 1);
+        CHECK(rig.mount->count(":Te#") == 1);
+    }
+    SECTION("the second :hP# reads '0' but :GE# says 00: taken, as for the first") {
+        connect_rates(rig, "10.30h");
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) == 0) rig.mount->script(":hP", "0");  // answers '0', leaves :GE# 00
+        });
+        CHECK_NOTHROW(rig.driver->park());
+        rig.mount->set_on_command(nullptr);
+        CHECK(rig.mount->count(":Td#") == 0);
+        CHECK(rig.driver->get_slewing());
+    }
+    SECTION("the second :hP# gets no :GE# or :GU# answer: the park fails and a stop is owed") {
+        connect_rates(rig, "10.30h");
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) == 0) {
+                rig.mount->script(":hP", "0");
+                rig.mount->script(":GE", "");
+                rig.mount->script(":GU", "");
+            }
+        });
+        const auto [code, message] = thrown_by([&] { rig.driver->park(); });
+        rig.mount->set_on_command(nullptr);
+        rig.mount->unscript(":GE");
+        rig.mount->unscript(":GU");
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "the mount did not answer after the command"));
+        CHECK(rig.mount->count(":Td#") == 0);  // the mount may have taken the park: tracking is left alone
+    }
+    SECTION("the second :hP# gets no answer: the AbortSlew's older stop is not repeated by the next Connect") {
+        connect_rates(rig, "10.30h");
+        show(rig, "pEW180#");      // a GOTO runs: the AbortSlew's stop is owed until a check verifies it
+        rig.driver->abort_slew();  // the check parks on the virtual clock, so nothing verifies it
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) == 0) {
+                rig.mount->script(":hP", "0");
+                rig.mount->script(":GE", "");
+                rig.mount->script(":GU", "");
+            }
+        });
+        (void)thrown_by([&] { rig.driver->park(); });
+        rig.mount->set_on_command(nullptr);
+        rig.mount->unscript(":GE");
+        rig.mount->unscript(":GU");
+        rig.driver->set_connected(false);
+        const auto stops = rig.mount->count(":Q#");
+        rig.driver->set_connected(true);
+        CHECK(rig.mount->count(":Q#") == stops);  // the mount may have taken the park: the old stop is not for it
+    }
+    SECTION("OnStep 4.x with code 17 sends no :Te#") {
+        connect_rates(rig, "4.24s");
+        show(rig, "nNpEW180#");
+        rig.mount->refuse(":hP", "17#");
+        const auto message = thrown_by([&] { rig.driver->park(); }).second;
+        CHECK(contains(message, "Park refused by the mount (controller in standby)"));
+        CHECK(rig.mount->count(":Te#") == 0);
+        CHECK(rig.mount->count(":Td#") == 0);
+        CHECK(rig.mount->count(":hP#") == 1);
+    }
+}
+
+// shows_other_home_locked() is also true during this driver's own FindHome once park_home_request_ clears, since a home
+// this driver took directly sets no request. That is safe because begin_motion_command_locked() already dropped the
+// GOTO state the FindHome superseded, so end_goto_for_other_home_locked() has nothing to end: no "someone else" INFO
+// line, Slewing follows the 'h' of the search, and AtHome reads after it.
+// Falsified by: begin_motion_command_locked() keeping goto_target_ and the GOTO bound for a FindHome (the INFO line
+// appears at the first 'h' frame).
+TEST_CASE("OnStep home watch - this driver's own FindHome after a GOTO is not a home someone else started",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    const LineCount someone_else(alpacacore::logging::LogLevel::Info, "A home that someone else started");
+    rig.driver->slew_to_coordinates_async(12.0, 45.0);
+    REQUIRE(rig.driver->get_slewing());  // the GOTO is under way: no frame has shown it yet
+    rig.driver->find_home();             // a mount with switches: :hC#, then 'h' frames
+    rig.clock.advance(seconds(3));       // the request window is over
+    show(rig, "NphgEW180#");
+    CHECK(rig.driver->get_slewing());
+    elapse(rig, seconds(60));
+    CHECK(rig.driver->get_slewing());
+    show(rig, "NpHEo180#");
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.driver->get_at_home());
+    CHECK(someone_else.count() == 0);
 }
 
 // OnStep 4.x: a pulse guide shows 'g' with 'G', which is no home (get_slewing_locked()). A FindHome that has shown

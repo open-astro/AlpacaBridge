@@ -509,6 +509,10 @@ public:
      */
     void start_tracking(bool use_enable_command = false);
 
+    /// @brief OnStepX :Td# (tracking off, as :ST0# does), sent blind. Undoes a start_tracking(true) whose reply is not
+    /// read.
+    void stop_tracking();
+
     /**
      * @brief Start or stop tracking and read the mount's answer.
      *

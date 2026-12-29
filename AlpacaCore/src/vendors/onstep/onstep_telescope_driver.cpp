@@ -169,6 +169,8 @@ constexpr util::TelescopeCommandLimits kCommandLimits = [] {
 }();
 constexpr int kCeSlewInMotion = 22;
 constexpr int kCeTrue = 25;
+// "controller in standby": OnStepX 10.30h Park::request() while the mount is not enabled
+constexpr int kCeStandby = 17;
 constexpr int kCeNotParked = 11;
 constexpr int kCeParked = 9;       // "already parked" (OnStep 4.x answers a park of a parked mount with it)
 constexpr int kCeSlewInPark = 18;  // "mount parked or parking" (OnStep 4.x answers a home of a parked mount with it)
@@ -528,6 +530,21 @@ constexpr auto kParkHomeBoundCap = std::chrono::hours(24);
 // 0.5 deg/s base flipping at the slowest preset (720 s), and a GOTO still running after it is a fault on any mount.
 constexpr double kGotoTravelSeconds = kParkHomeTravelSeconds / 2.0;
 constexpr auto kGotoBoundCap = std::chrono::minutes(20);
+// The verified stop's budget (util::kStopVerifyBudget, 3 s) is too short for a slow mount (a DIY OnStepX 10.30h
+// controller at 1.5 deg/s, 2026-12: the MoveAxis cap logged "the stop failed" while the axis was still braking).
+// OnStepX keeps the braking distance at every slew-speed preset (Goto.cpp:967-984; 0.5x-2x of the base rate, a user
+// setting at run time), so a slower preset brakes longer. A MoveAxis stop brakes over SLEW_ACCELERATION_DIST (5
+// degrees, Config.defaults.h:904; Guide.cpp:113/183), so at the 0.5x preset (Goto.command.cpp:572-576) it takes 2 x 5 /
+// (0.5 x base) = 20 / base s: 20 s at the 1.0 deg/s default (SLEW_RATE_BASE_DESIRED, :895). The budget adds kStopSpare
+// for the stillness check, never under the default, at most kStopBudgetCap. AbortSlew of a GOTO uses the 2 degree rapid
+// stop (SLEW_RAPID_STOP_DIST, :907) and is shorter. A base rate under about 0.87 deg/s hits the cap and can still
+// report "the stop failed" at the 0.5x preset while it brakes. The stop is sent at 0 s and resent at about 1 s and
+// 2 s as for every driver; the longer budget only lets the check keep watching, without more stops, until the mount is
+// still or the budget ends.
+constexpr double kStopBrakingDegrees = 2.0 * 5.0;
+constexpr double kSlowestPresetFactor = 0.5;
+constexpr auto kStopSpare = std::chrono::seconds(2);
+constexpr auto kStopBudgetCap = std::chrono::seconds(25);
 
 }  // namespace
 
@@ -669,6 +686,9 @@ private:
         }
         void start_tracking(bool use_enable_command) const {
             call([&](auto& p) { p.start_tracking(use_enable_command); });
+        }
+        void stop_tracking() const {
+            call([](auto& p) { p.stop_tracking(); });
         }
         bool set_tracking_checked(bool on, bool use_enable_command) const {
             return call([&](auto& p) { return p.set_tracking_checked(on, use_enable_command); });
@@ -3038,6 +3058,7 @@ private:
         body.hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); };
         body.outcome = std::bind_front(&OnStepTelescopeDriver::keep_move_axis_cap_outcome, this, axis);
         body.emergency_stop = [this, axis, ticket] { return stop_refused_cap(axis, ticket); };
+        body.stop_budget = [this] { return stop_budget(); };
         move_axis_cap_.start(ticket, body);
     }
 
@@ -3291,7 +3312,8 @@ private:
     // (OnStepX and OnStep 4.x have it). True when the mount took it. A
     // refusal a retry may change sets `code` (22 "in motion", or -1 for a
     // park on firmware without :GE#, whose reason is unknown) and returns
-    // false; any other refusal throws InvalidOperation. Without a code a
+    // false; OnStepX's code 17 (standby) on a park goes to park_after_standby_locked() for its retry; any other
+    // refusal throws InvalidOperation. Without a code a
     // home counts as started, as before. A park the mount answers "already
     // parked" (9) is ASCOM's no-op and a home it answers "mount parked" (18)
     // is InvalidWhileParked, as when the call's :GU# read shows it parked: OnStep
@@ -3317,6 +3339,9 @@ private:
         }
         if (code == kCeNone || code == kCeTrue) {
             return ParkHomeTry::Taken;  // for a park: the reply was lost or garbled, but the mount took it
+        }
+        if (!home && onstepx_ && code == kCeStandby) {
+            return park_after_standby_locked(who, protocol);
         }
         if (!home && code == kCeParked) {
             write_status_locked([](MountStatus& status) {  // the mount says so; AtPark reads it
@@ -3346,6 +3371,30 @@ private:
             throw mount_refused(who, code);
         }
         return ParkHomeTry::Retry;
+    }
+
+    // OnStepX 10.30h answers :hP# with code 17 while the mount is not enabled (Park.cpp:111; it enables the mount only
+    // at :123, after that check), and the axes are off after a boot (Mount.cpp:109-111, MOUNT_ENABLE_IN_STANDBY OFF,
+    // the default). Tracking on enables them (Mount.cpp `tracking()` ~399-406), and the park stops tracking itself
+    // (Park.cpp:122), so :Te# and a second :hP# take it, in the caller's sequence. A second refusal puts tracking back
+    // off (:Td#) and names the second code. OnStep 4.x never gets here (the caller checks `onstepx_`).
+    ParkHomeTry park_after_standby_locked(const char* who, const Wire& protocol) {
+        int code = -1;
+        try {
+            protocol.start_tracking(true);
+            if (protocol.park()) {
+                return ParkHomeTry::Taken;
+            }
+            code = last_command_error_locked(who).value_or(-1);
+        } catch (const util::CommandUnanswered&) {
+            relink_stop_.stop_sent();  // #4029: the mount may have taken it
+            throw;
+        }
+        if (code == kCeNone || code == kCeTrue) {
+            return ParkHomeTry::Taken;  // as for the first :hP#: the reply was lost or garbled
+        }
+        protocol.stop_tracking();  // the :Te# above enabled the mount; leave it as it was
+        throw mount_refused(who, code);
     }
 
     // :GE# with no code is firmware without it, or a mount that stopped
@@ -4058,6 +4107,7 @@ private:
         finish_slew_claim_locked();
         park_home_bound_ = kParkHomeBoundFloor;
         goto_bound_ = kGotoBoundFloor;
+        stop_budget_ms_ = std::chrono::milliseconds(util::kStopVerifyBudget).count();
         home_moves_one_axis_.reset();
         switch_home_seen_ = false;
         warned_stop_code_ = 0;
@@ -4242,20 +4292,25 @@ private:
     // `command`: the GOTO command that was refused (:MS#, or :MNe#/:MNw# for the SideOfPier flip; same digits).
     // `parking`: the frame shows a park running, so a '4' is not InvalidWhileParked (#3018: OnStepX refuses a GOTO
     // during a park and the park runs on).
+    // `limit_cause`: appended to the '6' reason. OnStepX answers '6' for any `Limits::isGotoError()` (Goto.cpp:448,
+    // Limits.cpp:273: an open limit switch, an NV or init error, no date/time), not only for a target outside the
+    // limits.
     static AlpacaException slew_refused(const char* who, const std::string& reply, const char* command = ":MS#",
-                                        bool parking = false) {
-        return digit_refused(who, RefusedCommand::Goto, reply.empty() ? '?' : reply[0], reply, command, parking);
+                                        bool parking = false, const std::string& limit_cause = std::string()) {
+        return digit_refused(who, RefusedCommand::Goto, reply.empty() ? '?' : reply[0], reply, command, parking,
+                             limit_cause);
     }
 
     // The :MS# digits, also behind the E of a :CM# refusal (OnStep Command.ino).
     enum class RefusedCommand : std::uint8_t { Goto, Sync };  // :MS# and :CM#
 
     static AlpacaException digit_refused(const char* who, RefusedCommand refused, char code, const std::string& reply,
-                                         const char* goto_command = ":MS#", bool parking = false) {
+                                         const char* goto_command = ":MS#", bool parking = false,
+                                         const std::string& limit_cause = std::string()) {
         const bool is_goto = refused == RefusedCommand::Goto;
         const char* what = is_goto ? "GOTO" : "sync";
         const char* command = is_goto ? goto_command : ":CM#";
-        const char* why = "an unknown reason";
+        std::string why = "an unknown reason";
         switch (code) {
             case '1':
                 why = "the target is below the horizon limit";
@@ -4273,7 +4328,7 @@ private:
                 why = is_goto ? "a GOTO was already running, and the mount stopped it" : "a GOTO is running";
                 break;
             case '6':
-                why = "the target is outside the limits";
+                why = "the target is outside the limits" + limit_cause;
                 break;
             case '7':
                 why = "a hardware fault";
@@ -4445,9 +4500,10 @@ private:
 
     // #2296: the park and home bound from the mount's base slew rate (kParkHomeTravelSeconds / deg/s, clamped to
     // [kParkHomeBoundFloor, kParkHomeBoundCap]), and the GOTO bound from the same rate (#3755, kGotoTravelSeconds /
-    // deg/s, clamped to [kGotoBoundFloor, kGotoBoundCap]), read at connect with the operation lock held. A rate
-    // that does not read keeps both floors; a lost link is left to the connect's link check that follows, as for the
-    // other seed reads.
+    // deg/s, clamped to [kGotoBoundFloor, kGotoBoundCap]), and the verified stop's budget (kStopBrakingDegrees /
+    // (kSlowestPresetFactor * deg/s) + kStopSpare, never under util::kStopVerifyBudget, at most kStopBudgetCap), read
+    // at connect with the operation lock held. A rate that does not read keeps the floors and the default budget; a
+    // lost link is left to the connect's link check that follows, as for the other seed reads.
     void seed_motion_bounds_locked() {
         std::optional<double> base;
         try {
@@ -4458,6 +4514,12 @@ private:
         if (!base) {
             return;
         }
+        const double stop_seconds = std::min(
+            kStopBrakingDegrees / (kSlowestPresetFactor * *base) + std::chrono::duration<double>(kStopSpare).count(),
+            std::chrono::duration<double>(kStopBudgetCap).count());  // capped in double before the cast
+        stop_budget_ms_ = std::max(std::chrono::milliseconds(util::kStopVerifyBudget),
+                                   std::chrono::milliseconds(static_cast<long long>(std::ceil(stop_seconds * 1000.0))))
+                              .count();
         // Capped in double before the cast, so a tiny rate cannot overflow it; the floor is applied after.
         const auto bound = [&](double travel_seconds, std::chrono::seconds floor, std::chrono::seconds cap) {
             const double travel = std::min(travel_seconds / *base, static_cast<double>(cap.count()));
@@ -4618,7 +4680,12 @@ private:
                 throw AlpacaException(std::string(context) + ": no " + command + " reply before the timeout",
                                       AlpacaError::DriverException);
             }
-            throw slew_refused(context, reply, command, frame_status_locked().is_parking);
+            // '6' is also what OnStepX answers while a limit switch is open: the text then names it, as the Tracking
+            // refusal does (only the '6' reason takes the cause).
+            throw slew_refused(context, reply, command, frame_status_locked().is_parking,
+                               limit_switch_open_locked() ? stop_code_suffix(kGeneralErrorLimitSense,
+                                                                             limit_stop_reason(kGeneralErrorLimitSense))
+                                                          : std::string());
         }
         goto_bound_taken_ = goto_bound_;
         goto_deadline_ = clock_.now() + goto_bound_taken_;
@@ -5508,8 +5575,8 @@ private:
                 polled_.lose_link();
                 throw AlpacaException("OnStep link lost", AlpacaError::NotConnected);
             }
-            const auto previous = polled_.read();
             token = polled_.begin_poll();
+            const auto previous = polled_.read();
             try {
                 frame = sample_locked(previous ? previous->value : PolledFrame{}, full);
             } catch (const std::exception& ex) {
@@ -5848,7 +5915,8 @@ private:
                             if (!owns_locked()) return std::nullopt;
                             const Position position = wire().get_position();
                             return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
-                        }})) {
+                        }},
+                    stop_budget())) {
                 ALPACA_LOG_DEBUG("OnStep", "AbortSlew: the stop is verified");
                 seams_.abort_verify("verified");
                 StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -6063,16 +6131,10 @@ private:
     void send_mount_time_locked(std::chrono::system_clock::time_point utc) const {
         std::time_t utc_time_t = std::chrono::system_clock::to_time_t(utc);
 
-        // Send UTC itself as the mount's "local" time with a 0 offset,
-        // rather than converting to the host's local time/DST — confirmed
-        // against real hardware: with a non-zero offset, the mount's
-        // internal sidereal-time (:GS#) calculation came out ~85 minutes
-        // wrong (not a clean ±1h double-application of the offset either,
-        // so this is a genuine firmware quirk, not just a sign error like
-        // the longitude one above). Skipping the offset entirely — long
-        // established practice for LX200-family mounts precisely to dodge
-        // per-firmware timezone/DST bugs like this — made :GS# match the
-        // correct GMST-based value to within a second.
+        // Send UTC itself as the mount's "local" time with a 0 offset: simple, and it skips the firmware's own zone
+        // and DST handling. An early hardware run saw a ~85-minute :GS# error with a non-zero offset; it was not
+        // reproduced on OnStepX 10.30h (2026-12-28) or on 10.23a (2026-12-29), offset +05 in both write orders, once
+        // #4082 made :SG# go first.
         std::tm utc_tm{};
         gmtime_r(&utc_time_t, &utc_tm);  // reentrant: the re-sync body and a client's UTCDate write both land here
         TimeInfo info;
@@ -6483,6 +6545,11 @@ private:
     // #3755: the GOTO bound a new :MS# takes (seed_motion_bounds_locked(), from the same base slew rate;
     // kGotoBoundFloor until then). Under mutex_.
     std::chrono::seconds goto_bound_{kGotoBoundFloor};
+    // The verified stop's budget (seed_motion_bounds_locked(), from the same base slew rate; util::kStopVerifyBudget
+    // until then), in ms. Atomic: the stop check and the MoveAxis cap read it on their own threads.
+    std::atomic<std::chrono::milliseconds::rep> stop_budget_ms_{
+        std::chrono::milliseconds(util::kStopVerifyBudget).count()};
+    std::chrono::milliseconds stop_budget() const { return std::chrono::milliseconds(stop_budget_ms_.load()); }
     // #2296: whether this mount's FindHome centres a tangent arm or a sector gear (read_home_geometry_locked()), so a
     // home is not watched; read at connect (#3630: the bare-digit reads wait out their timeout, which over Wi-Fi put
     // FindHome past its 1 s target), and unknown after a connect that could not read it until a FindHome that sends a

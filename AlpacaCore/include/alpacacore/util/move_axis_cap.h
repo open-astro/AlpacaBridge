@@ -98,6 +98,9 @@ public:
         /// "<text>; the stop failed: <why>". Empty, or with no positive interval, the body waits out the window alone.
         std::function<std::optional<std::string>(OperationContext&)> early_stop = {};
         std::chrono::nanoseconds early_stop_interval{};
+        /// Optional: how long the verified stop may take, for a mount that decelerates for longer than
+        /// kStopVerifyBudget (OnStep's base slew rate). Read on the body's thread when the stop starts.
+        std::function<std::chrono::milliseconds()> stop_budget = {};
     };
 
     /// `vendor` names the slots and the log component; `stopped_phrase` ends the kept text ("the driver stopped it").
@@ -183,6 +186,7 @@ private:
         std::string prefix = ran;
         try {
             const StopVerifyHooks hooks = body.hooks(ctx);
+            const auto stop_budget = [&] { return body.stop_budget ? body.stop_budget() : kStopVerifyBudget; };
             const bool checks = body.early_stop && body.early_stop_interval > std::chrono::nanoseconds::zero();
             for (auto now = clock_.now(); ticket.window.active(now); now = clock_.now()) {
                 std::chrono::nanoseconds wait = ticket.window.until() - now;
@@ -195,12 +199,12 @@ private:
                     stopped = *text;
                     prefix = std::move(*text);
                     begun_serials_[ticket.axis].store(ticket.serial);
-                    if (!run_verified_stop(ctx, clock_, hooks)) return;
+                    if (!run_verified_stop(ctx, clock_, hooks, stop_budget())) return;
                     throw AlpacaException(stopped, AlpacaError::DriverException);
                 }
             }
             begun_serials_[ticket.axis].store(ticket.serial);
-            static_cast<void>(enforce_motion_deadline(ctx, clock_, ticket.window, hooks, stopped));
+            static_cast<void>(enforce_motion_deadline(ctx, clock_, ticket.window, hooks, stopped, stop_budget()));
         } catch (const AlpacaException& ex) {
             if (ex.what() == stopped) {
                 body.outcome(ctx, Outcome::Stopped, stopped);

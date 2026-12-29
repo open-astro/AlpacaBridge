@@ -636,6 +636,49 @@ TEST_CASE("OnStep limit stop - a synchronous slew whose stop-code position read 
     CHECK(rig.mount->count(":Te#") == 0);
 }
 
+// OnStepX answers :MS# '6' for any Limits::isGotoError() (Goto.cpp:448, Limits.cpp:273): an open limit switch, an NV or
+// init error, or no date/time, as well as a target outside the limits. With the switch open (:GU# general error 3) the
+// refusal names it, as the Tracking refusal does; with no code, with another digit, or on OnStep 4.x (whose codes
+// latch) the text is the plain one.
+// Falsified by: send_goto_locked() passing no limit cause (the open-switch section: no suffix), or passing it without
+// the limit_switch_open_locked() test (the error 0 section), or limit_switch_open_locked() losing its onstepx_ test
+// (the 4.x section). The other-digit section guards digit_refused() taking the cause for the '6' reason alone.
+TEST_CASE("OnStep limit switch open - a GOTO refused with 6 names the switch",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    rig.mount->hash_acks = true;
+    SECTION("the switch open: the suffix") {
+        connect_rates(rig);
+        rig.mount->ms_reply = "6";
+        show(rig, "NpEW183#");
+        const auto [code, message] = thrown_by([&] { rig.driver->slew_to_coordinates_async(2.0, 20.0); });
+        CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+        CHECK(contains(message,
+                       "the target is outside the limits (:GU# general error 3, at a limit switch) (:MS# reply '6')"));
+    }
+    SECTION("no code: the plain text") {
+        connect_rates(rig);
+        rig.mount->ms_reply = "6";
+        show(rig, "NpEW180#");
+        const auto message = thrown_by([&] { rig.driver->slew_to_coordinates_async(2.0, 20.0); }).second;
+        CHECK(contains(message, "the target is outside the limits (:MS# reply '6')"));
+    }
+    SECTION("another digit with the switch open: the plain text") {
+        connect_rates(rig);
+        rig.mount->ms_reply = "1";
+        show(rig, "NpEW183#");
+        const auto message = thrown_by([&] { rig.driver->slew_to_coordinates_async(2.0, 20.0); }).second;
+        CHECK(contains(message, "the target is below the horizon limit (:MS# reply '1')"));
+    }
+    SECTION("OnStep 4.x: the plain text") {
+        connect_rates(rig, "4.24s");
+        rig.mount->ms_reply = "6";
+        show(rig, "NpEW183#");
+        const auto message = thrown_by([&] { rig.driver->slew_to_coordinates_async(2.0, 20.0); }).second;
+        CHECK(contains(message, "the target is outside the limits (:MS# reply '6')"));
+    }
+}
+
 // OnStepX writes :GU# general error 3 only while a limit switch is open (Limits.cpp poll()). A PulseGuide is refused
 // naming the switch (Axis::poll() sets a sensing axis's base rate to 0, Axis.cpp ~659-661), a slew's
 // Tracking refusal names it too. Tracking=true is not refused: OnStepX may keep tracking with a switch open. OnStep 4.x
