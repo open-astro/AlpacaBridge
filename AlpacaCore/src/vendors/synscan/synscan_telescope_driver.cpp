@@ -2962,6 +2962,7 @@ private:
                 }
             });
         if (!sent) return false;
+        move_axis_leases().note_axis_stopped(axis);  // #2856: the MoveAxis throws, so no route notes this stop
         manual_axis_slewing_[axis] = false;
         if (restore_mode > 0) {
             if (restored) {

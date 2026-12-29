@@ -1706,6 +1706,7 @@ public:
         }
         if (!other_axis_jogging) protocol_.abort_motion();
         std::lock_guard<std::mutex> lock(mutex_);
+        move_axis_leases().note_axis_stopped(axis);  // #2856: the MoveAxis throws, so no route notes this stop
         manual_axis_slewing_[axis] = false;
         hand_tracking_restore_to_other_axis_locked(axis);
         // As MoveAxis(axis, 0) ends the window (decision 0022 rule 2): with the other axis still jogging no ":Q" went
@@ -2788,6 +2789,9 @@ public:
             if (slew_error_epoch_ != sync_epoch) return;  // a command came during the wait
             move_axis_cap_.cancel(0);
             move_axis_cap_.cancel(1);
+            for (const int axis : {0, 1}) {  // #2856: no route notes this stop, so the driver ends the book's MoveAxis
+                if (manual_axis_slewing_[axis]) move_axis_leases().note_axis_stopped(axis);
+            }
             manual_axis_slewing_[0] = false;
             manual_axis_slewing_[1] = false;
             client_tracking_writes = client_tracking_writes_;

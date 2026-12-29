@@ -470,6 +470,8 @@ the driver's own `move_axis(axis, 0)`, one ERROR line naming the device, axis an
   watchdog's own stop drops every entry noted before the stop started, and a MoveAxis noted while the stop runs keeps
   its running flag and lease (#2922); and a driver's MoveAxis cap, where it clears its own jog flag under its state
   lock, drops that axis (`note_axis_stopped()`), so a later slew no route started gets the configured silence interval.
+  So do, in the section that clears the jog flag, the stop of a refused cap start (NexStar, SynScan, iOptron, ZWO),
+  the stop of a ZWO Sync and the NexStar `MoveAxis(axis, 0)` that stops both axes (#3905).
 - **The timer.** The server's 1 s timer calls `TelescopeDriver::stop_expired_move_axis_leases()` for every telescope
   in `Router::run_motion_watchdogs()`, before and whatever the silence interval is: a lease runs with
   `motion_watchdog_seconds` 0. A stop that throws is logged; the 60 s MoveAxis cap and the silence watchdog stand behind it.

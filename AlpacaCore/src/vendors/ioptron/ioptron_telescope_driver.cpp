@@ -1565,6 +1565,8 @@ public:
         move_axis_cap_.cancel(axis);
         std::optional<util::MoveAxisCap::Ticket> cap;
         if (rate == 0.0) {
+            // #2856: here too, because no route notes a stop that throws below or a refused cap's emergency stop.
+            move_axis_leases().note_axis_stopped(axis);
             if (axis == 0) {
                 axis_move_active_primary_ = false;
             } else {

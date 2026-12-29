@@ -5533,6 +5533,28 @@ TEST_CASE("iOptron motion bound - a MoveAxis whose cap cannot start is stopped a
     driver->set_connected(false);
 }
 
+// #2856, #3905: the axis is stopped by the driver, so its MoveAxis ends in the lease book too.
+TEST_CASE("iOptron motion bound - a renewal whose cap cannot start ends that MoveAxis in the lease book (#3905)",
+          "[ioptron][telescope][unit][fake][goto-safety][move-axis-lease]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    auto& book = driver->move_axis_leases();
+    const double rate = driver->get_axis_rate_range(0).second;
+    driver->move_axis(0, rate);
+    book.note_move_axis("client-1", 0, rate, std::chrono::steady_clock::now(), book.generation());
+    io::set_move_axis_cap_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    require_alpaca_error([&] { driver->move_axis(0, rate); }, alpacacore::AlpacaError::DriverException);
+    CHECK(mount.count(":qR#") == 1);
+    CHECK_FALSE(book.move_axis_running());
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron refuses to confirm an emergency MoveAxis stop that never reached the mount",
           "[ioptron][telescope][unit][fake][cap-fallback-refused]") {
     FakeIoptronMount mount("0012", 0.0);

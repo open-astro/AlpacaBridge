@@ -1675,6 +1675,7 @@ public:
         const bool sent = send_motion_locked(
             lock, [this, &claim] { return connected_ && !lost_locked(claim); }, [&] { send_cap_stop(axis, axes); });
         if (sent) {
+            move_axis_leases().note_axis_stopped(axis);  // #2856: the MoveAxis throws, so no route notes this stop
             manual_axis_slewing_[axis] = false;
             motion_owner_.cancel(axes);
         }
@@ -2709,6 +2710,7 @@ public:
                 throw AlpacaException("MoveAxis stop failed: " + stop_error, AlpacaError::DriverException);
             }
             homing_ = false;
+            move_axis_leases().note_axis_stopped(1 - axis);  // #2856: the route notes the client's axis only
             end_jog_locked(1 - axis);
         } else {
             // #3905: the jog and its cap end only once the mount answered. The initiator lock keeps every other

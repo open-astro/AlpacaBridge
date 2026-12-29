@@ -1045,3 +1045,28 @@ TEST_CASE("Celestron motion owner - a stop that fails still ends the pulse it cu
     step_virtual(rig.clock, 8s);
     CHECK(rig.st->guide_command_count(0) == 1);
 }
+
+// #2856, #3905: the stops the driver itself sends end the MoveAxis in the lease book, or the lease would later stop an
+// axis that no MoveAxis moves.
+TEST_CASE("Celestron motion owner - a stop the driver sends for a MoveAxis ends it in the lease book (#3905)",
+          "[celestron][telescope][motion-owner][move-axis-lease]") {
+    NexstarRig rig;
+    auto& book = rig.driver->move_axis_leases();
+    SECTION("a renewal whose time limit cannot start") {
+        rig.driver->move_axis(0, 0.5);
+        book.note_move_axis("client-1", 0, 0.5, std::chrono::steady_clock::now(), book.generation());
+        cel::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+        require_alpaca_error([&] { rig.driver->move_axis(0, 1.0); }, alpacacore::AlpacaError::DriverException);
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("a stop of the axis that an older FindHome drives stops both axes") {
+        rig.st->hold_home.store(true);
+        rig.driver->find_home();
+        rig.driver->move_axis(0, 0.5);
+        book.note_move_axis("client-1", 0, 0.5, std::chrono::steady_clock::now(), book.generation());
+        rig.driver->move_axis(1, 0.0);
+    }
+    CHECK_FALSE(book.move_axis_running());
+}

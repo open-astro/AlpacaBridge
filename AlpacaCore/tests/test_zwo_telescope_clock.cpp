@@ -2729,6 +2729,33 @@ TEST_CASE("ZWO telescope clock - a Sync whose own stop ends a MoveAxis leaves Sl
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// #2856, #3905: the Sync's stop ends the MoveAxis in the lease book too. Else the lease runs out later and stops an
+// axis that only a guide pulse moves.
+TEST_CASE("ZWO telescope clock - a Sync whose own stop ends a MoveAxis ends it in the lease book (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis][move-axis-lease]") {
+    Rig rig;
+    rig.mount.set_position(12.0, 45.0);
+    rig.mount.set_tracking(true);
+    rig.connect();
+    auto& book = rig.driver->move_axis_leases();
+    REQUIRE(book.set_lease("client-1", 10));
+    const auto noted = std::chrono::steady_clock::now();
+    rig.driver->move_axis(0, 1.0);
+    book.note_move_axis("client-1", 0, 1.0, noted, book.generation());  // as the moveaxis route notes it
+    rig.mount.override_reply(":SMMC", "e4", 1);                         // the mount refuses a Sync while it moves
+    auto& sync = rig.call([&] { rig.driver->sync_to_coordinates(12.0, 46.0); });
+    REQUIRE(rig.mount.wait_for_count(":Q", 1, kReal));
+    rig.wait_for_blocked_caller(2);  // the Sync, besides the poll loop and the jog's cap body
+    for (int n = 0; n < 5 && !ready(sync, 100ms); ++n) rig.advance(200ms);  // until a poll shows the mount at rest
+    REQUIRE(ready(sync, kReal));
+    sync.get();
+    CHECK_FALSE(book.move_axis_running());
+    rig.driver->pulse_guide(2, 5000);  // East, on the axis that the MoveAxis moved
+    REQUIRE(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.driver->stop_expired_move_axis_leases(noted + 11s) == 0);
+    CHECK(rig.driver->get_is_pulse_guiding());
+}
+
 // The time limit of the MoveAxis comes due while the Sync waits for its stop, and a PulseGuide on the other axis comes
 // while the Sync waits for the time limit's stop to leave the wire. The Sync then ends no jog, so the time limit must
 // still end this one.
@@ -2886,4 +2913,20 @@ TEST_CASE("ZWO telescope clock - a failed MoveAxis renewal whose cap cannot star
     CHECK(message == "no reply");
     CHECK(rig.mount.wait_for_count(":Qe", 1, kReal));
     CHECK_FALSE(rig.mount.jogging());
+}
+
+// #2856, #3905: the axis is stopped by the driver, so its MoveAxis ends in the lease book too.
+TEST_CASE("ZWO telescope clock - a MoveAxis renewal whose cap cannot start ends the lease book's MoveAxis (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis][move-axis-lease]") {
+    Rig rig;
+    rig.connect();
+    auto& book = rig.driver->move_axis_leases();
+    rig.driver->move_axis(0, 1.0);
+    book.note_move_axis("client-1", 0, 1.0, std::chrono::steady_clock::now(), book.generation());
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->move_axis(0, 2.0); }) == AlpacaError::DriverException);
+    CHECK_FALSE(rig.mount.jogging());
+    CHECK_FALSE(book.move_axis_running());
 }

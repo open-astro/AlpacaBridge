@@ -3924,6 +3924,21 @@ TEST_CASE("SynScan MoveAxis - a Dec time limit that cannot start stops the axis 
     CHECK(rig.driver->get_tracking());
 }
 
+// #2856, #3905: the axis is stopped by the driver, so its MoveAxis ends in the lease book too.
+TEST_CASE("SynScan MoveAxis - a renewal whose time limit cannot start ends that MoveAxis in the lease book (#3905)",
+          "[synscan][telescope][goto-safety][move-axis-lease]") {
+    MoveAxisBoundRig rig;
+    auto& book = rig.driver->move_axis_leases();
+    rig.start_move(1);
+    book.note_move_axis("client-1", 1, 1.0, std::chrono::steady_clock::now(), book.generation());
+    sc_bound::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK_THROWS_AS(rig.driver->move_axis(1, 0.5), alpacacore::AlpacaException);
+    CHECK(rig.stops(kDecMotor) == kStopCommands);
+    CHECK_FALSE(book.move_axis_running());
+}
+
 // Decision 0016 rule 6: a cap body that finds at its wire turn that a newer MoveAxis owns the axis sends no stop. The
 // renewal sets its flags and queues behind the body's ticket while the body waits for its turn.
 TEST_CASE("SynScan MoveAxis - a renewal that lands before the cap stop takes its turn leaves the stop unsent",
