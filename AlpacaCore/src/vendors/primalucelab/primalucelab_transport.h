@@ -133,7 +133,10 @@ public:
 
     /// A set or cmd: "done" anywhere under res.<verb>.<node> is Accepted, an ERROR or "Error:" is Refused, no reply
     /// within the wait is Silent, any other reply line Unclear. A hangup is a lost link (NotConnected).
-    PrimaLuceAck command(std::string_view verb, std::string_view node, const std::string& inner);
+    /// @p before_send runs under the I/O lock right before the request goes out and may take only leaf locks; when it
+    /// throws, nothing is sent and the exception reaches the caller (issue #3922).
+    PrimaLuceAck command(std::string_view verb, std::string_view node, const std::string& inner,
+                         const std::function<void()>& before_send = {});
 
     /// One request and its reply line, as sent: for a verb with its own reply shape (the SESTO SENSO 3's srv).
     std::string exchange(const std::string& req, int timeout_ms = kReplyTimeoutMs);

@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -413,16 +414,16 @@ std::optional<double> PrimaLuceLink::focuser_temperature() {
     return std::nullopt;
 }
 
-PrimaLuceAck PrimaLuceLink::focuser_goto(std::int32_t position) {
+PrimaLuceAck PrimaLuceLink::focuser_goto(std::int32_t position, const std::function<void()>& before_send) {
     const std::string step = std::to_string(position < 0 ? 0 : position);
     const std::string move_abs = "{\"MOVE_ABS\":{\"STEP\":" + step + "}}";
-    if (move_abs_.load()) return impl_->io.command("cmd", "MOT1", move_abs);
-    const PrimaLuceAck ack = impl_->io.command("cmd", "MOT1", "{\"GOTO\":" + step + "}");
+    if (move_abs_.load()) return impl_->io.command("cmd", "MOT1", move_abs, before_send);
+    const PrimaLuceAck ack = impl_->io.command("cmd", "MOT1", "{\"GOTO\":" + step + "}", before_send);
     if (ack != PrimaLuceAck::Refused) return ack;
     // The vendor driver 3.7 moves every model with GOTO; INDI moves the ESATTO with MOVE_ABS. A unit that refuses
     // GOTO gets MOVE_ABS once, and for the rest of the session when it takes it.
     // TODO(primalucelab): drop the fallback once the rig shows which command each firmware takes.
-    const PrimaLuceAck fallback = impl_->io.command("cmd", "MOT1", move_abs);
+    const PrimaLuceAck fallback = impl_->io.command("cmd", "MOT1", move_abs, before_send);
     if (fallback == PrimaLuceAck::Accepted && !move_abs_.exchange(true)) {
         ALPACA_LOG_WARN(kLog, info_.modname + " refused GOTO and took MOVE_ABS; using MOVE_ABS from now on");
     }
@@ -457,9 +458,9 @@ PrimaLuceRotatorStatus PrimaLuceLink::rotator_status() {
     return s;
 }
 
-PrimaLuceAck PrimaLuceLink::rotator_move(double device_degrees) {
+PrimaLuceAck PrimaLuceLink::rotator_move(double device_degrees, const std::function<void()>& before_send) {
     const double d = std::clamp(device_degrees, -180.0, 180.0);
-    return impl_->io.command("cmd", "MOT2", "{\"MOVE_ABS\":{\"DEG\":" + number_text(d) + "}}");
+    return impl_->io.command("cmd", "MOT2", "{\"MOVE_ABS\":{\"DEG\":" + number_text(d) + "}}", before_send);
 }
 
 PrimaLuceAck PrimaLuceLink::rotator_stop() { return impl_->io.command("cmd", "MOT2", "{\"MOT_STOP\":\"\"}"); }

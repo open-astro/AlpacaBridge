@@ -28,9 +28,13 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <functional>
+#include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -973,4 +977,124 @@ TEST_CASE("PrimaLuceLab - a lost link is stamped once on the task clock and the 
     driver->set_connected(false);
     rotator->set_connected(false);
     pll::reset_primalucelab_link_registry_for_testing();
+}
+
+// Issue #3922: a Halt could send its MOT_STOP ahead of a GOTO that was still waiting, and the focuser then moved.
+// Falsified by: primalucelab_focuser_driver.cpp move() reading the generation after the arrival-quiet sleep, its
+// before_send not checking it, or cancel_moves() not counting it up (the GOTO goes out).
+TEST_CASE("PrimaLuceLab Focuser Driver - a Halt or a Disconnect cancels a move that was not sent yet",
+          "[primalucelab][focuser][unit][halt-race]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    fake.set_focuser_polls(0);
+    auto driver = connected_focuser(fake, clock);
+    auto arco = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
+    arco->set_connected(true);  // keeps the session open, so only the focuser's own check can stop the move
+    std::function<void()> overtake;
+    pll::PrimaLuceMotionHooks hooks;
+    hooks.move_before_send = [&] {
+        if (overtake) overtake();
+    };
+    pll::set_primalucelab_focuser_hooks_for_testing(*driver, hooks);
+    int gotos = 0;
+    SECTION("Halt before the move has the wire") {
+        overtake = [&] { driver->halt(); };
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+        CHECK_FALSE(driver->get_is_moving());
+        CHECK(fake.count("\"MOT_STOP\"") == 1);
+    }
+    SECTION("Halt while the move waits out the last arrival") {
+        driver->move(3000);
+        next_poll(clock);
+        REQUIRE_FALSE(driver->get_is_moving());
+        gotos = 1;
+        clock.set_before_sleep([&] { driver->halt(); });
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+        clock.set_before_sleep({});
+        CHECK(driver->get_position() == 3000);
+    }
+    SECTION("Disconnect") {
+        overtake = [&] { driver->set_connected(false); };
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::NotConnected);
+    }
+    SECTION("Disconnect and Connect") {
+        overtake = [&] {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        };
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+    }
+    CHECK(fake.count("\"GOTO\"") == gotos);
+
+    overtake = {};
+    if (!driver->get_connected()) driver->set_connected(true);
+    driver->move(6000);  // the next move is not affected
+    CHECK(fake.count("\"GOTO\":6000") == 1);
+    CHECK(fake.focuser_position() == 6000);
+}
+
+// Falsified by: primalucelab_focuser_driver.cpp clear_hold() dropping the generation check (IsMoving reads false while
+// the motor has not started).
+TEST_CASE("PrimaLuceLab Focuser Driver - a cancelled move leaves the hold of the move after the Halt",
+          "[primalucelab][focuser][unit][halt-race]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    fake.set_start_delay_polls(3);
+    auto driver = connected_focuser(fake, clock);
+    bool overtaken = false;
+    pll::PrimaLuceMotionHooks hooks;
+    hooks.move_before_send = [&] {
+        if (std::exchange(overtaken, true)) return;
+        driver->halt();
+        driver->move(7000);
+    };
+    pll::set_primalucelab_focuser_hooks_for_testing(*driver, hooks);
+    require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+    CHECK(fake.count("\"GOTO\"") == 1);
+    REQUIRE_FALSE(fake.focuser_moving());
+    CHECK(driver->get_is_moving());
+    for (int i = 0; i < 20 && driver->get_is_moving(); ++i) next_poll(clock);
+    CHECK(fake.focuser_position() == 7000);
+}
+
+// The Halt runs while the move's thread is inside the exchange that refuses the GOTO (held at the log line of the
+// refusal, under the I/O lock), so it lands between the two commands however slow the machine is.
+// Falsified by: primalucelab_focuser_driver.cpp halt() calling cancel_moves() after lose_link_if_fault_stale(), or
+// primalucelab_protocol_wrapper.cpp focuser_goto() sending MOVE_ABS without before_send (the focuser ends at 5000).
+TEST_CASE("PrimaLuceLab Focuser Driver - a Halt between a refused GOTO and its MOVE_ABS stops the second command",
+          "[primalucelab][focuser][unit][halt-race]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    fake.set_focuser_polls(0);
+    fake.set_goto_refused(true);
+    auto driver = connected_focuser(fake, clock);
+    alpacacore::test::Latch halting;
+    pll::PrimaLuceMotionHooks hooks;
+    hooks.halt_before_stop = [&] { halting.block(); };
+    pll::set_primalucelab_focuser_hooks_for_testing(*driver, hooks);
+    std::future<int> halt;
+    bool cancelled = false;
+    int code = 0;
+    {
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel, std::string_view message) {
+                if (halt.valid() || message.find("Refused") != 0 || message.find("GOTO") == std::string_view::npos)
+                    return;
+                halt = std::async(std::launch::async,
+                                  [&] { return alpacacore::test::worker_code_of([&] { driver->halt(); }); });
+                cancelled = halting.wait_entered();
+            });
+        code = alpacacore::test::error_code_of([&] { driver->move(5000); });
+        halting.release();
+        REQUIRE(halt.valid());
+        CHECK(halt.get() == 0);
+    }
+    CHECK(cancelled);
+    CHECK(code == static_cast<int>(AlpacaError::InvalidOperation));
+    CHECK(fake.count("\"MOVE_ABS\"") == 0);
+    CHECK(fake.count("\"MOT_STOP\"") == 1);
+    CHECK(fake.focuser_position() == 1000);
 }

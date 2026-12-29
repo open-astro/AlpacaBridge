@@ -67,6 +67,11 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   The arrival is judged in the ARCO's own frame, against the angle that was sent, so a Sync, a Reverse change or a
   `TargetPosition` write during a move does not change IsMoving (#3913).
   Halt keeps `TargetPosition` (the halted move's target) and opens no settle window.
+- **A move that a Halt overtakes** (focuser and ARCO, #3922) is never sent. `Halt` and Disconnect count
+  `motion_generation_` up before they ask for the wire; a move reads it at its entry and checks it again in the
+  `before_send` of `focuser_goto()` / `rotator_move()`, under the session's I/O lock right before each command, where it
+  also publishes its target and holds. A changed count sends nothing and throws `InvalidOperation`, or `NotConnected`
+  after a Disconnect. `set_primalucelab_{focuser,rotator}_hooks_for_testing()` place the overtaking call in a test.
 - **Auto-detect**: the ESATTO's USB-UART bridge is a Silicon Labs CP210x (the vendor package ships its driver); the
   scan takes CP210x and PrimaLuceLab-named by-id links and raw `ttyUSB*`/`ttyACM*` nodes and probes each with
   `MODNAME` under the owner name `PrimaLuceLab`. A CP210x is common, so only the `MODNAME` decides. The second

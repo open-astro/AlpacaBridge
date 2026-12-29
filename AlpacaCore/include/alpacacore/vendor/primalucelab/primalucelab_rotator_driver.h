@@ -49,4 +49,8 @@ std::unique_ptr<RotatorDriver> create_primalucelab_rotator_by_index(
 std::optional<util::TaskClock::clock::time_point> consume_primalucelab_rotator_link_lost_at_for_testing(
     RotatorDriver& driver);
 
+/// Test seam: the hooks of @p driver's moves and Halt. Set them while no other thread uses the driver, which must come
+/// from the factories above (anything else throws std::bad_cast).
+void set_primalucelab_rotator_hooks_for_testing(RotatorDriver& driver, PrimaLuceMotionHooks hooks);
+
 }  // namespace alpacacore::vendor::primalucelab

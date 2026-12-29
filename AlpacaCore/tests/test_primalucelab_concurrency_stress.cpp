@@ -107,8 +107,10 @@ TEST_CASE("PrimaLuceLab focuser - concurrent connect/disconnect/operate stress",
     REQUIRE(alpacacore::test::settle_connected(*driver, true));
     REQUIRE(fake.handshakes() >= 1);
 
-    // Every GOTO is inside the fake's travel, so only a racing disconnect is expected.
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    // Every GOTO is inside the fake's travel, so only a racing disconnect is expected, and InvalidOperation from a move
+    // another thread's Halt cancelled before it was sent (#3922).
+    alpacacore::test::StressCallGuard guard(
+        {alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidOperation});
     alpacacore::test::run_lifecycle_stress(
         *driver, [&guard](AlpacaDriver& d) { focuser_operate(guard, static_cast<alpacacore::FocuserDriver&>(d)); });
     CHECK(alpacacore::test::settle_connected(*driver, false));
@@ -124,7 +126,8 @@ TEST_CASE("PrimaLuceLab ARCO - concurrent connect/disconnect/operate stress", "[
     auto driver = alpacacore::vendor::primalucelab::create_primalucelab_rotator(0, fake.slave_path());
     REQUIRE(alpacacore::test::settle_connected(*driver, true));
 
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    alpacacore::test::StressCallGuard guard(
+        {alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidOperation});
     alpacacore::test::run_lifecycle_stress(
         *driver, [&guard](AlpacaDriver& d) { rotator_operate(guard, static_cast<alpacacore::RotatorDriver&>(d)); });
     CHECK(alpacacore::test::settle_connected(*driver, false));
@@ -145,7 +148,8 @@ TEST_CASE("PrimaLuceLab - the focuser's lifecycle storm while the rotator uses t
 
     // The rotator never disconnects here: every rotator call must succeed while the focuser comes and goes on
     // the session it shares, so NotConnected from the rotator would be a dropped holder and is counted.
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    alpacacore::test::StressCallGuard guard(
+        {alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidOperation});
     alpacacore::test::StressCallGuard rotator_guard{std::initializer_list<int>{}};
     alpacacore::test::run_lifecycle_stress(*focuser, [&](AlpacaDriver& d) {
         focuser_operate(guard, static_cast<alpacacore::FocuserDriver&>(d));
@@ -173,7 +177,8 @@ TEST_CASE("PrimaLuceLab - the rotator's lifecycle storm while the focuser uses t
     REQUIRE(alpacacore::test::settle_connected(*focuser, true));
     REQUIRE(alpacacore::test::settle_connected(*rotator, true));
 
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    alpacacore::test::StressCallGuard guard(
+        {alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidOperation});
     alpacacore::test::StressCallGuard focuser_guard{std::initializer_list<int>{}};
     alpacacore::test::run_lifecycle_stress(*rotator, [&](AlpacaDriver& d) {
         rotator_operate(guard, static_cast<alpacacore::RotatorDriver&>(d));

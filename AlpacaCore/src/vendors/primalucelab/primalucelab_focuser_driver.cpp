@@ -25,9 +25,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "primalucelab_session.h"
 
@@ -77,6 +79,7 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return session_.consume_link_lost_at();
     }
+    void set_hooks_for_testing(PrimaLuceMotionHooks hooks) { hooks_ = std::move(hooks); }
     // Brand and model; the model is the unit's MODNAME, learned at the first connect and kept after a
     // disconnect so the name does not flip back (the iOptron iEAF lesson).
     std::string get_name() const override {
@@ -268,8 +271,9 @@ public:
     void halt() override {
         const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
+        cancel_moves();  // before the calls below wait for the wire, which a move may get first (#3922)
+        if (hooks_.halt_before_stop) hooks_.halt_before_stop();
         lose_link_if_fault_stale(*link);
-        clear_hold();
         // Sent even while a fault stands: a stop is never withheld. A latched fault still fails the call below.
         try {
             if (link->focuser_stop() == PrimaLuceAck::Refused) ALPACA_LOG_WARN(kLog, "Focuser refused MOT_STOP (Halt)");
@@ -282,6 +286,7 @@ public:
     }
 
     void move(int position) override {
+        const std::uint64_t generation = motion_generation();
         const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         ensure_link_healthy(*link);
@@ -289,20 +294,21 @@ public:
         // focuser to stop there, not an InvalidValue (ascom-contract.instructions.md, issue #2028).
         position = std::clamp(position, 0, std::max(max_step_.load(), 0));
         wait_out_arrival_quiet();
-        {
-            // Armed before the command goes out (decision 0022 rule 2's shape).
-            std::lock_guard<std::mutex> lock(mutex_);
-            target_ = position;
-            has_target_ = true;
-            settle_hold_.clear();
-            settle_armed_ = false;
-            move_hold_.arm(clock_.now(), kMoveHold);
-        }
+        if (hooks_.move_before_send) hooks_.move_before_send();
         PrimaLuceAck ack = PrimaLuceAck::Silent;
         try {
-            ack = link->focuser_goto(position);
+            ack = link->focuser_goto(position, [&] {
+                // Armed before the command goes out (decision 0022 rule 2's shape).
+                std::lock_guard<std::mutex> lock(mutex_);
+                throw_if_cancelled_locked(generation);
+                target_ = position;
+                has_target_ = true;
+                settle_hold_.clear();
+                settle_armed_ = false;
+                move_hold_.arm(clock_.now(), kMoveHold);
+            });
         } catch (...) {
-            clear_hold();
+            clear_hold(generation);
             status_cache_.invalidate();
             throw;
         }
@@ -310,7 +316,7 @@ public:
         // TODO(primalucelab): where the "done" of a GOTO sits is unconfirmed on the rig; an answer without one, or
         // none, is logged by the link and the move is watched through the status frame.
         if (ack != PrimaLuceAck::Refused) return;
-        clear_hold();
+        clear_hold(generation);
         const PrimaLuceFocuserStatus now = link->focuser_status();
         if (now.position == position) return;  // already there
         throw AlpacaException("The focuser refused the move to " + std::to_string(position) + " (it is at " +
@@ -387,9 +393,33 @@ private:
         if (rest > std::chrono::nanoseconds::zero()) clock_.sleep_for(rest);
     }
 
-    void clear_hold() {
+    // Caller holds mutex_. Issue #3922: a Halt or a Disconnect since @p generation cancels the move, which is then
+    // never sent. Called under the session's I/O lock, right before the command, so no stop can go out in between.
+    void throw_if_cancelled_locked(std::uint64_t generation) const {
+        if (generation == motion_generation_) return;
+        if (!connected_.load()) throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
+        throw AlpacaException("The move was cancelled by a Halt or a Disconnect before it was sent",
+                              AlpacaError::InvalidOperation);
+    }
+
+    // The Halts and Disconnects so far. A move reads it before anything else.
+    std::uint64_t motion_generation() const {
         std::lock_guard<std::mutex> lock(mutex_);
+        return motion_generation_;
+    }
+
+    // Halt and Disconnect: end the move under way and cancel every move not sent yet (#3922).
+    void cancel_moves() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++motion_generation_;
         end_move_locked();
+    }
+
+    // A move that failed or was refused. After a Halt or a Disconnect there is nothing of it left, and the state may
+    // be a newer move's.
+    void clear_hold(std::uint64_t generation) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (generation == motion_generation_) end_move_locked();
     }
 
     // Caller holds mutex_. The move is over (arrived, halted, refused, torn down): no hold, no target to settle onto.
@@ -404,7 +434,7 @@ private:
     // before the close, so a throwing close cannot trap the driver half-connected).
     void teardown_locked() {
         connected_.store(false);
-        clear_hold();
+        cancel_moves();
         status_cache_.reset();
         temperature_cache_.reset();
         session_.close();
@@ -422,7 +452,9 @@ private:
     std::string modname_;
     std::string serial_;
     std::string port_;
-    // Leaf state lock: the move target and hold. Never held across an exchange; taken after a refill returns.
+    PrimaLuceMotionHooks hooks_;  // test seam, set before any other thread uses the driver
+    // Leaf state lock: the move target and hold. Never held across an exchange; taken after a refill returns, and
+    // under the session's I/O lock right before a move goes out.
     mutable std::mutex mutex_;
     mutable util::HoldWindow move_hold_;
     mutable util::HoldWindow settle_hold_;
@@ -431,6 +463,7 @@ private:
     // When get_is_moving() last saw a move of ours arrive; the next move() waits out kArrivalQuiet from it.
     mutable std::optional<util::TaskClock::clock::time_point> arrived_at_;
     int target_ = 0;
+    std::uint64_t motion_generation_ = 0;  // Halts and Disconnects so far; a move that sees it change is not sent
     // Each cache's lock is held across its refill and then the session's I/O lock: cache -> I/O -> nothing else.
     mutable util::TtlStatusCache<PrimaLuceFocuserStatus> status_cache_;
     mutable util::TtlStatusCache<std::optional<double>> temperature_cache_;
@@ -479,6 +512,10 @@ std::unique_ptr<FocuserDriver> create_primalucelab_focuser_by_index(int device_n
 std::optional<util::TaskClock::clock::time_point> consume_primalucelab_focuser_link_lost_at_for_testing(
     FocuserDriver& driver) {
     return dynamic_cast<PrimaLuceFocuserDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_primalucelab_focuser_hooks_for_testing(FocuserDriver& driver, PrimaLuceMotionHooks hooks) {
+    dynamic_cast<PrimaLuceFocuserDriver&>(driver).set_hooks_for_testing(std::move(hooks));
 }
 
 }  // namespace alpacacore::vendor::primalucelab

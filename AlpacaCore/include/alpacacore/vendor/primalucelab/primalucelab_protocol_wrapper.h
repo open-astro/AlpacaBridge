@@ -144,8 +144,10 @@ public:
     /// NTC_T; nullopt when the unit answers neither.
     std::optional<double> focuser_temperature();
     /// GOTO (the vendor driver's move); a unit that refuses it is sent INDI's MOVE_ABS {"STEP":n} instead, and
-    /// keeps getting MOVE_ABS for the rest of the session. The caller clamps to 0..MaxStep.
-    PrimaLuceAck focuser_goto(std::int32_t position);
+    /// keeps getting MOVE_ABS for the rest of the session. The caller clamps to 0..MaxStep. @p before_send runs under
+    /// the I/O lock right before each of the two and may take only leaf locks; when it throws, that command is not sent
+    /// (issue #3922).
+    PrimaLuceAck focuser_goto(std::int32_t position, const std::function<void()>& before_send = {});
     PrimaLuceAck focuser_stop();
 
     // --- ARCO (MOT2) ---
@@ -154,8 +156,8 @@ public:
     /// ARCO_SN, empty when the unit does not answer it.
     std::string arco_serial();
     PrimaLuceRotatorStatus rotator_status();
-    /// MOVE_ABS DEG, @p device_degrees in the ARCO's frame (-180..+180).
-    PrimaLuceAck rotator_move(double device_degrees);
+    /// MOVE_ABS DEG, @p device_degrees in the ARCO's frame (-180..+180). @p before_send as in focuser_goto().
+    PrimaLuceAck rotator_move(double device_degrees, const std::function<void()>& before_send = {});
     PrimaLuceAck rotator_stop();
 
     struct OpenTag {};
@@ -168,6 +170,13 @@ private:
     PrimaLuceDeviceInfo info_;
     std::atomic<bool> move_abs_{false};         // this unit refused GOTO and took MOVE_ABS
     std::atomic<int> external_probe_skips_{0};  // EXT_T reads to skip: no probe was plugged in at the last look
+};
+
+/// Test seam of the focuser and the ARCO driver: where a test makes a Halt or a Disconnect overtake a move
+/// (issue #3922). Each hook runs outside every driver lock; an empty one does nothing.
+struct PrimaLuceMotionHooks {
+    std::function<void()> move_before_send;  // in a move, before it asks for the wire
+    std::function<void()> halt_before_stop;  // in Halt, after it cancelled the waiting moves, before its MOT_STOP
 };
 
 /// Test seam: forget every registered session (each holder keeps its own pointer).
