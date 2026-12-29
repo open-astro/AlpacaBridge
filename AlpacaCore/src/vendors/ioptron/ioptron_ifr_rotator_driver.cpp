@@ -412,6 +412,7 @@ private:
         const double target = target_position();
         ensure_link_healthy(*link);  // after the read: a good frame clears a latched fault
         if (hooks_.move_before_send) hooks_.move_before_send();
+        bool armed = false;  // the hold is this move's own only from the send on
         IfrAck ack = IfrAck::Silent;
         try {
             // Under the session's I/O lock: a Halt or Disconnect that came before this turn cancels the move, and a
@@ -426,9 +427,10 @@ private:
                 target_position_ = target;
                 has_target_position_ = true;
                 move_hold_.arm(clock_.now(), kMoveHold);
+                armed = true;
             });
         } catch (...) {
-            clear_hold();
+            if (armed) clear_hold();  // a cancelled move leaves the hold of a newer move alone
             status_cache_.invalidate();
             throw;
         }

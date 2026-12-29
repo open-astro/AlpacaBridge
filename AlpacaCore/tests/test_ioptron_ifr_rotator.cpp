@@ -601,6 +601,25 @@ TEST_CASE("iOptron iFR Rotator Driver - a Halt or a Disconnect cancels a move th
     CHECK(fake.count(":RM") == 1);
 }
 
+// Falsified by: ioptron_ifr_rotator_driver.cpp start_move() clearing the hold for a move that never armed it (IsMoving
+// reads false before the newer move has started).
+TEST_CASE("iOptron iFR Rotator Driver - a cancelled move leaves the hold of a newer move alone",
+          "[ioptron][ifr][rotator][unit][frame-lock]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_start_delay_polls(1 << 20);  // the unit reads stopped, so only the hold answers IsMoving
+    auto driver = connected_rotator(fake, clock);
+    ifr::set_ifr_rotator_hooks_for_testing(*driver, {.move_before_lock = [&] {
+        if (fake.count(":RQ#") != 0) return;  // the newer move, below
+        driver->halt();
+        driver->move_absolute(120.0);
+    }});
+    require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::InvalidOperation);
+    CHECK(writes(fake) == std::vector<std::string>{":RQ#", ":RM043200000#"});
+    CHECK(driver->get_target_position() == Catch::Approx(120.0));
+    CHECK(driver->get_is_moving());
+}
+
 // Falsified by: ioptron_ifr_protocol_wrapper.cpp yield_to_stops() not waiting for stops_waiting_ (the caller takes the
 // I/O lock again at once and :RY goes out ahead of the stop), rotator_halt() or focuser_halt() sent through command(),
 // or either driver's halt() asking lose_link_if() with no stale fault (the stop is not yet waiting).

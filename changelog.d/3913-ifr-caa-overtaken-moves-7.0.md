@@ -11,5 +11,6 @@
 - **iFR rotator overlap cases** (issue #3913): a move and a Reverse change during a reversed Sync, and a Halt or a Disconnect that overtakes a move.
 - **iFR rotator Reverse restore cases** (issue #3922): the unit refuses the restore, loses the command, or loses only its answer.
 - **iFR focuser halt case** (issue #3922): a Halt, a Disconnect, and a Disconnect with a new Connect while a move waits.
+- **iFR newer-move cases** (issue #3922): on both axes, a move that a Halt cancelled does not end the start wait of a newer move.
 - **ZWO CAA halt and Reverse cases** (issue #3922): a Halt, a Disconnect, and a Disconnect with a new Connect while each kind of move waits, and a mechanical position read during a Reverse change.
 - **ZWO EAF and iOptron iEAF halt cases** (issue #3922): a Halt, a Disconnect, and a Disconnect with a new Connect while a move waits.
