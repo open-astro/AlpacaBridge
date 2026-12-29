@@ -5589,6 +5589,40 @@ private:
 
 }  // namespace
 
+// #3739: that GOTO may still move the mount, although the handset reported it done and the driver has given up on it.
+TEST_CASE("SynScan V3 - a 16-bit GOTO that never came to rest is stopped by the next Connect after a lost link",
+          "[synscan][telescope][async][link-lost][goto-safety]") {
+    const bool lost = GENERATE(true, false);  // else a Disconnect and Connect over the working link
+    CAPTURE(lost);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_v3_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    st->drift_counts.store(4);  // about 79 arcsec per 16-bit read: the mount never holds still
+    SlewBodyThread body;
+    body.install(*driver);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(body.step_until(
+        clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, std::chrono::milliseconds(250)));
+    REQUIRE(read_slewing(*driver) == SlewingRead::Threw);
+    st->drift_counts.store(0);
+    if (lost) {
+        server.reset_connections();
+        alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+        REQUIRE_FALSE(driver->get_connected());
+    } else {
+        driver->set_connected(false);
+    }
+    const int stops = st->command_count('M');
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+    REQUIRE(driver->get_connected());
+    CHECK(st->command_count('M') == stops + (lost ? 1 : 0));
+    driver->set_connected(false);
+}
+
 // The deadline stop's tracking restore is written through to the frame, so a poll that sampled the handset's mode
 // during the RA stop (0) cannot leave Tracking false. The restore sends the mode the driver held at its turn.
 TEST_CASE("SynScan async - a deadline stop that restores tracking writes the mode through to the frame (#2412)",

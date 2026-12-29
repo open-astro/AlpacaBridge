@@ -2044,6 +2044,7 @@ public:
     void unpark() override {
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         bool was_parking = false;
+        bool stop_went_out = false;
         std::string stop_error;
         {
             std::unique_lock<std::mutex> lock(mutex_);
@@ -2066,6 +2067,7 @@ public:
                 };
                 // Always sent: connected_ turns false only under initiator_mutex_, which Unpark holds.
                 (void)send_stop();
+                stop_went_out = stop_error.empty();
                 if (stop_error.empty()) {
                     // Verified, resent while unverified, as AbortSlew's (#2412).
                     const auto verified = stop_verification_locked(lock, owns, [&] { (void)send_stop(); }, nullptr);
@@ -2082,6 +2084,7 @@ public:
                 last_slew_error_.clear();
             } else {
                 last_slew_error_ = "Unpark could not stop the park slew: " + stop_error;
+                note_stop_unverified_locked(stop_went_out);
             }
         }
         if (!stop_error.empty()) {
@@ -2337,6 +2340,8 @@ public:
             const bool restore_owed = stop_error.empty() && restore_mode > 0 && was_moving;
             if (!restore_owed) turn->release();
             if (owed) owe_stop_locked(stop_error);
+            // The stops of an earlier failure went out again here: from now on polls can show the mount at rest.
+            if (unverified_stop_.stop_owed()) note_stop_unverified_locked(stop_error.empty());
             // An aborted park never reaches AtPark, even when a stop failed: the claim above superseded the park
             // body, whose abandon hook (park()) then leaves parking_ alone, so nothing else would end it.
             parking_ = false;
@@ -2760,6 +2765,7 @@ private:
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
         ra_stop_unconfirmed_ = false;
+        unverified_stop_.stop_sent();
         utc_offset_.clear();  // decision 0014: cleared on disconnect as well as connect
         client_disagreement_warned_ = false;
         last_site_info_attempt_ = util::TaskClock::clock::time_point::min();
@@ -2904,10 +2910,20 @@ private:
     bool motion_under_way_locked() const { return slew_.running() || slewing_by_driver_state_locked(); }
 
     // What a link lost now leaves the next Connect to stop: motion_under_way_locked(), and a pulse guide whose stop
-    // body has not ended (#3739). Kept out of motion_under_way_locked(), which AbortSlew's "was moving" and the clock
-    // re-sync also read. A pulse that ended normally owes nothing. mutex_ held.
+    // body has not ended (#3739), and a stop or a GOTO that ended unverified or unanswered. Kept out of
+    // motion_under_way_locked(), which AbortSlew's "was moving" and the clock re-sync also read. A pulse that ended
+    // normally owes nothing. mutex_ held.
     bool relink_motion_locked() const {
-        return motion_under_way_locked() || pulse_ops_[0].running() || pulse_ops_[1].running();
+        return motion_under_way_locked() || pulse_ops_[0].running() || pulse_ops_[1].running() ||
+               unverified_stop_.stop_owed();
+    }
+
+    // A stop that was not verified (#3739): the driver drops the motion state, but the mount may still move. A silent
+    // handset counts as lost only after util::kLinkStalenessBound, so the record waits here for that loss. Polls that
+    // show the mount at rest end it only when a stop went out: a landing move is slower than their still tolerance.
+    // mutex_ held.
+    void note_stop_unverified_locked(bool stop_went_out) {
+        unverified_stop_.owe(stop_went_out ? std::optional(clock_.now()) : std::nullopt);
     }
 
     // Records the stop the next Connect owes `moving` (decision 0009, #2412). Called after every exchange, because a
@@ -3516,7 +3532,10 @@ private:
                 return reads;
             },
             resend);
-        if (verified) relink_stop_.stop_sent();
+        if (verified) {
+            relink_stop_.stop_sent();
+            unverified_stop_.stop_sent();
+        }
         return verified;
     }
 
@@ -4212,6 +4231,7 @@ private:
             }
         }
         if (!stopped) {
+            note_stop_unverified_locked(/*stop_went_out=*/false);
             throw AlpacaException("Landing move stop failed on axis " + std::to_string(axis) + ": " + stop_error);
         }
         check_connected();
@@ -4641,6 +4661,7 @@ private:
         const PolledFrame frame = decode_sample_locked(raw, precise, previous ? previous->value : PolledFrame{});
         if (frame.equatorial_known) {
             relink_stop_.note_poll(frame.slewing, {frame.ra_hours, frame.dec_degrees}, began);
+            unverified_stop_.note_poll(frame.slewing, {frame.ra_hours, frame.dec_degrees}, began);
         }
         // Not on a link the sample lost: probe() throws for that, and nothing is published. The frame is still
         // returned, not std::nullopt: the returned frame is what tells the module that the handset answered. The
@@ -5047,10 +5068,19 @@ private:
         const auto send = [&] {
             const bool over_jog = jogs[0] || jogs[1];
             if (over_jog && !end_replaced_jogs(jogs, owns, restore_mode)) return;
-            fn();
+            try {
+                fn();
+            } catch (...) {
+                // #3739: a GOTO with no answer may still have started. Polls show its end only once a start that the
+                // handset reports late has had its time.
+                const std::lock_guard<std::mutex> state(mutex_);
+                unverified_stop_.owe(clock_.now() + kGotoUnreportedGrace);
+                throw;
+            }
             {
                 const std::lock_guard<std::mutex> state(mutex_);
                 relink_stop_.stop_sent();  // #4029: a stop from before it is not for this motion
+                unverified_stop_.stop_sent();
             }
             if (over_jog) clear_replaced_jogs(jogs);  // an accepted GOTO drives both axes, answered stops or not
         };
@@ -5337,6 +5367,7 @@ private:
                     break;
             }
             if (clock_.now() - started > kLandingSettleBudget) {
+                note_stop_unverified_locked(/*stop_went_out=*/true);  // a later poll can still show it at rest
                 throw AlpacaException("GOTO did not come to rest after the handset reported it done",
                                       AlpacaError::DriverException);
             }
@@ -5827,6 +5858,11 @@ private:
     // of this session is owed too, until its check verifies it, the polls show a mount at rest, or the mount accepts a
     // GOTO or Park (#4029). Under mutex_.
     mutable util::RelinkMotionStop relink_stop_;
+    // #3739: a stop that ended unverified, or a GOTO that got no answer, in this session. Unlike relink_stop_ it sends
+    // nothing by itself: relink_motion_locked() counts it, so only a link that is lost makes the next Connect stop the
+    // mount, and a Disconnect and Connect over a working link sends nothing. Ends as relink_stop_ does, and with the
+    // session. Under mutex_.
+    util::RelinkMotionStop unverified_stop_;
     // The tracking mode the relink stop restores after its RA stop, as AbortSlew does (taken with the record).
     mutable int relink_tracking_mode_ = 0;
     std::string mount_firmware_version_;

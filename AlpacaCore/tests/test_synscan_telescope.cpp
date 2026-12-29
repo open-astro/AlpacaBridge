@@ -13,6 +13,7 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 #include <alpacacore/version.h>
@@ -192,7 +193,7 @@ struct HandsetRig {
     HandsetRig& operator=(const HandsetRig&) = delete;
 };
 
-} // namespace
+}  // namespace
 
 TEST_CASE("SynScan Telescope Driver - Defaults", "[synscan][telescope][unit]") {
     alpacacore::vendor::synscan::ConnectionInfo conn;
@@ -1303,7 +1304,7 @@ TEST_CASE("SynScan Telescope Driver - AbortSlew after a failed pulse-guide end r
     SECTION("AbortSlew restores the captured mode") {
         fail_pulse_end();
         alpacacore::test::abort_slew_stepping(clock, *driver);  // verified on the task clock (#2412)
-        CHECK(handset_mode->load() != 0);  // AbortSlew sent the captured mode
+        CHECK(handset_mode->load() != 0);                       // AbortSlew sent the captured mode
         CHECK(driver->get_tracking());
     }
 
@@ -2671,8 +2672,8 @@ TEST_CASE("SynScan Link - the relink stop restores the tracking mode that only t
     const bool tracking = GENERATE(true, false);
     const bool park = GENERATE(false, true);
     const bool disconnect_first = GENERATE(false, true);
-    INFO((tracking ? "tracking, " : "not tracking, ") << (park ? "Park" : "Dec pulse")
-                                                      << (disconnect_first ? ", Disconnect first" : ""));
+    INFO((tracking ? "tracking, " : "not tracking, ")
+         << (park ? "Park" : "Dec pulse") << (disconnect_first ? ", Disconnect first" : ""));
     HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
     auto& d = *rig.driver;
     rig.handset.tracking_mode.store(tracking ? 2 : 0);
@@ -2703,4 +2704,102 @@ TEST_CASE("SynScan Link - the relink stop restores the tracking mode that only t
     CHECK(std::count(sent.begin(), sent.end(), std::string("T\x02")) == (tracking ? 1 : 0));
     CHECK(std::count_if(sent.begin(), sent.end(), [](const std::string& c) { return c[0] == 'T'; }) ==
           (tracking ? 1 : 0));
+}
+
+// #3739: a silent handset counts as lost only after 30 s with no answered poll. By then the command whose stop or GOTO
+// got no answer has ended and dropped its motion state, but the mount may still move.
+namespace {
+// What the client does after the failure. On a working link the handset answers again before the 30 s are over.
+enum class AfterFailure : std::uint8_t { LostThenConnect, LostThenDisconnect, WorkingLink };
+
+// The poll is paused, so the held frame passes the bound and the next getter finds the link lost.
+void pass_loss_bound(HandsetRig& rig) {
+    rig.handset.silent.store(true);
+    rig.clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
+    CHECK_THROWS(rig.driver->get_altitude());
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.handset.silent.store(false);
+}
+
+// Whether the Connect after the failure sent the stops, and then the tracking mode that the RA stop ended.
+void check_reconnect(HandsetRig& rig, AfterFailure after, bool owed) {
+    auto& d = *rig.driver;
+    if (after != AfterFailure::WorkingLink) pass_loss_bound(rig);
+    if (after != AfterFailure::LostThenConnect) d.set_connected(false);
+    rig.handset.goto_never_ends.store(false);
+    const int stops = rig.handset.command_count('M');
+    const int modes = rig.handset.command_count('T');
+    const auto from = rig.handset.command_snapshot().size();
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    CHECK((rig.handset.command_count('M') > stops) == owed);
+    CHECK((rig.handset.command_count('T') > modes) == owed);
+    if (owed) check_stops_lead(rig, from);
+}
+
+// A GOTO that the handset takes and never answers. The async body has ended when this returns.
+void fail_unanswered_goto(HandsetRig& rig, bool blocking) {
+    auto& d = *rig.driver;
+    rig.handset.reject_goto.store(true);
+    if (blocking) {
+        CHECK(alpacacore::test::error_code_of([&] { d.slew_to_coordinates(2.0, 46.0); }) != 0);
+    } else {
+        d.slew_to_coordinates_async(2.0, 46.0);
+        REQUIRE(alpacacore::test::wait_until(
+            [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }) != 0; }));
+    }
+    rig.handset.reject_goto.store(false);
+    REQUIRE(d.get_connected());
+}
+}  // namespace
+
+TEST_CASE("SynScan Link - a stop or GOTO without an answer owes the relink stop only when the link is lost",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    enum class Failure : std::uint8_t { Unpark, AsyncGoto, BlockingGoto };
+    const auto failure = GENERATE(Failure::Unpark, Failure::AsyncGoto, Failure::BlockingGoto);
+    const auto after =
+        GENERATE(AfterFailure::LostThenConnect, AfterFailure::LostThenDisconnect, AfterFailure::WorkingLink);
+    CAPTURE(failure, after);
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(d, true);
+    if (failure == Failure::Unpark) {
+        rig.handset.goto_never_ends.store(true);
+        d.park();
+        REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }));
+        rig.handset.silent.store(true);  // the stops are blind, so they count as sent, and no check verifies them
+        int code = 0;
+        alpacacore::test::call_stepping(rig.clock,
+                                        [&] { code = alpacacore::test::error_code_of([&] { d.unpark(); }); });
+        rig.handset.silent.store(false);
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        REQUIRE(d.get_connected());
+    } else {
+        fail_unanswered_goto(rig, failure == Failure::BlockingGoto);
+    }
+    check_reconnect(rig, after, after != AfterFailure::WorkingLink);
+}
+
+TEST_CASE("SynScan Link - a GOTO without an answer owes no relink stop once polls show the mount at rest",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    enum class Then : std::uint8_t { EarlyPolls, LatePolls, NextGoto };
+    const auto then = GENERATE(Then::EarlyPolls, Then::LatePolls, Then::NextGoto);
+    CAPTURE(then);
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(d, true);
+    fail_unanswered_goto(rig, false);
+    if (then == Then::NextGoto) {
+        alpacacore::test::call_stepping(rig.clock, [&] { d.slew_to_coordinates(2.0, 46.0); });
+        REQUIRE(rig.handset.goto_count.load() == 1);
+    } else {
+        // A mount at rest within the 8 s in which the handset may still report the GOTO proves nothing.
+        for (int n = 0; n < (then == Then::EarlyPolls ? 5 : 12); ++n) {
+            rig.clock.advance(std::chrono::seconds(1));
+            alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+        }
+    }
+    check_reconnect(rig, AfterFailure::LostThenConnect, then == Then::EarlyPolls);
 }
