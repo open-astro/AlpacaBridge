@@ -17,6 +17,8 @@
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/astroasis/astroasis_hid_transport.h>
 
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -44,6 +46,14 @@ std::unique_ptr<FocuserDriver> create_astroasis_focuser(int device_number, const
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories here (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
+
+enum class FocuserMoveRaceStep : std::uint8_t { MoveChecked, TeardownBeforeClose };
+
+/// Test seam, install it before the driver connects. MoveChecked runs in move(), after the check that the focuser is
+/// connected, with no lock held. TeardownBeforeClose runs in a disconnect, after the driver state is cleared and before
+/// the HID device closes, with transition_mutex_ held. `driver` must come from the factories here (anything else throws
+/// std::bad_cast).
+void set_focuser_move_race_hook_for_testing(FocuserDriver& driver, std::function<void(FocuserMoveRaceStep)> hook);
 
 /**
  * @brief Create an Astroasis Oasis Focuser driver by auto-detecting the USB HID device.

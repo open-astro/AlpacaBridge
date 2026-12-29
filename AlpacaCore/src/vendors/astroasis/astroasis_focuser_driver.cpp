@@ -24,9 +24,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace alpacacore::vendor::astroasis {
 
@@ -111,6 +113,8 @@ public:
         return link_lost_at_.consume();
     }
 
+    void set_move_race_hook(std::function<void(FocuserMoveRaceStep)> hook) { move_race_hook_ = std::move(hook); }
+
     void set_connected(bool connected) override {
         // Serializes whole transitions against each other (AsyncConnectable
         // obligations 4/5): this driver's disconnect() calls set_connected
@@ -174,7 +178,6 @@ public:
             if (!state_.start()) {
                 state_.stop_and_join();
                 state_.reset();
-                max_step_.store(0);
                 protocol_.disconnect();
                 throw AlpacaException("Astroasis focuser did not answer the first state poll",
                                       AlpacaError::DriverException);
@@ -194,11 +197,11 @@ public:
         // checklist): a throwing close must not leave the driver
         // half-connected.
         connected_.store(false);
-        max_step_.store(0);
         // Join the poll before the transport closes; its body takes no lock
         // this thread holds.
         state_.stop_and_join();
         state_.reset();
+        if (move_race_hook_) move_race_hook_(FocuserMoveRaceStep::TeardownBeforeClose);
         protocol_.disconnect();
     }
 
@@ -276,6 +279,7 @@ public:
     void move(int position) override {
         // No transition_mutex_: see halt().
         (void)served_frame();  // refused while the link is faulted or lost
+        if (move_race_hook_) move_race_hook_(FocuserMoveRaceStep::MoveChecked);
         const int max_step = max_step_.load();
         // ConformU requires graceful clamping, not exceptions.
         if (position < 0) {
@@ -380,7 +384,10 @@ private:
     bool connection_resolved_ = false;
     std::atomic<bool> connected_;
     AstroasisProtocolWrapper protocol_;
-    std::atomic<int> max_step_{0};  // read at connect, cleared at disconnect
+    // Read at each connect and kept across a disconnect: a Move past its connection check clamps to it, and a cleared
+    // limit would send that Move to position 0. Every reader checks the connection first.
+    std::atomic<int> max_step_{0};
+    std::function<void(FocuserMoveRaceStep)> move_race_hook_;  // test seam; empty in production
     util::OperationGeneration state_poll_generation_;
     // Position, motion and temperature served to the getters (open-astro#1327).
     // Declared after clock_ and protocol_: it is destroyed first and joins its
@@ -409,6 +416,10 @@ std::unique_ptr<FocuserDriver> create_astroasis_focuser(int device_number, const
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
     return dynamic_cast<AstroasisFocuserDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_focuser_move_race_hook_for_testing(FocuserDriver& driver, std::function<void(FocuserMoveRaceStep)> hook) {
+    dynamic_cast<AstroasisFocuserDriver&>(driver).set_move_race_hook(std::move(hook));
 }
 
 std::unique_ptr<FocuserDriver> create_astroasis_focuser_deferred(int device_number,
