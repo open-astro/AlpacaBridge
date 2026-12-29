@@ -21,7 +21,8 @@
 // failed call asks whether one of them has gone or been renumbered. Reads only sysfs files, never the SDK or the
 // bus. The devices are not matched to one camera (the SDKs expose no USB path), so a replug of another device of
 // the same vendor also reads as changed(), which is asked only after a call failed. A check with no failed call
-// behind it asks all_changed(), which another device's replug cannot answer (issue #3526).
+// behind it asks all_changed(), which another device's replug cannot answer (issue #3526). A wrapper that knows
+// the exact USB address can instead record only its own device and ask changed() while idle (#4247).
 
 #include <algorithm>
 #include <filesystem>
@@ -53,22 +54,12 @@ public:
     /// The USB devices under @p sysfs_root (normally "/sys") whose idVendor is @p vendor_id (lower-case hex, as
     /// sysfs spells it, e.g. "1618"), each with its device number. Empty when none match or sysfs cannot be read.
     static UsbDevnumSnapshot take(const std::filesystem::path& sysfs_root, std::string_view vendor_id) {
-        // Collected into a local map and handed to the constructor, not built in a named snapshot: a returned named
-        // local's only destructor call is the exception path, a line no test reaches (the coverage gate, #3688).
-        std::map<std::filesystem::path, std::string> devnums;
-        std::error_code ec;
-        for (std::filesystem::directory_iterator it(sysfs_root / "bus" / "usb" / "devices", ec), end; !ec && it != end;
-             it.increment(ec)) {
-            bool ok = false;
-            if (detail::read_usb_attribute(it->path() / "idVendor", ok) != vendor_id || !ok) {
-                continue;
-            }
-            const std::string devnum = detail::read_usb_attribute(it->path() / "devnum", ok);
-            if (ok) {
-                devnums.emplace(it->path(), devnum);
-            }
-        }
-        return UsbDevnumSnapshot(std::move(devnums));
+        return collect(sysfs_root, "idVendor", vendor_id);
+    }
+
+    /// A port with a known USB address identifies just one device, even among identical cameras.
+    static UsbDevnumSnapshot take_address(const std::filesystem::path& sysfs_root, unsigned bus, unsigned device) {
+        return collect(sysfs_root, "busnum", std::to_string(bus), std::to_string(device));
     }
 
     bool empty() const { return devnums_.empty(); }
@@ -83,15 +74,36 @@ public:
     bool all_changed() const { return !empty() && std::all_of(devnums_.begin(), devnums_.end(), left_the_bus); }
 
 private:
+    static UsbDevnumSnapshot collect(const std::filesystem::path& sysfs_root, std::string_view attribute,
+                                     std::string_view value, std::string_view wanted_devnum = {}) {
+        // Collected into a local map and handed to the constructor, not built in a named snapshot: a returned named
+        // local's only destructor call is the exception path, a line no test reaches (the coverage gate, #3688).
+        std::map<std::filesystem::path, std::string> devnums;
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(sysfs_root / "bus" / "usb" / "devices", ec), end; !ec && it != end;
+             it.increment(ec)) {
+            bool ok = false;
+            if (detail::read_usb_attribute(it->path() / attribute, ok) != value || !ok) {
+                continue;
+            }
+            const std::string devnum = detail::read_usb_attribute(it->path() / "devnum", ok);
+            if (ok && (wanted_devnum.empty() || devnum == wanted_devnum)) {
+                devnums.emplace(it->path(), devnum);
+            }
+        }
+        return UsbDevnumSnapshot(std::move(devnums));
+    }
+
     static bool left_the_bus(const std::pair<const std::filesystem::path, std::string>& device) {
         const auto& [dir, devnum] = device;
         std::error_code ec;
-        const bool present = std::filesystem::exists(dir / "devnum", ec);
+        const bool present = std::filesystem::exists(dir, ec);
         if (ec) {
             return false;
         }
         if (!present) {
-            return true;
+            // A missing sysfs tree is no evidence that this device was removed.
+            return std::filesystem::is_directory(dir.parent_path(), ec);
         }
         bool ok = false;
         const std::string now = detail::read_usb_attribute(dir / "devnum", ok);

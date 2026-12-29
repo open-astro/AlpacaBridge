@@ -255,6 +255,15 @@ public:
         return out;
     }
 
+    // Empty when the port has no sysfs record. The worker gets a copy at connect and never touches the SDK log.
+    std::function<bool()> usb_loss_check;
+    std::string usb_port;
+    std::function<bool()> make_usb_loss_check(const std::string& port) override {
+        log_and_maybe_throw("make_usb_loss_check");
+        usb_port = port;
+        return usb_loss_check;
+    }
+
     int open_camera(const std::string& model, const std::string& port) override {
         log_and_maybe_throw("open_camera");
         for (std::size_t i = 0; i < cameras.size(); ++i) {
