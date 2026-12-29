@@ -23,9 +23,11 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -181,6 +183,8 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return protocol_.consume_link_lost_at();
     }
+
+    void set_write_sent_hook_for_testing(std::function<void()> hook) { write_sent_hook_ = std::move(hook); }
 
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
@@ -343,7 +347,10 @@ public:
         // the wrapper's range check would otherwise reject at exactly Max.
         const double quantised =
             std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, info.max);
+        // The send and the record are one step, so of two concurrent writes the last one sent is the one reported.
+        std::lock_guard<std::mutex> write_lock(write_mutex_);
         dispatch_write(id, quantised);
+        if (write_sent_hook_) write_sent_hook_();
         std::lock_guard<std::mutex> lock(state_mutex_);
         commanded_[static_cast<std::size_t>(id)] = quantised;
     }
@@ -539,6 +546,10 @@ private:
     mutable std::mutex names_mutex_;  // guards switch_names_
     std::array<std::string, kBoxSwitchCount> switch_names_;
 
+    // Held across a write and its record, and taken before the wrapper's locks and state_mutex_; no getter takes it.
+    std::mutex write_mutex_;
+    std::function<void()> write_sent_hook_;  // test seam; empty in production
+
     mutable std::mutex state_mutex_;  // guards commanded_
     // Per-switch commanded value (writable outputs only); unset until the
     // first write of a session, in which case the live frame is reported.
@@ -565,6 +576,10 @@ std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int devic
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
     return dynamic_cast<WandererBoxSwitchDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_write_sent_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
+    dynamic_cast<WandererBoxSwitchDriver&>(driver).set_write_sent_hook_for_testing(std::move(hook));
 }
 
 }  // namespace alpacacore::vendor::wandererastro

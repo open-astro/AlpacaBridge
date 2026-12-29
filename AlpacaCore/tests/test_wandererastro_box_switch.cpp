@@ -254,7 +254,7 @@ TEST_CASE("WandererAstro Box Switch Driver - Silent link faults reads, frames re
     REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(1)));
     const auto sent_before = box.commands().size();
     CHECK(value_read_throws());
-    CHECK(driver->get_connected());                 // the client decides whether to reconnect
+    CHECK(driver->get_connected());  // the client decides whether to reconnect
     CHECK(driver->get_link_fault() == "no status frame for 10 s");
     require_alpaca_error([&]() { (void)driver->get_switch_value(14); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { (void)driver->get_switch(7); }, alpacacore::AlpacaError::DriverException);
@@ -1640,4 +1640,39 @@ TEST_CASE("WandererAstro Box Switch Driver - the loss stamp is taken before the 
     clock.watch(nullptr);
     driver->set_connected(false);  // joins the reader, which notes the stamp
     CHECK(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver) == lost_at);
+}
+
+// Issue #3915: a write that is recorded out of the order it was sent in leaves the reported value opposite to the
+// output until the next write.
+TEST_CASE("WandererAstro Box Switch Driver - of two concurrent writes the last one sent is the one reported",
+          "[wandererastro][switch][unit][fake][issue3915]") {
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path());
+    driver->set_connected(true);
+    alpacacore::test::Latch latch;
+    std::atomic<bool> first{true};
+    alpacacore::vendor::wandererastro::set_write_sent_hook_for_testing(*driver, [&] {
+        if (first.exchange(false)) latch.block();
+    });
+
+    std::thread older([&] { driver->set_switch(7, true); });  // DC8-9 on
+    const bool held = latch.wait_entered();
+    std::atomic<bool> newer_done{false};
+    std::thread newer([&] {
+        driver->set_switch(7, false);
+        newer_done = true;
+    });
+    // The newer write waits for the held one, so this wait always runs out; a write that overtakes ends within it.
+    const bool overtook =
+        alpacacore::test::wait_until([&] { return newer_done.load(); }, std::chrono::milliseconds(300));
+    latch.release();
+    older.join();
+    newer.join();
+
+    REQUIRE(held);
+    CHECK_FALSE(overtook);
+    REQUIRE(alpacacore::test::wait_until([&] { return box.commands().size() == 2; }, std::chrono::seconds(5)));
+    CHECK(box.commands() == std::vector<std::string>{"201", "200"});
+    CHECK_FALSE(driver->get_switch(7));
+    driver->set_connected(false);
 }
