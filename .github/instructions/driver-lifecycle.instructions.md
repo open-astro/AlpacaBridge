@@ -71,6 +71,9 @@ vendor-agnostic; do them in the driver from the start.
   reasons, cancellable `ctx.wait_for()` polling, the kept failure and the join at
   destruction; it never detaches a thread. **A new driver must not hand-roll a task
   thread (no own `std::thread` member, no `reap_*`/`task_wait_for` helper): use the slot.**
+  `wait_for_return()` waits for the current body to return without cancelling it (#3621).
+  Exclude concurrent `start()` and `cancel_all_and_join()` calls while waiting.
+  Hold no lock the body still needs.
   Call `start()` and `cancel_all_and_join()` without the driver `mutex_` held, join the
   slots in the destructor before members are destroyed, and never call `start()` or
   `cancel_all_and_join()` from a body of the same slot (the paragraph after rule 10 in the

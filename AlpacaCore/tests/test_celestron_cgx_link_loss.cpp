@@ -506,12 +506,40 @@ TEST_CASE("Celestron CGX link loss - a Connect after a loss during a GoTo stops 
     const auto last_stop = std::max(ra_stop, dec_stop);
     for (auto frame = requests.begin(); frame != last_stop; ++frame) {
         INFO("command " << static_cast<int>(frame->command) << " to " << static_cast<int>(frame->destination));
-        CHECK((frame->command == 0xfe || frame->command == 0x05 || frame->command == 0x24));
+        const bool zero_rate = frame->command == 0x06 && frame->payload == std::vector<std::uint8_t>{0, 0, 0};
+        CHECK((frame->command == 0xfe || frame->command == 0x05 || frame->command == 0x24 || zero_rate));
     }
     CHECK(rig.mount->count_command(0x10, 0x24) == 1);
     CHECK(rig.mount->count_command(0x11, 0x24) == 1);
     CHECK(rig.mount->axis_physical_position(0x10) == 0);
     CHECK(rig.mount->axis_physical_position(0x11) == 0);
+}
+
+// #3908: the mount tracks on through a loss, and no motion body is left to meet it and latch the unverified motion.
+TEST_CASE("Celestron CGX link loss - a Connect after a loss while tracking stops the tracking (#3908)",
+          "[celestron][cgx][link-loss]") {
+    LinkLossRig rig;
+    rig.mount.set_tracking_counts_per_second(0x10, 195);
+    rig.driver->set_tracking(true);
+    rig.lose_link();
+    rig.mount.set_muted(false);
+    const int stops = rig.mount.count_command(0x10, 0x24);
+    SECTION("the client connects over the lost link") {}
+    SECTION("the client disconnects first") {
+        alpacacore::test::set_cgx_connected(*rig.driver, rig.clock, false);
+        CHECK(rig.mount.count_command(0x10, 0x24) == stops);  // the link is gone: no stop can go out
+    }
+    const auto tracked_from = rig.mount.axis_position(0x10);
+    rig.mount.advance_motion(10s);
+    REQUIRE(rig.mount.axis_position(0x10) != tracked_from);
+
+    alpacacore::test::set_cgx_connected(*rig.driver, rig.clock, true);
+    REQUIRE(rig.driver->get_connected());
+    CHECK(rig.mount.count_command(0x10, 0x24) == stops + 1);
+    CHECK_FALSE(rig.driver->get_tracking());
+    const auto stopped_at = rig.mount.axis_position(0x10);
+    rig.mount.advance_motion(10s);
+    CHECK(rig.mount.axis_position(0x10) == stopped_at);
 }
 
 TEST_CASE("Celestron link loss - each vendor probe declines the other mount protocol",
