@@ -207,7 +207,7 @@ author must do. Read the docstring before changing a gate.
   layer, the run script, the run list, the roster header, `scripts/conformu_fake_reach.py`, which selects the rows,
   and `scripts/check_conformu_reports.py`, which decides whether a run passes), nightly on `main` at 04:47 UTC, and on dispatch. Run `python3 -I scripts/conformu_fake_reach.py --check`
   to check the list against run rows, vendor mappings and tracked files (#4176). Review shared server sources
-  and script imports when they change. Its reports are fake evidence, filed under a `Fake*`
+  and script imports when they change. A server that crashes, also when it stops, fails its row (#4305). Its reports are fake evidence, filed under a `Fake*`
   path with a `FAKE REPORT:` first line. `scheduled-failure.yml` watches it by workflow name.
 - **Weekly server leak test** (`.github/workflows/server-leak.yml`, issue #3551):
   `scripts/server_leak.py` drives the fake server over HTTP. The job documents the

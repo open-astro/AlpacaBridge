@@ -29,6 +29,7 @@
 
 #include <alpacacore/alpaca_defs.h>
 #include <alpacacore/catalog/device_catalog.h>
+#include <alpacacore/device_registry.h>
 #include <alpacahttp/config.h>
 #include <alpacahttp/server.h>
 
@@ -597,5 +598,8 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     server.stop();
+    // Destroy the driver while its fake still exists. Both are statics: the registry is built before the fake, so it
+    // is destroyed after it, and the destructor of a driver that is still connected would call a dead fake (#4305).
+    alpacacore::management::DeviceRegistry::instance().clear();
     return 0;
 }
