@@ -7848,3 +7848,23 @@ TEST_CASE("Bisque MoveAxis - a Disconnect during an unanswered start or its stop
         check_connect_sends_first(rig, {"MoveStop"});
     }
 }
+
+// #3905: the stop of a MoveAxis goes out while a fault is latched, as AbortSlew does; a new move is still refused.
+TEST_CASE("Bisque MoveAxis - rate 0 stops the axis while a communication fault is latched (#3905)",
+          "[bisque][telescope][goto-safety][moveaxis][taskclock][link-fault]") {
+    ClockedBisque rig;
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    rig.move(axis, 0.5);
+    rig.mount.mute = true;
+    for (int i = 0; i < 3; ++i) poll_now(*rig.driver);
+    REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+    REQUIRE(rig.driver->get_connected());
+    rig.mount.mute = false;
+    CHECK_THROWS_AS(rig.driver->move_axis(axis, 0.5), alpacacore::AlpacaException);
+    CHECK(rig.mount.move_starts.load() == 1);
+    CHECK_NOTHROW(rig.driver->move_axis(axis, 0.0));
+    CHECK(rig.mount.move_stops.load() == 1);
+    REQUIRE(poll_now(*rig.driver));  // TheSkyX answers again
+    CHECK_FALSE(rig.driver->get_slewing());
+}
