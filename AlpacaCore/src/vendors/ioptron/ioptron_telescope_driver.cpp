@@ -2115,7 +2115,14 @@ public:
             throw_if_link_lost();
             // #3921: the motion goes on, so its claim (its deadline) and a stored error stay. An earlier stop's check
             // was joined by the reap above: start it again.
-            if (stop_unverified_locked()) stop_verify_pending_.store(true);
+            if (stop_unverified_locked()) {
+                stop_verify_pending_.store(true);
+            } else if (relink_stop_.stop_owed() && !slew_in_progress_ && driver_motion_ == DriverMotion::None &&
+                       !axis_move_active_primary_ && !axis_move_active_secondary_) {
+                // No deadline is left: a GOTO that failed, or that the reap above dropped unsent, had taken over the
+                // motion that still runs. The stop check sends this stop.
+                request_stop_verify_locked(std::nullopt, /*stop_went_out=*/false);
+            }
             throw AlpacaException(std::string("AbortSlew failed: ") + e.what(),
                                   AlpacaError::DriverException);
         }

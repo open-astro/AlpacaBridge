@@ -752,6 +752,36 @@ TEST_CASE("iOptron AbortSlew - a stop that cannot be written keeps the check of 
     rig.driver->set_connected(false);
 }
 
+// #3921: a failed retarget took over the running GOTO's deadline and ended it, so no deadline is left to stop the mount
+// when AbortSlew's :Q# cannot be written either. The stop check then sends that stop.
+TEST_CASE("iOptron AbortSlew - a stop that cannot be written is sent again when no deadline bounds the motion",
+          "[ioptron][telescope][abort][unit][goto-safety]") {
+    RunningMount rig;
+    rig.mount.ignore_stops(0);  // the fake runs the GOTO until a :Q#
+    rig.start_slew();
+    io::poll_state_now_for_testing(*rig.driver);  // the driver's frame shows the motion
+    {
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& cmd) { return cmd == ":Q#" || cmd.rfind(":SRA", 0) == 0; });
+        fault.arm();
+        rig.driver->slew_to_coordinates_async(5.0, 45.0);
+        REQUIRE(alpacacore::test::wait_until([&] { return !slewing_error(*rig.driver).empty(); }));
+        REQUIRE(fault.failed() == 1);
+        alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); },
+                                               alpacacore::AlpacaError::DriverException);
+        REQUIRE(fault.failed() == 2);
+    }
+    REQUIRE(rig.mount.moving());
+    REQUIRE(rig.stops() == 0);
+    CHECK(rig.check.parked(rig.clock));
+    CHECK(advance_verify_until(rig.clock, [&] { return !rig.mount.moving(); }));
+    advance_verify_for(rig.clock, std::chrono::seconds(4));
+    CHECK(rig.stops() == 1);  // verified: no second stop
+    // The retarget's error stays: no AbortSlew went out to clear it.
+    CHECK(slewing_error(*rig.driver).find("SlewToCoordinatesAsync failed") == 0);
+    rig.driver->set_connected(false);
+}
+
 namespace {
 
 // Blocks a worker until open(), or until this object dies, so a failing REQUIRE leaves no worker behind. Latch gives up
