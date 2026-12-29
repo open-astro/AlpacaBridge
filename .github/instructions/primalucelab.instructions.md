@@ -64,6 +64,8 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   request; the transport's late-reply filter takes a reply that leaves out a level as this request's (#3598). IsMoving is held for 2 s after `MOVE_ABS` until a frame shows the motor running or at the target
   (INDI's start grace), and a move that stops more than 0.01 deg off target reads moving for up to 3 s more while it
   settles (INDI's settle window); past that the driver logs how far off it stopped and reports it stopped.
+  The arrival is judged in the ARCO's own frame, against the angle that was sent, so a Sync, a Reverse change or a
+  `TargetPosition` write during a move does not change IsMoving (#3913).
   Halt keeps `TargetPosition` (the halted move's target) and opens no settle window.
 - **Auto-detect**: the ESATTO's USB-UART bridge is a Silicon Labs CP210x (the vendor package ships its driver); the
   scan takes CP210x and PrimaLuceLab-named by-id links and raw `ttyUSB*`/`ttyACM*` nodes and probes each with

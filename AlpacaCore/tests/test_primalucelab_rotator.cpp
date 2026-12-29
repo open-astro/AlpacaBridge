@@ -188,6 +188,86 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - State machine", "[primalucelab][ro
     }
 }
 
+// Issue #3913: a frame change during a move made IsMoving judge the arrival at another angle, so it stayed true for
+// 3 s after the ARCO had landed.
+// Falsified by: primalucelab_rotator_driver.cpp get_is_moving() judging the arrival by Position against
+// TargetPosition (the Sync and TargetPosition sections).
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a frame change during a move does not prolong it",
+          "[primalucelab][rotator][unit][frame-change]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_rotator_polls(4);
+    auto driver = connected_rotator(fake, clock);
+    SECTION("Reverse") {
+        driver->move_absolute(150.0);
+        CHECK(driver->get_is_moving());
+        driver->set_reverse(true);
+    }
+    SECTION("Reverse set back") {
+        driver->set_reverse(true);
+        driver->move_absolute(210.0);  // -210 is 150 in the ARCO's frame
+        CHECK(driver->get_is_moving());
+        driver->set_reverse(false);
+    }
+    SECTION("Sync") {
+        driver->move_absolute(150.0);
+        CHECK(driver->get_is_moving());
+        driver->sync(20.0);
+    }
+    SECTION("a TargetPosition write") {
+        driver->move_absolute(150.0);
+        CHECK(driver->get_is_moving());
+        driver->set_target_position(33.0);
+    }
+    for (int i = 0; i < 10 && fake.rotator_moving(); ++i) {
+        next_poll(clock);
+        const bool moving = driver->get_is_moving();  // this read moves the fake on
+        CHECK(moving == fake.rotator_moving());
+    }
+    CHECK_FALSE(driver->get_is_moving());
+    CHECK(fake.rotator_angle() == Catch::Approx(150.0));
+}
+
+// Issue #3913: IsMoving read false with the motor not started yet, a false "done".
+// Falsified by: primalucelab_rotator_driver.cpp set_reverse() ending the start hold of the move it finds under way, or
+// get_is_moving() judging the arrival by Position against TargetPosition (the TargetPosition section).
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a frame change keeps the start hold of a move under way",
+          "[primalucelab][rotator][unit][frame-change]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_start_delay_polls(6);
+    auto driver = connected_rotator(fake, clock);  // the ARCO at 10
+    driver->move_absolute(150.0);
+    SECTION("Reverse") { driver->set_reverse(true); }
+    SECTION("Sync") { driver->sync(20.0); }
+    SECTION("a TargetPosition write at the present Position") { driver->set_target_position(10.0); }
+    REQUIRE_FALSE(fake.rotator_moving());
+    CHECK(driver->get_is_moving());
+    settle(*driver, clock);
+    CHECK(fake.rotator_angle() == Catch::Approx(150.0));
+}
+
+// Falsified by: primalucelab_rotator_driver.cpp set_reverse() dropping saw_moving_, so a move seen running before the
+// Reverse write reads as done when it stops short and still has to settle.
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a Reverse change keeps the settle window of a move under way",
+          "[primalucelab][rotator][unit][frame-change]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_rotator(fake, clock);
+    fake.set_rotator_stop_short(0.5, 3);
+    driver->move_absolute(150.0);
+    CHECK(driver->get_is_moving());  // running
+    driver->set_reverse(true);
+    next_poll(clock);
+    CHECK(driver->get_is_moving());  // stopped 0.5 deg short: settling
+    CHECK_FALSE(fake.rotator_moving());
+    settle(*driver, clock);
+    CHECK(fake.rotator_angle() == Catch::Approx(150.0));
+}
+
 TEST_CASE("PrimaLuceLab ARCO Rotator Driver - Sync is a stored offset, never sent to the ARCO",
           "[primalucelab][rotator][unit]") {
     TempSyncOffsetDir dir;

@@ -189,18 +189,16 @@ public:
         ensure_link_healthy(*link);
         std::lock_guard<std::mutex> lock(mutex_);
         reverse_ = reverse;
-        move_hold_.clear();
-        settle_hold_.clear();
-        saw_moving_ = false;
     }
 
     bool get_is_moving() const override {
         const PrimaLuceRotatorStatus status = read_status();
         const auto now = clock_.now();
         std::lock_guard<std::mutex> lock(mutex_);
-        const double position = wrap(mechanical_of(status.device_degrees, reverse_) + sync_offset_);
-        const bool at_target =
-            has_target_position_ && std::fabs(angle_between(position, target_position_)) <= kArrivalToleranceDegrees;
+        // Judged in the ARCO's own frame, against the angle sent: a Sync, a Reverse change or a TargetPosition write
+        // during a move turns nothing, so it does not change the answer (#3913).
+        const double off = angle_between(status.device_degrees, move_target_device_);
+        const bool at_target = settle_on_target_ && std::fabs(off) <= kArrivalToleranceDegrees;
         if (status.moving) {
             move_hold_.clear();
             settle_hold_.clear();
@@ -215,8 +213,8 @@ public:
             // Stopped off the target: INDI gives the ARCO up to 3 s to settle.
             if (settle_hold_.until() == util::HoldWindow::mono::min()) settle_hold_.arm(now, kSettleHold);
             if (settle_hold_.active(now)) return true;
-            ALPACA_LOG_WARN(kLog, "ARCO stopped " + std::to_string(angle_between(position, target_position_)) +
-                                      " deg from the target " + std::to_string(target_position_));
+            ALPACA_LOG_WARN(kLog, "ARCO stopped " + std::to_string(off) + " deg from the angle it was sent to (" +
+                                      std::to_string(move_target_device_) + " deg in its own frame)");
         }
         saw_moving_ = false;
         settle_hold_.clear();
@@ -392,6 +390,7 @@ private:
             device_target = device_for_mechanical(wrap(target - sync_offset_), reverse_);
             target_position_ = target;
             has_target_position_ = true;
+            move_target_device_ = device_target;
             settle_on_target_ = true;
             saw_moving_ = false;
             settle_hold_.clear();
@@ -453,9 +452,10 @@ private:
     mutable bool saw_moving_ = false;
     double target_position_ = 0.0;
     bool has_target_position_ = false;
-    bool settle_on_target_ = false;  // a move is under way to target_position_; Halt and a failed move clear it
-    bool reverse_ = false;           // the client's Reverse; kept across a reconnect, not across a restart
-    double sync_offset_ = 0.0;       // Position - MechanicalPosition; persisted by RotatorSyncOffsetStore
+    double move_target_device_ = 0.0;  // the angle last sent, in the ARCO's own frame
+    bool settle_on_target_ = false;    // a move went out to move_target_device_; Halt and a failed move clear it
+    bool reverse_ = false;             // the client's Reverse; kept across a reconnect, not across a restart
+    double sync_offset_ = 0.0;         // Position - MechanicalPosition; persisted by RotatorSyncOffsetStore
     mutable util::TtlStatusCache<PrimaLuceRotatorStatus> status_cache_;
 };
 
