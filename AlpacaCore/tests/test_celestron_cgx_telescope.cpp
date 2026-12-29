@@ -1028,10 +1028,10 @@ TEST_CASE("Celestron CGX USB Telescope Driver - Slewing raises the link fault wh
                              alpacacore::AlpacaError::DriverException);
         slewing_raises_fault();
         // The out-of-sync link refuses the first RA stop unsent, and the mount
-        // stays silent for the next three stops (Dec, RA, Dec).
+        // stays silent for the rest of that round (the RA zero rate, the Dec stop and its zero rate, #3908).
+        mount.drop_next_reply(0x10, 0x06, false);
         mount.drop_next_reply(0x11, 0x24, false);
-        mount.drop_next_reply(0x10, 0x24, false);
-        mount.drop_next_reply(0x11, 0x24, false);
+        mount.drop_next_reply(0x11, 0x06, false);
         const auto stops = [&] { return mount.count_command(0x10, 0x24) + mount.count_command(0x11, 0x24); };
         const int stops_before = stops();
         if (unpark)
@@ -1040,13 +1040,13 @@ TEST_CASE("Celestron CGX USB Telescope Driver - Slewing raises the link fault wh
             driver->abort_slew();
         slewing_raises_fault();
         slewing_raises_fault();
-        // Only the fourth stop request can get a reply, so both reads above ran
+        // Only the second stop request can get a reply, so both reads above ran
         // with the stop pending and the link still faulted.
-        CHECK(stops() < stops_before + 4);
+        CHECK(stops() < stops_before + 2);
         // The first stop ACK clears the fault, and the stop then completes.
         REQUIRE(wait_until([&] { return stop_done(*driver); }, std::chrono::seconds(10)));
         CHECK_FALSE(driver->get_slewing());
-        CHECK(stops() == stops_before + 5);
+        CHECK(stops() == stops_before + 3);
         CHECK_FALSE(driver->get_at_park());
         driver->set_connected(false);
     }
@@ -2051,6 +2051,116 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a Disconnect while tracking stop
     CHECK_FALSE(driver->get_tracking());
     CHECK_NOTHROW(driver->set_tracking(true));  // no FindHome needed: the reference was kept
     driver->set_connected(false);
+}
+
+namespace {
+// A homed USB driver that tracks, for the lost-ACK cases below; the case ticks the mount's motion itself.
+struct TrackingStopRig {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+
+    TrackingStopRig() {
+        REQUIRE(mount.ok());
+        mount.set_auto_complete_motions(true);
+        for (const std::uint8_t axis : {0x10, 0x11}) mount.set_tracking_counts_per_second(axis, 195);
+        auto info = test_info();
+        info.port_path = mount.slave_path();
+        driver = alpacacore::test::create_cgx_telescope_poll_held(0, info);
+    }
+
+    // What an earlier process left: `axis` tracks, and the port was closed with no stop sent.
+    void leave_tracking(std::uint8_t axis) {
+        alpacacore::vendor::celestron::CelestronCgxProtocol earlier;
+        earlier.connect_serial(mount.slave_path());
+        static_cast<void>(earlier.exchange({0x00, axis, 0x06, {0xff, 0xff}}));
+        earlier.disconnect();
+    }
+    void home_and_track() {
+        driver->set_connected(true);
+        driver->find_home();
+        REQUIRE(wait_until([&] { return driver->get_at_home() && !driver->get_slewing(); }));
+        driver->set_tracking(true);
+    }
+    // The next three `command` frames to `axis`, one per stop round, get no reply.
+    void lose_three(std::uint8_t axis, std::uint8_t command, bool applied) {
+        for (int round = 0; round < 3; ++round) mount.drop_next_reply(axis, command, applied);
+    }
+    bool moves(std::uint8_t axis) {
+        const auto from = mount.axis_position(axis);
+        mount.advance_motion(std::chrono::seconds(10));
+        return mount.axis_position(axis) != from;
+    }
+    // The stop failed, so nothing may say that the mount stands still: the next Connect sends the stop again.
+    void check_next_connect_stops(std::uint8_t axis) {
+        CHECK_FALSE(driver->get_connected());
+        REQUIRE(moves(axis));
+        const int stops = mount.count_command(axis, 0x24);
+        driver->set_connected(true);
+        CHECK(mount.count_command(axis, 0x24) == stops + 1);
+        CHECK_FALSE(driver->get_tracking());
+        CHECK_FALSE(moves(axis));
+    }
+};
+}  // namespace
+
+// The status reads done while an axis tracks, so only the ACK of the zero rate shows that the tracking ended (#3908).
+TEST_CASE("Celestron CGX USB Telescope Driver - a Connect whose zero rate is never acknowledged fails (#3908)",
+          "[celestron][cgx][telescope][integration]") {
+    const std::uint8_t axis = GENERATE(std::uint8_t{0x10}, std::uint8_t{0x11});
+    INFO("axis " << static_cast<int>(axis));
+    TrackingStopRig rig;
+    rig.leave_tracking(axis);
+    rig.lose_three(axis, 0x06, false);
+    require_alpaca_error([&] { rig.driver->set_connected(true); }, alpacacore::AlpacaError::DriverException);
+    rig.check_next_connect_stops(axis);
+}
+
+TEST_CASE("Celestron CGX USB Telescope Driver - a Disconnect whose zero rate is never acknowledged fails (#3908)",
+          "[celestron][cgx][telescope][integration]") {
+    TrackingStopRig rig;
+    rig.home_and_track();
+    rig.lose_three(0x10, 0x06, false);
+    require_alpaca_error([&] { rig.driver->set_connected(false); }, alpacacore::AlpacaError::DriverException);
+    rig.check_next_connect_stops(0x10);
+}
+
+// An AbortSlew has the same stop: it may not report done, nor Tracking false, while the axis may still track.
+TEST_CASE("Celestron CGX USB Telescope Driver - an AbortSlew whose zero rate is never acknowledged fails (#3908)",
+          "[celestron][cgx][telescope][integration]") {
+    TrackingStopRig rig;
+    rig.home_and_track();
+    rig.lose_three(0x10, 0x06, false);
+    rig.driver->abort_slew();
+    REQUIRE(wait_until(
+        [&] {
+            try {
+                static_cast<void>(rig.driver->get_slewing());
+                return false;
+            } catch (const alpacacore::AlpacaException& error) {
+                return std::string(error.what()).starts_with("Celestron CGX stop failed: ");
+            }
+        },
+        std::chrono::seconds(5)));
+    CHECK(rig.moves(0x10));
+    require_alpaca_error([&] { static_cast<void>(rig.driver->get_tracking()); },
+                         alpacacore::AlpacaError::DriverException);
+    rig.driver->abort_slew();
+    REQUIRE(wait_until([&] { return stop_done(*rig.driver); }));
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.moves(0x10));
+}
+
+// Two frames, two outcomes: a stop whose replies are lost is confirmed by the status, and the zero rate goes out all
+// the same.
+TEST_CASE("Celestron CGX USB Telescope Driver - lost axis-stop replies do not hold back the zero rate (#3908)",
+          "[celestron][cgx][telescope][integration]") {
+    TrackingStopRig rig;
+    rig.leave_tracking(0x10);
+    rig.lose_three(0x10, 0x24, true);
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->get_connected());
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.moves(0x10));
 }
 
 TEST_CASE("Celestron CGX USB Telescope Driver - connects and homes both motor controllers",

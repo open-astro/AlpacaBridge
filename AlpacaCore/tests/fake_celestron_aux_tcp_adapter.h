@@ -61,9 +61,9 @@ namespace alpacacore::test {
 // one was 216 frames of an earlier session (October progress log). Opt-in for the GOTO arrival cases: a virtual motor
 // clock (use_virtual_time(), advance()), a hook before each request (set_before_request(), where a case adds its WiFi
 // round trip) and sidereal tracking (set_tracking_rate(): a non-zero 0x06/0x07 rate drifts the axis at that rate, a
-// zero rate stops it); a GOTO ends a drift, which is the fake's assumption, not established controller behaviour.
-// A stop (0x24 {0}) ends that tracking drift too; the real one does not (#3908), only a zero rate does, so a case for
-// that uses FakeCelestronCgxMount.
+// zero rate stops it); a GOTO ends a drift and that tracking, which is the fake's assumption, not established
+// controller behaviour. A stop (0x24 {0}) leaves the tracking on, as the real one does (#3908, rig 2026-12-28): only a
+// zero rate ends it.
 // ConformU mode (use_motion_model(), #2692): the motor commands move a CgxMotionBridge on the shared
 // FakeMountMotionModel instead (cgx_motion_bridge.h), on the model's clock; the motor-model knobs above (GOTO and home
 // durations, drifts, runaways, the tracking rate, stop settle reads) do not apply, the transport faults do.
@@ -162,8 +162,8 @@ public:
         std::lock_guard<std::mutex> lock(before_request_mutex_);
         before_request_ = std::move(hook);
     }
-    /// A non-zero rate command (0x06 forward, 0x07 back) drifts its axis at `counts_per_second`; a zero one stops
-    /// it. 0 (the default): rate commands change nothing.
+    /// A non-zero rate command (0x06 forward, 0x07 back) tracks its axis at `counts_per_second`; a zero one stops
+    /// it, and a stop (0x24 {0}) does not. 0 (the default): rate commands change nothing.
     void set_tracking_rate(double counts_per_second) {
         std::lock_guard<std::mutex> lock(mutex_);
         tracking_rate_ = counts_per_second;
@@ -445,8 +445,9 @@ private:
         std::chrono::steady_clock::time_point home_until{};
         int home_reads = 0;  // MC_LEVEL_DONE reads left that answer searching past home_until (#2640)
         std::chrono::steady_clock::time_point guide_until{};
-        double drift = 0.0;
-        std::chrono::steady_clock::time_point drift_since{};
+        double drift = 0.0;                                   // what a stop ends: set_drift(), a home runaway
+        double tracking = 0.0;                                // what only a zero rate (or a new motion or label) ends
+        std::chrono::steady_clock::time_point drift_since{};  // of both
         int settle_reads = 0;
     };
 
@@ -467,18 +468,19 @@ private:
                         : static_cast<std::int64_t>(static_cast<double>(axis.goto_delta) *
                                                     std::chrono::duration<double>(elapsed).count() /
                                                     std::chrono::duration<double>(axis.goto_duration).count());
-        } else if (axis.drift != 0.0) {
-            moved =
-                static_cast<std::int64_t>(axis.drift * std::chrono::duration<double>(now - axis.drift_since).count());
+        } else if (axis.drift != 0.0 || axis.tracking != 0.0) {
+            moved = static_cast<std::int64_t>((axis.drift + axis.tracking) *
+                                              std::chrono::duration<double>(now - axis.drift_since).count());
         }
         return static_cast<std::uint32_t>((static_cast<std::int64_t>(axis.position) + moved) & kCountMask);
     }
 
-    // Folds a GOTO or a drift into a resting position where it is now.
+    // Folds a GOTO, a drift or tracking into a resting position where it is now.
     void settle_locked(Axis& axis) const {
         axis.position = position_locked(axis);
         axis.going = false;
         axis.drift = 0.0;
+        axis.tracking = 0.0;
     }
 
     void begin_goto_locked(Axis& axis, std::uint32_t target, std::chrono::milliseconds duration) const {
@@ -549,7 +551,10 @@ private:
                 return {static_cast<std::uint8_t>(axis.going ? 0x00 : 0xff)};
             case 0x24:
                 if (request.payload == std::vector<std::uint8_t>{0x00}) {
+                    const double tracking = axis.tracking;
                     settle_locked(axis);
+                    axis.tracking = tracking;
+                    axis.drift_since = now;
                     axis.home_until = now;
                     axis.home_reads = 0;
                     axis.settle_reads = stop_settle_reads_;
@@ -567,7 +572,7 @@ private:
                     settle_locked(axis);
                     const bool stop = std::all_of(request.payload.begin(), request.payload.end(),
                                                   [](std::uint8_t byte) { return byte == 0; });
-                    axis.drift = stop ? 0.0 : (request.command == 0x06 ? tracking_rate_ : -tracking_rate_);
+                    axis.tracking = stop ? 0.0 : (request.command == 0x06 ? tracking_rate_ : -tracking_rate_);
                     axis.drift_since = now;
                 }
                 return {};

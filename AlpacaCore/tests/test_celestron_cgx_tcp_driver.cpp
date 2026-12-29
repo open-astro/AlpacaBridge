@@ -17,6 +17,7 @@
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
 #include <alpacacore/version.h>
 
@@ -103,6 +104,36 @@ TEST_CASE("Celestron CGX TCP driver - Connect takes the mount over with a verifi
     CHECK(rig.adapter.count(kRa, 0x13) >= 1);  // the stop was verified on the status, not taken on its ACK
     CHECK(rig.adapter.count(kDec, 0x13) >= 1);
     CHECK_FALSE(rig.driver->get_tracking());
+}
+
+// #3908: the axis stop leaves an axis tracking, so the takeover stop and the Disconnect's stop also set a zero rate.
+TEST_CASE("Celestron CGX TCP driver - a mount left tracking stands still after Connect and after Disconnect (#3908)",
+          "[celestron][cgx][telescope][tcp]") {
+    TcpRig rig;
+    rig.adapter.use_virtual_time();
+    rig.adapter.set_tracking_rate(195.0);  // counts per second, about sidereal
+    {
+        // Another client (the SkyPortal app, or a killed service): it starts tracking and leaves with no stop sent.
+        cgx::CelestronCgxProtocol other;
+        other.connect_tcp("127.0.0.1", rig.adapter.port(), 3s);
+        static_cast<void>(other.exchange({0x00, kRa, 0x06, {0xff, 0xff}}));
+        other.disconnect();
+    }
+    const auto check_ra_moves = [&](bool moves) {
+        const auto from = rig.adapter.position(kRa);
+        rig.adapter.advance(10s);
+        CHECK((rig.adapter.position(kRa) != from) == moves);
+    };
+    check_ra_moves(true);
+    rig.set_connected(true);
+    CHECK_FALSE(rig.driver->get_tracking());
+    check_ra_moves(false);
+
+    rig.find_home();
+    rig.driver->set_tracking(true);
+    check_ra_moves(true);
+    rig.set_connected(false);
+    check_ra_moves(false);
 }
 
 TEST_CASE("Celestron CGX TCP driver - a lost identity reply is recovered and counted, not a fault",

@@ -2354,55 +2354,68 @@ void CelestronCgxTelescopeDriver::stop_motion_worker_checked(const util::MotionC
 void CelestronCgxTelescopeDriver::stop_axes_checked(std::chrono::milliseconds verification_budget,
                                                     bool require_still_encoders) {
     const std::array axes{CgxAxis::RightAscension, CgxAxis::Declination};
+    // Sends one frame of the stop and returns why its ACK failed, null for none.
+    const auto send_checked = [this](CgxAxis axis, std::uint8_t command, std::vector<std::uint8_t> payload,
+                                     const char* operation) -> std::exception_ptr {
+        try {
+            require_cgx_ack(protocol_.exchange({0x00, static_cast<std::uint8_t>(axis), command, std::move(payload)}),
+                            operation);
+            return nullptr;
+        } catch (...) {
+            const auto failure = std::current_exception();
+            try {
+                // AUX synchronization is shared: a missing reply must not prevent the axis's next frame, or the
+                // responsive other controller, receiving its stop.
+                // resync() only flushes the fd already held: a closed (lost) link throws NotConnected and is
+                // never reopened here (decision 0009 rule 4), so no probe wait either (#1457).
+                protocol_.resync();
+            } catch (const std::exception& error) {
+                ALPACA_LOG_WARN(
+                    "Celestron CGX",
+                    std::string("Could not resynchronize AUX before retrying the axis stop: ") + error.what());
+            } catch (...) {
+                ALPACA_LOG_WARN("Celestron CGX", "Could not resynchronize AUX before retrying the axis stop");
+            }
+            if (tcp_) {
+                // Over TCP the status could not confirm this stop: the stop and a zero rate go out at once,
+                // without waiting for replies, before the other axis and the next round (they cost no wait).
+                try {
+                    protocol_.send_stop(axis);
+                } catch (const std::exception& error) {
+                    ALPACA_LOG_WARN("Celestron CGX", std::string("Send-only TCP stop failed: ") + error.what());
+                }
+            }
+            return failure;
+        }
+    };
     bool stop_acknowledged = false;
+    // Per axis, why no round's zero rate was ACKed; null once one was.
+    std::array<std::exception_ptr, axes.size()> zero_rate_failure;
     // The stop write pair runs with mutex_ free (decision 0016) and tracking state is published once after it, so a
     // tracking read sees the state before the stop or after it. Unknown is a retained failure state, not an
     // observable normal-dispatch transient.
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        std::exception_ptr acknowledgement_failure;
-        for (const auto axis : axes) {
-            try {
-                const auto address = static_cast<std::uint8_t>(axis);
-                require_cgx_ack(protocol_.exchange({0x00, address, 0x24, {0}}), "axis stop");
-                // The stop ends a slew, a home or a jog and leaves the axis tracking, with its status reading done
-                // (#3908, rig 2026-12-28): only a zero rate ends the tracking.
-                require_cgx_ack(protocol_.exchange({0x00, address, 0x06, {0, 0, 0}}), "tracking stop");
-            } catch (...) {
-                if (!acknowledgement_failure) acknowledgement_failure = std::current_exception();
-                try {
-                    // AUX synchronization is shared: a missing RA reply must
-                    // not prevent the responsive Dec controller receiving stop.
-                    // resync() only flushes the fd already held: a closed (lost) link throws NotConnected and is
-                    // never reopened here (decision 0009 rule 4), so no probe wait either (#1457).
-                    protocol_.resync();
-                } catch (const std::exception& error) {
-                    ALPACA_LOG_WARN(
-                        "Celestron CGX",
-                        std::string("Could not resynchronize AUX before retrying the axis stop: ") + error.what());
-                } catch (...) {
-                    ALPACA_LOG_WARN("Celestron CGX", "Could not resynchronize AUX before retrying the axis stop");
-                }
-                if (tcp_) {
-                    // Over TCP the status could not confirm this stop: the stop and a zero rate go out at once,
-                    // without waiting for replies, before the other axis and the next round (they cost no wait).
-                    try {
-                        protocol_.send_stop(axis);
-                    } catch (const std::exception& error) {
-                        ALPACA_LOG_WARN("Celestron CGX", std::string("Send-only TCP stop failed: ") + error.what());
-                    }
-                }
-            }
-        }
-        if (!acknowledgement_failure) {
-            stop_acknowledged = true;
-            break;
+    for (int attempt = 0; attempt < 3 && !stop_acknowledged; ++attempt) {
+        stop_acknowledged = true;
+        for (std::size_t i = 0; i < axes.size(); ++i) {
+            // The stop ends a slew, a home or a jog and leaves the axis tracking, with its status reading done
+            // (#3908, rig 2026-12-28): only a zero rate ends the tracking, so it goes out even when the stop's reply
+            // was lost.
+            const auto stop_failure = send_checked(axes[i], 0x24, {0}, "axis stop");
+            const auto rate_failure = send_checked(axes[i], 0x06, {0, 0, 0}, "tracking stop");
+            if (attempt == 0 || zero_rate_failure[i]) zero_rate_failure[i] = rate_failure;
+            if (stop_failure || rate_failure) stop_acknowledged = false;
         }
     }
+    // The status below confirms a stop whose reply was lost, but it cannot show tracking: an axis that never ACKed a
+    // zero rate may still track, so the stop fails and the next Connect sends it again (#3908).
+    const auto tracking_failure = zero_rate_failure[0] ? zero_rate_failure[0] : zero_rate_failure[1];
     {
         std::lock_guard<std::mutex> lock(mutex_);
         tracking_ = false;
         tracking_state_valid_ = stop_acknowledged;
+        if (tracking_failure) motion_state_unverified_ = true;
     }
+    if (tracking_failure) std::rethrow_exception(tracking_failure);
     std::exception_ptr verification_failure;
     // Over TCP one status poll of both axes can take one recovered re-send (6-8 exchanges at the WiFi p99 of 33 ms plus
     // the 300 ms re-send point), so the budget grows by that much; it never verifies a status that reads busy.
