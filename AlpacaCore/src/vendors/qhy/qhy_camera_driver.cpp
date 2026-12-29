@@ -103,6 +103,9 @@ static_assert(util::all_texts_set(kRequestTexts), "every frame-request text is s
 
 class QHYCameraDriver : public CameraDriver, protected alpacacore::AsyncConnectable {
     enum class CoolerOffState : uint8_t { None, Pending, Issued };
+    // A PWM-zero write that fails is sent again, inside the 2 s a Disconnect waits for the body (#3911).
+    static constexpr int kCoolerOffAttempts = 3;
+    static constexpr std::chrono::milliseconds kCoolerOffRetryDelay{250};
     struct CachedInt {
         std::optional<int> value;
         std::exception_ptr error;
@@ -190,7 +193,7 @@ public:
           start_y_(0),
           bits_(16),
           target_temp_(0.0),
-          cooler_on_(true) {
+          cooler_on_(std::make_shared<std::atomic<bool>>(true)) {
         // Deliberately NO SDK touch here (the old construction-time
         // try_preload_camera_info is gone): libqhyccd's first entry point
         // spawns its PnP listener thread, which segfaults the whole process
@@ -532,7 +535,7 @@ private:
             link_.publish_open();
             generation = ++connection_generation_;
             has_cooler = camera_info_.has_cooler;
-            cooler_on = cooler_on_;
+            cooler_on = cooler_on_->load();
             cooler_on_request = cooler_on_requests_;
         } catch (...) {
             try {
@@ -557,7 +560,7 @@ private:
                     ALPACA_LOG_ERROR("QHY", "Failed to start temperature control: " + std::string(e.what()));
                     std::lock_guard<std::mutex> state_lock(mutex_);
                     if (generation == connection_generation_ && cooler_on_request == cooler_on_requests_) {
-                        cooler_on_ = false;  // as for CoolerOn=true: a refused start regulates nothing
+                        cooler_on_->store(false);  // as for CoolerOn=true: a refused start regulates nothing
                     }
                 }
             }
@@ -711,7 +714,7 @@ public:
         if (!camera_info_valid_ || !camera_info_.has_cooler) {
             throw AlpacaException("This QHY camera has no cooler", AlpacaError::PropertyNotImplemented);
         }
-        return cooler_on_;
+        return cooler_on_->load();
     }
 
     void set_cooler_on(bool cooler_on) override {
@@ -725,7 +728,7 @@ public:
                 if (camera_info_valid_ && !camera_info_.has_cooler) {
                     throw AlpacaException("This QHY camera has no cooler", AlpacaError::PropertyNotImplemented);
                 }
-                cooler_on_ = true;
+                cooler_on_->store(true);
                 request = ++cooler_on_requests_;
                 auto pending = CoolerOffState::Pending;
                 cooler_off_request_->compare_exchange_strong(pending, CoolerOffState::None);
@@ -741,7 +744,7 @@ public:
                 std::lock_guard<std::mutex> lock(mutex_);
                 // A newer ON reports its own start; undo only this request.
                 if (generation == connection_generation_ && request == cooler_on_requests_) {
-                    cooler_on_ = false;  // a refused start regulates nothing
+                    cooler_on_->store(false);  // a refused start regulates nothing
                 }
                 throw;
             }
@@ -755,7 +758,7 @@ public:
             if (camera_info_valid_ && !camera_info_.has_cooler) {
                 throw AlpacaException("This QHY camera has no cooler", AlpacaError::PropertyNotImplemented);
             }
-            cooler_on_ = false;
+            cooler_on_->store(false);
             // Even a coalesced OFF must stop a worker started by an intervening ON.
             stop_temp_control_locked();
             if (!cooler_off_running_->load() || cooler_off_request_->load() != CoolerOffState::Issued) {
@@ -1853,7 +1856,8 @@ private:
     int bits_; // active bit depth (8 or 16)
 
     double target_temp_;
-    bool cooler_on_;
+    // Written under the state lock; shared with the cooler-off body, which captures no driver.
+    std::shared_ptr<std::atomic<bool>> cooler_on_;
 
     // Connected, the loss reason and the loss stamp as one value (decision 0009, issue #3254).
     mutable util::LostLinkLatch link_;
@@ -1904,7 +1908,7 @@ private:
     std::shared_ptr<std::atomic<bool>> cooler_off_warned_{std::make_shared<std::atomic<bool>>(false)};
     std::shared_ptr<std::atomic<CoolerOffState>> cooler_off_request_{
         std::make_shared<std::atomic<CoolerOffState>>(CoolerOffState::None)};
-    // OFF acceptance and a cancelled worker's claim/retirement are indivisible.
+    // OFF acceptance and a cancelled or failed worker's claim/retirement are indivisible.
     std::shared_ptr<std::mutex> cooler_off_request_mutex_{std::make_shared<std::mutex>()};
 
     // Telemetry (non-blocking cached temperature / cooler power), polled by telemetry_slot_.
@@ -2220,11 +2224,12 @@ private:
         }
         try {
             auto action = sdk_.prepare_cooler_off(id, running);
-            // Not cancellable: an accepted OFF owns its PWM-zero attempt, so the
+            // Not cancellable: an accepted OFF owns its PWM-zero write, so the
             // body ignores its context and the destructor waits for it.
             cooler_off_slot_.start([action = std::move(action), running, temp_calls = temp_calls_in_flight_, warned,
-                                    request = cooler_off_request_, request_mutex = cooler_off_request_mutex_,
-                                    hook = on_worker_start_, clock = &clock_](util::OperationContext&) mutable {
+                                    cooler_on = cooler_on_, request = cooler_off_request_,
+                                    request_mutex = cooler_off_request_mutex_, hook = on_worker_start_,
+                                    clock = &clock_](util::OperationContext&) mutable {
                 // Declared before the guard: a failed claim releases the action
                 // and clears running before another OFF can publish Pending.
                 std::unique_lock<std::mutex> request_lock(*request_mutex, std::defer_lock);
@@ -2236,6 +2241,12 @@ private:
                         flag->store(false);
                     }
                 } guard{std::move(action), running};
+                // Ends this OFF with the request lock held until running is cleared, so an OFF accepted now starts its
+                // own worker instead of joining this one.
+                const auto retire = [&] {
+                    if (!request_lock.owns_lock()) request_lock.lock();
+                    request->store(CoolerOffState::None);
+                };
                 try {
                     if (hook) hook(QHYWorker::CoolerOff);
                     // shortcut: a permanently wedged PID retains this handle; use cancellation if QHY adds it.
@@ -2244,20 +2255,24 @@ private:
                     request_lock.lock();
                     if (!request->compare_exchange_strong(pending, CoolerOffState::Issued)) return;
                     request_lock.unlock();
-                    const auto started = clock->now();
-                    ALPACA_LOG_INFO("QHY", "Calling SetQHYCCDParam(MANULPWM,0)...");
-                    try {
-                        guard.action();
-                        const auto ms =
-                            std::chrono::duration_cast<std::chrono::milliseconds>(clock->now() - started).count();
-                        ALPACA_LOG_INFO("QHY",
-                                        "SetQHYCCDParam(MANULPWM,0) returned OK after " + std::to_string(ms) + "ms");
-                    } catch (const std::exception& e) {
-                        logging::log(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn, "QHY",
-                                     "SetQHYCCDParam(MANULPWM,0) failed: " + std::string(e.what()));
-                    } catch (...) {
-                        logging::log(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn, "QHY",
-                                     "SetQHYCCDParam(MANULPWM,0) failed: unknown exception");
+                    for (int attempt = 1;; ++attempt) {
+                        const auto failure = write_pwm_zero(guard.action, *clock);
+                        if (!failure) return;
+                        const std::string text = "SetQHYCCDParam(MANULPWM,0) failed: " + failure->reason;
+                        if (failure->camera_gone || attempt == kCoolerOffAttempts) {
+                            logging::log(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn,
+                                         "QHY", text);
+                            retire();
+                            return;
+                        }
+                        ALPACA_LOG_DEBUG("QHY", text + "; trying again");
+                        clock->sleep_for(kCoolerOffRetryDelay);
+                        request_lock.lock();
+                        if (cooler_on->load()) {  // a CoolerOn=true has replaced this OFF
+                            retire();
+                            return;
+                        }
+                        request_lock.unlock();
                     }
                 } catch (const std::exception& e) {
                     ALPACA_LOG_ERROR("QHY", "Cooler OFF cleanup failed: " + std::string(e.what()));
@@ -2269,6 +2284,27 @@ private:
             running->store(false);
             throw;
         }
+    }
+
+    struct PwmZeroFailure {
+        std::string reason;
+        bool camera_gone{false};
+    };
+
+    // One MANULPWM=0 write; empty when the camera took it.
+    static std::optional<PwmZeroFailure> write_pwm_zero(const std::function<void()>& action, util::TaskClock& clock) {
+        const auto started = clock.now();
+        ALPACA_LOG_INFO("QHY", "Calling SetQHYCCDParam(MANULPWM,0)...");
+        try {
+            action();
+        } catch (const std::exception& e) {
+            return PwmZeroFailure{e.what(), util::is_link_loss(e)};
+        } catch (...) {
+            return PwmZeroFailure{"unknown exception"};
+        }
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(clock.now() - started).count();
+        ALPACA_LOG_INFO("QHY", "SetQHYCCDParam(MANULPWM,0) returned OK after " + std::to_string(ms) + "ms");
+        return std::nullopt;
     }
 
     // Bounded wait for OFF cleanup; never joins or detaches (issue #1736).
@@ -2349,7 +2385,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             link_word = link_.load();
-            if (!link_.is_open() || disconnecting_ || !cooler_on_ || temp_active_ ||
+            if (!link_.is_open() || disconnecting_ || !cooler_on_->load() || temp_active_ ||
                 generation != connection_generation_) {
                 return;
             }
@@ -2370,7 +2406,7 @@ private:
                         std::lock_guard<std::mutex> lk(mutex_);
                         // A stop or a newer start that lands before the slot holds
                         // this body is caught here (issue #510).
-                        if (ctx.stop_reason() != util::StopReason::None || !cooler_on_ || !link_.is_open() ||
+                        if (ctx.stop_reason() != util::StopReason::None || !cooler_on_->load() || !link_.is_open() ||
                             disconnecting_ || generation != connection_generation_) {
                             return;
                         }

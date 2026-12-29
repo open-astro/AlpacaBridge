@@ -1474,7 +1474,9 @@ struct CoolerReviewSDK : LockedQHYSDK {
     std::atomic<int> pwm_off_writes{0};
     std::atomic<int> pwm_writes_at_close{-1};
     std::shared_ptr<std::atomic<bool>> off_running;
-    std::atomic<bool> throw_pwm_once{false};
+    std::atomic<int> pwm_attempts{0};
+    std::atomic<int> throw_pwm{0};  // this many of the next PWM-zero writes fail
+    int pwm_error = 0;              // with this ASCOM code; 0: with a nonstandard exception
 
     void close_camera(const std::string& id) override {
         pwm_writes_at_close = pwm_off_writes.load();
@@ -1515,7 +1517,12 @@ struct CoolerReviewSDK : LockedQHYSDK {
             });
         return [this, retained = std::move(retained)] {
             if (pwm_gate != nullptr) pwm_gate->hold();
-            if (throw_pwm_once.exchange(false)) throw 7;
+            ++pwm_attempts;
+            if (throw_pwm.load() > 0) {
+                --throw_pwm;
+                if (pwm_error == 0) throw 7;
+                throw alpacacore::AlpacaException("injected PWM-zero failure", pwm_error);
+            }
             (*retained)();
             ++pwm_off_writes;
             if (pwm_return_gate != nullptr) pwm_return_gate->hold();
@@ -4957,7 +4964,7 @@ TEST_CASE("QHY Camera Driver - PWM zero failures warn once per connection", "[qh
     for (int connection = 0; connection < 2; ++connection) {
         driver->set_connected(true);
         for (int attempt = 0; attempt < 2; ++attempt) {
-            sdk.throw_pwm_once = result == "nonstandard exception";
+            sdk.throw_pwm = result == "nonstandard exception" ? 3 : 0;  // every attempt of this OFF
             driver->set_cooler_on(false);
             step_until(clock, [&] { return !sdk.off_running->load(); });
             REQUIRE_FALSE(sdk.off_running->load());
@@ -4982,7 +4989,7 @@ TEST_CASE("QHY Camera Driver - a nonstandard cooler worker exception releases cl
     FakeTaskClock clock;
     auto fake = FakeQHYSDK::with_one_cooled_camera();
     CoolerReviewSDK sdk(fake);
-    sdk.throw_pwm_once = from_action;
+    sdk.throw_pwm = from_action ? 3 : 0;  // every attempt of the first OFF
     QhyLogCapture logs;
     std::atomic<bool> throw_once{true};
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(
@@ -5010,6 +5017,105 @@ TEST_CASE("QHY Camera Driver - a nonstandard cooler worker exception releases cl
     disconnect_stepping(clock, *driver);
     CHECK(fake.physical_opens == fake.physical_closes);
     CHECK(fake.underflow_closes == 0);
+}
+
+// Issue #3911: a CoolerOn=false whose PWM-zero write the camera refuses is sent again.
+TEST_CASE("QHY Camera Driver - a PWM zero write the camera refuses is sent again after a pause",
+          "[qhy][camera][unit][cooler-exception][issue3911]") {
+    FakeTaskClock clock;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    CoolerReviewSDK sdk(fake);
+    sdk.throw_pwm = 2;
+    sdk.pwm_error = AlpacaError::DriverException;
+    QhyLogCapture logs;
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver};
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    driver->set_cooler_on(false);
+    const auto spent = step_until(clock, [&] { return !sdk.off_running->load(); });
+    REQUIRE_FALSE(sdk.off_running->load());
+    CHECK(spent >= milliseconds(500));
+    CHECK(sdk.pwm_attempts.load() == 3);
+    CHECK(sdk.pwm_off_writes.load() == 1);
+    CHECK_FALSE(driver->get_cooler_on());
+    // The OFF worked in the end: no line above DEBUG says that it failed.
+    const auto levels = logs.levels("MANULPWM,0) failed");
+    CHECK(std::all_of(levels.begin(), levels.end(),
+                      [](const auto level) { return level == alpacacore::logging::LogLevel::Debug; }));
+    disconnect_stepping(clock, *driver);
+}
+
+TEST_CASE("QHY Camera Driver - a CoolerOn=false refused three times ends and the next one writes again",
+          "[qhy][camera][unit][cooler-exception][issue3911]") {
+    FakeTaskClock clock;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    CoolerReviewSDK sdk(fake);
+    sdk.throw_pwm = 1000;
+    sdk.pwm_error = AlpacaError::DriverException;
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver};
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    driver->set_cooler_on(false);
+    step_until(clock, [&] { return !sdk.off_running->load(); });
+    REQUIRE_FALSE(sdk.off_running->load());
+    CHECK(sdk.pwm_attempts.load() == 3);
+    CHECK(sdk.pwm_off_writes.load() == 0);
+    CHECK_FALSE(driver->get_cooler_on());  // 7.0 answers the last request, without an error
+
+    sdk.throw_pwm = 0;
+    driver->set_cooler_on(false);
+    step_until(clock, [&] { return !sdk.off_running->load(); });
+    REQUIRE_FALSE(sdk.off_running->load());
+    CHECK(sdk.pwm_attempts.load() == 4);
+    CHECK(sdk.pwm_off_writes.load() == 1);
+    disconnect_stepping(clock, *driver);
+}
+
+TEST_CASE("QHY Camera Driver - CoolerOn=true between two PWM zero attempts ends them",
+          "[qhy][camera][unit][cooler-exception][issue3911]") {
+    FakeTaskClock clock;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    CoolerReviewSDK sdk(fake);
+    sdk.throw_pwm = 1;
+    sdk.pwm_error = AlpacaError::DriverException;
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver};
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    driver->set_cooler_on(false);
+    REQUIRE(wait_until([&] { return sdk.pwm_attempts.load() == 1; }));  // the clock stands still: it waits to retry
+    cooler_on_stepping(clock, *driver);
+    step_until(clock, [&] { return !sdk.off_running->load(); });
+    REQUIRE_FALSE(sdk.off_running->load());
+    CHECK(sdk.pwm_attempts.load() == 1);
+    CHECK(driver->get_cooler_on());
+
+    driver->set_cooler_on(false);  // a new OFF starts its own worker
+    step_until(clock, [&] { return sdk.pwm_off_writes.load() == 1; });
+    CHECK(sdk.pwm_off_writes.load() == 1);
+    CHECK_FALSE(driver->get_cooler_on());
+    disconnect_stepping(clock, *driver);
+}
+
+TEST_CASE("QHY Camera Driver - a camera that is gone gets no second PWM zero write",
+          "[qhy][camera][unit][cooler-exception][issue3911]") {
+    FakeTaskClock clock;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    CoolerReviewSDK sdk(fake);
+    sdk.throw_pwm = 1;
+    sdk.pwm_error = AlpacaError::NotConnected;
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver};
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    driver->set_cooler_on(false);
+    step_until(clock, [&] { return !sdk.off_running->load(); });
+    REQUIRE_FALSE(sdk.off_running->load());
+    CHECK(sdk.pwm_attempts.load() == 1);
+    CHECK(sdk.pwm_off_writes.load() == 0);
+    disconnect_stepping(clock, *driver);
 }
 
 TEST_CASE("QHY Camera Driver - failed cooler off cleanup still closes the camera",
