@@ -1512,7 +1512,7 @@ public:
         // the command; it is released before the tracking restore.
         std::unique_lock<std::mutex> initiator_lock(initiator_mutex_);
         PendingCommand pending(*this, jog_pending_[axis]);  // a jog, from its claim until this call returns (#2459)
-        fence_goto();
+        const std::uint64_t fenced_goto = fence_goto();
         if (initiator_hook_) initiator_hook_("MoveAxis fenced");  // test seam: after the fence, before the claim
         // open-astro#2094, #2263: a stop cancels and a jog claims this axis only, ending its queued and running guide
         // pulses, so no ":Mg" on this axis follows the command; a pulse on the other axis keeps running.
@@ -1556,8 +1556,10 @@ public:
                     protocol.abort_motion();
                 }
             } catch (...) {
-                // #3905: the stop did not go out, so the jog keeps its flag and gets a cap again.
+                // #3905: the stop did not go out, so the jog keeps its flag and gets a cap again. A GOTO that it was to
+                // stop keeps its time limit (#3921).
                 start_cap_of_kept_jog(axis);
+                keep_unstopped_goto(fenced_goto);
                 throw;
             }
 
@@ -2174,7 +2176,7 @@ public:
         // ":Q" below, which stops it. open-astro#2073: initiator_mutex_ (held to the end) keeps a SlewAsync from
         // claiming between the fence and ":Q".
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
-        fence_goto();
+        const std::uint64_t fenced_goto = fence_goto();
         bool owed = false;
         {
             // #4029: owed with nothing sent, so no poll ends it. A mount at rest is owed no stop; the frame shows the
@@ -2186,7 +2188,17 @@ public:
             if (owed) relink_stop_.owe();
         }
         if (initiator_hook_) initiator_hook_("AbortSlew");
-        protocol_.abort_motion();
+        try {
+            protocol_.abort_motion();
+        } catch (...) {
+            // #3921: the GOTO keeps its time limit, and the stop check sends the ":Q" again. Not during a jog, a Park
+            // or a FindHome, which keep their own limit: a later ":Q" would stop a Park that then reads as parked, and
+            // a jog whose flag stays.
+            std::lock_guard<std::mutex> lock(mutex_);
+            keep_unstopped_goto_locked(fenced_goto);
+            if (owed && !jog_park_or_home_locked()) request_unsent_stop_locked();
+            throw;
+        }
         std::unique_lock<std::mutex> lock(mutex_);
         end_caps(lock, util::MotionOwner::kBothAxes);  // #3905: a ":Q" that threw leaves the jogs and their caps
         manual_axis_slewing_[0] = false;
@@ -2597,7 +2609,17 @@ public:
                         ALPACA_LOG_WARN("ZWO", std::string(ex.what()) + "; stopping the mount");
                         const auto stop = [&] {
                             owe_stop();
-                            protocol.abort_motion();
+                            try {
+                                protocol.abort_motion();
+                            } catch (...) {
+                                // #3921: the mount may run this GOTO, so it gets the time limit of an accepted one,
+                                // and the stop check sends the ":Q" again (started below, after fail()).
+                                std::lock_guard<std::mutex> lock(mutex_);
+                                goto_bound_claim_ = claim;
+                                goto_accepted_at_ = clock_.now();
+                                if (goto_claim_ == claim) request_unsent_stop_locked();
+                                throw;
+                            }
                             std::lock_guard<std::mutex> lock(mutex_);
                             relink_stop_.owe(clock_.now());  // #4029: until the polls see the mount at rest
                         };
@@ -2639,6 +2661,7 @@ public:
         } catch (const std::exception& ex) {
             ALPACA_LOG_WARN("ZWO", "GOTO failed: " + std::string(ex.what()));
             fail(ex.what());
+            start_pending_stop_verify();
         }
     }
 
@@ -2690,7 +2713,7 @@ public:
         util::check_sync_bound(operation, reported, {target_ra, target_dec}, max_sync_offset_degrees());
         // A pending setup/retry must not consume the target registers replaced by Sync.
         // This clears setup ownership/errors, not an accepted physical slew; moving-response recovery below stops it.
-        fence_goto();
+        const std::uint64_t fenced_goto = fence_goto();
         // The epoch is read in the reset's section (#2093): a pulse queued before it is dropped, one queued after it
         // moves the epoch this Sync checks.
         const uint64_t sync_epoch = stop_axes(util::MotionOwner::kBothAxes);
@@ -2709,6 +2732,18 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             if (slew_error_epoch_ != sync_epoch && !goto_setup_pending_) {
                 throw AlpacaException("Sync superseded by a newer command", AlpacaError::InvalidOperation);
+            }
+        };
+
+        // Caller holds target_write_mutex_ and has checked the ownership. #3921: when the ":Q" cannot be sent, the GOTO
+        // that the fence above ended may run on, so it keeps its time limit, unless a newer command came.
+        auto stop_mount = [&]() {
+            try {
+                protocol.abort_motion();
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (slew_error_epoch_ == sync_epoch) keep_unstopped_goto_locked(fenced_goto);
+                throw;
             }
         };
 
@@ -2739,7 +2774,7 @@ public:
             {
                 std::lock_guard<std::mutex> target_lock(target_write_mutex_);
                 require_ownership();
-                protocol.abort_motion();
+                stop_mount();
                 std::lock_guard<std::mutex> lock(mutex_);
                 home_stopped_ = true;
             }
@@ -2758,7 +2793,7 @@ public:
                 {
                     std::lock_guard<std::mutex> target_lock(target_write_mutex_);
                     require_ownership();
-                    protocol.abort_motion();
+                    stop_mount();
                 }
                 clock_.sleep_for(std::chrono::milliseconds(300));
                 end_jogs_sync_stopped(sync_epoch);
@@ -4080,11 +4115,13 @@ private:
         try {
             switch (action) {
                 case BoundAction::None:
+                    bound_stop_failed_ = false;
                     return;
                 case BoundAction::GotoOverdue: {
-                    fence_goto();
+                    // #3921: the ":Q" first. While it cannot be sent, this GOTO keeps its claim and its bound.
                     owe_stop();
                     protocol_.abort_motion();
+                    fence_goto();
                     std::lock_guard<std::mutex> lock(mutex_);
                     goto_accepted_at_.reset();  // this GOTO's bound is spent
                     request_stop_verify_locked();  // #2408, #2966: checked and sent again (run_stop_verify())
@@ -4131,22 +4168,32 @@ private:
                 }
             }
         } catch (const std::exception& e) {
-            // The next poll decides again; a stop that never reaches the mount keeps the bound due.
+            // The next poll decides again; a stop that never reaches the mount keeps the bound due. Logged once, not
+            // per poll.
+            if (std::exchange(bound_stop_failed_, true)) return;
             ALPACA_LOG_ERROR("ZWO", std::string("Could not stop the mount for a motion bound: ") + e.what());
         }
     }
 
     // ── The stop check (#2408, #2966) ─────────────────────────────────────────────────────────────────────────────
-    // A ":Q" that went out (AbortSlew's, or the one a GOTO, Park or FindHome bound sent) is not a stopped mount, so the
-    // stop check follows it on its own slot (stop_verify_slot_), through util::run_verified_stop(). Under mutex_ a stop
-    // only notes the request with the motion epoch it belongs to; the caller starts the check with no driver lock held
-    // (StopVerifyStarter, decision 0006 rule 4). The next motion claim (claim_slew(), claim_move_axis()) or any clear
-    // of the stored failure (clear_last_slew_error_locked(): a new initiator, AbortSlew, a connect or a disconnect)
-    // ends it. A stop alone (Sync, SetPark, MoveAxis(axis, 0)) does not: a ":Q" after it stops nothing new.
+    // A ":Q" that went out (AbortSlew's, or the one a GOTO, Park or FindHome bound sent) is not a stopped mount, and
+    // AbortSlew's or that of a GOTO with no clear answer can fail to go out (#3921), so the stop check follows it on
+    // its own slot (stop_verify_slot_), through util::run_verified_stop(). Under mutex_ a stop only notes the request
+    // with the motion epoch it belongs to; the caller starts the check with no driver lock held (StopVerifyStarter,
+    // decision 0006 rule 4). The next motion claim (claim_slew(), claim_move_axis()) or any clear of the stored failure
+    // (clear_last_slew_error_locked(): a new initiator, AbortSlew, a connect or a disconnect) ends it. A stop alone
+    // (Sync, SetPark, MoveAxis(axis, 0)) does not: a ":Q" after it stops nothing new.
 
     void request_stop_verify_locked(bool owed = true) {
         stop_verify_pending_ = true;
+        stop_unsent_ = false;
         if (owed) relink_stop_.owe(clock_.now());  // #4029: until it is verified
+    }
+
+    // #3921: the ":Q" could not be sent. The stop check sends it again; the caller has noted it in relink_stop_.
+    void request_unsent_stop_locked() {
+        stop_verify_pending_ = true;
+        stop_unsent_ = true;
     }
 
     // #4029: before a ":Q" of the driver's own, which can fail: with nothing sent, no poll ends the record.
@@ -4170,19 +4217,22 @@ private:
     }
 
     // Starts the stop check a locked stop asked for. Call with no driver lock held. A start the slot refuses is logged:
-    // the stop went out, and the check is the safety net on top of it.
+    // the check is the safety net on top of a stop that went out, or of the error that the caller reports.
     void start_pending_stop_verify() noexcept {
         try {
             const std::lock_guard<std::mutex> start_lock(stop_verify_start_mutex_);
             std::uint64_t epoch = 0;
+            bool went_out = true;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!stop_verify_pending_ || !connected_.load()) return;
                 epoch = stop_verify_epoch_;
+                went_out = !stop_unsent_;
                 stop_verify_pending_ = false;
             }
             if (stop_verify_hook_) stop_verify_hook_("before_start");  // test seam, no lock held
-            stop_verify_slot_.start([this, epoch](util::OperationContext& ctx) { run_stop_verify(ctx, epoch); });
+            stop_verify_slot_.start(
+                [this, epoch, went_out](util::OperationContext& ctx) { run_stop_verify(ctx, epoch, went_out); });
         } catch (const std::exception& ex) {
             ALPACA_LOG_WARN("ZWO", std::string("The stop check did not start: ") + ex.what());
         } catch (...) {
@@ -4196,23 +4246,23 @@ private:
         ~StopVerifyStarter() { driver.start_pending_stop_verify(); }
     };
 
-    // The body of the stop check: the ":Q" already went out, so the first send_stop is skipped. Every
-    // util::kStopVerifyPollInterval it reads ":GU" and RA/Dec; the stop is verified when ":GU" shows no motion and two
-    // position reads util::kStillSampleSpacing apart agree. ":Q" goes out again when a round ends unverified,
-    // util::kStopResendRounds stops in all; one that never verifies makes Slewing raise util::kStopNotVerifiedText.
-    // The hooks take mutex_ for the ownership check only, never across the wire (decision 0016), and send nothing once
-    // the body is cancelled or superseded, its `epoch` is over or the driver is disconnected (decision 0006 rule 6). A
-    // resend counts in cap_stops_in_flight_, which every claim waits for in end_pulses(), so a command that took
-    // the mount first is never followed by this ":Q". A body that owns nothing never cancels the slot: cancel()
-    // would reach a newer body.
-    void run_stop_verify(util::OperationContext& ctx, std::uint64_t epoch) {
+    // The body of the stop check: its caller sent the ":Q" (`went_out`) or tried to, so the first send_stop is skipped,
+    // and after a failed one no read verifies before a resend went out. Every util::kStopVerifyPollInterval it reads
+    // ":GU" and RA/Dec; the stop is verified when ":GU" shows no motion and two position reads
+    // util::kStillSampleSpacing apart agree. ":Q" goes out again when a round ends unverified, util::kStopResendRounds
+    // stops in all; one that never verifies makes Slewing raise util::kStopNotVerifiedText. The hooks take mutex_ for
+    // the ownership check only, never across the wire (decision 0016), and send nothing once the body is cancelled or
+    // superseded, its `epoch` is over or the driver is disconnected (decision 0006 rule 6). A resend counts in
+    // cap_stops_in_flight_, which every claim waits for in end_pulses(), so a command that took the mount first is
+    // never followed by this ":Q". A body that owns nothing never cancels the slot: cancel() would reach a newer body.
+    void run_stop_verify(util::OperationContext& ctx, std::uint64_t epoch, bool went_out) {
         const auto owns_locked = [&] {
             return connected_.load() && ctx.stop_reason() == util::StopReason::None && stop_verify_epoch_ == epoch;
         };
-        bool first_stop_already_sent = true;
+        bool first_call = true;
         bool seen_moving = false;
         const auto send_stop = [&] {
-            if (std::exchange(first_stop_already_sent, false)) return;
+            if (util::caller_sent_first_stop(first_call, went_out)) return;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!owns_locked()) return;
@@ -4226,8 +4276,10 @@ private:
                     driver.pulse_send_cv_.notify_all();
                 }
             } end_stop{*this};
-            ALPACA_LOG_WARN("ZWO", "The mount still reports motion after a stop; sending :Q again");
+            ALPACA_LOG_WARN("ZWO", went_out ? "The mount still reports motion after a stop; sending :Q again"
+                                            : "The last stop could not be sent; sending :Q again");
             protocol_.abort_motion();
+            went_out = true;
             std::lock_guard<std::mutex> lock(mutex_);
             if (owns_locked() && seen_moving) relink_stop_.owe(clock_.now());  // #4029: a mount at rest is owed none
         };
@@ -4339,8 +4391,10 @@ private:
         relink_stop_.note_link_lost(true);
     }
 
-    void fence_goto() {
+    // Returns the claim of the GOTO it ended, 0 when none ran, for keep_unstopped_goto_locked().
+    std::uint64_t fence_goto() {
         std::unique_lock<std::mutex> lock(mutex_);
+        const std::uint64_t ended = goto_active_ ? goto_claim_ : 0;
         if (goto_claim_ != 0 && goto_setup_pending_) {
             slew_hold_.clear();
             poll_pause_.store(false);
@@ -4351,6 +4405,26 @@ private:
         goto_slot_.cancel();
         goto_send_cv_.notify_all();
         goto_send_cv_.wait(lock, [this] { return goto_sends_in_flight_ == 0; });
+        return ended;
+    }
+
+    // #3921: a fence ended the GOTO `ended` for the client, and the ":Q" that was to stop it could not be sent. The
+    // driver still watches it: its time limit and its relink stop hold until the polls see the mount at rest. A setup
+    // that was fenced can have sent its ":MS", so its limit runs from here. A new claim: the fenced body, which can
+    // still be on its way out, must not find its own. Under mutex_.
+    void keep_unstopped_goto_locked(std::uint64_t ended) {
+        if (ended == 0 || goto_claim_ != 0) return;
+        relink_stop_.note_link_lost(!connected_.load() && !loss_reason_.empty());
+        if (goto_bound_claim_ != ended || !goto_accepted_at_) goto_accepted_at_ = clock_.now();
+        goto_claim_ = goto_bound_claim_ = goto_generation_.bump();
+        goto_active_ = true;
+        goto_watch_only_ = true;
+    }
+
+    // The same for a caller without mutex_.
+    void keep_unstopped_goto(std::uint64_t ended) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        keep_unstopped_goto_locked(ended);
     }
 
     // Under transition_mutex_ and no other driver lock: starts a host clock re-sync for a connected mount with a
@@ -4646,7 +4720,9 @@ private:
     // #2966: a pending stop check belongs to the current epoch. Ending the epoch clears the request under the
     // same mutex. A started worker keeps its captured epoch and checks it before each exchange.
     bool stop_verify_pending_ = false;
+    bool stop_unsent_ = false;  // the ":Q" of the pending request could not be sent (#3921)
     std::uint64_t stop_verify_epoch_ = 0;
+    bool bound_stop_failed_ = false;  // poll body only: the stop of a bound that is still due failed, and was logged
     // The next connect stops the mount first: the link dropped while a GOTO or a MoveAxis ran (#2396 AB-9), or a ":Q"
     // of this session is not verified (#4029). Under mutex_.
     mutable util::RelinkMotionStop relink_stop_;

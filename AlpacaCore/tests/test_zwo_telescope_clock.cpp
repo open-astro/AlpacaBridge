@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -41,6 +42,7 @@
 #include "driver_rig.h"
 #include "fake_task_clock.h"
 #include "fake_zwo_mount.h"
+#include "send_fault_guard.h"
 
 namespace {
 
@@ -3334,6 +3336,45 @@ TEST_CASE("ZWO telescope clock - a Sync that a newer command overtakes leaves th
         alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &text);
     }
     CHECK(text.find("the driver stopped it") != std::string::npos);
+}
+
+// #3921: a Sync ends a running GOTO for the client before it sends its ":Q" after an "e4". A ":Q" that cannot be sent
+// leaves the mount running, so the 15 min limit of that GOTO still stops it. The first ":Q" of the Sync or its last.
+TEST_CASE("ZWO telescope clock - a Sync whose stop cannot be sent leaves a GOTO its limit (#3921)",
+          "[zwo][telescope][unit][clock][sync-fence]") {
+    const bool last_resort = GENERATE(false, true);
+    CAPTURE(last_resort);
+    Rig rig;
+    rig.mount.set_position(12.0, 45.0);
+    rig.connect();
+    rig.mount.hold_running(true);
+    rig.driver->slew_to_coordinates_async(12.0, 46.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    rig.mount.override_reply(":SMMC", "e4", 2);  // the mount refuses a Sync while it moves
+    if (last_resort) rig.mount.ignore_stops(1);
+    {
+        std::atomic<int> sent{0};
+        alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+            EHOSTUNREACH, [&](const std::string& command) {
+                return command.rfind(":Q#", 0) == 0 && sent.fetch_add(1) == (last_resort ? 1 : 0);
+            });
+        fault.arm();
+        int code = 0;
+        auto& sync = rig.call(
+            [&] { code = alpacacore::test::error_code_of([&] { rig.driver->sync_to_coordinates(12.0, 46.0); }); });
+        rig.advance_until([&] { return ready(sync, last_resort ? 50ms : kReal); }, 200ms, 5s);
+        REQUIRE(ready(sync, kReal));
+        CHECK(code == static_cast<int>(AlpacaError::DriverException));
+        REQUIRE(fault.failed() == 1);
+    }
+    REQUIRE(rig.mount.slewing());
+    const int before = rig.mount.count(":Q");
+    for (int i = 0; i < 14 * 15 && rig.mount.slewing(); ++i) rig.advance(4s);  // 14 min
+    CHECK(rig.mount.slewing());
+    for (int i = 0; i < 2 * 15 && rig.mount.slewing(); ++i) rig.advance(4s);
+    CHECK_FALSE(rig.mount.slewing());
+    CHECK(rig.mount.count(":Q") == before + 1);
 }
 
 // The ":Q" of the Sync is blind. With every status read failing, nothing says that the axis stopped.
