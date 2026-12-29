@@ -4,7 +4,7 @@ applyTo: "AlpacaCore/src/vendors/svbony/**,AlpacaCore/include/alpacacore/vendor/
 
 ### SVBONY
 
-Devices: Camera, Switch (SV241 Pro).
+Devices: Camera, Switch (SV241 Pro), Focuser (SV242).
 
 - The camera driver accepts a non-owning `SVBSDK` seam; any injected SDK must outlive the driver and the exposure body its `util::CaptureSession` joins ([decision 0020](../../docs/decisions/0020-capture-session.md), #1980). Extend `fake_svbony_sdk.h` and its connected contract/stress coverage when changing acquisition behavior.
 - **Exposure body** (#1980): the Exposure register write, the deferred ROI and `FrameSpeedMode` writes, the readback checks, `SVBStartVideoCapture` (with `CaptureControl::exposure_started()` just before it), the 500 ms `SVBGetVideoData` reads (each read is the poll step; the body has no sleep of its own) and `SVBStopVideoCapture` on every way out run in the session body, so a StartExposure while one runs is `InvalidOperation` and the register is never written under a live capture. AbortExposure and a Disconnect mark the exposure stopping and call the SDK stop under `mutex_` before the session joins the body; a stop that fails sets `capture_stop_failed_` and fails the exposure with the "capture stop was not confirmed" text, so `CameraState` reads Idle and `ImageReady` raises it until the next StartExposure or a reconnect. StartExposure and the settings writers refuse with `DriverException` while `capture_stop_failed_` is set, and an AbortExposure with nothing exposing retries the stop. A body's own stop result never overwrites a newer one AbortExposure or a Disconnect recorded (`capture_stop_epoch_`).
@@ -36,3 +36,22 @@ SDK location: `AlpacaCore/external/SVBONY/lib/armv8/`, headers under `external/S
 - **Writes** send the target value (`FF`/`00`, or the raw level) and read the outputs back with `08`, up to three tries; a mismatch or no reply is `DriverException`, a dead link is a lost link (`NotConnected`). The read-back is committed under the I/O lock, so an older poll never lands after it.
 - **Firmware** is the banner of the last restart the driver saw (the box answers no version query): `get_device_firmware()`, so the web UI only. An on/off output takes the nearest of 0 and 1.
 - **Link loss** follows decision 0009 with `util::PolledLinkHealth` (three failed polls latch, a fault past `util::kLinkStalenessBound` is a loss) and `util::LinkLostStamp`; locks are `transition_mutex_` -> `io_mutex_` -> `data_mutex_` (leaf).
+
+#### SV242 focuser (Focuser)
+
+**Not yet run on hardware**: everything below comes from SVBONY's Windows ASCOM driver 1.3.0 and a simulated focuser. The open points are listed at the end of `AlpacaCore/external/SVBONY-SV242/SV242-protocol.md`.
+
+- Its own build option and target (`ALPACACORE_ENABLE_SVBONY_FOCUSER`, `alpacacore_svbony_focuser`), no SDK. The catalog key is (`svbony`, Focuser); the serial owner name is `SVBONY SV242`.
+- **Never write a setting.** Max travel, reverse, backlash, silent mode and the zero point are the owner's, set in SVBONY's software. The driver sends reads, Stop and MoveTo only; `test_svbony_sv242_focuser.cpp` checks every command the fake saw. The vendor driver writes the backlash at each connect; do not copy that.
+- The checksum is the sum modulo 256, not the SV241's modulo 255.
+- `MaxStep` is the max position the focuser reports. When it reports none, Move is refused: clamping to 0 would run the drawtube in.
+- A motor that is still for `kStillBound` away from the target has failed the move, and `IsMoving` raises it with the motor fault the focuser names. The vendor driver never reports one.
+- **A stale frame, getter by getter** ([decision 0010](../../docs/decisions/0010-snapshot-served-state.md) rule 6). Every getter below throws `DriverException` while a fault is latched and `NotConnected` once the link is lost.
+  - `Position`: a stale frame is served as the last position read.
+  - `IsMoving`: a stale frame is served as the last motion state. A Move sets it to true at once, and only a frame measured after the Move, or a Halt, ends it. A kept failed move throws `DriverException`.
+  - `MaxStep` and `MaxIncrement`: a stale frame is served as the last max position read. `Move` clamps to the same value.
+  - `Temperature`: read every `kTemperaturePeriod` and served as the last reading, on a clock of its own: once that reading is `util::kLinkStalenessBound` old it throws `DriverException`, even with a fresh frame. A reply that says "no reading" is `PropertyNotImplemented`.
+- `sv242_usb_tokens()` assumes the SV241's CH340 bridge until a real unit is read.
+- `open_link()` drops DTR and RTS after the open, as the vendor driver runs with both low. The handshake asks again for up to 4 s in case the open restarts the focuser. If it does, compare the SV241's B0 parking (`open_sv241_link()`).
+- **A probe never takes a port off B0** (`configure_probe_tty()`). The SV241 has the same bridge, its driver parks the port at B0, and a change from B0 restarts the box with its outputs on. A Connect to a chosen port sets 115200. A box whose port was never parked (a fresh plug-in) still restarts at any open, so the web form says to connect it first.
+- The focuser also has Wi-Fi, which the driver does not use. The frame helpers in `svbony_sv242_protocol_wrapper.h` do not depend on the transport.

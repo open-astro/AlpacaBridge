@@ -234,6 +234,12 @@ const std::vector<ConformuHost> kHosts = {
      "FakeQhyQFocuser (simulated Q-Focuser over a pseudo-terminal)",
      [] { return !cu::qhy_qfocuser().slave_path().empty(); }, driver_of(cu::make_qhy_focuser)},
 #endif
+#ifdef FAKE_CONFORMU_SVBONY_FOCUSER
+    {"svbony", "focuser", "fake_svbony_sv242.h", alpacacore::DeviceType::Focuser, "svbony-fake",
+     "SVBONY SV242 focuser (fake, test only)", "ALPACACORE_ENABLE_SVBONY_FOCUSER",
+     "FakeSvbonySv242 (simulated SV242 over a pseudo-terminal)",
+     [] { return !cu::svbony_sv242().slave_path().empty(); }, driver_of(cu::make_svbony_sv242_focuser)},
+#endif
 #ifdef FAKE_CONFORMU_ZWO
     {"zwo", "filterwheel", "fake_zwo_efw_sdk.h", alpacacore::DeviceType::FilterWheel, "zwo-fake",
      "ZWO EFW (fake SDK, test only)", "ALPACACORE_ENABLE_ZWO", "FakeZWOEFWSDK (simulated EFW SDK, in process)",

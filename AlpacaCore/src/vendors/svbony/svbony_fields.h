@@ -12,7 +12,7 @@
 
 #pragma once
 
-// SVBONY camera and SV241 power box catalog field declarations, shared by svbony_schema.cpp (no
+// SVBONY camera, SV241 power box and SV242 focuser catalog field declarations, shared by svbony_schema.cpp (no
 // vendor header) and svbony_catalog.cpp (the factory, vendor header allowed).
 // No vendor header here either: the schema file includes this one and compiles
 // in every build (including vendors-OFF).
@@ -65,6 +65,25 @@ inline const Field<std::int64_t> kSvbonySv241Index{.key = "sv241Index",
 inline const std::vector<FieldRef>& svbony_sv241_fields() {
     static const std::vector<FieldRef> fields{kSvbonySv241ConnectionType.ref(), kSvbonySv241PortPath.ref(),
                                               kSvbonySv241Index.ref()};
+    return fields;
+}
+
+// The SV242 focuser: the same choice of auto-detect or a named port.
+inline const Field<std::string> kSvbonySv242ConnectionType{
+    .key = "connectionType", .default_value = "auto", .role = Role::Discriminator};
+inline const Field<std::string> kSvbonySv242PortPath{.key = "portPath",
+                                                     .default_value = "",
+                                                     .role = Role::PortPath,
+                                                     .applies_when = AppliesWhen{"connectionType", "serial"}};
+inline const Field<std::int64_t> kSvbonySv242Index{.key = "sv242Index",
+                                                   .default_value = 0,
+                                                   .role = Role::EnumerationIndex,
+                                                   .min = 0,
+                                                   .max = std::numeric_limits<int>::max()};
+
+inline const std::vector<FieldRef>& svbony_sv242_fields() {
+    static const std::vector<FieldRef> fields{kSvbonySv242ConnectionType.ref(), kSvbonySv242PortPath.ref(),
+                                              kSvbonySv242Index.ref()};
     return fields;
 }
 

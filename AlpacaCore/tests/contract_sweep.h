@@ -127,6 +127,9 @@
 #ifdef ALPACACORE_ENABLE_SVBONY_POWER
 #include <alpacacore/vendor/svbony/svbony_sv241_switch_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+#include <alpacacore/vendor/svbony/svbony_sv242_focuser_driver.h>
+#endif
 #ifdef ALPACACORE_ENABLE_CELESTRON
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
 #include <alpacacore/vendor/celestron/celestron_dew_heater_switch_driver.h>
@@ -1039,6 +1042,19 @@ inline ContractEntry contract_entry_svbony_switch() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+inline ContractEntry contract_entry_svbony_focuser() {
+    return with_clamping_focuser(make_entry(
+                                     "svbony_focuser", "svbony", "focuser", DeviceType::Focuser,
+                                     [](int n) -> std::unique_ptr<AlpacaDriver> {
+                                         return vendor::svbony::create_svbony_sv242_focuser(n, "/dev/null");
+                                     },
+                                     kSrcAgents),
+                                 "svbony_sv242_focuser_driver.cpp move() clamps a position outside 0..MaxStep to the "
+                                 "range (ConformU requires clamping, #2028)");
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_GPHOTO
 inline ContractEntry contract_entry_gphoto_camera() {
     return make_entry(
@@ -1380,6 +1396,11 @@ inline ContractEntry contract_entry_rainbowastro_telescope() {
 #else
 #define CS_SVBONY_POWER(X)
 #endif
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+#define CS_SVBONY_FOCUSER(X) X(svbony_focuser)
+#else
+#define CS_SVBONY_FOCUSER(X)
+#endif
 #ifdef ALPACACORE_ENABLE_GPHOTO
 #define CS_GPHOTO(X) X(gphoto_camera)
 #else
@@ -1457,6 +1478,7 @@ inline ContractEntry contract_entry_rainbowastro_telescope() {
     CS_GEMINI(X) \
     CS_SVBONY(X) \
     CS_SVBONY_POWER(X) \
+    CS_SVBONY_FOCUSER(X) \
     CS_GPHOTO(X) \
     CS_TOUPTEK(X) \
     CS_TOUPTEK_STELLAVITA(X) \
@@ -1578,6 +1600,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"altair", "camera", "fake_touptek_sdk.h"},  // the ToupTek camera driver behind the Altair factory
     {"svbony", "camera", "fake_svbony_sdk.h"},
     {"svbony", "switch", "fake_svbony_sv241.h"},
+    {"svbony", "focuser", "fake_svbony_sv242.h"},
     {"gphoto", "camera", "fake_gphoto_sdk.h"},
     {"wandererastro", "covercalibrator", "fake_serial_streamer.h"},
     {"wandererastro", "filterwheel", "fake_serial_streamer.h"},
@@ -1614,6 +1637,7 @@ inline constexpr SnapshotAdopterRow kSnapshotAdopterRoster[] = {
     {"rainbowastro_telescope", "rainbowastro", "AlpacaCore/src/vendors/rainbowastro/rainbowastro_telescope_driver.cpp"},
     {"gemini_focuser", "gemini", "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp"},
     {"qhy_focuser", "qhy", "AlpacaCore/src/vendors/qhy/qhy_focuser_driver.cpp"},
+    {"svbony_focuser", "svbony", "AlpacaCore/src/vendors/svbony/svbony_sv242_focuser_driver.cpp"},
     {"astroasis_focuser", "astroasis", "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp"},
     {"celestron_focuser", "celestron", "AlpacaCore/src/vendors/celestron/celestron_focuser_driver.cpp"},
     {"celestron_cgx_telescope", "celestron", "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp"},

@@ -32,6 +32,7 @@ Symbol: `scan_serial_ports`
 | QHY CFW3 |  | `AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp` | adopted | #3580 |  |
 | QHY Q-Focuser |  | `AlpacaCore/src/vendors/qhy/qhy_qfocuser_protocol_wrapper.cpp` | adopted | #3580 |  |
 | SVBONY SV241 |  | `AlpacaCore/src/vendors/svbony/svbony_sv241_switch_driver.cpp` | adopted | #3580 |  |
+| SVBONY SV242 |  | `AlpacaCore/src/vendors/svbony/svbony_sv242_protocol_wrapper.cpp` | adopted |  |  |
 | Celestron dew heater |  | `AlpacaCore/src/vendors/celestron/celestron_dew_heater_scan.cpp` | adopted | #3580 |  |
 | Deep Sky Dad flat panel |  | `AlpacaCore/src/vendors/deepskydad/deepskydad_flatpanel_protocol_wrapper.cpp` | adopted | #3580 |  |
 | Celestron NexStar |  | `AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp` | adopted | #3580 |  |

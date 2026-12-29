@@ -194,6 +194,39 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+    {
+        // case: svbony sv242 configs round-trip
+        // The SV242 Focuser: both connection types survive the sanitizer.
+        const auto serial = roundtrip_config(router,
+                                             {{"vendor", "svbony"},
+                                              {"deviceType", "focuser"},
+                                              {"deviceNumber", 9877},
+                                              {"connectionType", "serial"},
+                                              {"portPath", "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"},
+                                              {"sv242Index", 1}},
+                                             "Focuser", 9877);
+        EXPECT(serial.is_object() && !serial.empty());
+        EXPECT(serial.value("vendor", "") == "svbony");
+        EXPECT(serial.value("connectionType", "") == "serial");
+        EXPECT(serial.value("portPath", "") == "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0");
+        EXPECT(serial.value("sv242Index", -1) == 1);
+        remove_device(router, "svbony", "focuser", 9877);
+
+        const auto automatic = roundtrip_config(router,
+                                                {{"vendor", "svbony"},
+                                                 {"deviceType", "focuser"},
+                                                 {"deviceNumber", 9878},
+                                                 {"connectionType", "auto"},
+                                                 {"sv242Index", 2}},
+                                                "Focuser", 9878);
+        EXPECT(automatic.is_object() && !automatic.empty());
+        EXPECT(automatic.value("connectionType", "") == "auto");
+        EXPECT(automatic.value("sv242Index", -1) == 2);
+        remove_device(router, "svbony", "focuser", 9878);
+    }
+#endif
+
 #ifdef ALPACACORE_ENABLE_JACKERY
     {
         // case: jackery safetymonitor config round-trips

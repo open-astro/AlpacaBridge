@@ -172,6 +172,26 @@ inline auto spawn_held_by(Latch& latch) {
     };
 }
 
+// serial_link.h's test seam for the write() under SerialLink::write_all(), installed until the scope ends. A pty's
+// write() fails only once the far end is gone, so a write error the link survives has no test without it.
+class WriteSeam {
+public:
+    explicit WriteSeam(alpacacore::util::TtyWriteFn fn)
+        : saved_(alpacacore::util::tty_write_syscall_for_testing().exchange(fn)) {}
+    ~WriteSeam() { alpacacore::util::tty_write_syscall_for_testing().store(saved_); }
+    WriteSeam(const WriteSeam&) = delete;
+    WriteSeam& operator=(const WriteSeam&) = delete;
+
+private:
+    alpacacore::util::TtyWriteFn saved_;
+};
+
+// EINVAL is no loss errno (is_serial_loss_errno()): the write fails and the link stays.
+inline ssize_t write_einval(int, const void*, std::size_t) {
+    errno = EINVAL;
+    return -1;
+}
+
 // Fails the test case unless fn throws an AlpacaException with expected_code.
 // A bare CHECK_THROWS_AS(..., AlpacaException) passes for any code.
 inline void require_alpaca_error(const std::function<void()>& fn, int expected_code) {

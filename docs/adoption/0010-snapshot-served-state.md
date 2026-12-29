@@ -19,6 +19,7 @@ Symbol: `StateSnapshot`
 | SynScan telescope | `PolledState` | `AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp` | adopted | #1247, #1761 | 1 s; [SynScan instructions](../../.github/instructions/synscan.instructions.md) |
 | Gemini focuser | `PolledState` | `AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp` | adopted | #1229, #1643 | 250 ms; [Gemini instructions](../../.github/instructions/gemini.instructions.md) |
 | QHY Q-Focuser | `PolledState` | `AlpacaCore/src/vendors/qhy/qhy_focuser_driver.cpp` | adopted | #1310 | 250 ms; [QHY instructions](../../.github/instructions/qhy.instructions.md) |
+| SVBONY SV242 focuser | `PolledState` | `AlpacaCore/src/vendors/svbony/svbony_sv242_focuser_driver.cpp` | adopted |  | 250 ms; [SVBONY instructions](../../.github/instructions/svbony.instructions.md) |
 | Astroasis focuser | `PolledState` | `AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp` | adopted | #1327 | 100 ms; [Astroasis instructions](../../.github/instructions/astroasis.instructions.md) |
 | Deep Sky Dad flat panel | `PolledState` | `AlpacaCore/src/vendors/deepskydad/deepskydad_covercalibrator_driver.cpp` | adopted |  | 500 ms; [Deep Sky Dad instructions](../../.github/instructions/deepskydad.instructions.md) |
 | PrimaLuceLab ALTO cover motor | `PolledState` | `AlpacaCore/src/vendors/primalucelab/primalucelab_alto_driver.cpp` | adopted |  | 500 ms; [PrimaLuceLab instructions](../../.github/instructions/primalucelab.instructions.md) |

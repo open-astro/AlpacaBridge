@@ -253,6 +253,11 @@
 
 #include "fake_svbony_sv241.h"
 #endif
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+#include <alpacacore/vendor/svbony/svbony_sv242_focuser_driver.h>
+
+#include "fake_svbony_sv242.h"
+#endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 #include <alpacacore/vendor/playerone/playerone_camera_driver.h>
 #include <alpacacore/vendor/playerone/playerone_filterwheel_driver.h>
@@ -4740,6 +4745,34 @@ Tier2Host tier2_host_svbony_switch() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+Tier2Host tier2_host_svbony_focuser() {
+    Tier2Host h{"svbony_focuser",
+                "svbony",
+                "focuser",
+                "fake_svbony_sv242.h",
+                DeviceType::Focuser,
+                "svbony_focuser",
+                {},
+                true,
+                {},
+                ""};
+    h.connectable = [](bool hold) {
+        auto fake = std::make_shared<alpacacore::test::FakeSvbonySv242>();
+        if (hold) fake->hold_next_reply(kHold);
+        return host_over(fake, [](const alpacacore::test::FakeSvbonySv242& f) -> std::unique_ptr<AlpacaDriver> {
+            return alpacacore::vendor::svbony::create_svbony_sv242_focuser(0, f.slave_path());
+        });
+    };
+    h.failing = []() {
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::svbony::create_svbony_sv242_focuser(0, kAbsentPort);
+        return hosted;
+    };
+    return h;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_GPHOTO
 struct GPhotoSdkHold {
     alpacacore::test::FakeGPhotoSDK fake;
@@ -5094,6 +5127,11 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
 #else
 #define CS2_SVBONY_POWER(X)
 #endif
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+#define CS2_SVBONY_FOCUSER(X) X(svbony_focuser, NPR)
+#else
+#define CS2_SVBONY_FOCUSER(X)
+#endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 #define CS2_PLAYERONE(X) X(playerone_camera, CAM) X(playerone_filterwheel, PRB) X(playerone_switch, PRB) X(ioptron_camera, CAM)
 #else
@@ -5136,6 +5174,7 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
     CS2_ALTAIR(X) \
     CS2_SVBONY(X) \
     CS2_SVBONY_POWER(X) \
+    CS2_SVBONY_FOCUSER(X) \
     CS2_PLAYERONE(X) \
     CS2_GPHOTO(X) \
     CS2_WANDERERASTRO(X) \
@@ -6383,6 +6422,28 @@ Tier3Recipe tier3_recipe_qhy_focuser() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+// One step per poll, so the move never ends; then the focuser goes silent. Falsified by: IsMoving answering false when
+// the poll gets no reply.
+Tier3Recipe tier3_recipe_svbony_focuser() {
+    using Fake = alpacacore::test::FakeSvbonySv242;
+    auto clock = std::make_shared<alpacacore::test::FakeTaskClock>();
+    return t3_on_clock(
+        {[](Hosted& hosted) {
+             t3_fake<Fake>(hosted).set_steps_per_poll(1);
+             t3_start_focuser_move(hosted, 500);
+         },
+         [](Hosted& hosted) { t3_fake<Fake>(hosted).set_muted(true); },
+         [](Hosted& hosted) { t3_fake<Fake>(hosted).set_muted(false); }, "FakeSvbonySv242::set_muted(true) mid-move",
+         [clock](bool) {
+             return host_over(std::make_shared<Fake>(), [&](const Fake& f) -> std::unique_ptr<AlpacaDriver> {
+                 return alpacacore::vendor::svbony::create_svbony_sv242_focuser(0, f.slave_path(), *clock);
+             });
+         }},
+        DeviceType::Focuser, clock);
+}
+#endif
+
 #if defined(ALPACACORE_ENABLE_TOUPTEK) || defined(ALPACACORE_ENABLE_ALTAIR)
 // The frame wait is armed to block (hold_next_wait_image, which the stream restart inside StartExposure does not
 // spend); `fail` releases it with no frame delivered, so the camera reports no frame. The failed exposure keeps its
@@ -6598,6 +6659,11 @@ Tier3Recipe tier3_recipe_gphoto_camera() {
 #else
 #define CT3_SVBONY(X)
 #endif
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+#define CT3_SVBONY_FOCUSER(X) X(svbony_focuser, OK)
+#else
+#define CT3_SVBONY_FOCUSER(X)
+#endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 #define CT3_PLAYERONE(X) X(playerone_camera, OK) X(playerone_filterwheel, OK) X(ioptron_camera, OK)
 #else
@@ -6630,6 +6696,7 @@ Tier3Recipe tier3_recipe_gphoto_camera() {
     CT3_TOUPTEK(X) \
     CT3_ALTAIR(X) \
     CT3_SVBONY(X) \
+    CT3_SVBONY_FOCUSER(X) \
     CT3_PLAYERONE(X) \
     CT3_GPHOTO(X) \
     CT3_RAINBOWASTRO(X)
@@ -7176,7 +7243,8 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
 #ifdef ALPACACORE_ENABLE_ALTAIR
     CS2_ENABLED("altair")
 #endif
-#if defined(ALPACACORE_ENABLE_SVBONY) || defined(ALPACACORE_ENABLE_SVBONY_POWER)
+#if defined(ALPACACORE_ENABLE_SVBONY) || defined(ALPACACORE_ENABLE_SVBONY_POWER) || \
+    defined(ALPACACORE_ENABLE_SVBONY_FOCUSER)
     CS2_ENABLED("svbony")
 #endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
@@ -7195,12 +7263,16 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
     // The iCAM is catalogued as iOptron but compiled by the Player One option in either partial build.
     const auto compiled_id = [&](const std::string& id) {
         if (id == "ioptron_camera") return enabled.contains("playerone");
-            // The SVBONY cameras and the SV241 power box are built by two options under one catalog vendor.
+            // The SVBONY cameras and the SV241 power box and the SV242 focuser are built by three options under one
+            // catalog vendor.
 #ifndef ALPACACORE_ENABLE_SVBONY
         if (id == "svbony_camera") return false;
 #endif
 #ifndef ALPACACORE_ENABLE_SVBONY_POWER
         if (id == "svbony_switch") return false;
+#endif
+#ifndef ALPACACORE_ENABLE_SVBONY_FOCUSER
+        if (id == "svbony_focuser") return false;
 #endif
         return std::any_of(enabled.begin(), enabled.end(),
                            [&](const std::string& vendor) { return id.starts_with(vendor + "_"); });
@@ -7471,6 +7543,9 @@ TEST_CASE("Contract sweep - registry is not vacuous", "[contract][contract-sweep
 #endif
 #ifdef ALPACACORE_ENABLE_SVBONY_POWER
     CS_EXPECT_VENDOR("SVBONY_POWER", "svbony");
+#endif
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+    CS_EXPECT_VENDOR("SVBONY_FOCUSER", "svbony");
 #endif
 #ifdef ALPACACORE_ENABLE_CELESTRON
     CS_EXPECT_VENDOR("CELESTRON", "celestron");
@@ -8102,6 +8177,20 @@ std::unique_ptr<SnapshotRig> snapshot_rig_qhy_focuser() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+std::unique_ptr<SnapshotRig> snapshot_rig_svbony_focuser() {
+    auto rig_owner = std::make_unique<SnapshotRig>();
+    SnapshotRig& rig = *rig_owner;
+    auto fake = std::make_shared<alpacacore::test::FakeSvbonySv242>();
+    rig.fake = fake;
+    rig.driver = alpacacore::vendor::svbony::create_svbony_sv242_focuser(0, fake->slave_path(), *rig.clock);
+    rig.driver->set_connected(true);
+    rig.await_poll();
+    rig.hold_frame = [fake] { fake->set_muted(true); };
+    return rig_owner;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 // Recipe of test_deepskydad_covercalibrator.cpp: a muted panel holds the frame (each poll waits out its reply timeout).
 std::unique_ptr<SnapshotRig> snapshot_rig_deepskydad_covercalibrator() {
@@ -8586,6 +8675,11 @@ std::unique_ptr<SnapshotRig> snapshot_rig_jackery_switch() {
 #else
 #define CS3_QHY(X)
 #endif
+#ifdef ALPACACORE_ENABLE_SVBONY_FOCUSER
+#define CS3_SVBONY_FOCUSER(X) X(svbony_focuser, snapshot_focuser_getters())
+#else
+#define CS3_SVBONY_FOCUSER(X)
+#endif
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 #define CS3_ASTROASIS(X) X(astroasis_focuser, snapshot_focuser_getters())
 #else
@@ -8617,7 +8711,7 @@ std::unique_ptr<SnapshotRig> snapshot_rig_jackery_switch() {
 #define CS3_RAINBOWASTRO(X)
 #endif
 #define CONTRACT_SWEEP_SNAPSHOT_ADOPTERS(X) \
-    CS3_ZWO(X) CS3_SKYWATCHER(X) CS3_CELESTRON(X) CS3_BISQUE(X) CS3_SYNSCAN(X) CS3_IOPTRON(X) CS3_ONSTEP(X) CS3_GEMINI(X) CS3_QHY(X) \
+    CS3_ZWO(X) CS3_SKYWATCHER(X) CS3_CELESTRON(X) CS3_BISQUE(X) CS3_SYNSCAN(X) CS3_IOPTRON(X) CS3_ONSTEP(X) CS3_GEMINI(X) CS3_QHY(X) CS3_SVBONY_FOCUSER(X) \
         CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X) CS3_PRIMALUCELAB(X) CS3_JACKERY(X) CS3_RAINBOWASTRO(X)
 // clang-format on
 

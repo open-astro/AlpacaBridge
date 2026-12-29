@@ -76,6 +76,7 @@ GUARD_OVERRIDE = {
     ("ifr", "focuser"): "IOPTRON",  # the iOptron iFR focuser-rotator's own catalog vendor (ioptron_catalog.cpp)
     ("ifr", "rotator"): "IOPTRON",
     ("svbony", "switch"): "SVBONY_POWER",  # the SV241 power box's own option: no camera SDK (svbony_sv241_catalog.cpp)
+    ("svbony", "focuser"): "SVBONY_FOCUSER",  # the SV242 focuser's own option (svbony_sv242_catalog.cpp)
 }
 
 # (vendor, device_type, factory) -> reason the router's factory has no registry entry. Empty: every
