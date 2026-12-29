@@ -75,8 +75,9 @@ struct NexstarRig {
                 if (command.size() > 3 && command[0] == 'P' && command[3] == '\x0B') {
                     if (auto* latch = hold_next_home.exchange(nullptr)) latch->block();
                 }
-                if (command.size() > 5 && command[0] == 'P' && (command[3] == 6 || command[3] == 7) &&
-                    command[4] == 0 && command[5] == 0 && lose_rate_stops > 0) {
+                if (command.size() > 5 && command[0] == 'P' &&
+                    (command[3] == 6 || command[3] == 7 || command[3] == 36 || command[3] == 37) && command[4] == 0 &&
+                    command[5] == 0 && lose_rate_stops > 0) {
                     --lose_rate_stops;
                     return {};
                 }
@@ -993,4 +994,54 @@ TEST_CASE("Celestron motion owner - Slewing reads false after a MoveAxis over Fi
     rig.driver->move_axis(0, 0.0);
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK_FALSE(rig.driver->get_at_home());
+}
+
+// #3905: an AbortSlew whose stops were lost leaves the home search running with no claim. A MoveAxis that then takes
+// axis 0 must still know that the search drives axis 1: each stop of the MoveAxis stops both axes.
+TEST_CASE("Celestron motion owner - a MoveAxis over a FindHome that AbortSlew could not stop stops both axes (#3905)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    NexstarRig rig(300, kKnownModel);
+    rig.st->hold_home.store(true);
+    rig.driver->find_home();
+    rig.lose_cancels = 1;
+    rig.lose_rate_stops = 2;
+    require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(rig.lose_rate_stops.load() == 0);
+    const int dec_stops = zero_rate_stops(*rig.st, 1);
+    const auto cap = jog_capped(rig, 0);
+    CHECK_FALSE(pulse_accepted(rig, 0));  // the home search drives Dec on
+    REQUIRE(zero_rate_stops(*rig.st, 1) == dec_stops);
+    SECTION("MoveAxis at rate 0") {
+        rig.driver->move_axis(0, 0.0);
+        CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);
+    }
+    SECTION("the MoveAxis time limit") {
+        CHECK(step_body_until(rig, cap, [&] {
+            return slewing_error(*rig.driver).find("the longest allowed; the driver stopped it") != std::string::npos;
+        }));
+        CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);
+    }
+}
+
+// #3905: a stop ends the pulse chain on its axis before it sends anything, so no guide command follows even when the
+// mount does not answer the stop. IsPulseGuiding and the position the pulse was to reach end with the chain.
+TEST_CASE("Celestron motion owner - a stop that fails still ends the pulse it cut short (#3905)",
+          "[celestron][telescope][pulseguide][motion-owner]") {
+    NexstarRig rig(300, kKnownModel);
+    const double ra = rig.driver->get_right_ascension();
+    rig.driver->pulse_guide(3, 7000);  // West: more than one guide command long
+    REQUIRE(rig.driver->get_is_pulse_guiding());
+    REQUIRE(rig.st->guide_command_count(0) == 1);
+    SECTION("MoveAxis at rate 0") {
+        rig.lose_rate_stops = 1;
+        require_alpaca_error([&] { rig.driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::DriverException);
+    }
+    SECTION("AbortSlew") {
+        rig.lose_rate_stops = 1;
+        require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    }
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra).margin(1e-6));
+    step_virtual(rig.clock, 8s);
+    CHECK(rig.st->guide_command_count(0) == 1);
 }

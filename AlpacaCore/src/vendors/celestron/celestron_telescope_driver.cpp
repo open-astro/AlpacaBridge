@@ -2663,6 +2663,8 @@ public:
         }
         std::unique_lock<std::mutex> lock(mutex_);
         util::check_move_axis_state(kCommandLimits, /*stop=*/!moving, GateChecks{*this, "MoveAxis"});
+        // #3905: before the stops, because the pulse joined above is over whether or not the mount answers them.
+        if (!moving) end_axis_pulse_locked(axis);
         // #2458: the mount's GOTO drives both axes, so a stop during a slew or FindHome stops both, as AbortSlew does.
         // A rate 0 on one axis alone would leave the other moving after Slewing reads false.
         // #3306: so does a stop while a GOTO or FindHome that a jog took one axis from still drives the other.
@@ -2684,7 +2686,9 @@ public:
             mine = motion_owner_.claim(util::MotionCommand::MoveAxis, axis);
             move_axis_claim_[axis] = mine;  // #2409: the cap's stop acts only while this MoveAxis owns the axis
             pulse_ops_[axis].cancel();
-            if (takes_slew) {  // #3306: the rate frame reaches this axis's motor only; the GOTO drives the other on
+            // #3306: the rate frame reaches this axis's motor only; the GOTO drives the other on. #3905: so does a home
+            // search that a failed AbortSlew left running (homing_), which holds no claim any more.
+            if (takes_slew || homing_) {
                 leftover_ = LeftoverAxis{
                     motion_owner_.observe(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, 1 - axis)),
                     homing_};
@@ -2739,13 +2743,11 @@ public:
         } else {
             move_axis_cap_.cancel(axis);
         }
-        // MoveAxis ends a pulse on this axis (superseded or joined above): the pulse's window, its correction and
-        // its hold on the other axis close (decision 0022 rule 2). A moving axis also ends the hold a pulse on the
-        // other axis put on it, which no longer describes where it points.
-        pulse_hold_[static_cast<std::size_t>(axis)].clear();
-        pg_correction_[static_cast<std::size_t>(axis)].clear();
-        pg_hold_[static_cast<std::size_t>(1 - axis)].clear();
+        // MoveAxis ends a pulse on this axis (superseded above; a stop ended it before its rate 0): the pulse's window,
+        // its correction and its hold on the other axis close (decision 0022 rule 2). A moving axis also ends the hold
+        // a pulse on the other axis put on it, which no longer describes where it points.
         if (moving) {
+            end_axis_pulse_locked(axis);
             pg_hold_[static_cast<std::size_t>(axis)].clear();
             parked_ = false;
             at_home_ = false;
@@ -2829,6 +2831,7 @@ public:
         std::unique_lock<std::mutex> lock(mutex_);
         check_connected();
         check_not_fully_parked_locked("AbortSlew");
+        clear_pulse_guiding_locked();  // #3905: the pulses joined above are over, whether or not the stops are answered
         // Try every stop on its own, so one lost command cannot skip the others (#781). The send gate orders them
         // behind any motion command in flight.
         const std::string stop_error = stop_park_slew(lock, [] { return true; });
@@ -2842,7 +2845,6 @@ public:
         // AbortSlew clears a stored motion error only after all stop
         // commands are acknowledged.
         clear_motion_errors_locked();
-        clear_pulse_guiding_locked();
         homing_ = false;
         slew_hold_.clear();
         manual_axis_slewing_[0] = false;
@@ -3610,6 +3612,13 @@ private:
         for (auto& window : pg_correction_) {
             window.clear();
         }
+    }
+
+    // Ends the state of the pulse on `axis` alone: its window, its correction and its hold on the other axis.
+    void end_axis_pulse_locked(int axis) {
+        pulse_hold_[static_cast<std::size_t>(axis)].clear();
+        pg_correction_[static_cast<std::size_t>(axis)].clear();
+        pg_hold_[static_cast<std::size_t>(1 - axis)].clear();
     }
 
     // A park in flight (parking_) gates the same members as a completed park:
