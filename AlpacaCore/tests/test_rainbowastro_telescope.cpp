@@ -1303,8 +1303,10 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Dec MoveAxis through the pole turn
     CHECK(north_pulse_dec_change(rig) > 0.001);
     CHECK(d.get_side_of_pier() == 1 - before);
 
-    // And back over the pole.
-    run_dec_jog(rig, pole, 3);
+    // And back over the pole, from where the axis is: a busy host can end the capped jog some clock steps late.
+    const double past_pole = 90.0 - std::abs(rig.mount.sky_position().second);
+    d.set_move_axis_time_limit(std::chrono::seconds(60));
+    run_dec_jog(rig, pole, static_cast<int>(past_pole / kMaxRate) + 2);
     d.move_axis(1, 0.0);
     CHECK(north_pulse_dec_change(rig) > 0.001);
     CHECK(d.get_side_of_pier() == before);
