@@ -6,24 +6,24 @@
 # activity and closes it as not planned 30 days later. It is our own script
 # because actions/stale reads only `updated_at`, which GitHub does not change
 # when a pull request or another issue mentions the issue, so it would mark an
-# issue that somebody is working on. A run by hand is a dry run unless the
-# `dry-run` box is cleared.
+# issue that somebody is working on.
 #
-# PULL REQUESTS (dry run): actions/stale marks a pull request after 30 days
-# without activity and closes it 14 days later. `debug-only: 'true'` makes both
-# steps log what they would mark and close without touching a thread; the
-# maintainer reads the logs, and a later PR sets `debug-only` to 'false' in both
-# steps. In both, the `-1` days and `exempt-issue-labels: stale` keep the action
-# away from issues: without the second it would still remove the `stale` label
-# from an issue that was updated after its mark.
+# PULL REQUESTS (live): actions/stale marks a pull request after 30 days
+# without activity and closes it 14 days later. In both steps, the `-1` days and
+# `exempt-issue-labels: stale` keep the action away from issues: without the
+# second it would still remove the `stale` label from an issue that was updated
+# after its mark.
 #
 # Never marked: issues and PRs labelled P1, P2, `on hold`, `testing` or
 # `safe-to-review`. A draft PR is marked but never closed: the first step skips
 # drafts (`exempt-draft-pr`), and the second marks PRs only, drafts included,
 # with closing turned off. A non-draft PR is marked by the first step, so the
-# second finds it marked already and adds nothing. In the dry run the first
-# step labels nothing, so the second step's log also lists the ready PRs it
-# would mark; that is expected until `debug-only` is off.
+# second finds it marked already and adds nothing.
+#
+# A run by hand is a dry run of both jobs unless the `dry-run` box is cleared.
+# For pull requests the box sets `debug-only`, which is off on the schedule: the
+# schedule has no inputs. In a dry run the first step labels nothing, so the
+# second step's log also lists the ready PRs it would mark.
 #
 # No `actions: write`, though the action's README lists it: it only lets the
 # action keep its resume state in the Actions cache (key `_state`) when a run
@@ -40,7 +40,7 @@ on:
   workflow_dispatch:
     inputs:
       dry-run:
-        description: 'Issues: log what would change, change nothing'
+        description: 'Log what would change, change nothing'
         type: boolean
         default: true
 
@@ -89,7 +89,7 @@ jobs:
       - name: Mark and close ready pull requests
         uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93  # v11.0.0
         with:
-          debug-only: 'true'
+          debug-only: ${{ inputs.dry-run == true }}
           operations-per-run: '300'
           stale-pr-label: stale
           days-before-issue-stale: '-1'
@@ -110,7 +110,7 @@ jobs:
       - name: Mark draft pull requests (never closed)
         uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93  # v11.0.0
         with:
-          debug-only: 'true'
+          debug-only: ${{ inputs.dry-run == true }}
           operations-per-run: '300'
           stale-pr-label: stale
           days-before-issue-stale: '-1'
