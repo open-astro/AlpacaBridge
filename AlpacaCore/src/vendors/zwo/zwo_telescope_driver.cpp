@@ -3451,10 +3451,10 @@ private:
             if (at_rest && !home_waits) {
                 if (goto_active_) note_goto_landed_locked(*eq);
                 goto_active_ = false;
-                if (home_deadline_) {  // the wait for the Home flag ran out (#3907)
+                if (home_flag_wait_.until() != util::HoldWindow::mono::min()) {  // no Home flag in time (#3907)
                     last_slew_error_ = "FindHome failed: the mount stopped and does not report that it is at home";
                     ALPACA_LOG_INFO("ZWO", last_slew_error_);
-                    home_deadline_.reset();
+                    home_flag_wait_.clear();
                 }
                 home_command_active_ = false;  // the same stopped sample past the force window ends a FindHome
                 slew_motion_seen_ = false;
@@ -3825,16 +3825,16 @@ private:
     }
 
     // #3907: whether the FindHome of the record still waits for the mount's Home flag on this status sample. The wait
-    // starts when the mount is at rest with no flag and starts again when it moves on. It is over with home_deadline_
-    // still set when the flag did not come in time: the mount stopped short. A FindHome that the client stopped is not
-    // judged (#4051). Under mutex_.
+    // starts when the mount is at rest with no flag and starts again when it moves on. It is over with home_flag_wait_
+    // still armed when the flag did not come in time: the mount stopped short. A FindHome that the client stopped is
+    // not judged (#4051). Under mutex_.
     bool home_waits_for_flag_locked(bool at_rest, const StatusInfo& status, util::HoldWindow::mono sampled_at) const {
         if (!home_command_active_ || home_stopped_ || !at_rest || status.at_home) {
-            home_deadline_.reset();
+            home_flag_wait_.clear();
             return false;
         }
-        if (!home_deadline_) home_deadline_ = sampled_at + kHomeFlagGrace;
-        return sampled_at < *home_deadline_;
+        if (home_flag_wait_.until() == util::HoldWindow::mono::min()) home_flag_wait_.arm(sampled_at, kHomeFlagGrace);
+        return home_flag_wait_.active(sampled_at);
     }
 
     // open-astro#575: every clear of the stored slew failure (new initiator,
@@ -3845,7 +3845,7 @@ private:
         end_stop_verify_locked();      // a newer command or a connect owns the motion: no stop is verified any more
         home_command_active_ = false;  // FindHome sets it again after its own clear
         home_stopped_ = false;
-        home_deadline_.reset();
+        home_flag_wait_.clear();
         ++slew_error_epoch_;
         write_frame_locked();
     }
@@ -4546,10 +4546,11 @@ private:
     mutable bool home_command_active_ = false;
     // #4051, #3907: a client's command stopped that FindHome (the ":Q" of MoveAxis(axis, 0) or a Sync), can have
     // changed it (Tracking=true, a raw command that is not a read) or found the mount parked. The record and the time
-    // limit stay while the mount goes on, but where it stops is no failure. Set after the send. Under mutex_.
+    // limit stay while the mount goes on, but where it stops is no failure. Set after the send; it says nothing while
+    // home_command_active_ is false. Under mutex_.
     bool home_stopped_ = false;
-    // #3907: when the wait for the mount's Home flag ends, set while it runs (home_waits_for_flag_locked()). mutex_.
-    mutable std::optional<util::HoldWindow::mono> home_deadline_;
+    // #3907: the wait for the mount's Home flag, armed while it runs (home_waits_for_flag_locked()). Under mutex_.
+    mutable util::HoldWindow home_flag_wait_;
     // The mount's status showed motion since this GOTO's ":MS" acceptance or this FindHome's ":hC" (#3329).
     // Under mutex_.
     mutable bool slew_motion_seen_ = false;
