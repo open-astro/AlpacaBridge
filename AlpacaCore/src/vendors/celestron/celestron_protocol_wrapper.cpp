@@ -389,6 +389,7 @@ public:
             throw AlpacaException("Not connected to Celestron mount");
         }
 
+        discard_stale_input_locked();
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to Celestron mount");
@@ -406,6 +407,7 @@ public:
         if (!connected_) {
             throw AlpacaException("Not connected to Celestron mount");
         }
+        discard_stale_input_locked();  // or the drain below takes the reply before this one's
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to Celestron mount");
@@ -982,6 +984,7 @@ public:
         for (const int axis : {0, 1}) {
             if (!(axis == 0 ? ra : dec)) continue;
             for (const auto& command : util::axis_stop_commands(axis)) {
+                discard_stale_input_locked();  // or an older reply confirms this stop
                 if (!write_data(command)) {
                     fail_link_if_gone_locked(errno);
                     throw AlpacaException("Failed to send command to Celestron mount");
@@ -1241,6 +1244,24 @@ private:
         if (socket_fd_ >= 0) {
             close(socket_fd_);
             socket_fd_ = -1;
+        }
+    }
+
+    // A byte that is already here answers no command still to come: a reply sent twice, or one that came after its
+    // command gave up or its drain ended (#3710). Left in the buffer it is read as the next command's reply, and every
+    // reply after it is one behind. A reply that lands after the next command is written is not caught here. A dead
+    // link is left to the write and the read that follow.
+    void discard_stale_input_locked() {
+        if (connection_type_ == ConnectionType::Serial) {
+            (void)::tcflush(link_.fd(), TCIFLUSH);
+            return;
+        }
+        // Bounded: a peer that sends without pause must not hold the wrapper lock here. The exchange that follows
+        // fails on what is left.
+        constexpr int kMaxStaleReads = 16;
+        char stale[256];
+        for (int reads = 0; reads < kMaxStaleReads && ::recv(socket_fd_, stale, sizeof stale, MSG_DONTWAIT) > 0;
+             ++reads) {
         }
     }
 
