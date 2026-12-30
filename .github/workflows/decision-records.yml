@@ -31,9 +31,9 @@ concurrency:
 
 jobs:
   adr-authorization:
-    # The job has its own name: the required context `adr-authorization` must
-    # be the status this job posts, because a job of that name that passes
-    # would satisfy the check even when the status fails.
+    # The job has its own name: the context a ruleset would require,
+    # `adr-authorization`, must be the status this job posts, because a job of
+    # that name that passes would satisfy the check even when the status fails.
     name: adr-authorization (evaluate)
     # issue_comment fires for issues too; only PR comments matter.
     if: github.event_name == 'pull_request_target' || github.event.issue.pull_request

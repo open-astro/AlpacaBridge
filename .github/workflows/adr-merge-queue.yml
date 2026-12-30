@@ -22,4 +22,4 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Passed on the PR before it was queued
-        run: echo "adr-authorization passed on the PR head before queueing."
+        run: echo "By convention, adr-authorization passed on the PR head before queueing."
