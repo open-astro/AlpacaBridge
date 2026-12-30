@@ -2159,10 +2159,37 @@ public:
             // drive rate. Give the drive-rate restore the same retried care
             // as the end-of-pulse stop (#249 review).
             bool ra_live_write_sent = false;
+            // open-astro#770: Tracking=false landed while a rate check below
+            // was sampling RA; the check read the stopped axis as "did not
+            // take" and resent ":I"+":J". Stop RA again, unless a reaper owns
+            // the axis now. Called with mutex_ held. Same three attempts as
+            // the pulse stop below, and the same runaway flag if all fail.
+            auto stop_ra_if_tracking_off_locked = [this, &stopped_by_other]() {
+                if (tracking_effectively_on_locked() || !connected_ || stopped_by_other()) {
+                    return;
+                }
+                constexpr int kAttempts = 3;
+                std::string last_error;
+                for (int attempt = 0; attempt < kAttempts; ++attempt) {
+                    try {
+                        wire().stop_motion(kAxisRa);
+                        cmd_axis_rate_deg_s_[0] = 0.0;
+                        invalidate_position_cache_locked(false);
+                        return;
+                    } catch (const std::exception& e) {
+                        last_error = e.what();
+                    }
+                }
+                ALPACA_LOG_ERROR("SkyWatcher", "Pulse: failed to stop RA after Tracking=false (" +
+                                                   std::to_string(kAttempts) +
+                                                   " attempts) -- axis may still be moving: " + last_error);
+                manual_axis_slewing_[0] = true;
+            };
             // Same re-derivation as stop_axis() below, for the same reason:
             // this runs after the pulse, so a SiteLatitude write during it
             // must be honoured rather than the dispatch-time snapshot.
-            auto recover_ra_drive_rate = [this, &ra_live_write_sent, &superseded_locked]() {
+            auto recover_ra_drive_rate = [this, &ra_live_write_sent, &superseded_locked,
+                                          &stop_ra_if_tracking_off_locked]() {
                 if (!ra_live_write_sent) {
                     return;
                 }
@@ -2174,6 +2201,11 @@ public:
                         StateLock lock(lock_gate_);
                         if (superseded_locked()) {
                             return;  // the MoveAxis that took RA re-commanded it
+                        }
+                        if (!tracking_effectively_on_locked()) {
+                            // The restore is a start: after a Tracking=false RA gets a stop alone (#3921).
+                            stop_ra_if_tracking_off_locked();
+                            return;
                         }
                         if (ra_drive_needs_duty_locked()) {
                             // A sub-floor rate written since the dispatch: stop RA and leave the drive to the
@@ -2294,32 +2326,6 @@ public:
                 release_pulse_locked(lock);
                 return;
             }
-            // open-astro#770: Tracking=false landed while a rate check below
-            // was sampling RA; the check read the stopped axis as "did not
-            // take" and resent ":I"+":J". Stop RA again, unless a reaper owns
-            // the axis now. Called with mutex_ held. Same three attempts as
-            // the pulse stop below, and the same runaway flag if all fail.
-            auto stop_ra_if_tracking_off_locked = [this, &stopped_by_other]() {
-                if (tracking_effectively_on_locked() || !connected_ || stopped_by_other()) {
-                    return;
-                }
-                constexpr int kAttempts = 3;
-                std::string last_error;
-                for (int attempt = 0; attempt < kAttempts; ++attempt) {
-                    try {
-                        wire().stop_motion(kAxisRa);
-                        cmd_axis_rate_deg_s_[0] = 0.0;
-                        invalidate_position_cache_locked(false);
-                        return;
-                    } catch (const std::exception& e) {
-                        last_error = e.what();
-                    }
-                }
-                ALPACA_LOG_ERROR("SkyWatcher", "Pulse: failed to stop RA after Tracking=false (" +
-                                                   std::to_string(kAttempts) +
-                                                   " attempts) -- axis may still be moving: " + last_error);
-                manual_axis_slewing_[0] = true;
-            };
             // Time spent verifying counts as pulse time: on this path the axis
             // is ALREADY running at the pulse rate before the check starts, so
             // the hold below must be shortened by however long it took.

@@ -9188,6 +9188,36 @@ TEST_CASE("SkyWatcher async - a pulse dispatch failure after the live :I restore
     driver->set_connected(false);
 }
 
+// #3921: the recovery is a start. Tracking=false leaves it the stop alone.
+TEST_CASE("SkyWatcher async - a pulse dispatch failure restarts no RA drive after Tracking=false (#3921)",
+          "[skywatcher][async][pulse]") {
+    const bool south = GENERATE(false, true);
+    CAPTURE(south);
+    PulseHooksReset reset;
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    if (south) driver->set_site_latitude(-33.856784);
+    driver->set_tracking(true);
+    REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
+    std::atomic<int> rate_writes{-1};
+    std::atomic<int> stops{0};
+    alpacacore::vendor::skywatcher::detail::set_pulse_dispatch_failure_hook([&] {
+        driver->set_tracking(false);
+        // The failed ":J" may still have reached the board: RA turns, and the recovery owes it a stop.
+        stops = mount.stop_count(1);
+        rate_writes = mount.frames_seen('I');
+    });
+    mount.reject_start_motion(1, 1);  // the dispatch ":J" after the live ":I"
+    driver->pulse_guide(2, 800);
+    REQUIRE(wait_until([&] { return rate_writes >= 0; }, 20s));
+    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 20s));
+    CHECK(mount.stop_count(1) > stops);
+    CHECK_FALSE(wait_until([&] { return mount.frames_seen('I') != rate_writes || mount.axis_running(1); }, 1s));
+    CHECK_FALSE(driver->get_tracking());
+    driver->set_connected(false);
+}
+
 // open-astro#1720, the dispatch-failure sibling of the pulse-end restore: a sub-floor RightAscensionRate written
 // between the failed dispatch and the drive-rate recovery is applied by stopping RA for the duty worker, not by a
 // floor-clamped ":I".
