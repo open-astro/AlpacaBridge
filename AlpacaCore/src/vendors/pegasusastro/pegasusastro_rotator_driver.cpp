@@ -360,8 +360,10 @@ private:
 
     std::string mirror_key() const { return get_unique_id() + util::RotatorSyncOffsetStore::kMirrorSuffix; }
 
-    // Caller holds mutex_. The same function both ways: the mirror is its own inverse.
-    double mechanical_locked(double degrees) const { return wrap(mirrored_ ? -degrees : degrees); }
+    // Between the unit's angle and MechanicalPosition; the same function both ways. Caller holds mutex_. ASCOM angles
+    // grow counterclockwise seen from the camera side, the unit's grow clockwise (measured on firmware 2.1), so the
+    // plain angle is the mirrored one and Reverse gives the unit's own.
+    double mechanical_locked(double degrees) const { return wrap(mirrored_ ? degrees : 360.0 - degrees); }
 
     // Every move: @p target_position reads what it needs and returns the Position to turn to. The read and the send are
     // one step under command_mutex_, so no Sync, Reverse change or other move falls between.

@@ -23,6 +23,7 @@
 #include <alpacacore/version.h>
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -154,7 +155,7 @@ TEST_CASE("Falcon Rotator v2 Driver - Value range validation", "[pegasusastro][r
 
 TEST_CASE("Falcon Rotator v2 Driver - State machine", "[pegasusastro][rotator][fake]") {
     Rig rig;
-    rig.unit.set_position(42.5);
+    rig.unit.set_position(317.5);  // the unit counts the other way round
     REQUIRE(rig.connect());
     CHECK(rig.driver->get_connected());
     CHECK(rig.driver->get_device_firmware() == "1.3");
@@ -189,6 +190,26 @@ TEST_CASE("Falcon Rotator v2 Driver - The cable limit is read, never written, an
     CHECK(rig.unit.count("FLIM:") == 0);
 }
 
+// ASCOM: angles grow counterclockwise seen from the camera side. The unit's own angle grows clockwise.
+// Falsified by: mechanical_locked() serving the unit's angle as it is (Position falls while the unit turns
+// counterclockwise).
+TEST_CASE("Falcon Rotator v2 Driver - Angles grow while the unit's own angle falls", "[pegasusastro][rotator][fake]") {
+    Rig rig;
+    rig.unit.set_position(180.0);
+    REQUIRE(rig.connect());
+    CHECK(rig.driver->get_position() == Approx(180.0));
+    rig.driver->move(10.0);
+    CHECK(rig.unit.last_move() == "MD:170.00");
+    rig.complete_move();
+    CHECK(rig.driver->get_position() == Approx(190.0));
+    CHECK(rig.driver->get_mechanical_position() == Approx(190.0));
+    rig.driver->move_absolute(0.0);
+    CHECK(rig.unit.last_move() == "MD:0.00");
+    rig.complete_move();
+    CHECK(rig.driver->get_position() == 0.0);
+    CHECK_FALSE(std::signbit(rig.driver->get_position()));
+}
+
 TEST_CASE("Falcon Rotator v2 Driver - A move is under way until a poll finds the motor stopped at the target",
           "[pegasusastro][rotator][fake]") {
     Rig rig;
@@ -196,13 +217,13 @@ TEST_CASE("Falcon Rotator v2 Driver - A move is under way until a poll finds the
     rig.driver->move_absolute(90.0);
     CHECK(rig.driver->get_is_moving());  // before any poll
     CHECK(rig.driver->get_target_position() == Approx(90.0));
-    CHECK(rig.unit.last_move() == "MD:90.00");
+    CHECK(rig.unit.last_move() == "MD:270.00");
     rig.complete_move();
     CHECK_FALSE(rig.driver->get_is_moving());
     CHECK(rig.driver->get_position() == Approx(90.0));
 
     rig.driver->move(-100.0);  // relative, across zero
-    CHECK(rig.unit.last_move() == "MD:350.00");
+    CHECK(rig.unit.last_move() == "MD:10.00");
     CHECK(rig.driver->get_target_position() == Approx(350.0));
     rig.complete_move();
     CHECK(rig.driver->get_position() == Approx(350.0));
@@ -211,7 +232,7 @@ TEST_CASE("Falcon Rotator v2 Driver - A move is under way until a poll finds the
 TEST_CASE("Falcon Rotator v2 Driver - Sync moves Position only and is kept in the driver",
           "[pegasusastro][rotator][fake]") {
     Rig rig;
-    rig.unit.set_position(100.0);
+    rig.unit.set_position(260.0);
     REQUIRE(rig.connect());
     rig.driver->sync(30.0);
     CHECK(rig.driver->get_position() == Approx(30.0));
@@ -220,10 +241,10 @@ TEST_CASE("Falcon Rotator v2 Driver - Sync moves Position only and is kept in th
     CHECK(rig.unit.count("SD") == 0);
 
     rig.driver->move_absolute(40.0);
-    CHECK(rig.unit.last_move() == "MD:110.00");
+    CHECK(rig.unit.last_move() == "MD:250.00");
     rig.complete_move();
     rig.driver->move_mechanical(120.0);
-    CHECK(rig.unit.last_move() == "MD:120.00");
+    CHECK(rig.unit.last_move() == "MD:240.00");
     CHECK(rig.driver->get_target_position() == Approx(50.0));
     rig.complete_move();
     CHECK(rig.driver->get_position() == Approx(50.0));
@@ -240,23 +261,24 @@ TEST_CASE("Falcon Rotator v2 Driver - Reverse mirrors the angle in the driver an
     Rig rig;
     rig.unit.set_position(30.0);
     REQUIRE(rig.connect());
+    CHECK(rig.driver->get_position() == Approx(330.0));
     rig.driver->set_reverse(true);
     CHECK(rig.driver->get_reverse());
-    CHECK(rig.driver->get_mechanical_position() == Approx(330.0));
-    CHECK(rig.driver->get_position() == Approx(330.0));
-    rig.driver->move_absolute(300.0);
+    CHECK(rig.driver->get_mechanical_position() == Approx(30.0));
+    CHECK(rig.driver->get_position() == Approx(30.0));
+    rig.driver->move_absolute(60.0);
     CHECK(rig.unit.last_move() == "MD:60.00");
     rig.complete_move();
-    CHECK(rig.driver->get_position() == Approx(300.0));
+    CHECK(rig.driver->get_position() == Approx(60.0));
     CHECK(rig.unit.count("FN") == 0);
 
     rig.driver->set_connected(false);
     rig.driver = rig.make();
     REQUIRE(rig.connect());
     CHECK(rig.driver->get_reverse());
-    CHECK(rig.driver->get_position() == Approx(300.0));
-    rig.driver->set_reverse(false);
     CHECK(rig.driver->get_position() == Approx(60.0));
+    rig.driver->set_reverse(false);
+    CHECK(rig.driver->get_position() == Approx(300.0));
 }
 
 TEST_CASE("Falcon Rotator v2 Driver - Reverse is relative to the unit's own direction flag",
@@ -266,16 +288,16 @@ TEST_CASE("Falcon Rotator v2 Driver - Reverse is relative to the unit's own dire
     rig.unit.set_position(30.0);
     REQUIRE(rig.connect());
     CHECK(rig.driver->get_reverse());
-    CHECK(rig.driver->get_position() == Approx(30.0));  // the unit mirrors already
+    CHECK(rig.driver->get_position() == Approx(330.0));  // the unit mirrors already
     rig.driver->set_reverse(false);
     CHECK_FALSE(rig.driver->get_reverse());
-    CHECK(rig.driver->get_position() == Approx(330.0));
+    CHECK(rig.driver->get_position() == Approx(30.0));
 }
 
 TEST_CASE("Falcon Rotator v2 Driver - A Sync or Reverse that cannot be saved throws and changes nothing",
           "[pegasusastro][rotator][fake]") {
     Rig rig;
-    rig.unit.set_position(20.0);
+    rig.unit.set_position(340.0);
     REQUIRE(rig.connect());
     const auto blocker = rig.offsets.file().parent_path().parent_path() / "blocker";
     std::ofstream(blocker) << "a file where a directory is needed";
@@ -297,7 +319,7 @@ TEST_CASE("Falcon Rotator v2 Driver - A move that stops short fails IsMoving unt
     CHECK(rig.driver->get_is_moving());  // the settle time has not passed
     rig.tick(9);
     require_alpaca_error([&] { (void)rig.driver->get_is_moving(); }, AlpacaError::DriverException);
-    CHECK(rig.driver->get_position() == Approx(85.0));  // the angle still reads
+    CHECK(rig.driver->get_position() == Approx(95.0));  // the angle still reads
     rig.driver->move_absolute(90.0);
     CHECK(rig.driver->get_is_moving());
     rig.complete_move();
@@ -376,7 +398,7 @@ TEST_CASE("Falcon Rotator v2 Driver - A turn the driver did not start reads as m
     rig.unit.set_raw_reply("FA", "F2R:12.00:1:5:16:0\n");
     rig.tick();
     CHECK(rig.driver->get_is_moving());
-    rig.unit.set_raw_reply("FA", "F2R:20.00:0:5:16:0\n");
+    rig.unit.set_raw_reply("FA", "F2R:340.00:0:5:16:0\n");
     rig.tick();
     CHECK_FALSE(rig.driver->get_is_moving());
     CHECK(rig.driver->get_position() == Approx(20.0));

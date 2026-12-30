@@ -17,6 +17,9 @@ vendor's command list and INDI's `drivers/rotator/pegasus_falconv2.cpp`. Not yet
   ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md)).
 - Lock order: `transition_mutex_`, `command_mutex_` (I/O-level: an exchange and its state commit), the wrapper's wire
   lock, `mutex_` (short leaf). Getters take `mutex_` only.
+- **Direction**: the unit's own angle grows clockwise seen from the camera side (measured on firmware 2.1), ASCOM's
+  grows counterclockwise, so `MechanicalPosition` is 360 minus the unit's angle and differs from the angle Pegasus
+  Astro's software shows. `Reverse` serves the unit's own angle.
 - Sync and Reverse are the driver's, stored by `util::RotatorSyncOffsetStore`
   ([decision 0008](../../docs/decisions/0008-rotator-sync-offset-persistence.md)). Never send `SD` or `FN`: `SD` would
   shift `MechanicalPosition`, and how either acts on the unit's cable limit is not documented. Reverse is relative to
