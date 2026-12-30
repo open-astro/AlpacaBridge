@@ -6,4 +6,4 @@
 - **Bisque / TheSkyX and OnStep: a MoveAxis that the driver itself stopped ends its lease** (AlpacaCore, issue #3905): when the time limit of a renewed MoveAxis could not start (on OnStep also the task that repeats the move command), the driver stopped the axis, but the `moveaxislease` lease went on and later sent one more stop. Not tested on a real mount.
 
 ### Added (tests)
-- **MoveAxis, Park and FindHome cases for these fixes** (issues #3905 and #3921): 16 test cases in `test_bisque_telescope.cpp` and `test_onstep_telescope.cpp`.
+- **MoveAxis, Park and FindHome cases for these fixes** (issues #3905 and #3921): 18 test cases in `test_bisque_telescope.cpp` and `test_onstep_telescope.cpp`.

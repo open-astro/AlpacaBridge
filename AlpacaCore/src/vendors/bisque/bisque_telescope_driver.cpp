@@ -862,7 +862,10 @@ public:
             check_session_locked(session);
             check_not_parked("FindHome");
             begin_motion_command_locked();
-            if (!homing_locked()) motion_sent_at_.reset();  // else the home that runs is kept if this one is refused
+            if (!homing_locked()) {  // else the home that runs is kept if this one is refused
+                motion_sent_at_.reset();
+                replaced_moving_slew_ = false;
+            }
             // Claims both axes before it sets its flags (decision 0006 rule 3): a running Park or FindHome body is
             // superseded and touches no state from here on.
             claim = motion_owner_.claim(util::MotionCommand::Slew);
@@ -894,6 +897,7 @@ public:
                 check_session_locked(session);
                 begin_motion_command_locked();
                 replaced = running_body_locked();
+                if (!replaced.parking && !replaced.homing) replaced_moving_slew_ = false;
                 // Before its flag (0006 rule 3): supersedes a running Park or FindHome body.
                 claim = motion_owner_.claim(util::MotionCommand::Slew);
                 parking_ = true;
@@ -917,9 +921,20 @@ public:
         }
         // ITelescopeV4: Park returns at once (#2809); the slot polls IsParked, and AtPark, Slewing and a kept error
         // report the outcome. The poll runs without initiator_mutex_, so AbortSlew never waits for it.
-        start_motion_body(
-            claim, [this, claim, sent_at](util::OperationContext& ctx) { run_park_poll(ctx, claim, sent_at); },
-            parking_);
+        bool flag = true;  // start_motion_body()'s: the catch below clears parking_ with the error, in one hold
+        try {
+            start_motion_body(
+                claim, [this, claim, sent_at](util::OperationContext& ctx) { run_park_poll(ctx, claim, sent_at); },
+                flag);
+        } catch (const std::exception& e) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            // #3921: a slew it replaced no longer holds Slewing true, so this error says that the mount still moves.
+            if (motion_owner_.stop_reason(claim) == util::StopReason::None && replaced_moving_slew_) {
+                motion_error_ = std::string("The driver cannot watch the Park that still runs: ") + e.what();
+            }
+            end_parking_locked(claim);
+            throw;
+        }
     }
 
     void pulse_guide(int direction, int duration) override {
@@ -1378,6 +1393,7 @@ public:
                                           manual_axis_slewing_[1] || (owed && owed->axes[1])};
         const uint64_t session = session_;
         const ReplacedBody replaced = running_body_locked();
+        const bool check_stop = slew_was_active || ((replaced.parking || replaced.homing) && replaced_moving_slew_);
         begin_motion_command_locked();
         // #4012: this stop is owed from before it goes out, in the place of the driver's own: a session that ends
         // during the exchange leaves it to the next connect (note_relink_stop_if_owed_locked()).
@@ -1447,7 +1463,7 @@ public:
             }
             std::rethrow_exception(error);
         }
-        if (!slew_was_active) {
+        if (!check_stop) {
             lock.lock();
             abort_on_wire_.reset();
             if (session == session_) {
@@ -1858,6 +1874,7 @@ private:
         // Cleared before the send too. One stored since is of that slew, or of a MoveAxis that may still run.
         if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) motion_error_.clear();
         rest_unpublished_ = rest_unpublished_ || slewing_cached_;  // the held frame may show it moving (#2719)
+        replaced_moving_slew_ = replaced_moving_slew_ || slewing_cached_;
         slewing_cached_ = false;
         drop_poll_in_flight_locked();
     }
@@ -3318,7 +3335,10 @@ private:
     // Under mutex_; the claim of the slew whose flag slewing_cached_ is. Set by a slew start, put back by a refused
     // SlewToRaDec, emptied by AbortSlew; a SlewToCoordinates wait lowers Slewing only while it is its own.
     util::MotionClaim slew_claim_;
-    util::MotionClaim replaced_slew_;  // under mutex_; the last slew a Park or FindHome ended (#3921)
+    // #3921, under mutex_: the last slew a Park or FindHome ended, and whether the one that runs (or the one before it)
+    // took the mount from a slew: AbortSlew then checks its stop, as for the slew.
+    util::MotionClaim replaced_slew_;
+    bool replaced_moving_slew_ = false;
     util::HoldWindow slew_hold_;  // under mutex_; Slewing's 8 s hold after a slew command (decision 0022)
     mutable bool manual_axis_slewing_[2] = {false, false};
     // #3350, under mutex_: each axis's latest MoveAxis cap ticket, set by move_axis_under_initiator().

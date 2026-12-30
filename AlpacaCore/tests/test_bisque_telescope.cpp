@@ -8055,3 +8055,44 @@ TEST_CASE("Bisque MoveAxis - a Disconnect during a start that TheSkyX confirms l
     CHECK(rig.mount.move_stops.load() == 0);
     check_connect_sends_first(rig, {"MoveStop"});
 }
+
+// The check that AbortSlew's stop has for a slew stays for the Park or FindHome that replaced one (7.0.0 had it: the
+// replaced slew kept its flag). `chained`: a second Park or FindHome replaces the first.
+TEST_CASE("Bisque AbortSlew - an ignored Abort of a Park or FindHome that replaced a slew is sent again (#3921)",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    const bool park = GENERATE(true, false);
+    const bool chained = GENERATE(false, true);
+    CAPTURE(park, chained);
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.abort_ends_park = true;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    park_or_home(rig, park);
+    if (chained) park_or_home(rig, park);
+    rig.mount.ignore_aborts = 1;
+    rig.abort();
+    rig.advance_caps(std::chrono::seconds(0));
+    CHECK(rig.mount.abort_commands.load() == 2);
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_slewing());
+
+    // A later one that replaced no slew has no check, as before.
+    park_or_home(rig, park);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+}
+
+// TheSkyX parks and nobody watches it. The slew's flag, which kept Slewing true, ended with the slew.
+TEST_CASE("Bisque Park - one that replaced a slew and cannot be watched raises from Slewing (#3921)",
+          "[bisque][telescope][park][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    alpacacore::vendor::bisque::set_motion_spawn_for_testing(*rig.driver, refuse_thread);
+    CHECK_THROWS_WITH(rig.driver->park(), Catch::Matchers::ContainsSubstring("could not start a background thread"));
+    CHECK(rig.mount.park_commands.load() == 1);
+    CHECK(contains(slewing_failure(*rig.driver), "The driver cannot watch the Park that still runs"));
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    CHECK(rig.mount.abort_commands.load() == 1);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
