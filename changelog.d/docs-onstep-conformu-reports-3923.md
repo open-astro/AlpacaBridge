@@ -1,0 +1,3 @@
+### Changed (docs)
+
+- **OnStep ConformU reports on current `main`** (issue #3923). New ConformU 4.6.0-rc.1 reports for the TeSeek HM-17 over USB and over Wi-Fi, and for the DIY OnStepX controller's focuser, rotator and switch over USB and over Wi-Fi, now on OnStepX 10.30h, replace the 7.0 runs of 2026-12-17. A new report for the DIY controller's telescope over USB covers the rate-offset tests the HM-17 cannot run (0 errors, 0 warnings, 0 issues, 0 timing issues on every report). Its Wi-Fi run is not kept: ConformU's rate-offset tests count the time of their own rate writes against a fixed 10 s, which a slow Wi-Fi write pushes past the 5% tolerance (ConformU#46). Site and clock values are redacted.
