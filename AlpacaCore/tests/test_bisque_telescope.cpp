@@ -447,7 +447,7 @@ TEST_CASE("Bisque Telescope Driver - State machine", "[bisque][telescope][unit]"
 
     rig.mount.park_polls_needed = 1;
     auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
-    REQUIRE(advance_until(rig.clock, [&] { return ready(parked); }));
+    REQUIRE(advance_until(rig.clock, [&] { return ready(parked) && rig.driver->get_at_park(); }));
     REQUIRE_NOTHROW(parked.get());
     CHECK(rig.mount.park_commands.load() == 1);
     CHECK(rig.driver->get_at_park());
