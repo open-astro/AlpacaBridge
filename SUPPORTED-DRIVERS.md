@@ -790,6 +790,24 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device
 
 </details>
 
+### Pegasus Astro
+
+| Model | Connection | Linux<br>(arm64) | Status |
+|-------|------------|------------------|--------|
+| Falcon Rotator v2 (M68) | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PegasusAstro/Falcon%20Rotator%20v2/) |
+
+<details>
+<summary><strong>Pegasus Astro Falcon Rotator v2 Driver Notes</strong></summary>
+
+- **Connection**: the rotator's own USB port, with auto-detect by its USB name. Wi-Fi is not used. The first Falcon Rotator speaks another protocol and is refused.
+- **Capabilities**: absolute, relative and mechanical moves, Halt, Reverse and IRotatorV4 Sync. Reverse and Sync are done in the driver. StepSize is 0.01 degrees.
+- **Direction**: the unit counts its angle clockwise, seen from the camera side, and ASCOM counts counterclockwise. `MechanicalPosition` is 360 minus the unit's angle, so it differs from the angle Pegasus Astro's software shows. Checked by eye on the tested unit.
+- **Cable limit**: the driver reads the unit's 220 degree cable limit and never changes it. With the limit on, a move can go the long way round. The tested unit turns at about 2.2 degrees/s, and its longest ConformU move took about 122 s, so ConformU's default 60 s rotator timeout is too short (`RotatorTimeout`; this run used 300 s).
+- **ConformU**: ConformU 4.6.0 (build 56430) on the ZWO AirPlus RK3568 (Debian 13 trixie arm64) over localhost, 2026-12-30, on a fork build of 7.0.0 with this driver: 0 errors, 0 issues, 0 timing issues. Firmware 2.1, connected by auto-detect, cable limit on.
+- **Protocol**: `AlpacaCore/external/PegasusAstro/FalconRotator2-protocol.md`.
+
+</details>
+
 ### PrimaLuceLab
 
 | Model Series | Connection | Linux<br>(arm64) | Status |

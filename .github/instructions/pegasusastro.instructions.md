@@ -8,7 +8,8 @@ Devices: Rotator (Falcon Rotator v2, M68). The first Falcon Rotator speaks anoth
 handshake.
 
 Protocol: [`FalconRotator2-protocol.md`](../../AlpacaCore/external/PegasusAstro/FalconRotator2-protocol.md), from the
-vendor's command list and INDI's `drivers/rotator/pegasus_falconv2.cpp`. Not yet run on hardware.
+vendor's command list and INDI's `drivers/rotator/pegasus_falconv2.cpp`. ConformU 4.6.0 on a real unit (firmware 2.1):
+0 errors, 0 issues, 0 timing issues, report in `AlpacaCore/conformu/PegasusAstro/Falcon Rotator v2/`.
 
 - State is served from a `util::PolledState` (one `FA` every 250 ms); a getter never touches the port. A frame is
   stale once it is older than 500 ms; stale alone never refuses. Three failed polls in a row latch a fault and the
