@@ -1,7 +1,7 @@
-# Code owners. A change to a path below needs an approving review from one of
-# its owners, other than the PR's author, when the "Decision records" ruleset
-# requires code-owner review (docs/decisions/README.md, "Changing a record").
-# A maintainer may bypass that ruleset.
+# Code owners. GitHub asks the owners of a path below for a review when a PR
+# changes it. No ruleset requires that review. A change to a decision record
+# needs the `ADR authorized <sha>` comment and no second review
+# (docs/decisions/README.md, "Changing a record").
 
 # The decision records are the rules the decision-record gate enforces.
 /docs/decisions/ @diegopereiran @joeytroy

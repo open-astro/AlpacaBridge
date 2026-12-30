@@ -1,7 +1,9 @@
-# Reports the required `adr-authorization` check in the merge queue. On a PR
-# that context is the commit status from decision-records.yml, which needs a
-# PR head to judge, so it is never posted on a queued merge commit. A PR enters
-# the queue only after that status passes.
+# Reports the `adr-authorization` check in the merge queue. On a PR that
+# context is the commit status from decision-records.yml, which needs a PR
+# head to judge, so it is never posted on a queued merge commit. No ruleset
+# requires the context today: by convention a PR enters the queue only after
+# that status passes. This workflow stays so that the ruleset can require the
+# context later without stalling the queue.
 #
 # This is its own workflow because a job with this name in a workflow that also
 # runs on PRs would report on the PR too and could satisfy the check there.

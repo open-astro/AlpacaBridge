@@ -575,7 +575,7 @@ Then, in the same change (except `docs/decisions/`, below):
   a timing, a count, a firmware or driver version. A comment in driver code can quote one too (a
   timeout justified by "the slowest move of the report took 5.2 s").
 - **Do not edit a hit in `docs/decisions/`.** A change to a decision record needs an
-  `ADR authorized <sha>` comment and a code-owner approval (`docs/decisions/README.md`, "Changing a
+  `ADR authorized <sha>` comment (`docs/decisions/README.md`, "Changing a
   record"), which would hold a routine validation PR. List each stale decision-record line in the
   Step 9 hand-off for the user to change in a separate PR. Adoption rows in `docs/adoption/` need no
   authorization: rewrite those here.
