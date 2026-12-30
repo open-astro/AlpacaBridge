@@ -1165,7 +1165,11 @@ TEST_CASE("Celestron GOTO - MoveAxis takes over while the failed GOTO is waiting
     CHECK(rig.st->command_count('M') == 1);
     CHECK(obsolete_errors.load() == 0);
     CHECK(rig.driver->get_slewing());
+    // The GOTO may have started, and no stop of it was answered: the end of the jog stops Dec too (#3921).
+    rig.st->reject_stop = false;
     rig.driver->move_axis(0, 0.0);
+    CHECK(rig.st->command_count('M') == 2);
+    CHECK(abort_verified(rig.clock, *rig.driver));
     CHECK_FALSE(rig.driver->get_slewing());
 }
 

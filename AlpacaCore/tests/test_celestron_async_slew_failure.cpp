@@ -354,8 +354,8 @@ TEST_CASE("Celestron Tracking - Tracking=false during a slew's landing is not un
         },
         cel::SlewBodyStep::Landed);
     driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0);
-    // The paused poll waits on the clock as well. With the body in an exchange the clock stands still, or the last frame
-    // ages until Slewing reads the link as lost.
+    // The paused poll waits on the clock as well. With the body in an exchange the clock stands still, or the last
+    // frame ages until Slewing reads the link as lost.
     REQUIRE(advance_until(clock, [&] { return landing.load(); }, 250ms, 60s, 2));
 
     auto off = std::async(std::launch::async, [&] { driver->set_tracking(false); });
