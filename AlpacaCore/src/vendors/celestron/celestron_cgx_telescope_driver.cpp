@@ -20,8 +20,8 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
-#include <alpacacore/util/move_axis_cap.h>
 #include <alpacacore/util/motion_safety.h>
+#include <alpacacore/util/move_axis_cap.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/poll_settle.h>
 #include <alpacacore/util/polled_state.h>
@@ -2274,8 +2274,7 @@ void CelestronCgxTelescopeDriver::start_move_axis(int axis, double rate) {
         jog.confirm();
         const MutexRelease unlocked(lock);
         try {
-            const auto address =
-                static_cast<std::uint8_t>(axis == 0 ? CgxAxis::RightAscension : CgxAxis::Declination);
+            const auto address = static_cast<std::uint8_t>(axis == 0 ? CgxAxis::RightAscension : CgxAxis::Declination);
             require_cgx_ack(protocol_.exchange({0x00,
                                                 address,
                                                 command.command,

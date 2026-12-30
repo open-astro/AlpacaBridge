@@ -23,8 +23,9 @@ AbortSlew, GOTO, Park and FindHome have their own rules.
 | Refused write | No refusal reply defined | Pass | Pass | Pass for detected failure | Pass |
 | Time limit | Pass | Pass | Pass | Fixed verification race | Pass |
 
-Celestron CGX has no applicable cases. Its driver reports CanMoveAxis false and
-raises NotImplemented for a connected MoveAxis request.
+Celestron CGX has MoveAxis since issue #4316 and is not in the table yet: its cases
+run against the fake mount only. A Tracking write during a move is stored, leaves the
+moving motor alone, and is what the stop restores.
 
 ## How each driver preserves the write
 

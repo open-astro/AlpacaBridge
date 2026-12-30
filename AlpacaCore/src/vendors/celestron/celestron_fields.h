@@ -87,7 +87,7 @@ inline const std::vector<FieldRef>& celestron_telescope_fields() {
                                               kCelestronSiteLongitude.ref(),     kCelestronSiteElevation.ref(),
                                               kCelestronSyncTimeOnConnect.ref(), kCelestronApertureDiameter.ref(),
                                               kCelestronFocalLength.ref(),       kCelestronAllowRawMotionCommands.ref(),
-                                              kMoveAxisTimeLimitField.ref(), kSyncOffsetLimitField.ref()};
+                                              kMoveAxisTimeLimitField.ref(),     kSyncOffsetLimitField.ref()};
     return fields;
 }
 

@@ -309,8 +309,8 @@ TEST_CASE("Celestron CGX geometry - a positive MoveAxis rate raises RA and Dec i
             REQUIRE(before.pointing_side == side);
             for (const int axis : {0, 1}) {
                 for (const double rate : {1.0, -1.0}) {
-                    INFO("hemisphere " << static_cast<int>(hemisphere) << " side " << static_cast<int>(side)
-                                       << " axis " << axis << " rate " << rate);
+                    INFO("hemisphere " << static_cast<int>(hemisphere) << " side " << static_cast<int>(side) << " axis "
+                                       << axis << " rate " << rate);
                     const auto command = cgx_move_axis_rate_command(axis, rate, hemisphere, side);
                     REQUIRE((command.command == 0x06 || command.command == 0x07));
                     const std::uint32_t step = command.command == 0x06 ? 10000U : 0U - 10000U;
@@ -327,9 +327,10 @@ TEST_CASE("Celestron CGX geometry - a positive MoveAxis rate raises RA and Dec i
     }
 }
 
-TEST_CASE("Celestron CGX geometry - MoveAxis rates are quarter arcseconds per second, clear of the tracking codes "
-          "(#4316)",
-          "[celestron][cgx][geometry][moveaxis][unit]") {
+TEST_CASE(
+    "Celestron CGX geometry - MoveAxis rates are quarter arcseconds per second, clear of the tracking codes "
+    "(#4316)",
+    "[celestron][cgx][geometry][moveaxis][unit]") {
     using namespace alpacacore::vendor::celestron;
     const auto units = [](double rate) {
         return cgx_move_axis_rate_command(0, rate, CgxHemisphere::North, CgxPointingSide::Normal).rate;
