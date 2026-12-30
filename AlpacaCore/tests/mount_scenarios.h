@@ -137,6 +137,7 @@ public:
 
     /// Runs every scenario on a new mount from `make`, each in its own section, except those `table` skips.
     static void run(const Make& make, const ScenarioTable& table) {
+        REQUIRE(table.part < table.parts);
         const auto& skips = table.skips;
         std::size_t number = 0;
         for (const auto& [scenario, name, body] : all(make)) {

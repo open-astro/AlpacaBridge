@@ -7924,6 +7924,9 @@ TEST_CASE("QHY Camera Driver - SetCCDTemperature during an exposure is taken and
         }
     } fake;
     FakeTaskClock clock;
+    // Without it the fake's exposure is over right after the 1 s settle: the step below then ends the exposure and
+    // wakes the regulation together, and a regulation that runs last sends the target.
+    fake.set_timing_clock(&clock);
     LockedQHYSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
     TeardownGuard teardown{clock, driver};
