@@ -355,7 +355,7 @@ struct GuideReadGate {
 }  // namespace
 
 TEST_CASE(
-    "Celestron CGX USB Telescope Driver - a superseding command's guide-end wait ends within 3.05 s on the task clock "
+    "Celestron CGX USB Telescope Driver - a superseding command's guide-end wait starts no read after 3.05 s "
     "(#2467)",
     "[celestron][cgx][telescope][motion-owner]") {
     alpacacore::test::FakeCelestronCgxMount mount;
@@ -389,14 +389,14 @@ TEST_CASE(
             return Thrown{-1, "not an AlpacaException"};
         }
     });
-    // Each held read takes its whole timeout on the task clock, at most the 500 ms USB transport timeout: a slow
-    // mount. Each 20 ms pause the wait registers between reads is stepped once. After FindHome has superseded the
-    // pulse, the body returns without a wait of its own, so every new wait is the wait's pause.
+    // Each held read takes 500 ms, the USB transport's normal timeout, on the task clock: a slow mount. Each 20 ms
+    // pause the wait registers between reads is stepped once. After FindHome has superseded the pulse, the body returns
+    // without a wait of its own, so every new wait is the wait's pause.
     const auto watchdog = std::chrono::steady_clock::now() + 20s;
     while (home.wait_for(0ms) != std::future_status::ready && std::chrono::steady_clock::now() < watchdog) {
         if (const auto held = gate.wait_held(1ms)) {
             reads.push_back({clock.now(), *held});
-            clock.advance(std::min(held->value_or(500ms), 500ms));
+            clock.advance(500ms);
             gate.release();
         } else if (clock.wait_count() > waits_seen) {
             waits_seen = clock.wait_count();
@@ -412,7 +412,7 @@ TEST_CASE(
                      << " reads");
     CHECK(result.code == alpacacore::AlpacaError::DriverException);
     CHECK(result.text.find("guide packet active") != std::string::npos);
-    CHECK(elapsed <= 3050ms);
+    CHECK(elapsed <= 3050ms + 500ms);  // the last read has its normal timeout (#4315)
     CHECK_FALSE(reads.empty());
     for (const Read& read : reads) {
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - read.at);
@@ -420,29 +420,29 @@ TEST_CASE(
                         << " ms, timeout " << (read.timeout ? std::to_string(read.timeout->count()) : "transport"));
         CHECK(read.at < deadline);
         CHECK(read.timeout.has_value());
-        if (read.timeout) CHECK(*read.timeout <= left);
+        if (read.timeout) CHECK(*read.timeout == std::max(left, 500ms));
     }
 }
 
 namespace {
 // A FindHome that replaces a running RA pulse whose packet the mount keeps active (#4315). The mount answers the guide
-// status reads of its wait at once, until the one read that starts `left` before the wait's end: that one the mount
-// holds until `late_reply` is released.
-struct CutGuideReadRig {
-    alpacacore::test::Latch late_reply;  // before the mount: its thread blocks on it
-    std::atomic<bool> hold{false};
+// status reads of its wait at once, but for the last one: that read starts 10 ms before the wait's end, and `answer`
+// runs on the mount's thread before its reply.
+struct LastGuideReadRig {
+    std::function<void()> answer;  // before the mount: its thread calls it
+    std::atomic<bool> last_read{false};
+    std::atomic<bool> answered{false};
     alpacacore::test::FakeCelestronCgxMount mount;
     alpacacore::test::FakeTaskClock clock;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
     alpacacore::test::CgxClockCleanup cleanup{driver, clock};
 
-    ~CutGuideReadRig() {
-        late_reply.release();
+    ~LastGuideReadRig() {
         mount.set_before_request(nullptr);
         mount.complete_axis_guide(0x10);
     }
 
-    Thrown find_home_with_a_held_read(std::chrono::milliseconds left) {
+    Thrown find_home() {
         REQUIRE(mount.ok());
         driver = alpacacore::test::create_cgx_telescope_poll_held(0, owner_info(mount), clock);
         connect_home_and_track(mount, *driver);
@@ -451,66 +451,73 @@ struct CutGuideReadRig {
         driver->pulse_guide(2, 2000);
         REQUIRE(clock.wait_for_wait_count(1, 20s));  // the pulse body, between its guide reads
         mount.set_before_request([this] {
-            if (hold.load()) late_reply.block();
+            if (last_read.exchange(false)) {
+                answer();
+                answered.store(true);
+            }
         });
+        const auto deadline = clock.now() + 3050ms;  // kGuidePacketMax + kGuideEndMargin
         alpacacore::vendor::celestron::set_guide_end_read_hook_for_testing(
-            *driver, [this, left](std::optional<std::chrono::milliseconds> timeout) {
-                if (timeout == left) hold.store(true);
+            *driver, [this, deadline](std::optional<std::chrono::milliseconds>) {
+                if (deadline - clock.now() == 10ms) last_read.store(true);
             });
         auto home = std::async(std::launch::async, [this] { return thrown_by([this] { driver->find_home(); }); });
         const bool waiting = clock.wait_for_wait_count(2, 20s);  // the command, after its first guide read
-        clock.advance(3050ms - left);                            // kGuidePacketMax + kGuideEndMargin, less `left`
+        clock.advance(3040ms);
+        const bool ended = wait_until([&] { return home.wait_for(0ms) == std::future_status::ready; }, 20s);
         const auto result = home.get();
         alpacacore::vendor::celestron::set_guide_end_read_hook_for_testing(*driver, {});
         CHECK(waiting);
-        CHECK(late_reply.wait_entered());  // the mount got the held read's request
+        CHECK(ended);
+        CHECK(answered.load());
         return result;
     }
 };
 }  // namespace
 
-TEST_CASE(
-    "Celestron CGX USB Telescope Driver - a guide status read that the guide-end wait cuts short is no link fault "
-    "(#4315)",
-    "[celestron][cgx][telescope][motion-owner]") {
-    CutGuideReadRig rig;
-    const auto refused = rig.find_home_with_a_held_read(10ms);
-    CHECK(refused.code == alpacacore::AlpacaError::DriverException);
-    CHECK(refused.text == "Celestron CGX still reports a RA guide packet active after 3050 ms; nothing was sent");
-    CHECK(rig.mount.count_command(0x10, 0x0B) == 1);  // the home of the setup: the refused one sent nothing
-    // Before the late reply: the link is not compromised, and the driver state still reads.
-    CHECK_NOTHROW(rig.driver->get_right_ascension());
-    CHECK(rig.driver->get_tracking());
-    CHECK_FALSE(rig.driver->get_slewing());
-    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
-    CHECK(rig.driver->get_link_fault().empty());
+TEST_CASE("Celestron CGX USB Telescope Driver - a slow answer to the last guide-end read is no link fault (#4315)",
+          "[celestron][cgx][telescope][motion-owner]") {
+    LastGuideReadRig rig;
+    // The answer takes 50 ms, more than the 10 ms that are left and less than the transport's normal 500 ms.
+    const auto slow = [&rig] {
+        std::this_thread::sleep_for(50ms);
+        rig.clock.advance(50ms);
+    };
 
-    // The reply comes after the refusal, and the packet ends. The next slew skips it and needs no new FindHome.
-    rig.late_reply.release();
-    rig.mount.complete_axis_guide(0x10);
-    rig.mount.set_auto_complete_motions(true);
-    const auto slew = thrown_by(
-        [&] { rig.driver->slew_to_coordinates_async(std::fmod(rig.driver->get_sidereal_time() + 23.0, 24.0), 25.0); });
-    INFO(slew.text);
-    CHECK(slew.code == 0);
-    CHECK(wait_until([&] {
-        rig.clock.advance(20ms);
-        return slew_finished(*rig.driver);
-    }));
-    CHECK(rig.driver->get_tracking());
+    SECTION("the packet is still active") {
+        rig.answer = slow;
+        const auto refused = rig.find_home();
+        CHECK(refused.code == alpacacore::AlpacaError::DriverException);
+        CHECK(refused.text == "Celestron CGX still reports a RA guide packet active after 3050 ms; nothing was sent");
+        CHECK(rig.mount.count_command(0x10, 0x0B) == 1);  // the home of the setup: the refused one sent nothing
+    }
+    SECTION("the packet has ended") {
+        rig.answer = [&rig, slow] {
+            slow();
+            rig.mount.complete_axis_guide(0x10);
+        };
+        const auto home = rig.find_home();
+        INFO(home.text);
+        CHECK(home.code == 0);
+        CHECK(rig.mount.count_command(0x10, 0x0B) == 2);
+    }
+    CHECK(rig.driver->get_link_fault().empty());
+    const auto guiding = thrown_by([&] { CHECK_FALSE(rig.driver->get_is_pulse_guiding()); });
+    INFO(guiding.text);
+    CHECK(guiding.code == 0);
 }
 
-TEST_CASE(
-    "Celestron CGX USB Telescope Driver - a guide status read that gets no answer in its normal time is a link fault "
-    "(#4315)",
-    "[celestron][cgx][telescope][motion-owner]") {
-    CutGuideReadRig rig;
-    const auto refused = rig.find_home_with_a_held_read(500ms);  // the USB transport's timeout, in real time
+TEST_CASE("Celestron CGX USB Telescope Driver - no answer to the last guide-end read is a link fault (#4315)",
+          "[celestron][cgx][telescope][motion-owner]") {
+    LastGuideReadRig rig;
+    rig.answer = [&rig] { rig.mount.set_muted(true); };
+    const auto refused = rig.find_home();  // 500 ms of real time: the transport's timeout
     CHECK(refused.code == alpacacore::AlpacaError::DriverException);
     CHECK(refused.text == "Celestron CGX USB: AUX transaction timed out");
     const auto guiding = thrown_by([&] { static_cast<void>(rig.driver->get_is_pulse_guiding()); });
     CHECK(guiding.code == alpacacore::AlpacaError::DriverException);
     CHECK(guiding.text.find("communications compromised") != std::string::npos);
+    rig.mount.set_muted(false);  // the disconnect of the cleanup stops the axes
 }
 
 TEST_CASE("Celestron CGX - a refused GOTO or FindHome whose stop cannot be verified requires a new reference",

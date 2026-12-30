@@ -84,12 +84,6 @@ public:
     using AlpacaException::AlpacaException;
 };
 
-// The caller of a read stopped waiting for its reply before the exchange's deadline (#4315). Not a fault of the link.
-class AuxReadCutShort final : public AlpacaException {
-public:
-    AuxReadCutShort() : AlpacaException("Celestron CGX AUX read cut short by its caller") {}
-};
-
 [[noreturn]] void throw_timeout(bool tcp) {
     throw AuxTimeout(std::string(link_prefix(tcp)) + "AUX transaction timed out", AlpacaError::DriverException);
 }
@@ -508,11 +502,7 @@ AuxFrame CelestronCgxProtocol::resync_and_exchange(const AuxFrame& request, Time
     return exchange_locked(request, timeout);
 }
 
-// `patience`, for a read-only query: the caller waits only this long for the reply, at most `timeout`, and gets
-// AuxReadCutShort when that was less than `timeout`. The exchange keeps `timeout` for everything it writes, so no half
-// frame is left behind.
-AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chrono::milliseconds timeout,
-                                               std::optional<std::chrono::milliseconds> patience) {
+AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chrono::milliseconds timeout) {
     if (serial_fd_ < 0) {
         throw AlpacaException(tcp_.load() ? "Celestron CGX TCP is not connected" : "Celestron CGX USB is not connected",
                               AlpacaError::NotConnected);
@@ -557,11 +547,9 @@ AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chr
             before = decode_position(true, query_locked(status_query(wire, 0x01), deadline));
         const auto sent = std::chrono::steady_clock::now();
         write_frame_locked(request_bytes, deadline);
-        if (!confirm)
-            return await_reply_locked(wire, request_bytes, started, deadline, started + patience.value_or(timeout));
+        if (!confirm) return await_reply_locked(wire, request_bytes, started, deadline);
         try {
-            const auto confirm_at = std::min(sent + kTcpRetryAfter, deadline);
-            return await_reply_locked(wire, request_bytes, sent, confirm_at, confirm_at);
+            return await_reply_locked(wire, request_bytes, sent, std::min(sent + kTcpRetryAfter, deadline));
         } catch (const AuxTimeout&) {
             if (!took_effect_locked(wire, before, deadline)) {
                 throw AuxTimeout(
@@ -575,8 +563,6 @@ AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chr
                             " command=" + std::to_string(wire.command) + "; the axis status shows it took effect");
         ++recovered_retries_;  // a counter, not a fault (user decision 5)
         return AuxFrame{.source = wire.destination, .destination = wire.source, .command = wire.command, .payload = {}};
-    } catch (const AuxReadCutShort&) {
-        throw;  // the link is as it was: healthy, in its session, and at worst one late reply behind
     } catch (const std::invalid_argument& error) {
         if (request_started) {
             log_failure(error.what());
@@ -598,11 +584,10 @@ AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chr
 
 // Reads the reply to `wire`, written at `sent`, until `deadline`. A read-only query or an absolute rate write over TCP
 // whose reply has not come is written again 300 and 600 ms after it first went out, each time only while the deadline
-// is later. No read waits past `give_up`: one that ends there before `deadline` throws AuxReadCutShort.
+// is later.
 AuxFrame CelestronCgxProtocol::await_reply_locked(const AuxFrame& wire, const std::vector<std::uint8_t>& bytes,
                                                   std::chrono::steady_clock::time_point sent,
-                                                  std::chrono::steady_clock::time_point deadline,
-                                                  std::chrono::steady_clock::time_point give_up) {
+                                                  std::chrono::steady_clock::time_point deadline) {
     const bool tcp = tcp_.load();
     // The SkyPortal adapter sometimes TCP-acks a request and never puts it on the bus (about 1 in 1,300 to 2,900 idle,
     // rig 2026-11-20). During a home the losses come in bursts while the home-switch boards talk (rig 2026-11-21: a
@@ -612,12 +597,11 @@ AuxFrame CelestronCgxProtocol::await_reply_locked(const AuxFrame& wire, const st
     auto last_sent = sent;
     while (true) {
         const auto resend_at = sent + kTcpRetryAfter * (resends + 1);
-        const bool may_resend = retryable && resends < kTcpMaxResends && resend_at < give_up;
+        const bool may_resend = retryable && resends < kTcpMaxResends && resend_at < deadline;
         std::vector<std::uint8_t> frame;
         try {
-            frame = read_frame_locked(may_resend ? resend_at : give_up);
+            frame = read_frame_locked(may_resend ? resend_at : deadline);
         } catch (const AuxTimeout&) {
-            if (!may_resend && give_up < deadline) throw AuxReadCutShort();
             if (!may_resend) throw;
             ++resends;
             ALPACA_LOG_WARN("Celestron CGX",
@@ -637,7 +621,7 @@ AuxFrame CelestronCgxProtocol::await_reply_locked(const AuxFrame& wire, const st
             healthy_.store(true);
             if (resends > 0) {
                 ++recovered_retries_;  // one per lost reply recovered, a counter, not a fault (decision 5)
-                drain_stragglers_locked(wire, resends, last_sent, give_up);
+                drain_stragglers_locked(wire, resends, last_sent, deadline);
             }
             return response;
         }
@@ -676,7 +660,7 @@ AuxFrame CelestronCgxProtocol::query_locked(const AuxFrame& query, std::chrono::
     drain_input_locked(deadline);  // a late reply to the command is dropped here, never taken for this one
     const auto sent = std::chrono::steady_clock::now();
     write_frame_locked(bytes, deadline);
-    return await_reply_locked(query, bytes, sent, deadline, deadline);
+    return await_reply_locked(query, bytes, sent, deadline);
 }
 
 // Whether the axis status shows that `wire`, whose reply was lost, took effect (slice 3, user decision 3). `before`
@@ -793,19 +777,6 @@ bool CelestronCgxProtocol::is_aux_guide_active(CgxAxis axis, Timeout timeout) {
     return decode_guide_active(
         tcp_.load(),
         exchange(AuxFrame{.source = 0x00, .destination = axis_address(axis), .command = 0x27, .payload = {}}, timeout));
-}
-
-std::optional<bool> CelestronCgxProtocol::is_aux_guide_active_within(CgxAxis axis,
-                                                                     std::chrono::milliseconds remaining) {
-    const auto patience = checked_timeout(remaining);
-    const auto timeout = std::max(patience, checked_timeout(std::nullopt));
-    const AuxFrame request{.source = 0x00, .destination = axis_address(axis), .command = 0x27, .payload = {}};
-    std::lock_guard<std::mutex> lock(mutex_);
-    try {
-        return decode_guide_active(tcp_.load(), exchange_locked(request, timeout, patience));
-    } catch (const AuxReadCutShort&) {
-        return std::nullopt;
-    }
 }
 
 // A motor controller's unsolicited report to this client (0x20) or to every client (0x00), forwarded by the adapter:
