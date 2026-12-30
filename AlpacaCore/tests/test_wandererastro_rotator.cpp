@@ -2651,7 +2651,7 @@ TEST_CASE("WandererAstro Rotator Driver - a Connect past 400 degrees keeps Posit
 // V2.
 TEST_CASE("WandererAstro Rotator Driver - a Lite V2 is named and moved with its own step scale",
           "[wandererastro][rotator][unit]") {
-    const bool v2 = GENERATE(false, true);  // which angle format a Lite V2 sends is not known, so both must work
+    const bool v2 = GENERATE(false, true);  // older firmware has not been seen on a Lite V2, so both formats must work
     CAPTURE(v2);
     alpacacore::test::TempSyncOffsetDir dir;
     WandererFake rotator(0.0, {.v2 = v2, .model = wanderer::kRotatorLiteV2});
@@ -2700,6 +2700,41 @@ TEST_CASE("WandererAstro Rotator Driver - a wound-up Lite V2 never gets a config
     CHECK(rotator.moves() == 3);
     for (const double degrees : rotator.sent_moves()) CHECK(std::fabs(degrees) <= 360.0);
     CHECK(std::fabs(rotator.twist()) < 185.0);
+    driver->set_connected(false);
+}
+
+// Falsified by: wandererastro_rotator_protocol_wrapper.cpp rotator_travel() giving firmware 20261025 the older travel
+// (356 is sent as -4 and refused), or steps_to() without the inset (a move onto a limit is refused).
+TEST_CASE("WandererAstro Rotator Driver - firmware 20261025 is never sent past its 0..360 travel",
+          "[wandererastro][rotator][unit]") {
+    const double start = GENERATE(0.0, 96.002, 270.0, 360.0);
+    CAPTURE(start);
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0, {.limited = true, .start_degrees = start, .model = wanderer::kRotatorLiteV2});
+    std::atomic<int> warnings{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("degrees from its zero") != std::string_view::npos)
+                                               ++warnings;
+                                       });
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    CHECK(warnings == 0);  // 270 is inside this travel
+    CHECK(angle_gap(driver->get_position(), start) < 0.001);
+    for (const double target : {86.002, 356.0, 0.0, 1.0, 359.0, 33.333, 0.0, 180.0, 359.999, 0.0, 200.0, 66.667, 0.0}) {
+        CAPTURE(target);
+        driver->move_absolute(target);
+        wait_rotator_idle(*driver);  // throws when the unit refused the move
+        CHECK(angle_gap(driver->get_position(), target) < 0.005);
+        CHECK(rotator.twist() >= 0.0);
+        CHECK(rotator.twist() <= 360.0);
+        // The driver's angle is the unit's, not only near it: the report's rounding does not add up.
+        CHECK(angle_gap(driver->get_mechanical_position(), rotator.twist()) < 0.003);
+    }
+    const int moves = rotator.moves();
+    driver->move_absolute(0.0);  // there already
+    CHECK_FALSE(driver->get_is_moving());
+    CHECK(rotator.moves() == moves);
     driver->set_connected(false);
 }
 

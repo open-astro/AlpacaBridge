@@ -23,6 +23,7 @@
 #include <errno.h>
 #include <termios.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -51,6 +52,12 @@ constexpr int MAX_TOKEN_LEN = 64;
 // only to extrapolate the reported angle while a move is in flight and to
 // bound how long the completion monitor waits for the device's reply.
 constexpr double kMsPerDegree = 240.0;
+
+// How far inside the travel's ends a move stops, in degrees.
+constexpr double kTravelInset = 0.002;
+
+// A completion report this near the commanded distance is that distance, in degrees.
+constexpr double kReportRounding = 0.011;
 
 // The registry owner name for this wrapper's probe AND connected link
 // (issue #1202), see enumerate_wanderer_rotator_ports().
@@ -343,10 +350,12 @@ public:
         }
         const RotatorModel* const model = find_rotator_model(handshake->model);
         steps_per_degree_ = (model != nullptr ? *model : kRotatorMini).steps_per_degree;
+        travel_ = rotator_travel(handshake->firmware);
         connected_ = true;
         ALPACA_LOG_INFO("WandererAstro", "Connected to " + handshake->model + " (firmware " +
                                              std::to_string(handshake->firmware) + ") on " + config_.serial_port);
-        if (std::fabs(handshake->mechanical_angle) > kRotatorMiniTravelDegrees) {
+        if (handshake->mechanical_angle < travel_.min - kTravelInset ||
+            handshake->mechanical_angle > travel_.max + kTravelInset) {
             char turned[32];
             std::snprintf(turned, sizeof(turned), "%.1f", handshake->mechanical_angle);
             ALPACA_LOG_WARN("WandererAstro", std::string("WandererRotator reports it has turned ") + turned +
@@ -446,7 +455,7 @@ public:
         // been joined yet.
         join_monitor();
 
-        const int steps = steps_to(current, angle_degrees, steps_per_degree_);
+        const int steps = steps_to(current, angle_degrees, steps_per_degree_, travel_);
         if (steps == 0) {
             clear_completion_missing();  // there already, or under one step away: nothing the hardware can do
             return;
@@ -544,15 +553,16 @@ private:
     // The steps from the count @p current to the sky angle @p angle, inside the travel (issue #3912). 0 when the
     // rotator is there already, whatever its count. A count outside the travel comes back a turn a move at most: a
     // command of more than 417 degrees (Lite V2; 437 on the Mini) would spell a configuration code.
-    static int steps_to(double current, double angle, int steps_per_degree) {
-        const double delta =
-            util::rotator_angle_within_travel(angle, current, -kRotatorMiniTravelDegrees, kRotatorMiniTravelDegrees)
-                .value_or(current) -
-            current;
-        if (static_cast<int>(std::remainder(delta, 360.0) * steps_per_degree) == 0) {
+    static int steps_to(double current, double angle, int steps_per_degree, RotatorTravel travel) {
+        const double destination =
+            util::rotator_angle_within_travel(angle, current, travel.min, travel.max).value_or(current);
+        if (static_cast<int>(std::remainder(destination - current, 360.0) * steps_per_degree) == 0) {
             return 0;
         }
-        return static_cast<int>(std::fmod(delta, 360.0) * steps_per_degree);
+        // Just inside the limits: the unit reports thousandths, so a move onto one could end a step past it and be
+        // refused.
+        const double inside = std::clamp(destination, travel.min + kTravelInset, travel.max - kTravelInset);
+        return static_cast<int>(std::fmod(inside - current, 360.0) * steps_per_degree);
     }
 
     // Caller holds io_mutex_. A loss a getter latched while a command held io_mutex_ is released by the next command
@@ -812,7 +822,12 @@ private:
             // Distinguish by the token text, exactly like the handshake parse.
             const double value = std::stod(*last_token);
             if (last_token->find('.') != std::string::npos) {
-                state_.mechanical_angle = move_start_angle_ + std::copysign(std::fabs(value), move_delta_);
+                // A finished move is the commanded one: the report has only two decimals, and their error would add up
+                // over the moves.
+                const double travelled = std::copysign(std::fabs(value), move_delta_);
+                state_.mechanical_angle =
+                    move_start_angle_ +
+                    (std::fabs(travelled - move_delta_) < kReportRounding ? move_delta_ : travelled);
             } else {
                 state_.mechanical_angle = value / 1000.0;
             }
@@ -862,6 +877,7 @@ private:
     RotatorConnectionConfig config_;
     bool connected_ = false;
     int steps_per_degree_ = kRotatorMiniStepsPerDegree;  // the connected model's
+    RotatorTravel travel_ = rotator_travel(0);           // guarded by io_mutex_, set by connect()
 
     RotatorState state_;
     std::string firmware_date_;  // YYYY-MM-DD, from the handshake

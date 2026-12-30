@@ -28,12 +28,13 @@ namespace alpacacore::vendor::wandererastro {
 /// Steps per degree for the WandererRotator Mini (V1/V2) worm drive.
 inline constexpr int kRotatorMiniStepsPerDegree = 1142;
 
-/// Steps per degree for the WandererRotator Lite V2, from INDI's wanderer_rotator_lite_v2.cpp; not measured on a unit.
+/// Steps per degree for the WandererRotator Lite V2, from INDI's wanderer_rotator_lite_v2.cpp; a quarter turn on a unit
+/// agreed.
 inline constexpr int kRotatorLiteV2StepsPerDegree = 1199;
 
-/// Every move ends within this many degrees of the unit's zero, either way, so the cables never twist by more (issue
-/// #3912). A full turn in all, so every angle can be reached, plus 5 degrees at each end, so small corrections about
-/// 180 degrees do not turn the camera all the way round each time.
+/// Below kRotatorLimitFirmware, every move ends within this many degrees of the unit's zero, either way, so the cables
+/// never twist by more (issue #3912). A full turn in all, so every angle can be reached, plus 5 degrees at each end, so
+/// small corrections about 180 degrees do not turn the camera all the way round each time.
 inline constexpr double kRotatorMiniTravelDegrees = 185.0;
 
 /// Minimum firmware (YYYYMMDD) the rotator protocol implemented here requires, the same for the Mini and the Lite V2.
@@ -41,6 +42,22 @@ inline constexpr int kRotatorMiniMinFirmware = 20240226;
 
 /// Newest firmware (YYYYMMDD) INDI knows of; older firmware still works and only draws a warning.
 inline constexpr int kRotatorMiniLatestFirmware = 20261025;
+
+/// From this firmware (YYYYMMDD) on the unit itself answers LIMIT to a move that would end below 0 or above 360 degrees
+/// of its zero (measured on a Lite V2).
+inline constexpr int kRotatorLimitFirmware = 20261025;
+
+/// The unit's own angles a move may end at, in degrees.
+struct RotatorTravel {
+    double min;
+    double max;
+};
+
+/// The travel for a unit's firmware: 0..360 where the unit enforces it, else kRotatorMiniTravelDegrees either way.
+constexpr RotatorTravel rotator_travel(int firmware) {
+    return firmware >= kRotatorLimitFirmware ? RotatorTravel{0.0, 360.0}
+                                             : RotatorTravel{-kRotatorMiniTravelDegrees, kRotatorMiniTravelDegrees};
+}
 
 /// A rotator version whose step scale is known, so the driver may move it.
 struct RotatorModel {
@@ -222,8 +239,8 @@ public:
     /**
      * @brief Turn to an angle (fire-and-forget on the wire).
      *
-     * Takes the way round that ends within kRotatorMiniTravelDegrees of the
-     * unit's zero, sends "(delta * steps per degree) + 1000000" and starts the
+     * Takes the way round that ends inside rotator_travel() for the unit's
+     * firmware, sends "(delta * steps per degree) + 1000000" and starts the
      * completion monitor. The scale is the connected model's, and the Mini's for
      * a version find_rotator_model() does not know: the driver refuses to move one. A unit already at that angle gets
      * no command, however far it is wound. A unit wound past the travel comes back by a turn at most a move. Throws

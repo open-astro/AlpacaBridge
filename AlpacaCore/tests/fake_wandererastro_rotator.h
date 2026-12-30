@@ -13,7 +13,7 @@
 #pragma once
 
 // Request/response pty fake of a WandererRotator Mini (V1 firmware angle format, V2 on request), or of a Lite V2 with
-// Options::model (its angle formats are assumed to be the Mini's; no unit has been seen). The rotator
+// Options::model (Options::limited has the formats a unit sent). The rotator
 // speaks only when asked, so the streaming fake_serial_streamer.h cannot drive its connect. The
 // reply bytes are the ones wandererastro_rotator_protocol_wrapper.cpp parses:
 //
@@ -34,6 +34,9 @@
 // wrapped. Options::v2 is the V2 format: firmware 20250222, the handshake angle in decimal degrees, and
 // a completion report that is the signed distance travelled ("-10.00A").
 //
+// Options::limited is firmware 20261025 as a Lite V2 answers it: the handshake angle in whole thousandths, the
+// completion report as in V2, and "LIMIT" with the motor still for a move that would end outside 0..360.
+//
 // The fake also keeps the cable's twist, which no real unit reports: the sum of what the motor turned,
 // with the direction the reverse flag gives it. The angle count follows the commanded steps whatever the
 // flag is; how a real unit counts with the flag on is not known.
@@ -47,7 +50,7 @@
 //
 // KNOWN PARITY GAPS: no acceleration or deceleration (the bench turns about 0.22 s per degree once
 // moving; the INDI reference rate of 0.24 s the ConformU host uses is the slower of the two); no firmware
-// 20261025 "NP"/"LIMIT" replies (motor power off is silence, as firmware 20250101 answers).
+// 20261025 "NP" reply (motor power off is silence, as firmware 20250101 answers).
 //
 // Every command is recorded ("Stop" and the digit strings) in wire order.
 
@@ -74,6 +77,7 @@ class FakeWandererRotator {
 public:
     struct Options {
         bool v2 = false;             // V2 firmware formats (file header)
+        bool limited = false;        // firmware 20261025 (file header)
         double start_degrees = 0.0;  // the angle the unit holds when it is switched on
         bool reversed = false;       // the unit's own reverse flag
         vendor::wandererastro::RotatorModel model = vendor::wandererastro::kRotatorMini;  // name and step scale
@@ -86,6 +90,7 @@ public:
         : pty_("FakeWandererRotator"),
           ms_per_degree_(ms_per_degree),
           v2_(options.v2),
+          limited_(options.limited),
           model_(options.model),
           reversed_(options.reversed),
           angle_milli_(std::lround(options.start_degrees * 1000.0)),
@@ -238,8 +243,11 @@ private:
             if (const int hold = hold_ms_.exchange(0); hold > 0) {
                 alpacacore::test::connect_hold(std::chrono::milliseconds(hold));  // connect_hold_gate.h
             }
-            reply(std::string(model_.token) + "A" + (v2_ ? "20250222A" : "20250101A") + angle_text(angle_now_milli()) +
-                  "A0A" + (reversed_ ? "1A" : "0A"));
+            reply(std::string(model_.token) + "A" +
+                  (limited_ ? "20261025A"
+                   : v2_    ? "20250222A"
+                            : "20250101A") +
+                  angle_text(angle_now_milli(), v2_) + "A0A" + (reversed_ ? "1A" : "0A"));
         } else if (cmd == "1500002") {
             angle_milli_ = 0;
             moving_ = false;
@@ -247,6 +255,10 @@ private:
             if (motor_off_.load()) return;
             const double steps = static_cast<double>(value - 1000000);
             const long delta = std::lround(steps * 1000.0 / model_.steps_per_degree);
+            if (const long end = angle_now_milli() + delta; limited_ && (end < 0 || end > 360000)) {
+                reply("LIMIT\r\n");
+                return;
+            }
             stop_at(angle_now_milli());  // a move in flight is replaced from where it stands
             if (ms_per_degree_ <= 0.0) {
                 report_move(stop_at(angle_milli_ + delta));
@@ -272,20 +284,24 @@ private:
         return travelled;
     }
 
-    std::string angle_text(long milli) const {
-        if (!v2_) return std::to_string(milli);
+    static std::string angle_text(long milli, bool decimals) {
+        if (!decimals) return std::to_string(milli);
         char text[32];
         std::snprintf(text, sizeof(text), "%.2f", static_cast<double>(milli) / 1000.0);
         return text;
     }
 
-    void report_move(long travelled) { reply(angle_text(v2_ ? travelled : angle_milli_) + "A"); }
+    void report_move(long travelled) {
+        const bool relative = v2_ || limited_;
+        reply(angle_text(relative ? travelled : angle_milli_, relative) + "A");
+    }
 
     void reply(const std::string& text) { pty_write_bounded(pty_.master_fd(), text, stop_); }
 
     PtyPair pty_;
     const double ms_per_degree_;
     const bool v2_;
+    const bool limited_;
     const vendor::wandererastro::RotatorModel model_;
     std::atomic<bool> stop_{false};
     std::atomic<int> hold_ms_{0};
