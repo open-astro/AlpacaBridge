@@ -249,7 +249,8 @@ TEST_CASE("Celestron CGX MoveAxis - the time limit stops a forgotten move and Sl
             return code_of([&] { static_cast<void>(driver->get_slewing()); }) == AlpacaError::DriverException;
         },
         20s));
-    CHECK(mount.last_rate_command(0x10) == kSidereal);
+    // Slewing can already report the cap while the stop worker sends the tracking restore with mutex_ free.
+    REQUIRE(wait_until([&] { return mount.last_rate_command(0x10) == kSidereal; }));
     driver->move_axis(0, 0.0);  // the client's own late stop clears the error
     CHECK_FALSE(driver->get_slewing());
 }
