@@ -385,6 +385,7 @@ private:
         }
         try {
             protocol_.move_to(device_target, [&] {
+                seams_.move_before_send();
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (motion_generation_ == generation) return;
                 if (!connected_.load()) {
