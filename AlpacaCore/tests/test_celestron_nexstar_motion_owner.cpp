@@ -526,6 +526,20 @@ void check_disconnect_stops_dec(NexstarRig& rig) {
     CHECK(zero_rate_stops(*rig.st, 1) > stops);
 }
 
+// A GOTO that never lands, and every stop lost from its AbortSlew to the relink stop of the next Connect.
+void lose_stops_across_reconnect(NexstarRig& rig) {
+    rig.st->goto_never_ends.store(true);
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    rig.lose_cancels = 1000;
+    rig.lose_rate_stops = 1000;
+    require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    rig.driver->set_connected(false);
+    rig.driver->set_connected(true);
+    REQUIRE(rig.driver->get_connected());
+    REQUIRE_FALSE(slewing_error(*rig.driver).empty());
+}
+
 }  // namespace
 
 // #4014: the client disconnects while the Park or slew that replaces its MoveAxis still waits. The body never sends
@@ -1158,6 +1172,49 @@ TEST_CASE("Celestron motion owner - a MoveAxis stop after an AbortSlew that fail
     rig.driver->move_axis(0, 0.0);
     CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);
     CHECK(rig.st->cancel_goto_count.load() == 1);
+}
+
+// #3921: the GOTO of an older session runs on when the Disconnect, the next Connect and its resends all lose their
+// stops. No command of the new session owns it, and it drives both axes, so a MoveAxis stop must stop both.
+TEST_CASE("Celestron motion owner - a MoveAxis stop after the lost stops of a Connect stops both axes (#3921)",
+          "[celestron][telescope][motion-owner][goto-safety]") {
+    NexstarRig rig(200);
+    lose_stops_across_reconnect(rig);
+    REQUIRE(advance_until(
+        rig.clock,
+        [&] { return slewing_error(*rig.driver).find(alpacacore::util::kStopNotVerifiedText) != std::string::npos; },
+        1));
+    rig.lose_cancels = 0;
+    rig.lose_rate_stops = 0;
+    const int cancels = rig.st->cancel_goto_count.load();
+    const int dec_stops = zero_rate_stops(*rig.st, 1);
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+    CHECK(rig.st->cancel_goto_count.load() == cancels + 1);
+    CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);
+    CHECK(slewing_error(*rig.driver).empty());
+}
+
+// #3921: a PulseGuide takes its axis, which would end the resends of a failed stop while the motion runs on.
+TEST_CASE("Celestron motion owner - a PulseGuide waits for the resends of a failed stop (#3921)",
+          "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    const bool jog = GENERATE(false, true);
+    CAPTURE(jog);
+    NexstarRig rig(200);
+    if (jog) {
+        rig.driver->move_axis(1, 0.5);
+        rig.lose_cancels = 1000;
+        rig.lose_rate_stops = 1000;
+        require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    } else {
+        lose_stops_across_reconnect(rig);
+    }
+    const int cancels = rig.st->cancel_goto_count.load();
+    require_alpaca_error([&] { rig.driver->pulse_guide(2, 100); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(rig.st->guide_command_count(0) == 0);
+    rig.lose_cancels = 0;
+    rig.lose_rate_stops = 0;
+    CHECK(advance_until(rig.clock, [&] { return rig.st->cancel_goto_count.load() > cancels; }, 1));
+    CHECK(advance_until(rig.clock, [&] { return pulse_accepted(rig, 2); }, 1));  // the mount stands still
 }
 
 // #3921: the resends of a failed AbortSlew hold Slewing. The time limit of the MoveAxis stops the axis meanwhile, or

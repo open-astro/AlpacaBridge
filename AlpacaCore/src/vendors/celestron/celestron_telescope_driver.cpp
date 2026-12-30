@@ -2071,7 +2071,11 @@ public:
         util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
         // The pulse takes this axis (#2263): an older pulse on it is superseded and woken, never joined (decision 0006
         // rule 3), and sends nothing more, since its body checks its claim under mutex_ before every chunk. The other
-        // axis's pulse keeps running. Refused here, changing nothing, while a slew, Park or FindHome runs.
+        // axis's pulse keeps running. Refused here, changing nothing, while a slew, Park or FindHome runs, and while
+        // the check of a failed stop runs (#3921): the claim would end its resends, and the motion would run on.
+        if (abort_verify_.live() && !last_slew_error_.empty()) {
+            throw AlpacaException(kPulseRefusedText, AlpacaError::InvalidOperation);
+        }
         const util::MotionClaim claim = motion_owner_.claim(util::MotionCommand::PulseGuide, axis, kPulseRefusedText);
         pulse_ops_[axis_index].cancel();
         send_cv_.notify_all();
@@ -2677,9 +2681,12 @@ public:
         // #2458: the mount's GOTO drives both axes, so a stop during a slew or FindHome stops both, as AbortSlew does.
         // A rate 0 on one axis alone would leave the other moving after Slewing reads false.
         // #3306: so does a stop while a GOTO or FindHome that a jog took one axis from still drives the other.
-        // #3921: so does one that ends the check of a failed stop, which would have stopped both axes again.
-        const bool resending = abort_verify_.running() && relink_stop_.stop_unanswered();
-        const bool stop_goto = !moving && (motion_owner_.slew_running() || leftover_axes_locked() != 0 || resending);
+        // #3921: so does one after a stop of both axes that was not answered. It ends the check that would have sent
+        // that stop again, or the check gave up, and then a jog of the other axis runs on: its cap ends it.
+        const bool unanswered = relink_stop_.stop_unanswered();
+        const bool unstopped = unanswered && !manual_axis_slewing_[1 - axis];
+        const bool stop_goto = !moving && (motion_owner_.slew_running() || leftover_axes_locked() != 0 || unstopped ||
+                                           (unanswered && abort_verify_.running()));
         // The GOTO or FindHome still moves only while Slewing reads it so and it has not failed: a landed one waits for
         // its blocking caller only, and a failed one is stopped by its own body (#575). A jog flag means that neither
         // was sent yet: it goes with the stop in front of them (#4014). An older one that the jog took its axis from
@@ -2699,8 +2706,7 @@ public:
             pulse_ops_[axis].cancel();
             // #3306: the rate frame reaches this axis's motor only; the GOTO drives the other on. #3905: so does a home
             // search that a failed AbortSlew left running (homing_), which holds no claim any more. #3921: and a GOTO
-            // that a failed stop left running; the check that would have stopped it has just ended.
-            const bool unstopped = relink_stop_.stop_unanswered() && !manual_axis_slewing_[1 - axis];
+            // that a failed stop left running; the check that would have stopped it has ended.
             if (takes_slew || homing_ || unstopped) {
                 leftover_ = LeftoverAxis{
                     motion_owner_.observe(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, 1 - axis)),
