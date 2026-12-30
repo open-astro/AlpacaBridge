@@ -1322,8 +1322,15 @@ public:
             if (is_theskyx_refusal(e) || unsent) throw;  // nothing started, as send_slew() judges it
             unconfirmed = std::current_exception();
         }
-        if (unconfirmed) return stop_unconfirmed_jog(axis, session);
-        std::lock_guard<std::mutex> lock(mutex_);
+        if (unconfirmed) {
+            ALPACA_LOG_WARN("Bisque", "MoveAxis: TheSkyX did not confirm the start; the driver stops both axes");
+            return stop_unconfirmed_jog(axis, session);
+        }
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (!session_runs_locked(session)) {  // the disconnect during the start saw no jog to stop
+            lock.unlock();
+            return stop_unconfirmed_jog(axis, session);
+        }
         clear_home_error_locked();
         static_cast<void>(motion_owner_.claim(util::MotionCommand::MoveAxis, axis));
         manual_axis_slewing_[axis] = true;
@@ -2381,32 +2388,37 @@ private:
         return abort_pending;
     }
 
-    // #3905: TheSkyX did not answer the start of a MoveAxis, so `axis` may move. DoCommand(10) goes out at once; it
-    // stops both axes, so a stop that TheSkyX took ends the jogs of both. One that failed leaves the axis reported as
-    // moving, and the returned ticket's cap stops it. A FindHome that runs keeps its record: nobody knows which of the
-    // two motions TheSkyX runs. `session`: the MoveAxis's, see check_session_locked(). With initiator_mutex_ held and
-    // mutex_ free.
+    // True while the session that wrapper_session_ named as a command began is the one that runs. Under mutex_.
+    bool session_runs_locked(std::uint64_t session) const { return connected_ && wrapper_session_.load() == session; }
+
+    // #3905: TheSkyX did not answer the start of a MoveAxis, so `axis` may move, or the session ended during the start.
+    // DoCommand(10) goes out at once; it stops both axes, so a stop that TheSkyX took ends the jogs of both. One that
+    // failed leaves the axis reported as moving, and the returned ticket's cap stops it; with no session left, the next
+    // connect sends the stop. A FindHome that runs keeps its record: nobody knows which of the two motions TheSkyX
+    // runs. `session`: the MoveAxis's, see check_session_locked(). With initiator_mutex_ held and mutex_ free.
     std::optional<util::MoveAxisCap::Ticket> stop_unconfirmed_jog(int axis, std::uint64_t session) {
         std::optional<util::MoveAxisCap::Ticket> cap;
         {
             // Before the stop: a disconnect during it sees the jog and stops it too.
             std::lock_guard<std::mutex> lock(mutex_);
-            if (connected_ && wrapper_session_.load() == session) {
+            if (session_runs_locked(session)) {
                 manual_axis_slewing_[axis] = true;
                 at_home_ = false;
                 cap = move_axis_cap_.arm(axis, move_axis_time_limit());
                 move_axis_cap_tickets_[axis] = *cap;
             }
         }
-        ALPACA_LOG_WARN("Bisque", "MoveAxis: TheSkyX did not confirm the start; the driver stops both axes");
         try {
             send_during_home([] { BisqueProtocolWrapper::instance().stop_open_loop_motion(); });
         } catch (const std::exception& e) {
-            ALPACA_LOG_ERROR("Bisque", std::string("MoveAxis: the stop of an unconfirmed start failed: ") + e.what() +
-                                           "; the axis may still be moving");
             std::lock_guard<std::mutex> lock(mutex_);
-            // The session ended during the start, so its disconnect saw no jog: the next connect sends the stop.
-            if (!cap) relink_move_stop_.note_link_lost(true);
+            if (cap) {
+                ALPACA_LOG_ERROR("Bisque", std::string("MoveAxis: the stop of an unconfirmed start failed: ") +
+                                               e.what() + "; the axis may still be moving");
+            } else {  // a client's disconnect can cause it: INFO, decision 0007 rule 9
+                relink_move_stop_.note_link_lost(true);
+                ALPACA_LOG_INFO("Bisque", "MoveAxis: the session ended during the start; the next connect stops it");
+            }
             home_doubt_until_ = util::MotionTime::max();  // the axis may move on: no home that runs now proves AtHome
             drop_poll_in_flight_locked();
             return cap;

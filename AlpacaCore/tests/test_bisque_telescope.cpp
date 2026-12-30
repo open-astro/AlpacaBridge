@@ -8028,3 +8028,30 @@ TEST_CASE("Bisque MoveAxis - the stop of a move whose time limit cannot start en
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK_FALSE(book.move_axis_running());
 }
+
+// The Disconnect clears the state while the start is on the wire, so it sees no jog to stop.
+TEST_CASE("Bisque MoveAxis - a Disconnect during a start that TheSkyX confirms leaves no axis running (#3905)",
+          "[bisque][telescope][goto-safety][moveaxis][taskclock][link-lost]") {
+    ClockedBisque rig;
+    std::atomic<bool> on_wire{false};
+    auto disconnected = std::async(std::launch::async, [&] {
+        (void)wait_real([&] { return on_wire.load(); });
+        rig.driver->set_connected(false);
+    });
+    rig.mount.on_move_start = [&] {
+        on_wire = true;
+        (void)wait_real([&] { return !rig.driver->get_connected(); });  // the socket close waits for this exchange
+    };
+    // The stop that follows the start waits for the link until the socket is closed.
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    std::atomic<int> commands{0};
+    wrapper.set_before_command_hook_for_testing([&] {
+        if (++commands == 2) disconnected.wait();
+    });
+    CHECK_NOTHROW(rig.driver->move_axis(0, 0.5));
+    wrapper.set_before_command_hook_for_testing(nullptr);
+    REQUIRE_NOTHROW(disconnected.get());
+    CHECK(rig.mount.move_starts.load() == 1);
+    CHECK(rig.mount.move_stops.load() == 0);
+    check_connect_sends_first(rig, {"MoveStop"});
+}
