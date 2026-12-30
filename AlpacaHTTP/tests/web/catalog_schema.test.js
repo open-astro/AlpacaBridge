@@ -575,6 +575,6 @@ test('editAssignments leaves a Secret field out', () => {
         { id: 'openweather-api-key', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'apiKey' },
         { id: 'openweather-latitude', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'latitude' }
     ];
-    assert.deepEqual(editAssignments(descriptor, { apiKey: 'leaked', latitude: 48.07 }, fields).map(a => a.id),
+    assert.deepEqual(editAssignments(descriptor, { apiKey: 'leaked', latitude: 52.52 }, fields).map(a => a.id),
         ['openweather-latitude']);
 });

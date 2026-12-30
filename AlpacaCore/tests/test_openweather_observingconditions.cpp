@@ -58,7 +58,7 @@ long long now_s() { return static_cast<long long>(std::time(nullptr)); }
 // "main"; the observation time `dt` is `age_s` seconds ago unless `dt` is given.
 std::string reply(const std::string& extra = R"("wind":{"speed":3.5,"deg":220,"gust":7.25},"clouds":{"all":40},)",
                   long long age_s = 0, std::optional<std::string> dt = std::nullopt) {
-    return R"({"coord":{"lon":11.62,"lat":48.07},"weather":[{"id":803,"main":"Clouds","description":"broken clouds"}],)"
+    return R"({"coord":{"lon":13.405,"lat":52.52},"weather":[{"id":803,"main":"Clouds","description":"broken clouds"}],)"
            R"("base":"stations","main":{"temp":10.0,"feels_like":8.9,"pressure":1021,"humidity":50,)"
            R"("sea_level":1021,"grnd_level":962},"visibility":10000,)" +
            extra + R"("dt":)" + dt.value_or(std::to_string(now_s() - age_s)) + R"(,"sys":{"country":"DE"},"cod":200})";
@@ -72,8 +72,8 @@ std::string full_reply(long long age_s = 0) {
 ow::OpenWeatherConfig config_for(std::chrono::seconds poll = std::chrono::seconds(1)) {
     ow::OpenWeatherConfig config;
     config.api_key = kKey;
-    config.latitude = 48.07;
-    config.longitude = 11.62;
+    config.latitude = 52.52;
+    config.longitude = 13.405;
     config.poll_interval = poll;
     config.timeout = std::chrono::milliseconds(300);
     return config;
@@ -255,10 +255,10 @@ TEST_CASE("OpenWeather dew point", "[openweather]") {
 TEST_CASE("OpenWeather request URL", "[openweather]") {
     ow::OpenWeatherConfig config;
     config.api_key = "abc123&units=imperial";
-    config.latitude = 48.07;
-    config.longitude = -11.625;
+    config.latitude = 52.52;
+    config.longitude = -13.375;
     CHECK(ow::openweather_request_url(config) ==
-          "https://api.openweathermap.org/data/2.5/weather?lat=48.07000&lon=-11.62500&units=metric&appid="
+          "https://api.openweathermap.org/data/2.5/weather?lat=52.52000&lon=-13.37500&units=metric&appid="
           "abc123unitsimperial");
 }
 
@@ -281,7 +281,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - Device metadata", "[openweat
     REQUIRE(driver);
 
     CHECK(driver->get_device_number() == 3);
-    CHECK(driver->get_description() == "OpenWeather current weather at 48.0700, 11.6200");
+    CHECK(driver->get_description() == "OpenWeather current weather at 52.5200, 13.4050");
     CHECK(driver->get_driver_info() == "AlpacaCore OpenWeather ObservingConditions Driver");
     CHECK(driver->get_driver_version() == alpacacore::kVersion);
     CHECK(driver->get_interface_version() == 2);
@@ -331,7 +331,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - the Connect fetch asks for t
     REQUIRE(requests.size() == 1);
     CHECK(requests[0].method == "GET");
     CHECK(requests[0].url ==
-          std::string("https://api.openweathermap.org/data/2.5/weather?lat=48.07000&lon=11.62000&units=metric&appid=") +
+          std::string("https://api.openweathermap.org/data/2.5/weather?lat=52.52000&lon=13.40500&units=metric&appid=") +
               kKey);
     CHECK(requests[0].timeout == std::chrono::milliseconds(300));
     driver->set_connected(false);
