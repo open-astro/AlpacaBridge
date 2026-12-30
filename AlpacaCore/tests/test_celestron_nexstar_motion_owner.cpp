@@ -483,6 +483,18 @@ bool step_body_until(NexstarRig& rig, std::thread::id body, const std::function<
     return pred();
 }
 
+// Steps the clock until `pred` holds, each time only once `waiters` tasks wait on it. The paused status poll always is
+// one. A task in an exchange that times out in real time must not see the steps go by: 15 s of them lose the link.
+bool step_parked_until(NexstarRig& rig, std::size_t waiters, const std::function<bool()>& pred) {
+    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    while (!pred() && std::chrono::steady_clock::now() < deadline) {
+        if (!rig.clock.wait_for_waiters(waiters, 50ms)) continue;
+        rig.clock.advance(250ms);
+        rig.clock.wait_for_woken_settled(2s);
+    }
+    return pred();
+}
+
 // The slew and Park bodies that start from here wait for `latch` before their first line. `id` gets the thread of the
 // newest one.
 void hold_slew_bodies(NexstarRig& rig, alpacacore::test::Latch& latch, std::thread::id* id = nullptr) {
@@ -1180,10 +1192,9 @@ TEST_CASE("Celestron motion owner - a MoveAxis stop after the lost stops of a Co
           "[celestron][telescope][motion-owner][goto-safety]") {
     NexstarRig rig(200);
     lose_stops_across_reconnect(rig);
-    REQUIRE(advance_until(
-        rig.clock,
-        [&] { return slewing_error(*rig.driver).find(alpacacore::util::kStopNotVerifiedText) != std::string::npos; },
-        1));
+    REQUIRE(step_parked_until(rig, 2, [&] {  // the poll and the stop check
+        return slewing_error(*rig.driver).find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
+    }));
     rig.lose_cancels = 0;
     rig.lose_rate_stops = 0;
     const int cancels = rig.st->cancel_goto_count.load();
@@ -1213,8 +1224,9 @@ TEST_CASE("Celestron motion owner - a PulseGuide waits for the resends of a fail
     CHECK(rig.st->guide_command_count(0) == 0);
     rig.lose_cancels = 0;
     rig.lose_rate_stops = 0;
-    CHECK(advance_until(rig.clock, [&] { return rig.st->cancel_goto_count.load() > cancels; }, 1));
-    CHECK(advance_until(rig.clock, [&] { return pulse_accepted(rig, 2); }, 1));  // the mount stands still
+    const std::size_t waiters = jog ? 3 : 2;  // the poll, the stop check and the limit of the jog
+    CHECK(step_parked_until(rig, waiters, [&] { return rig.st->cancel_goto_count.load() > cancels; }));
+    CHECK(step_parked_until(rig, waiters, [&] { return pulse_accepted(rig, 2); }));  // the mount stands still
 }
 
 // #3921: the resends of a failed AbortSlew hold Slewing. The time limit of the MoveAxis stops the axis meanwhile, or
@@ -1260,7 +1272,8 @@ TEST_CASE(
     }
     body.release();
     CHECK_FALSE(pulse_accepted(rig, 0));  // the home search drives Dec on
-    REQUIRE(step_body_until(rig, cap, [&] {
+    // The poll, the limit and the stop check, so that the limit does not come before the resends gave up.
+    REQUIRE(step_parked_until(rig, 3, [&] {
         return slewing_error(*rig.driver).find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
     }));
     rig.lose_cancels = 0;

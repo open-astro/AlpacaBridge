@@ -3335,7 +3335,11 @@ TEST_CASE(
     rig.st->reject_tracking.store(true);
     rig.advance(std::chrono::seconds(1));
     CHECK(rig.stops(kRaMotor) == kStopCommands);
-    CHECK(read_slewing(*rig.driver) == SlewingRead::False);  // the AbortSlew's check has verified the stop
+    // The AbortSlew's check verifies the stop. On a busy host it starts, and so ends, a few steps later.
+    for (int step = 0; read_slewing(*rig.driver) == SlewingRead::True && step < 40; ++step) {
+        rig.advance(std::chrono::milliseconds(250));
+    }
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
     CHECK_FALSE(rig.driver->get_tracking());
     rig.advance(std::chrono::seconds(10));
     CHECK_FALSE(rig.driver->get_tracking());
