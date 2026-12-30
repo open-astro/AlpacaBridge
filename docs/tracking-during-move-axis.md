@@ -23,9 +23,12 @@ AbortSlew, GOTO, Park and FindHome have their own rules.
 | Refused write | No refusal reply defined | Pass | Pass | Pass for detected failure | Pass |
 | Time limit | Pass | Pass | Pass | Fixed verification race | Pass |
 
-Celestron CGX has MoveAxis since issue #4316 and is not in the table yet: its cases
-run against the fake mount only. A Tracking write during a move is stored, leaves the
-moving motor alone, and is what the stop restores.
+The native Celestron CGX driver (#4316) keeps the last Tracking write and leaves the
+moving motor alone. The shared TrackingDuringJog scenario checks both values on the
+fake mount, with one axis, both axes and the time limit. A disconnect stops tracking.
+On a bare northern CGX over USB, tracking resumed after each RA move at ±3 degrees
+per second. Tracking stayed off after both Dec moves at ±1 degree per second.
+These hardware checks left the requested tracking mode unchanged during each move.
 
 ## How each driver preserves the write
 

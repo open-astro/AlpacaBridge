@@ -1089,6 +1089,9 @@ private:
                          m->call([&] { m->driver().set_tracking(tracking); });
                          end_jog(*m, jog == Jog::Timed ? "time limit" : "MoveAxis 0", 0);
                          if (jog == Jog::Both) end_jog(*m, "MoveAxis 0", 1);
+                         // An asynchronous stop can restore tracking only after the encoders settle (#4316).
+                         // A time limit instead leaves Slewing raising the cap error.
+                         if (jog != Jog::Timed) REQUIRE(m->reads_idle());
                          REQUIRE(comes_to_rest(*m));
                          CHECK(m->state().tracking == tracking);
                      }

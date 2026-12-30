@@ -17,6 +17,7 @@
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -29,6 +30,7 @@
 #include "driver_rig.h"
 #include "fake_celestron_cgx_mount.h"
 #include "fake_task_clock.h"
+#include "mount_scenarios.h"
 
 namespace {
 using namespace std::chrono_literals;
@@ -61,8 +63,6 @@ void connect_and_home(FakeCelestronCgxMount& mount, alpacacore::TelescopeDriver&
     REQUIRE(wait_until([&] { return driver.get_at_home() && !driver.get_slewing(); }));
 }
 
-Payload last_rate(const FakeCelestronCgxMount& mount, std::uint8_t axis) { return mount.last_rate_command(axis); }
-
 const Payload kSidereal{0x06, 0xff, 0xff};
 const Payload kStopped{0x06, 0, 0, 0};
 }  // namespace
@@ -82,16 +82,16 @@ TEST_CASE("Celestron CGX MoveAxis - Polar Align's 3 deg/s turn moves RA, stops, 
     CHECK(driver->get_axis_rate_ranges(2).empty());
 
     driver->move_axis(0, 3.0);
-    CHECK(last_rate(mount, 0x10) == Payload{0x07, 0xa8, 0xc0});  // 43200 quarter arcseconds per second
+    CHECK(mount.last_rate_command(0x10) == Payload{0x07, 0xa8, 0xc0});  // 43200 quarter arcseconds per second
     CHECK(driver->get_slewing());
     CHECK(driver->get_tracking());
     CHECK_FALSE(driver->get_at_home());
     driver->move_axis(0, -3.0);
-    CHECK(last_rate(mount, 0x10) == Payload{0x06, 0xa8, 0xc0});
+    CHECK(mount.last_rate_command(0x10) == Payload{0x06, 0xa8, 0xc0});
 
     driver->move_axis(0, 0.0);
     CHECK(wait_until([&] { return !driver->get_slewing(); }));
-    CHECK(last_rate(mount, 0x10) == kSidereal);
+    CHECK(mount.last_rate_command(0x10) == kSidereal);
     CHECK(driver->get_tracking());
     driver->set_connected(false);
 }
@@ -109,9 +109,9 @@ TEST_CASE("Celestron CGX MoveAxis - refused unless homed, unparked and in range 
 
     mount.set_auto_complete_motions(true);
     driver->set_connected(true);
-    const auto sent = last_rate(mount, 0x10);
+    const auto sent = mount.last_rate_command(0x10);
     CHECK(code_of([&] { driver->move_axis(0, 1.0); }) == AlpacaError::InvalidOperation);
-    CHECK(last_rate(mount, 0x10) == sent);
+    CHECK(mount.last_rate_command(0x10) == sent);
     CHECK_FALSE(driver->get_slewing());
 
     driver->park();
@@ -130,19 +130,19 @@ TEST_CASE("Celestron CGX MoveAxis - a Tracking write during a move wins and leav
     driver->set_tracking(true);
 
     driver->move_axis(0, 1.0);
-    const auto moving = last_rate(mount, 0x10);
+    const auto moving = mount.last_rate_command(0x10);
     driver->set_tracking(false);
-    CHECK(last_rate(mount, 0x10) == moving);
+    CHECK(mount.last_rate_command(0x10) == moving);
     driver->move_axis(0, 0.0);
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
     CHECK_FALSE(driver->get_tracking());
-    CHECK(last_rate(mount, 0x10) == kStopped);
+    CHECK(mount.last_rate_command(0x10) == kStopped);
 
     driver->move_axis(1, 1.0);
-    const auto dec_moving = last_rate(mount, 0x11);
+    const auto dec_moving = mount.last_rate_command(0x11);
     driver->set_tracking(true);
-    CHECK(last_rate(mount, 0x11) == dec_moving);
-    CHECK(last_rate(mount, 0x10) == kSidereal);
+    CHECK(mount.last_rate_command(0x11) == dec_moving);
+    CHECK(mount.last_rate_command(0x10) == kSidereal);
     driver->move_axis(1, 0.0);
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
     CHECK(driver->get_tracking());
@@ -158,17 +158,17 @@ TEST_CASE("Celestron CGX MoveAxis - stopping one of two axes leaves the other mo
     driver->set_tracking(true);
     driver->move_axis(0, 2.0);
     driver->move_axis(1, 2.0);
-    const auto dec_moving = last_rate(mount, 0x11);
+    const auto dec_moving = mount.last_rate_command(0x11);
 
     driver->move_axis(0, 0.0);
-    CHECK(last_rate(mount, 0x10) == kSidereal);
-    CHECK(last_rate(mount, 0x11) == dec_moving);
+    CHECK(mount.last_rate_command(0x10) == kSidereal);
+    CHECK(mount.last_rate_command(0x11) == dec_moving);
     CHECK(driver->get_slewing());
     CHECK(code_of([&] { driver->pulse_guide(0, 100); }) == AlpacaError::InvalidOperation);
 
     driver->abort_slew();
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
-    CHECK(last_rate(mount, 0x11) == kStopped);
+    CHECK(mount.last_rate_command(0x11) == kStopped);
     driver->set_connected(false);
 }
 
@@ -181,20 +181,30 @@ TEST_CASE("Celestron CGX MoveAxis - Park, a slew and a Disconnect stop a running
     driver->move_axis(1, 2.0);
     SECTION("Park") {
         driver->park();
-        CHECK(last_rate(mount, 0x11) == kStopped);
+        CHECK(mount.last_rate_command(0x11) == kStopped);
         CHECK(wait_until([&] { return driver->get_at_park() && !driver->get_slewing(); }));
+        driver->set_connected(false);
+    }
+    SECTION("Slew") {
+        driver->set_tracking(true);
+        mount.set_auto_complete_motions(false);
+        driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() + 23.0, 24.0), 25.0);
+        CHECK(mount.last_rate_command(0x11) == kStopped);
+        REQUIRE(wait_until([&] { return mount.count_command(0x11, 0x02) > 0; }));
+        driver->abort_slew();
+        REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
         driver->set_connected(false);
     }
     SECTION("Disconnect") {
         driver->set_connected(false);
-        CHECK(last_rate(mount, 0x11) == kStopped);
+        CHECK(mount.last_rate_command(0x11) == kStopped);
         driver->set_connected(true);
         CHECK_FALSE(driver->get_slewing());
         driver->set_connected(false);
     }
     SECTION("the driver is destroyed") {
         driver.reset();
-        CHECK(last_rate(mount, 0x11) == kStopped);
+        CHECK(mount.last_rate_command(0x11) == kStopped);
     }
 }
 
@@ -205,10 +215,14 @@ TEST_CASE("Celestron CGX MoveAxis - refused while a slew or home runs, which goe
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount));
     connect_and_home(mount, *driver);
     mount.set_auto_complete_motions(false);
-    driver->find_home();
-    const auto before = last_rate(mount, 0x10);
+    SECTION("home") { driver->find_home(); }
+    SECTION("slew") {
+        driver->set_tracking(true);
+        driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() + 23.0, 24.0), 25.0);
+    }
+    const auto before = mount.last_rate_command(0x10);
     CHECK(code_of([&] { driver->move_axis(0, 1.0); }) == AlpacaError::InvalidOperation);
-    CHECK(last_rate(mount, 0x10) == before);
+    CHECK(mount.last_rate_command(0x10) == before);
     CHECK(driver->get_slewing());
     driver->abort_slew();
     CHECK(wait_until([&] { return !driver->get_slewing(); }));
@@ -235,7 +249,7 @@ TEST_CASE("Celestron CGX MoveAxis - the time limit stops a forgotten move and Sl
             return code_of([&] { static_cast<void>(driver->get_slewing()); }) == AlpacaError::DriverException;
         },
         20s));
-    CHECK(last_rate(mount, 0x10) == kSidereal);
+    CHECK(mount.last_rate_command(0x10) == kSidereal);
     driver->move_axis(0, 0.0);  // the client's own late stop clears the error
     CHECK_FALSE(driver->get_slewing());
 }
@@ -251,6 +265,52 @@ TEST_CASE("Celestron CGX MoveAxis - a start whose answer is lost still counts as
     CHECK(code_of([&] { driver->move_axis(1, 1.0); }) != 0);
     driver->abort_slew();
     static_cast<void>(wait_until([&] { return code_of([&] { static_cast<void>(driver->get_slewing()); }) == 0; }));
-    CHECK(last_rate(mount, 0x11) == kStopped);
+    CHECK(mount.last_rate_command(0x11) == kStopped);
     driver->set_connected(false);
 }
+
+// The native driver needs a home reference before a jog. Its AUX bridge models encoder angles, not the
+// equatorial targets of the NexStar sequence, so run the motor-rate scenarios on that bridge directly.
+namespace alpacacore::test {
+namespace {
+class CgxJogSequence final : public SteppedSequence {
+public:
+    CgxJogSequence() {
+        REQUIRE(mount_.ok());
+        const auto info = jog_info(mount_);
+        FakeMountMotionModel::Config config;
+        config.latitude_degrees = *info.site_latitude_degrees;
+        config.longitude_degrees = *info.site_longitude_degrees;
+        mount_.use_motion_model(sequence_motion(config, clock_));
+        driver_ = create_cgx_telescope_poll_held(0, info, clock_);
+    }
+
+private:
+    TelescopeDriver& driver() override { return *driver_; }
+    State state() override { return mount_.motion()->state(); }
+    double lst_hours() override { return driver().get_sidereal_time(); }
+    void connect() override {
+        SteppedSequence::connect();
+        call([&] { driver().find_home(); });
+        REQUIRE(until([&] { return !driver().get_slewing() && driver().get_at_home(); }));
+    }
+    void lose_link() override { mount_.sever_link(); }
+    void go_silent(bool on) override { mount_.set_muted(on); }
+    std::unique_ptr<TelescopeDriver> release_driver() override { return std::move(driver_); }
+    void miss_stops(bool on) override { REQUIRE_FALSE(on); }
+    void spoil_reply(Fault) override { FAIL("AUX faults need a command and motor address"); }
+
+    FakeCelestronCgxMount mount_;
+    std::unique_ptr<TelescopeDriver> driver_;
+    CgxClockCleanup cleanup_{driver_, clock_};
+};
+}  // namespace
+
+TEST_CASE("Celestron CGX - shared motion scenarios for MoveAxis (#4316)",
+          "[celestron][cgx][telescope][mount-scenarios]") {
+    MountScenarios::run(
+        [] { return std::make_unique<CgxJogSequence>(); },
+        {.only = {Scenario::AxisRatesAreMoveAxisRates, Scenario::DisconnectStopsJog, Scenario::RemovalStopsJog,
+                  Scenario::ShutdownStopsJog, Scenario::StopOneOfTwoJogs, Scenario::TrackingDuringJog}});
+}
+}  // namespace alpacacore::test
