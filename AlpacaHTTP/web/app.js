@@ -3616,6 +3616,8 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('astroasis-config').style.display = 'block';
     } else if (vendor === 'deepskydad') {
         document.getElementById('deepskydad-config').style.display = 'block';
+    } else if (vendor === 'pegasusastro') {
+        document.getElementById('pegasusastro-config').style.display = 'block';
     } else if (vendor === 'ioptron') {
         document.getElementById('ioptron-config').style.display = 'block';
         updateIoptronConfigFields();
@@ -5376,6 +5378,11 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (deviceData.connectionType !== 'serial') {
             const panelIndex = readOptionalNumber(formData, 'deepskydadPanelIndex');
             deviceData.panelIndex = panelIndex !== null ? panelIndex : 0;
+        }
+    } else if (deviceData.vendor === 'pegasusastro') {
+        if (deviceData.connectionType !== 'serial') {
+            const rotatorIndex = readOptionalNumber(formData, 'pegasusastroRotatorIndex');
+            deviceData.rotatorIndex = rotatorIndex !== null ? rotatorIndex : 0;
         }
     } else if (deviceData.vendor === 'astroasis') {
         if (!deviceData.hidPath) {

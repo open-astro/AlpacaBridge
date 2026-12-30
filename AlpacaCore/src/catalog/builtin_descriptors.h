@@ -51,6 +51,8 @@ void register_astroasis_schema(DeviceCatalog& catalog);
 void register_astroasis_factory(DeviceCatalog& catalog);
 void register_deepskydad_schema(DeviceCatalog& catalog);
 void register_deepskydad_factory(DeviceCatalog& catalog);
+void register_pegasusastro_schema(DeviceCatalog& catalog);
+void register_pegasusastro_factory(DeviceCatalog& catalog);
 void register_primalucelab_schema(DeviceCatalog& catalog);
 void register_primalucelab_factory(DeviceCatalog& catalog);
 void register_rainbowastro_schema(DeviceCatalog& catalog);
