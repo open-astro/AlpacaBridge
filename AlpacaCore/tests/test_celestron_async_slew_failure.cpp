@@ -103,11 +103,11 @@ std::unique_ptr<alpacacore::TelescopeDriver> make_driver(int port, alpacacore::u
 // step lands between two of its waits.
 bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred,
                    std::chrono::milliseconds step = std::chrono::milliseconds(250),
-                   std::chrono::seconds real_limit = std::chrono::seconds(60)) {
+                   std::chrono::seconds real_limit = std::chrono::seconds(60), std::size_t waiters = 1) {
     const auto deadline = Clock::now() + real_limit;
     while (Clock::now() < deadline) {
         if (pred()) return true;
-        clock.wait_for_waiters(1, std::chrono::milliseconds(100));
+        clock.wait_for_waiters(waiters, std::chrono::milliseconds(100));
         clock.advance(step);
         clock.wait_for_woken_settled(std::chrono::seconds(2));
     }
@@ -354,7 +354,9 @@ TEST_CASE("Celestron Tracking - Tracking=false during a slew's landing is not un
         },
         cel::SlewBodyStep::Landed);
     driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0);
-    REQUIRE(advance_until(clock, [&] { return landing.load(); }));
+    // The paused poll waits on the clock as well. With the body in an exchange the clock stands still, or the last frame
+    // ages until Slewing reads the link as lost.
+    REQUIRE(advance_until(clock, [&] { return landing.load(); }, 250ms, 60s, 2));
 
     auto off = std::async(std::launch::async, [&] { driver->set_tracking(false); });
     REQUIRE(tracking_off.wait_entered());
@@ -364,7 +366,7 @@ TEST_CASE("Celestron Tracking - Tracking=false during a slew's landing is not un
     std::this_thread::sleep_for(300ms);
     tracking_off.release();
     REQUIRE_NOTHROW(off.get());
-    REQUIRE(advance_until(clock, [&] { return !driver->get_slewing(); }));
+    REQUIRE(wait_until([&] { return !driver->get_slewing(); }, 60s));
 
     std::vector<int> modes;
     {
