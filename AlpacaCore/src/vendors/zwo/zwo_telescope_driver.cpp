@@ -2662,9 +2662,11 @@ private:
                                 // #3921: the mount may run this GOTO, so it gets the time limit of an accepted one,
                                 // and the stop check sends the ":Q" again (started below, after fail()).
                                 std::lock_guard<std::mutex> lock(mutex_);
-                                goto_bound_claim_ = claim;
-                                goto_accepted_at_ = clock_.now();
-                                if (goto_claim_ == claim) request_unsent_stop_locked();
+                                if (goto_claim_ == claim) {
+                                    goto_bound_claim_ = claim;
+                                    goto_accepted_at_ = clock_.now();
+                                    request_unsent_stop_locked();
+                                }
                                 throw;
                             }
                             std::lock_guard<std::mutex> lock(mutex_);
