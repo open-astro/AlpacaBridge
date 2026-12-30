@@ -406,12 +406,12 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the OpenWeather 
 
     DeviceConfig good;
     good.set("apiKey", std::string{"0123456789abcdef"});
-    good.set("latitude", 48.07);
-    good.set("longitude", 11.62);
+    good.set("latitude", 52.52);
+    good.set("longitude", 13.405);
     CHECK_FALSE(catalog.normalize(kOpenWeatherKey, good, Source::Api).rejection.has_value());
 
     DeviceConfig no_key;
-    no_key.set("latitude", 48.07);
+    no_key.set("latitude", 52.52);
     CHECK(catalog.normalize(kOpenWeatherKey, no_key, Source::Api).rejection.has_value());
 
     for (const auto& [key, value] :
@@ -447,13 +447,13 @@ TEST_CASE(
     CHECK(v->available);
     DeviceConfig config;
     config.set("apiKey", std::string{"0123456789abcdef"});
-    config.set("latitude", 48.07);
-    config.set("longitude", 11.62);
+    config.set("latitude", 52.52);
+    config.set("longitude", 13.405);
     const auto driver =
         catalog.create(kOpenWeatherKey, catalog.normalize(kOpenWeatherKey, config, Source::Api).config, 4);
     REQUIRE(driver);
     CHECK(driver->get_device_number() == 4);
-    CHECK(driver->get_description() == "OpenWeather current weather at 48.0700, 11.6200");
+    CHECK(driver->get_description() == "OpenWeather current weather at 52.5200, 13.4050");
 
     config.set("apiKey", std::string{});
     try {
