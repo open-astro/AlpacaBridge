@@ -151,6 +151,11 @@
 #include "fake_gemini_focuser.h"
 #include "fake_gemini_pdh.h"
 #endif
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+#include <alpacacore/vendor/pegasusastro/pegasusastro_rotator_driver.h>
+
+#include "fake_pegasusastro_falcon.h"
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #include <alpacacore/vendor/deepskydad/deepskydad_covercalibrator_driver.h>
 
@@ -3456,6 +3461,33 @@ Tier2Host tier2_host_skywatcher_switch() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+Tier2Host tier2_host_pegasusastro_rotator() {
+    Tier2Host h{"pegasusastro_rotator",
+                "pegasusastro",
+                "rotator",
+                "fake_pegasusastro_falcon.h",
+                DeviceType::Rotator,
+                "pegasusastro_rotator",
+                {},
+                true,
+                {},
+                ""};
+    h.connectable = [](bool hold) {
+        auto fake = std::make_shared<alpacacore::test::FakePegasusFalcon>();
+        if (hold) fake->hold_next_reply(kHold);
+        return host_over(fake, [](const alpacacore::test::FakePegasusFalcon& f) -> std::unique_ptr<AlpacaDriver> {
+            return alpacacore::vendor::pegasusastro::create_pegasusastro_rotator(0, f.slave_path());
+        });
+    };
+    h.failing = []() {
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::pegasusastro::create_pegasusastro_rotator(0, kAbsentPort);
+        return hosted;
+    };
+    return h;
+}
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 Tier2Host tier2_host_deepskydad_covercalibrator() {
     Tier2Host h{"deepskydad_covercalibrator",
@@ -5092,6 +5124,11 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
 #else
 #define CS2_ALLSKY(X)
 #endif
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+#define CS2_PEGASUSASTRO(X) X(pegasusastro_rotator, PRB)
+#else
+#define CS2_PEGASUSASTRO(X)
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #define CS2_DEEPSKYDAD(X) X(deepskydad_covercalibrator, PRB)
 #else
@@ -5168,6 +5205,7 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
     CS2_OPENWEATHER(X) \
     CS2_ALLSKY(X) \
     CS2_DEEPSKYDAD(X) \
+    CS2_PEGASUSASTRO(X) \
     CS2_GEMINI(X) \
     CS2_QHY(X) \
     CS2_TOUPTEK(X) \
@@ -5959,6 +5997,20 @@ Tier3Recipe tier3_recipe_primalucelab_rotator() {
             "FakePrimaLuceLab::set_silent(true) mid-move"};
 }
 #endif
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+// The motor keeps running, then every FA goes unanswered. Falsified by: get_is_moving() answering the frame while the
+// poll's fault is latched (pegasusastro_rotator_driver.cpp, the module's served()).
+Tier3Recipe tier3_recipe_pegasusastro_rotator() {
+    using Fake = alpacacore::test::FakePegasusFalcon;
+    return {[](Hosted& hosted) {
+                t3_fake<Fake>(hosted).set_manual_moves(true);
+                dynamic_cast<alpacacore::RotatorDriver&>(*hosted.driver).move_absolute(90.0);
+            },
+            [](Hosted& hosted) { t3_fake<Fake>(hosted).set_muted(true); },
+            [](Hosted& hosted) { t3_fake<Fake>(hosted).set_muted(false); },
+            "FakePegasusFalcon::set_muted(true) mid-move"};
+}
+#endif
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 // Oasis: the device keeps reporting "moving", then the state poll goes unanswered. Falsified by: the status poll
 // clearing IsMoving when the 0x32 read times out.
@@ -6609,6 +6661,11 @@ Tier3Recipe tier3_recipe_gphoto_camera() {
 #else
 #define CT3_ONSTEP(X)
 #endif
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+#define CT3_PEGASUSASTRO(X) X(pegasusastro_rotator, OK)
+#else
+#define CT3_PEGASUSASTRO(X)
+#endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
 #define CT3_PRIMALUCELAB(X) X(primalucelab_focuser, OK) X(primalucelab_rotator, OK)
 #else
@@ -6689,6 +6746,7 @@ Tier3Recipe tier3_recipe_gphoto_camera() {
     CT3_ASTROASIS(X) \
     CT3_REMOTEALPACA(X) \
     CT3_PRIMALUCELAB(X) \
+    CT3_PEGASUSASTRO(X) \
     CT3_GEMINI(X) \
     CT3_WANDERERASTRO(X) \
     CT3_ZWO(X) \
@@ -6777,6 +6835,7 @@ const std::vector<std::string>& name_brands_of(const std::string& vendor) {
         {"bisque", {"Bisque"}},
         {"celestron", {"Celestron"}},
         {"deepskydad", {"Deep Sky Dad"}},
+        {"pegasusastro", {"Pegasus Astro"}},
         {"gemini", {"Gemini"}},
         {"gphoto",
          {"GPhoto", "Canon", "Nikon", "Sony", "Fuji", "Panasonic", "Olympus", "OM", "Pentax", "Leica", "Kodak", "Sigma",
@@ -7227,6 +7286,9 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
 #endif
 #ifdef ALPACACORE_ENABLE_ALLSKY
     CS2_ENABLED("allsky")
+#endif
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+    CS2_ENABLED("pegasusastro")
 #endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
     CS2_ENABLED("deepskydad")
@@ -8191,6 +8253,21 @@ std::unique_ptr<SnapshotRig> snapshot_rig_svbony_focuser() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+// Recipe of test_pegasusastro_rotator.cpp: a muted unit holds the frame (each poll waits out its reply timeout).
+std::unique_ptr<SnapshotRig> snapshot_rig_pegasusastro_rotator() {
+    auto rig_owner = std::make_unique<SnapshotRig>();
+    SnapshotRig& rig = *rig_owner;
+    auto fake = std::make_shared<alpacacore::test::FakePegasusFalcon>();
+    rig.fake = fake;
+    rig.driver = alpacacore::vendor::pegasusastro::create_pegasusastro_rotator(0, fake->slave_path(), *rig.clock);
+    rig.driver->set_connected(true);
+    rig.await_poll();
+    rig.hold_frame = [fake] { fake->set_muted(true); };
+    return rig_owner;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 // Recipe of test_deepskydad_covercalibrator.cpp: a muted panel holds the frame (each poll waits out its reply timeout).
 std::unique_ptr<SnapshotRig> snapshot_rig_deepskydad_covercalibrator() {
@@ -8695,6 +8772,11 @@ std::unique_ptr<SnapshotRig> snapshot_rig_jackery_switch() {
 #else
 #define CS3_JACKERY(X)
 #endif
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+#define CS3_PEGASUSASTRO(X) X(pegasusastro_rotator, snapshot_rotator_getters())
+#else
+#define CS3_PEGASUSASTRO(X)
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #define CS3_DEEPSKYDAD(X) X(deepskydad_covercalibrator, snapshot_covercalibrator_getters())
 #else
@@ -8712,7 +8794,7 @@ std::unique_ptr<SnapshotRig> snapshot_rig_jackery_switch() {
 #endif
 #define CONTRACT_SWEEP_SNAPSHOT_ADOPTERS(X) \
     CS3_ZWO(X) CS3_SKYWATCHER(X) CS3_CELESTRON(X) CS3_BISQUE(X) CS3_SYNSCAN(X) CS3_IOPTRON(X) CS3_ONSTEP(X) CS3_GEMINI(X) CS3_QHY(X) CS3_SVBONY_FOCUSER(X) \
-        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X) CS3_PRIMALUCELAB(X) CS3_JACKERY(X) CS3_RAINBOWASTRO(X)
+        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X) CS3_PRIMALUCELAB(X) CS3_JACKERY(X) CS3_RAINBOWASTRO(X) CS3_PEGASUSASTRO(X)
 // clang-format on
 
 // Every getter must answer on the live link first: a getter that throws here is a setup defect of the hook,

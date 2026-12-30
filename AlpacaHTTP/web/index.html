@@ -177,6 +177,7 @@
                         <option value="iguider">iOptron iGuider</option>
                         <option value="ifr">iOptron iFR</option>
                         <option value="jackery">Jackery</option>
+                        <option value="pegasusastro">Pegasus Astro</option>
                         <option value="playerone">Player One</option>
                         <option value="primalucelab">PrimaLuceLab</option>
                         <option value="onstep">OnStep</option>
@@ -233,6 +234,35 @@
                         <label for="deepskydad-port-path">Serial Port:</label>
                         <input type="text" id="deepskydad-port-path" name="deepskydadPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="trim" data-config-blank="default">
                         <small>The panel appears as /dev/ttyACM0 (or a /dev/serial/by-id/... path).</small>
+                    </div>
+                </div>
+
+                <!-- Pegasus Astro Falcon Rotator v2 -->
+                <div id="pegasusastro-config" data-vendor="pegasusastro" data-device-type="rotator" class="vendor-config" style="display: none;">
+                    <h3>Pegasus Astro Falcon Rotator v2</h3>
+                    <p><small>M68 rotator on its USB-C port, which also powers it. The rotator keeps its own 220 degree cable
+                       limit, so a move can go the long way round and take several minutes. Reverse and Sync are stored
+                       here and survive a restart; the rotator's own settings are never changed. Close Pegasus Astro's
+                       software before you connect.</small></p>
+
+                    <div class="form-group">
+                        <label for="pegasusastro-connection-type">Connection Type:</label>
+                        <select id="pegasusastro-connection-type" name="pegasusastroConnectionType" data-config-key="connectionType" data-config-save="dom" data-config-blank="default">
+                            <option value="auto" selected>Auto-detect (recommended)</option>
+                            <option value="serial">Serial (USB) - manual port</option>
+                        </select>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="pegasusastro-rotator-index">Rotator Index:</label>
+                        <input type="number" id="pegasusastro-rotator-index" name="pegasusastroRotatorIndex" data-config-key="rotatorIndex" value="0" min="0" data-config-save="manual">
+                        <small>0-based index if several rotators are detected. Usually 0.</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="pegasusastro-port-path">Serial Port:</label>
+                        <input type="text" id="pegasusastro-port-path" name="pegasusastroPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="trim" data-config-blank="default">
+                        <small>The rotator appears as /dev/ttyACM0 (or a /dev/serial/by-id/... path).</small>
                     </div>
                 </div>
 
