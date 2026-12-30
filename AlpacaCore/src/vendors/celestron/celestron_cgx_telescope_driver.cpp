@@ -654,6 +654,8 @@ private:
     void keep_move_axis_cap_outcome(const util::MoveAxisCap::Ticket& ticket, util::MoveAxisCap::Outcome outcome,
                                     const std::string& text);
     void start_stop_operation(bool unpark);
+    void start_stop_locked(bool unpark);  // holds motion_start_mutex_ throughout selection and dispatch
+    bool jogging_locked() const { return jogging_[0] || jogging_[1]; }
     void run_stop_operation(util::OperationContext& context);
     // `lock` is the caller's held mutex_ lock: the tracking exchanges run with it dropped.
     void set_tracking_locked(bool tracking, std::unique_lock<std::mutex>& lock);
@@ -1261,7 +1263,7 @@ void CelestronCgxTelescopeDriver::teardown_locked() {
     bool jogged = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        jogged = jogging_[0] || jogging_[1];
+        jogged = jogging_locked();
         // The stop below verifies the axes, or the next Connect does when the link is gone.
         if (jogged) motion_state_unverified_ = true;
         move_axis_cap_.cancel_all();
@@ -1833,8 +1835,8 @@ void CelestronCgxTelescopeDriver::set_site_elevation(double elevation) {
 void CelestronCgxTelescopeDriver::require_site_change_allowed_locked() const {
     // Caller holds motion_start_mutex_ and mutex_. Refuse rather than cancelling
     // a guide or changing the coordinate frame underneath an active operation.
-    if (motion_transition_ || disconnecting_ || slew_in_progress_ || stop_pending_ || motion_slot_.running() ||
-        pulse_running() || stop_slot_.running())
+    if (motion_transition_ || disconnecting_ || slew_in_progress_ || jogging_locked() || stop_pending_ ||
+        motion_slot_.running() || pulse_running() || stop_slot_.running())
         throw AlpacaException("Cannot change Celestron CGX site coordinates while motion is in progress",
                               AlpacaError::InvalidOperation);
 }
@@ -1872,7 +1874,7 @@ bool CelestronCgxTelescopeDriver::get_slewing() const {
     if (const auto failure = motion_slot_.last_failure())
         throw AlpacaException("Celestron CGX motion failed: " + *failure, AlpacaError::DriverException);
     if (!jog_error_.empty()) throw AlpacaException(jog_error_, AlpacaError::DriverException);
-    return slew_in_progress_ || motion_slot_.running() || jogging_[0] || jogging_[1];
+    return slew_in_progress_ || motion_slot_.running() || jogging_locked();
 }
 double CelestronCgxTelescopeDriver::get_target_declination() const {
     require_connected();
@@ -2106,7 +2108,7 @@ void CelestronCgxTelescopeDriver::sync_to_coordinates(double ra, double dec) {
     MotionTransition transition(*this);
     std::unique_lock<std::mutex> lock(mutex_);
     if (parked_) throw AlpacaException("Cannot sync while parked", AlpacaError::InvalidWhileParked);
-    if (jogging_[0] || jogging_[1])
+    if (jogging_locked())
         throw AlpacaException("Cannot sync while MoveAxis is moving an axis", AlpacaError::InvalidOperation);
     if (!reference_valid_locked())
         throw AlpacaException("Run FindHome before SyncToCoordinates", AlpacaError::InvalidOperation);
@@ -2298,8 +2300,10 @@ void CelestronCgxTelescopeDriver::start_move_axis(int axis, double rate) {
 }
 
 void CelestronCgxTelescopeDriver::stop_move_axis(int axis) {
+    // A new jog on the other axis must not slip between the axis check and a two-axis stop.
+    std::lock_guard<std::mutex> start_lock(motion_start_mutex_);
+    require_connected();
     {
-        std::lock_guard<std::mutex> start_lock(motion_start_mutex_);
         std::unique_lock<std::mutex> lock(mutex_);
         const auto index = static_cast<std::size_t>(axis);
         if (stop_pending_) return;  // that stop is for both axes
@@ -2318,7 +2322,7 @@ void CelestronCgxTelescopeDriver::stop_move_axis(int axis) {
             return;
         }
     }
-    start_stop_operation(false);  // the verified stop of AbortSlew, which restores tracking
+    start_stop_locked(false);  // the verified stop of AbortSlew, which restores tracking
 }
 
 void CelestronCgxTelescopeDriver::send_axis_rate_stop(int axis) {
@@ -2430,6 +2434,10 @@ void CelestronCgxTelescopeDriver::abort_slew() { start_stop_operation(false); }
 void CelestronCgxTelescopeDriver::start_stop_operation(bool unpark) {
     require_connected();
     std::lock_guard<std::mutex> start_lock(motion_start_mutex_);
+    start_stop_locked(unpark);
+}
+
+void CelestronCgxTelescopeDriver::start_stop_locked(bool unpark) {
     require_connected();
     if (disconnecting_) throw AlpacaException("Celestron CGX is disconnecting", AlpacaError::InvalidOperation);
     {
@@ -2439,9 +2447,6 @@ void CelestronCgxTelescopeDriver::start_stop_operation(bool unpark) {
             unpark_after_stop_ = unpark_after_stop_ || unpark;
             return;
         }
-    }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
         stop_pending_ = true;
         unpark_after_stop_ = unpark;
     }

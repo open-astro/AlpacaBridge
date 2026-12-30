@@ -86,6 +86,7 @@ TEST_CASE("Celestron CGX MoveAxis - Polar Align's 3 deg/s turn moves RA, stops, 
     CHECK(driver->get_slewing());
     CHECK(driver->get_tracking());
     CHECK_FALSE(driver->get_at_home());
+    CHECK(code_of([&] { driver->set_site_latitude(-30.0); }) == AlpacaError::InvalidOperation);
     driver->move_axis(0, -3.0);
     CHECK(mount.last_rate_command(0x10) == Payload{0x06, 0xa8, 0xc0});
 
@@ -140,6 +141,7 @@ TEST_CASE("Celestron CGX MoveAxis - a Tracking write during a move wins and leav
 
     driver->move_axis(1, 1.0);
     const auto dec_moving = mount.last_rate_command(0x11);
+    CHECK(code_of([&] { driver->set_site_longitude(120.0); }) == AlpacaError::InvalidOperation);
     driver->set_tracking(true);
     CHECK(mount.last_rate_command(0x11) == dec_moving);
     CHECK(mount.last_rate_command(0x10) == kSidereal);
