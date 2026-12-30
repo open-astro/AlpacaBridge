@@ -2583,10 +2583,12 @@ void CelestronCgxTelescopeDriver::stop_axes_checked(std::chrono::milliseconds ve
             break;
         }
     }
+    std::array<bool, 2> jogs;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         tracking_ = false;
         tracking_state_valid_ = stop_acknowledged;
+        jogs = jogging_;
     }
     std::exception_ptr verification_failure;
     // Over TCP one status poll of both axes can take one recovered re-send (6-8 exchanges at the WiFi p99 of 33 ms plus
@@ -2595,7 +2597,7 @@ void CelestronCgxTelescopeDriver::stop_axes_checked(std::chrono::milliseconds ve
         clock_.now() + verification_budget + (tcp_ ? kTcpStopVerifyAllowance : std::chrono::milliseconds{0});
     // A status can read done while an axis still moves (#2411). Each axis's angle is taken from its first read, so the
     // check never meets the encoder wrap.
-    util::StillnessCheck still(clock_.now());
+    util::StopVerifier verifier(clock_.now(), verification_budget);
     std::optional<std::pair<std::uint32_t, std::uint32_t>> first_encoders;
     const auto axis_degrees = [](std::uint32_t encoder, std::uint32_t origin) {
         return signed_cgx_encoder_delta(encoder, origin) * 360.0 / kCgxEncoderStepsPerRevolution;
@@ -2624,9 +2626,21 @@ void CelestronCgxTelescopeDriver::stop_axes_checked(std::chrono::milliseconds ve
                 if (!first_encoders) first_encoders = std::pair{ra_encoder, dec_encoder};
                 const util::MountPosition axes_angle{axis_degrees(ra_encoder, first_encoders->first) / 15.0,
                                                      axis_degrees(dec_encoder, first_encoders->second)};
-                if (!still.feed(util::PositionReading{axes_angle, clock_.now()})) {
+                const auto now = clock_.now();
+                const auto step =
+                    verifier.feed(now, util::MotionStatusReading{false, now}, util::PositionReading{axes_angle, now});
+                if (step != util::StopStep::Verified) {
                     pending_status =
                         "Celestron CGX did not confirm that both motor axes stopped: the encoders still move";
+                }
+                // On the rig a -4 deg/s jog slowed, then accelerated again after both stop ACKs (#4316).
+                // Repeat only the absolute zero rate on the jog axes. The stop still owns both axes and
+                // the original deadline holds. Never send another GOTO, home or nonzero rate here.
+                if (step == util::StopStep::Resend && now < stop_deadline && (jogs[0] || jogs[1])) {
+                    for (const int axis : {0, 1}) {
+                        if (jogs[axis]) send_axis_rate_stop(axis);
+                    }
+                    verifier.stop_resent(clock_.now());
                 }
             } catch (...) {
                 verification_failure = std::current_exception();

@@ -97,6 +97,24 @@ TEST_CASE("Celestron CGX MoveAxis - Polar Align's 3 deg/s turn moves RA, stops, 
     driver->set_connected(false);
 }
 
+TEST_CASE("Celestron CGX MoveAxis - an acknowledged stop with continued encoder travel gets another zero rate (#4316)",
+          "[celestron][cgx][telescope][moveaxis]") {
+    FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount));
+    connect_and_home(mount, *driver);
+    driver->move_axis(0, -4.0);
+    const auto sent = mount.count_command(0x10, 0x06);
+    // The status reads done, but the encoder keeps moving through the first verification round.
+    mount.set_post_stop_motion_reads(0x10, 60, 1000);
+    driver->move_axis(0, 0.0);
+    REQUIRE(wait_until([&] { return !driver->get_slewing(); }, 5s));
+    CHECK(mount.count_command(0x10, 0x06) > sent + 1);
+    mount.set_post_stop_motion_reads(0x10, 0, 0);
+    CHECK(mount.last_rate_command(0x10) == kStopped);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron CGX MoveAxis - refused unless homed, unparked and in range (#4316)",
           "[celestron][cgx][telescope][moveaxis]") {
     FakeCelestronCgxMount mount;

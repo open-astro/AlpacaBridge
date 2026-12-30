@@ -1464,9 +1464,13 @@ private:
                                                       AlpacaError::InvalidValue);
                              }
                          }
-                         m.call([&] { m.driver().move_axis(axis, high); });
-                         m.call([&] { m.driver().move_axis(axis, 0.0); });
-                         REQUIRE(m.until([&] { return stopped(m); }));
+                         // The CGX stopped at +4 deg/s but resumed motion after the -4 deg/s stop (#4316).
+                         for (double rate : {high, -high}) {
+                             CAPTURE(rate);
+                             m.call([&] { m.driver().move_axis(axis, rate); });
+                             m.call([&] { m.driver().move_axis(axis, 0.0); });
+                             REQUIRE(m.until([&] { return stopped(m); }));
+                         }
                          below = high;
                      }
                      require_alpaca_error([&] { m.driver().move_axis(axis, below * 1.5); }, AlpacaError::InvalidValue);
