@@ -1748,7 +1748,9 @@ private:
     }
 
     // #2719: true while a "complete" read with the mount at `at` may predate the motion (kSlewStartGrace): the
-    // mount is off its target and either far from it, still at the slew's start, or at a start nobody knows.
+    // mount is off its target and either far from it, still at the slew's start, or at a start nobody knows. By the
+    // angle of the axes, not util::landing_miss_arcsec(): near the pole the RA axis can still have a long way to turn
+    // to a target a few arcsec away on the sky (#4147). A landing there waits for the end of the grace, as before.
     bool complete_predates_motion_locked(const util::MountPosition& at, const util::MountPosition& target) const {
         if (clock_.now() - slew_started_at_ >= kSlewStartGrace) {
             return false;
@@ -2099,7 +2101,7 @@ private:
     static std::string far_miss_text(const char* who, const util::MountPosition& at,
                                      const util::MountPosition& target) {
         return std::string(who) + ": the mount came to rest " +
-               std::to_string(static_cast<int>(util::axis_miss_arcsec(at, target))) +
+               std::to_string(static_cast<int>(util::landing_miss_arcsec(at, target))) +
                " arcsec from its target, more than the " +
                std::to_string(static_cast<int>(util::kLandingFarMissArcsec)) + " arcsec a landing allows";
     }
