@@ -19,9 +19,11 @@ name: PR body
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
-  # These checks are required on main, and the queue needs a result for each
-  # one on the merge commit. The body was judged on the PR, so every job skips
-  # here; a skipped job satisfies a required check.
+  # No ruleset requires these checks: they hold by convention (nobody queues a
+  # PR while one is red). This trigger stays so that the ruleset can require
+  # them later: the queue then needs a result for each one on the merge commit.
+  # The body was judged on the PR, so every job skips here; a skipped job
+  # satisfies a required check.
   merge_group:
     types: [checks_requested]
 
