@@ -99,6 +99,7 @@ double magnus_dew_point(double temperature_c, double humidity_pct);
 std::optional<std::string_view> json_object_block(std::string_view payload, std::string_view key);
 
 /// The number value of "key" in a JSON object body, or NaN when the key is missing or its value is not a number.
+/// Takes the first "key" at any depth: where a nested object may hold the same key, pass that object's own block.
 double json_number_field(std::string_view block, std::string_view key);
 
 }  // namespace alpacacore::util
