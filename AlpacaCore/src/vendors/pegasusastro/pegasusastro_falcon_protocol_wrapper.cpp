@@ -48,13 +48,13 @@ constexpr const char* kLog = "PegasusAstro";
 #ifndef _WIN32
 void configure_line(struct termios& tty) { util::make_raw_8n1(tty, B115200); }
 
-util::ReadSpec line_spec() {
+util::ReadResult read_line(util::SerialLink& link, int timeout_ms) {
     util::ReadSpec spec;
     spec.stop = util::ReadSpec::Stop::Terminator;
     spec.terminators = "\n";
     spec.skip = "\r";
     spec.max_len = kMaxReplyLen;
-    return spec;
+    return util::read_until(link, spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
 }
 #endif
 
@@ -104,8 +104,7 @@ bool probe_link(util::SerialLink& link, std::string& device_id) {
         std::this_thread::sleep_for(std::chrono::milliseconds(attempt == 0 ? 100 : 800));
         tcflush(link.fd(), TCIOFLUSH);
         if (!link.write_all(std::string("F#\n"))) return false;
-        auto r = util::read_until(
-            link, line_spec(), std::chrono::steady_clock::now() + std::chrono::milliseconds(kHandshakeReadTimeoutMs));
+        auto r = read_line(link, kHandshakeReadTimeoutMs);
         if (r.outcome != util::ReadOutcome::Terminator) continue;
         r.bytes.pop_back();  // the terminator
         if (is_falcon_v2_id(r.bytes)) {
@@ -327,8 +326,7 @@ private:
             if (link_.lost()) fail_link_locked();
             throw AlpacaException("Falcon Rotator v2 write failed", AlpacaError::DriverException);
         }
-        auto r = util::read_until(link_, line_spec(),
-                                  std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
+        auto r = read_line(link_, timeout_ms);
         switch (r.outcome) {
             case util::ReadOutcome::Terminator:
                 break;
