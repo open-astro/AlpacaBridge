@@ -339,7 +339,7 @@ command channel. Nothing scans the network; the host is typed in.
   shape of a coordinate or a rate (`is_status_frame()`), one failed exchange, because it has no `g` and would end a
   running `MoveAxis` (#3811).
 - **Rig check**: the TeSeek HM-17 (OnStepX 10.23a) passed ConformU over Wi-Fi (Smart Web Server, port 9998) on
-  the 7.0 code (#3450, `AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-wifi.txt`). Ethernet is not rig-checked
+  `main` at `ec0d3a351` (#3923, `AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-wifi.txt`), and earlier on the 7.0 code (#3450). Ethernet is not rig-checked
   yet; it is tracked in the OnStep test plan, #2126. Tests: the `OnStep network -` cases in `test_onstep_link_loss.cpp`, the TCP hangup cases in
   `test_onstep_telescope.cpp` and `test_mount_read_until_hangup.cpp`, and the catalog cases in
   `test_catalog_builtins.cpp`. The `[stress]` test and most of the telescope tests run over this link
