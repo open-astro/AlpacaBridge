@@ -29,7 +29,7 @@ void run_catalog_and_attached_devices() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 71);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 72);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build
@@ -198,6 +198,13 @@ void run_catalog_and_attached_devices() {
             }
             if (entry.value("vendor", "") == "weewx") {
 #ifdef ALPACACORE_ENABLE_WEEWX
+                entry["available"] = true;
+#else
+                entry["available"] = false;
+#endif
+            }
+            if (entry.value("vendor", "") == "openmeteo") {
+#ifdef ALPACACORE_ENABLE_OPENMETEO
                 entry["available"] = true;
 #else
                 entry["available"] = false;

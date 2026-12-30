@@ -753,7 +753,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - a Refresh that outlives the 
 }
 
 // A poll fetch a Disconnect overtakes changes nothing: its reply is neither committed nor counted.
-// Falsified by: openweather_observingconditions_driver.cpp poll_loop() without its stop_reason() check after the
+// Falsified by: http_weather_driver.cpp poll_loop() without its stop_reason() check after the
 // fetch (the overtaken reply clears the standing fault and logs "OpenWeather feed restored").
 TEST_CASE("OpenWeather ObservingConditions Driver - a poll fetch a Disconnect overtakes changes nothing",
           "[openweather]") {
@@ -984,7 +984,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - the poll logs failures, the 
 
 // Decision 0009 rule 3: the poll that loses the feed stamps it once on the task clock, a later read of the lost feed
 // does not move the stamp, and the next Connect consumes it.
-// Falsified by: openweather_observingconditions_driver.cpp note_poll_failure() delete the link_lost_at_.note(now) call
+// Falsified by: http_weather_driver.cpp note_poll_failure() delete the link_lost_at_.note(now) call
 // (no stamp at the loss), or set_connected() not consuming the stamp on Connect (the last case finds the second
 // loss's).
 TEST_CASE(
@@ -1062,7 +1062,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - the test seams refuse anothe
 
 // #3922: a Refresh whose fetch started before a poll's and ends after it serves nothing: the poll's newer reply stays,
 // and so does a fault latched since. The poll runs inside the Refresh's fetch, so the order is fixed.
-// Falsified by: openweather_observingconditions_driver.cpp commit_snapshot_locked() without its fetch_serial check (the
+// Falsified by: http_weather_driver.cpp commit_snapshot_locked() without its fetch_serial check (the
 // Refresh puts 10 C back over 20 C and clears the fault).
 TEST_CASE("OpenWeather ObservingConditions Driver - a slow Refresh never overwrites a newer poll", "[openweather]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver

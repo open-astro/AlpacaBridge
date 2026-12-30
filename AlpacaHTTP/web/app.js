@@ -3662,6 +3662,8 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('playerone-config').style.display = 'block';
     } else if (vendor === 'weewx') {
         document.getElementById('weewx-config').style.display = 'block';
+    } else if (vendor === 'openmeteo') {
+        document.getElementById('openmeteo-config').style.display = 'block';
     } else if (vendor === 'openweather') {
         document.getElementById('openweather-config').style.display = 'block';
     } else if (vendor === 'conditions') {

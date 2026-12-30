@@ -66,7 +66,7 @@ Symbol: `transition_mutex_`
 | WandererAstro filter wheel |  | `AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_driver.cpp` | adopted |  | writes with no reply wait under `state_mutex_` (Alternatives rejected) |
 | WandererAstro rotator |  | `AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp` | adopted |  |  |
 | WeeWX observing conditions |  | `AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp` | adopted |  |  |
-| OpenWeather observing conditions |  | `AlpacaCore/src/vendors/openweather/openweather_observingconditions_driver.cpp` | adopted |  |  |
+| OpenWeather and Open-Meteo observing conditions |  | `AlpacaCore/src/core/util/http_weather_driver.cpp` | adopted |  |  |
 | Allsky camera observing conditions |  | `AlpacaCore/src/vendors/allsky/allsky_observingconditions_driver.cpp` | adopted | #3761 | the getters answer from the last analysed frame; the download and the JPEG decode run outside `data_mutex_`, a leaf lock held only to store or read the result |
 | Conditions safety monitor |  | `AlpacaCore/src/vendors/conditions/conditions_safetymonitor_driver.cpp` | adopted | #3631 | reads its sources' getters, which answer from their own caches; `mutex_` (the verdict) is a leaf never held across a source read |
 | ZWO ASIAIR Plus switch |  | `AlpacaCore/src/vendors/zwo/zwo_asiair_plus_switch_driver.cpp`, `AlpacaCore/include/alpacacore/util/power_port_switch_driver.h` | adopted |  |  |

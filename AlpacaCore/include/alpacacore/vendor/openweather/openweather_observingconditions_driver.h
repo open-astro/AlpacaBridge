@@ -14,8 +14,8 @@
 
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/util/http_client.h>
+#include <alpacacore/util/http_weather_driver.h>
 #include <alpacacore/util/task_clock.h>
-#include <alpacacore/util/test_seams.h>
 
 #include <chrono>
 #include <memory>
@@ -38,19 +38,10 @@ struct OpenWeatherConfig {
     std::chrono::milliseconds timeout{std::chrono::milliseconds(5000)};
 };
 
-// One reply in Alpaca units. A field the reply does not carry is NaN.
-struct OpenWeatherCurrentValues {
-    double temperature_c;
-    double humidity;
-    double dewpoint_c;    // computed from temperature and humidity (Magnus)
-    double pressure_hpa;  // main.grnd_level: ASCOM asks for the pressure at the site, not the sea-level value
-    double wind_speed_ms;
-    double wind_direction_deg;
-    double wind_gust_ms;
-    double cloud_cover_pct;
-    double rain_rate_mmh;     // rain plus snow; 0 when the reply has neither block (OpenWeather omits them while dry)
-    double observed_epoch_s;  // dt, the observation time; NaN when the reply has none
-};
+// One reply in Alpaca units. The dew point is computed from temperature and humidity (Magnus), the pressure is
+// main.grnd_level (ASCOM asks for the pressure at the site, not the sea-level value), the rain rate is rain plus snow
+// (0 when the reply has neither block: OpenWeather omits them while dry) and the time is dt.
+using OpenWeatherCurrentValues = util::WeatherReading;
 
 /**
  * @brief Parse an OpenWeather Current Weather reply (units=metric) into Alpaca units.
@@ -91,15 +82,8 @@ std::unique_ptr<ObservingConditionsDriver> create_openweather_observingcondition
 std::unique_ptr<ObservingConditionsDriver> create_openweather_observingconditions(
     int device_number, const OpenWeatherConfig& config, std::shared_ptr<util::HttpClient> http, util::TaskClock& clock);
 
-/// Test seams of the OpenWeather driver (issue #3888): each field replaces one thread factory.
-struct OpenWeatherObservingConditionsSeams {
-    /// The poll slot, so a case can make the poll's start at the end of a Connect fail. Set it while no Connect is in
-    /// flight.
-    util::TestSpawn poll_spawn;
-    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
-    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
-    util::TestSpawn connection_spawn;
-};
+/// Test seams of the OpenWeather driver (issue #3888).
+using OpenWeatherObservingConditionsSeams = util::HttpWeatherSeams;
 
 /// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
 OpenWeatherObservingConditionsSeams& seams_for_testing(ObservingConditionsDriver& driver);

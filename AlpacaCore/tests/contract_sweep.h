@@ -90,6 +90,9 @@
 #ifdef ALPACACORE_ENABLE_WEEWX
 #include <alpacacore/vendor/weewx/weewx_observingconditions_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+#include <alpacacore/vendor/openmeteo/openmeteo_observingconditions_driver.h>
+#endif
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 #include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 #endif
@@ -812,6 +815,18 @@ inline ContractEntry contract_entry_weewx_observingconditions() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+inline ContractEntry contract_entry_openmeteo_observingconditions() {
+    return make_entry(
+        "openmeteo_observingconditions", "openmeteo", "observingconditions", DeviceType::ObservingConditions,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            vendor::openmeteo::OpenMeteoConfig config;
+            return vendor::openmeteo::create_openmeteo_observingconditions(n, config);
+        },
+        kSrcAgents);
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 // No tier-1 probe reaches OpenWeather: the placeholder key is never sent.
 inline ContractEntry contract_entry_openweather_observingconditions() {
@@ -1351,6 +1366,11 @@ inline ContractEntry contract_entry_rainbowastro_telescope() {
 #else
 #define CS_WEEWX(X)
 #endif
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+#define CS_OPENMETEO(X) X(openmeteo_observingconditions)
+#else
+#define CS_OPENMETEO(X)
+#endif
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 #define CS_OPENWEATHER(X) X(openweather_observingconditions)
 #else
@@ -1472,6 +1492,7 @@ inline ContractEntry contract_entry_rainbowastro_telescope() {
     CS_CELESTRON(X) \
     CS_BISQUE(X) \
     CS_WEEWX(X) \
+    CS_OPENMETEO(X) \
     CS_OPENWEATHER(X) \
     CS_ALLSKY(X) \
     CS_REMOTEALPACA(X) \
@@ -1575,6 +1596,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"remotealpaca", "dome", "fake_http_client.h"},                 // the same, as a Dome
     {"remotealpaca", "covercalibrator", "fake_http_client.h"},      // the same, as a CoverCalibrator
     {"weewx", "observingconditions", "fake_http_client.h"},         // a scripted WeeWX JSON feed
+    {"openmeteo", "observingconditions", "fake_http_client.h"},     // a scripted Open-Meteo reply
     {"openweather", "observingconditions", "fake_http_client.h"},   // a scripted OpenWeather reply
     {"allsky", "observingconditions", "fake_http_client.h"},        // a scripted camera server (HEAD, then the frame)
     {"deepskydad", "covercalibrator", "fake_deepskydad_flatpanel.h"},

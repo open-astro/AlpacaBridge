@@ -41,6 +41,12 @@ and rain rate come from the reply; DewPoint is computed from temperature and hum
   stays supported (the WeeWX rule): `PropertyNotImplemented` before, `ValueNotSet` when a later reply leaves it out.
 - SkyBrightness, SkyQuality, SkyTemperature and StarFWHM are `PropertyNotImplemented`.
 
+#### Shared driver
+
+The poll, the fault latch, the link loss and the served snapshot are `util::make_http_weather_driver()`
+(`AlpacaCore/src/core/util/http_weather_driver.cpp`), shared with Open-Meteo. This vendor's file holds the request, the
+parser and the sensor list. The sections below hold for both.
+
 #### Link loss (decision 0009)
 
 The OpenWeather Adoption row of [decision 0009](../../docs/adoption/0009-link-loss-and-relink-policy.md) is the WeeWX

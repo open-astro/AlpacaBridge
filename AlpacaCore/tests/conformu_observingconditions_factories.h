@@ -61,6 +61,15 @@
 #include "fake_jackery_ble.h"
 #endif
 
+#ifdef FAKE_CONFORMU_OPENMETEO
+#include <alpacacore/vendor/openmeteo/openmeteo_observingconditions_driver.h>
+
+#include <ctime>
+#include <string>
+
+#include "fake_http_client.h"
+#endif
+
 #ifdef FAKE_CONFORMU_OPENWEATHER
 #include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 
@@ -167,6 +176,26 @@ inline std::unique_ptr<ObservingConditionsDriver> make_weewx_observingconditions
     vendor::weewx::WeeWxHttpConfig config;
     config.url = "http://127.0.0.1:32324/weewx.json";  // never fetched: every request goes to the fake
     return vendor::weewx::create_weewx_observingconditions(device_number, config, weewx_feed().client());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_OPENMETEO
+// The scripted client of the Open-Meteo tests, answering every fetch with all nine sensors for the time of the fetch.
+// No request leaves the process.
+inline FakeHttpClient& openmeteo_feed() {
+    static FakeHttpClient http([] {
+        return R"({"current":{"interval":900,"temperature_2m":10.0,"relative_humidity_2m":50,"dew_point_2m":0.1,)"
+               R"("surface_pressure":962.0,"cloud_cover":40,"precipitation":0.20,"wind_speed_10m":3.5,)"
+               R"("wind_direction_10m":220,"wind_gusts_10m":7.25,"time":)" +
+               std::to_string(static_cast<long long>(std::time(nullptr))) + "}}";
+    });
+    return http;
+}
+inline std::unique_ptr<ObservingConditionsDriver> make_openmeteo_observingconditions(int device_number) {
+    vendor::openmeteo::OpenMeteoConfig config;
+    config.latitude = 52.52;
+    config.longitude = 13.41;
+    return vendor::openmeteo::create_openmeteo_observingconditions(device_number, config, openmeteo_feed().client());
 }
 #endif
 
