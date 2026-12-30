@@ -1,6 +1,6 @@
 ### Added
 
-- **WandererRotator Lite V2** (AlpacaCore): the WandererAstro rotator driver now moves a Lite V2, with its own scale of 1199 steps per degree, and names it. Before, it connected as "WandererAstro Rotator" and every move was refused. The scale was checked on a unit. The first Lite and the Pro still connect without moving.
+- **WandererRotator Lite V2** (AlpacaCore): the WandererAstro rotator driver now moves a Lite V2, with its own scale of 1199 steps per degree, and names it. Before, it connected as "WandererAstro Rotator" and every move was refused. The scale was checked on a unit, and ConformU passed on it with 0 errors and 0 issues. The first Lite and the Pro still connect without moving.
 
 ### Fixed
 
