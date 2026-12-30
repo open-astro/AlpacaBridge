@@ -1016,7 +1016,7 @@ public:
             throw AlpacaException("Invalid OnStep Alt/Az response");
         }
         altaz.altitude_degrees = alt.value();
-        // OnStepX 10.30h answers `360*00:00` at home (a DIY controller, 2026-12): Mount.command.cpp:171 normalizes
+        // OnStepX 10.30h answers `360*00:00` at home (a DIY controller, 2026-12): Mount.command.cpp:172 normalizes
         // the azimuth, but the DMS text of a value just under 360 rounds up to 360. Every reader gets [0, 360).
         altaz.azimuth_degrees = util::wrap_degrees(az.value());
         return altaz;

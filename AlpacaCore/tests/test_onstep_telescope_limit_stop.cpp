@@ -851,3 +851,54 @@ TEST_CASE("OnStep limit stop - a GOTO whose end frame has a general error that i
         CHECK_FALSE(contains(message, "OnStep stopped the GOTO"));
     }
 }
+
+// #4334: a GOTO that ends with a stop code is judged on one tolerance by both checks. While the far-miss judge (#2406)
+// still judges the GOTO, a stop more than util::kLandingFarMissArcsec (600 arcsec) from the target is no landing, and
+// fails with the stop code in its text, not after a "reached its target" line; only a GOTO that judge leaves alone (a
+// Tracking write that changed tracking mid-GOTO) keeps the 1 degree of #2296. The far-from-target cases above (7
+// degrees, no Tracking write) pin "beyond 1 degree".
+// Falsified by: watched_goto_landed_locked() using 1 degree whatever the judge does (the first section: it logs
+// "reached its target" and raises only the far-miss text, with no stop code), or 600 arcsec whatever it does (the
+// third section: the Tracking-write GOTO fails).
+TEST_CASE("OnStep limit stop - a stop code between 600 arcsec and 1 degree off is a far miss that names the code",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    rig.mount->hash_acks = true;
+    goto_started(rig);
+    show(rig, "npEW180#");  // the GOTO runs: the far-miss judge judges its end
+    SECTION("1800 arcsec off: the stop code and its reason are named, and no landing is logged") {
+        LevelCounter counter("reached its target");
+        rig.mount->set_position(2.0, 20.5);
+        show(rig, "nNpEW182#");
+        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "general error 2"));
+        CHECK(contains(message, "horizon"));
+        CHECK(contains(message, "arcsec from its target"));
+        CHECK(counter.warn() == 0);
+        CHECK(counter.info() == 0);
+    }
+    SECTION("within 600 arcsec: still a landing") {
+        LevelCounter counter("reached its target");
+        rig.mount->set_position(2.0, 20.1);  // 360 arcsec
+        show(rig, "nNpEW182#");
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(counter.warn() == 1);
+        CHECK(rig.mount->count(":Q#") == 0);
+    }
+    SECTION("a Tracking write mid-GOTO leaves the far-miss judge out: 1800 arcsec off still lands") {
+        rig.driver->set_tracking(true);  // changes the tracking: goto_target_ is dropped
+        LevelCounter counter("reached its target");
+        rig.mount->set_position(2.0, 20.5);
+        show(rig, "nNpEW182#");
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(counter.warn() == 1);
+    }
+    SECTION("a Tracking write mid-GOTO: beyond 1 degree is still a stop short") {
+        rig.driver->set_tracking(true);
+        rig.mount->set_position(2.0, 22.0);  // 2 degrees
+        show(rig, "nNpEW182#");
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second,
+                       "OnStep stopped the GOTO at the horizon limit (:GU# general error 2)"));
+    }
+}
