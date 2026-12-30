@@ -29,6 +29,7 @@ fake mount, with one axis, both axes and the time limit. A disconnect stops trac
 On a bare northern CGX over USB, tracking resumed after each RA move at ±3 degrees
 per second and ten alternating RA moves at ±4 degrees per second.
 Tracking stayed off after both Dec moves at ±1 degree per second.
+ConformU verified both tracking states after moves on each axis over USB and SkyPortal Direct Connect.
 These hardware checks left the requested tracking mode unchanged during each move.
 
 ## How each driver preserves the write
