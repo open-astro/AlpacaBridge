@@ -12,7 +12,8 @@
 
 #pragma once
 
-// Request/response pty fake of a WandererRotator Mini (V1 firmware angle format, V2 on request). The rotator
+// Request/response pty fake of a WandererRotator Mini (V1 firmware angle format, V2 on request), or of a Lite V2 with
+// Options::model (its angle formats are assumed to be the Mini's; no unit has been seen). The rotator
 // speaks only when asked, so the streaming fake_serial_streamer.h cannot drive its connect. The
 // reply bytes are the ones wandererastro_rotator_protocol_wrapper.cpp parses:
 //
@@ -75,6 +76,7 @@ public:
         bool v2 = false;             // V2 firmware formats (file header)
         double start_degrees = 0.0;  // the angle the unit holds when it is switched on
         bool reversed = false;       // the unit's own reverse flag
+        vendor::wandererastro::RotatorModel model = vendor::wandererastro::kRotatorMini;  // name and step scale
     };
 
     /// @p ms_per_degree 0: every move completes at once. Above 0: a move takes |degrees| times this.
@@ -84,6 +86,7 @@ public:
         : pty_("FakeWandererRotator"),
           ms_per_degree_(ms_per_degree),
           v2_(options.v2),
+          model_(options.model),
           reversed_(options.reversed),
           angle_milli_(std::lround(options.start_degrees * 1000.0)),
           twist_milli_(options.reversed ? -angle_milli_ : angle_milli_) {
@@ -128,7 +131,7 @@ public:
         std::vector<double> moves;
         for (const auto& c : commands_) {
             if (is_move(c)) {
-                moves.push_back((std::atof(c.c_str()) - 1000000.0) / vendor::wandererastro::kRotatorMiniStepsPerDegree);
+                moves.push_back((std::atof(c.c_str()) - 1000000.0) / model_.steps_per_degree);
             }
         }
         return moves;
@@ -235,15 +238,15 @@ private:
             if (const int hold = hold_ms_.exchange(0); hold > 0) {
                 alpacacore::test::connect_hold(std::chrono::milliseconds(hold));  // connect_hold_gate.h
             }
-            reply(std::string("WandererRotatorMiniA") + (v2_ ? "20250222A" : "20250101A") +
-                  angle_text(angle_now_milli()) + "A0A" + (reversed_ ? "1A" : "0A"));
+            reply(std::string(model_.token) + "A" + (v2_ ? "20250222A" : "20250101A") + angle_text(angle_now_milli()) +
+                  "A0A" + (reversed_ ? "1A" : "0A"));
         } else if (cmd == "1500002") {
             angle_milli_ = 0;
             moving_ = false;
         } else if (value < 1500000) {
             if (motor_off_.load()) return;
             const double steps = static_cast<double>(value - 1000000);
-            const long delta = std::lround(steps * 1000.0 / vendor::wandererastro::kRotatorMiniStepsPerDegree);
+            const long delta = std::lround(steps * 1000.0 / model_.steps_per_degree);
             stop_at(angle_now_milli());  // a move in flight is replaced from where it stands
             if (ms_per_degree_ <= 0.0) {
                 report_move(stop_at(angle_milli_ + delta));
@@ -283,6 +286,7 @@ private:
     PtyPair pty_;
     const double ms_per_degree_;
     const bool v2_;
+    const vendor::wandererastro::RotatorModel model_;
     std::atomic<bool> stop_{false};
     std::atomic<int> hold_ms_{0};
     std::atomic<bool> motor_off_{false};

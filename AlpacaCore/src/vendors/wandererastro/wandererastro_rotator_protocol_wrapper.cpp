@@ -254,6 +254,15 @@ bool probe_rotator_port(const std::string& port_path, RotatorPortInfo& info) {
 
 }  // namespace
 
+const RotatorModel* find_rotator_model(const std::string& token) {
+    for (const RotatorModel* model : {&kRotatorMini, &kRotatorLiteV2}) {
+        if (token.rfind(model->token, 0) == 0) {
+            return model;
+        }
+    }
+    return nullptr;
+}
+
 std::optional<std::string> detail::raw_rotator_skip_reason(const std::optional<util::UsbTtyDescriptor>& descriptor) {
     if (!descriptor) {
         return std::string("USB descriptor unreadable");
@@ -332,6 +341,8 @@ public:
             link_lost_.store(false);
             session_open_ = true;
         }
+        const RotatorModel* const model = find_rotator_model(handshake->model);
+        steps_per_degree_ = (model != nullptr ? *model : kRotatorMini).steps_per_degree;
         connected_ = true;
         ALPACA_LOG_INFO("WandererAstro", "Connected to " + handshake->model + " (firmware " +
                                              std::to_string(handshake->firmware) + ") on " + config_.serial_port);
@@ -435,12 +446,12 @@ public:
         // been joined yet.
         join_monitor();
 
-        const int steps = steps_to(current, angle_degrees);
+        const int steps = steps_to(current, angle_degrees, steps_per_degree_);
         if (steps == 0) {
             clear_completion_missing();  // there already, or under one step away: nothing the hardware can do
             return;
         }
-        const double commanded = static_cast<double>(steps) / kRotatorMiniStepsPerDegree;
+        const double commanded = static_cast<double>(steps) / steps_per_degree_;
 
         // The monitor thread exists before the command goes out, so a refused thread leaves the motor still. It waits
         // here until the write has gone, and ends unread when it has not.
@@ -532,16 +543,16 @@ public:
 private:
     // The steps from the count @p current to the sky angle @p angle, inside the travel (issue #3912). 0 when the
     // rotator is there already, whatever its count. A count outside the travel comes back a turn a move at most: a
-    // command of more than 437 degrees would spell a configuration code.
-    static int steps_to(double current, double angle) {
+    // command of more than 417 degrees (Lite V2; 437 on the Mini) would spell a configuration code.
+    static int steps_to(double current, double angle, int steps_per_degree) {
         const double delta =
             util::rotator_angle_within_travel(angle, current, -kRotatorMiniTravelDegrees, kRotatorMiniTravelDegrees)
                 .value_or(current) -
             current;
-        if (static_cast<int>(std::remainder(delta, 360.0) * kRotatorMiniStepsPerDegree) == 0) {
+        if (static_cast<int>(std::remainder(delta, 360.0) * steps_per_degree) == 0) {
             return 0;
         }
-        return static_cast<int>(std::fmod(delta, 360.0) * kRotatorMiniStepsPerDegree);
+        return static_cast<int>(std::fmod(delta, 360.0) * steps_per_degree);
     }
 
     // Caller holds io_mutex_. A loss a getter latched while a command held io_mutex_ is released by the next command
@@ -846,10 +857,11 @@ private:
         serial_link_.close();  // releases the port's claim with the fd
     }
 
-    mutable std::mutex io_mutex_;     // guards serial fd + connected_/config_
+    mutable std::mutex io_mutex_;     // guards serial fd + connected_/config_/steps_per_degree_
     mutable std::mutex state_mutex_;  // guards state_ + move bookkeeping + firmware_date_
     RotatorConnectionConfig config_;
     bool connected_ = false;
+    int steps_per_degree_ = kRotatorMiniStepsPerDegree;  // the connected model's
 
     RotatorState state_;
     std::string firmware_date_;  // YYYY-MM-DD, from the handshake
