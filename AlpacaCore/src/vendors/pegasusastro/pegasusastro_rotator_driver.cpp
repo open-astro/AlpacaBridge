@@ -361,7 +361,7 @@ private:
     std::string mirror_key() const { return get_unique_id() + util::RotatorSyncOffsetStore::kMirrorSuffix; }
 
     // Between the unit's angle and MechanicalPosition; the same function both ways. Caller holds mutex_. ASCOM angles
-    // grow counterclockwise seen from the camera side, the unit's grow clockwise (measured on firmware 2.1), so the
+    // grow counterclockwise seen from the camera side, the unit's grow clockwise (firmware 2.1 and 2.3), so the
     // plain angle is the mirrored one and Reverse gives the unit's own.
     double mechanical_locked(double degrees) const { return wrap(mirrored_ ? degrees : 360.0 - degrees); }
 

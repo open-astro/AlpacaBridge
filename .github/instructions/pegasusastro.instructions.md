@@ -8,7 +8,7 @@ Devices: Rotator (Falcon Rotator v2, M68). The first Falcon Rotator speaks anoth
 handshake.
 
 Protocol: [`FalconRotator2-protocol.md`](../../AlpacaCore/external/PegasusAstro/FalconRotator2-protocol.md), from the
-vendor's command list and INDI's `drivers/rotator/pegasus_falconv2.cpp`. ConformU 4.6.0 on a real unit (firmware 2.1):
+vendor's command list and INDI's `drivers/rotator/pegasus_falconv2.cpp`. ConformU 4.6.0 on a real unit (firmware 2.1 and 2.3):
 0 errors, 0 issues, 0 timing issues, report in `AlpacaCore/conformu/PegasusAstro/Falcon Rotator v2/`.
 
 - State is served from a `util::PolledState` (one `FA` every 250 ms); a getter never touches the port. A frame is
@@ -18,7 +18,7 @@ vendor's command list and INDI's `drivers/rotator/pegasus_falconv2.cpp`. Conform
   ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md)).
 - Lock order: `transition_mutex_`, `command_mutex_` (I/O-level: an exchange and its state commit), the wrapper's wire
   lock, `mutex_` (short leaf). Getters take `mutex_` only.
-- **Direction**: the unit's own angle grows clockwise seen from the camera side (measured on firmware 2.1), ASCOM's
+- **Direction**: the unit's own angle grows clockwise seen from the camera side (measured on firmware 2.1 and 2.3), ASCOM's
   grows counterclockwise, so `MechanicalPosition` is 360 minus the unit's angle and differs from the angle Pegasus
   Astro's software shows. `Reverse` serves the unit's own angle.
 - Sync and Reverse are the driver's, stored by `util::RotatorSyncOffsetStore`

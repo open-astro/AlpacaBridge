@@ -32,7 +32,7 @@ Nothing here is confirmed on hardware yet.
   cable limit is not documented, so the driver keeps Reverse and Sync itself.
 - `DR`, `TSOL` and `TSDR` (field derotation), `FF` (reboot) and the Wi-Fi commands are not used.
 
-## Measured on a unit (firmware 2.1, direction flag 0)
+## Measured on a unit (firmware 2.1 and 2.3, direction flag 0)
 
 - The angle grows clockwise seen from the camera side: `MD:80.00` from 170 turned it 90 degrees counterclockwise.
 - It turns about 2.2 degrees a second, with a soft start and stop, and reports the exact target at rest.
