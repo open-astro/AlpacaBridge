@@ -2403,6 +2403,7 @@ public:
         std::string stop_error = stop_axis_locked(axis);
         if (stop_error.empty()) {
             manual_axis_slewing_[axis] = false;
+            move_axis_leases().note_axis_stopped(axis);  // the refused call reaches the book as an error, not a stop
             move_axis_cap_.cancel(axis);
         }
         if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
