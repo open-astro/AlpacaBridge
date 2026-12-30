@@ -261,11 +261,13 @@ TEST_CASE("Celestron CGX MoveAxis - a start whose answer is lost still counts as
     REQUIRE(mount.ok());
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount));
     connect_and_home(mount, *driver);
-    mount.drop_next_reply(0x11, 0x06, true);
     mount.drop_next_reply(0x11, 0x07, true);
-    CHECK(code_of([&] { driver->move_axis(1, 1.0); }) != 0);
+    REQUIRE(code_of([&] { driver->move_axis(1, 1.0); }) == AlpacaError::DriverException);
+    // Let the held poll resynchronize the link before reading the motion flag.
+    alpacacore::vendor::celestron::poll_state_now_for_testing(*driver);
+    CHECK(driver->get_slewing());
     driver->abort_slew();
-    static_cast<void>(wait_until([&] { return code_of([&] { static_cast<void>(driver->get_slewing()); }) == 0; }));
+    REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
     CHECK(mount.last_rate_command(0x11) == kStopped);
     driver->set_connected(false);
 }
