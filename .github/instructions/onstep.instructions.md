@@ -164,7 +164,7 @@ standalone `OnStepProtocolWrapper` and calls `connect()`/`disconnect()` on it, a
   The name is `OnStep Focuser` (decision 0024: no model string), the description names the focuser number.
   Auto-detect is the telescope's scan with the same `mountIndex`, at connect; a port a connected OnStep device
   holds keeps its place without a probe, so the focuser lands on the telescope's link. Rig evidence: a
-  DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.27m, `PINMAP CNC3`), one focuser; ConformU passed over USB and Wi-Fi, reports in `AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32 Focuser/`. Tests:
+  DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.30h, `PINMAP CNC3`), one focuser; ConformU passed over USB and Wi-Fi, reports in `AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32 Focuser/`. Tests:
   `test_onstep_focuser.cpp` (`[shared-link]`), the `[onstep][focuser][stress]` cases in
   `test_onstep_concurrency_stress.cpp` (over `onstep_controller.h`, whose controller model is `onstep_controller_model.h`, also the fake ConformU host of the focuser, #2078), the contract sweep entry `onstep_focuser`.
 
@@ -202,7 +202,7 @@ poll and loss rules, `onstep_rotator_driver.cpp`), and is OnStepX only. Commands
 - **`Sync`** reads `:rG#` live, sets the offset (Position - MechanicalPosition) and saves it through
   `util::RotatorSyncOffsetStore` under the stored UniqueID; a save that fails throws `DriverException` and keeps the old
   offset. `Halt` sends `:rQ#` and writes not-moving through, a lost link refusing it only.
-- Rig evidence: a DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.27m, `PINMAP CNC3`), one rotator; ConformU passed
+- Rig evidence: a DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.30h, `PINMAP CNC3`), one rotator; ConformU passed
   over USB and Wi-Fi, reports in `AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32 Rotator/`. `:rG#` reads whole
   arcminutes while `StepSize` there is 0.00312 degrees (finer than one arcminute), and ConformU's position checks still
   passed on both links (ConformU's targets are whole degrees). Tests: `test_onstep_rotator.cpp`, the `[onstep][rotator][stress]`
@@ -236,7 +236,7 @@ from `Constants.h`, at `af1d26bf`.
   0-7 id check, since the slots are read at connect.
 - **Descriptions** carry only what the connect read: "OnStepX auxiliary feature <n>: <purpose>". Power telemetry
   (volts, amps, fault flags), dew heater zero and span and the intervalometer settings are out of scope (#2214).
-- Rig evidence: a DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.27m, `PINMAP CNC3`) with two auxiliary
+- Rig evidence: a DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.30h, `PINMAP CNC3`) with two auxiliary
   features (an on/off switch and a PWM output); ConformU passed over USB and Wi-Fi, reports in
   `AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32 Switch/`. Tests: `test_onstep_switch.cpp`, the `[onstep][switch][stress]` cases in
   `test_onstep_concurrency_stress.cpp`, the contract sweep entry `onstep_switch`.
@@ -339,7 +339,7 @@ command channel. Nothing scans the network; the host is typed in.
   shape of a coordinate or a rate (`is_status_frame()`), one failed exchange, because it has no `g` and would end a
   running `MoveAxis` (#3811).
 - **Rig check**: the TeSeek HM-17 (OnStepX 10.23a) passed ConformU over Wi-Fi (Smart Web Server, port 9998) on
-  the 7.0 code (#3450, `AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-wifi.txt`). Ethernet is not rig-checked
+  `main` at `ec0d3a351` (#3923, `AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-wifi.txt`), and earlier on the 7.0 code (#3450). Ethernet is not rig-checked
   yet; it is tracked in the OnStep test plan, #2126. Tests: the `OnStep network -` cases in `test_onstep_link_loss.cpp`, the TCP hangup cases in
   `test_onstep_telescope.cpp` and `test_mount_read_until_hangup.cpp`, and the catalog cases in
   `test_catalog_builtins.cpp`. The `[stress]` test and most of the telescope tests run over this link
@@ -1212,6 +1212,11 @@ command channel. Nothing scans the network; the host is typed in.
     `:GXTR#`/`:GXTD#` read each back. No OnStepX command reports the fix, so the version is the only signal. On
     firmware before the gate nothing changes: the offsets are the mount's own, `RightAscension`, `Declination` and
     `DeviceState` serve the polled frame, and the model never runs.
+    ConformU's extended rate tests read high on the DIY controller (#3923, 2026-12-30, 10.30h): RA about 3 to
+    3.5%, Dec about 1.7%. ConformU divides each position change by its configured 10 s, but the window also holds its
+    two rate writes (about 0.18 s each here: `:GT#`, the write, `:GXTR#` and `:GXTD#`), and RA's offset starts
+    before both. Over Wi-Fi a slow write (up to 1.4 s) passes the 5% tolerance
+    ([ConformU#46](https://github.com/ASCOMInitiative/ConformU/issues/46)); it is not a driver error.
   - **`RightAscension` / `Declination` while an offset runs** (#2241, decision 0010 OnStep row; 10.30d and later
     only). The frame is up to one poll period old and moves in the mount's whole steps (0.487 arcsec on the DIY
     controller, 0.5 on the HM-17, `:GXA1#`/`:GXA2#`), so at 40 arcsec/s it lags the mount by up to 40 arcsec, and at
@@ -1311,11 +1316,13 @@ command channel. Nothing scans the network; the host is typed in.
   The TeSeek HM-17 (OnStepX 10.23a) answers `1`.
 - **The mount fake** (#2692, fake ConformU row of #2078): `FakeOnStepMount` (`AlpacaCore/tests/fake_onstep_mount.h`) answers the mount commands of this driver from `FakeMountMotionModel` behind a `FakeMountServer`, in its own header beside `onstep_controller_model.h` (`OnStepXController`, which keeps the focuser, rotator and auxiliary-feature commands and the other OnStep rows). A GOTO (`:MS#`) takes its travel time, follows its RA only while tracking is on (with tracking off it holds the target's hour angle, as OnStepX `Goto.cpp` `poll()` does, so a long Alt/Az slew ends on its Alt/Az; a tracking command during the GOTO switches between the two), and is refused with the firmware's digit (1 below the horizon limit, 4 parked, 5 a GOTO running, 8 an axis moving), `:CM#` re-labels the position, `:Te#`/`:ST0#` follow the sky or let RA drift east, `:SXTR#`/`:SXTD#` move the position at the offset (arcseconds per sidereal second), a MoveAxis (`:RA#`/`:RE#` and `:Mn#`...) ends at the 10 s guide time limit unless it is re-sent, `:Mg#` pulses run at 0.5x sidereal, `:hP#`, `:hC#` and `:hR#` reach their positions or refuse with the firmware's `:GE#` code (a park of a parked mount 9, a home or `:CM#` of one 18), `:hQ#` is refused while parked or moving, and `:St#`/`:Sg#`/`:SL#`/`:SC#` keep the site and clock, and `:SG#` keeps the timezone (the hours added to local time to give UT, from -13.75 to 12.0, minutes 00, 30 or 45; `:GG#` answers it). It has no pier flip (`:GX96#` and `:GX94#` answer the unknown-command `0#`, so `CanSetPierSide` is false), no braking after a stop, and no limit-driven general error. A full Linux arm64 ConformU 4.6.0-rc.1 run passed both parked MoveAxis checks and reported zero errors, warnings and issues. AbortSlew exceeded its 1.000 s STANDARD timing target over TCP (1.003 s, #3062). Host: `conformu_telescope_factories.h`, row `onstep / telescope / fake_mount_server.h` of `scripts/conformu_fake_runs.tsv` (pending). Tests: `test_onstep_fake_motion_mode.cpp`.
 - **ConformU-validated on real hardware**: the TeSeek HM-17 (OnStepX 10.23a) on Linux arm64,
-  bare mount, ConformU 4.6.0-rc.1 (build 56430), on the 7.0 code, 2026-12-17 (#3450), over USB and
+  bare mount, ConformU 4.6.0-rc.1 (build 56430), on `main` at `ec0d3a351`, 2026-12-30 (#3923), over USB and
   over Wi-Fi: 0 errors, 0 warnings, 0 issues, all members within their timing targets
-  (`AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-usb.txt` and `Linux-arm64-wifi.txt`). The
-  earlier USB runs (ConformU 4.5.3, 2026-10-25, and 4.6.0-rc.1, 2026-11-07) were clean too; their
-  reports are in git history before the #3450 refresh.
+  (`AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-usb.txt` and `Linux-arm64-wifi.txt`). The DIY
+  OnStepX controller (OnStepX 10.30h) passed the same way over USB on the same build, rate-offset tests included
+  (`AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32/Linux-arm64-usb.txt`; over Wi-Fi see ConformU#46 above). The
+  earlier runs (ConformU 4.5.3, 2026-10-25, 4.6.0-rc.1, 2026-11-07, and the 7.0 code, 2026-12-17, #3450)
+  were clean too; their reports are in git history.
   Older ConformU 4.5.0 runs had slow first FAST reads (see the notes above; one came from
   `get_side_of_pier()`'s live position round trip, since fixed), which is why they are documented.
   The HM-17 reports are the OnStep telescope ConformU validation.
