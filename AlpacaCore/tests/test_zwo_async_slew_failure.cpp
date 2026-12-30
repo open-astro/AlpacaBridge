@@ -959,7 +959,11 @@ TEST_CASE("ZWO async - SlewToCoordinates sends its own pair, not a target writte
         });
     });
     REQUIRE(rig.mount.wait_for_count(":MS", 1, 5s));
-    for (int i = 0; i < 400 && slew.wait_for(10ms) != std::future_status::ready; ++i) rig.clock.advance(250ms);
+    // Each step waits for the poll loop: time that runs ahead of it would read as a lost link.
+    for (int i = 0; i < 400 && slew.wait_for(1ms) != std::future_status::ready; ++i) {
+        rig.clock.advance(250ms);
+        static_cast<void>(rig.clock.wait_for_woken_settled(5s));
+    }
     REQUIRE(slew.wait_for(5s) == std::future_status::ready);
     CHECK(slew.get() == 0);
     CHECK_FALSE(other_client.load());

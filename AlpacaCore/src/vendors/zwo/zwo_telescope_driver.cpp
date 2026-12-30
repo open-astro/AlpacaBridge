@@ -2784,13 +2784,14 @@ public:
         };
 
         // Caller holds target_write_mutex_ and has checked the ownership. #3921: when the ":Q" cannot be sent, the GOTO
-        // that the fence above ended may run on, so it keeps its time limit, unless a newer command came.
+        // that the fence above ended may run on, so it keeps its time limit, unless a newer command came: that one has
+        // fenced too, although the epoch moves only just before it is sent. Else the limit comes due during its motion.
         auto stop_mount = [&]() {
             try {
                 protocol.abort_motion();
             } catch (...) {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (slew_error_epoch_ == sync_epoch) keep_unstopped_goto_locked(fenced_goto);
+                if (last_fenced_goto_ == fenced_goto) keep_unstopped_goto_locked(fenced_goto);
                 throw;
             }
         };
@@ -4447,6 +4448,7 @@ private:
     std::uint64_t fence_goto() {
         std::unique_lock<std::mutex> lock(mutex_);
         const std::uint64_t ended = goto_active_ ? goto_claim_ : 0;
+        last_fenced_goto_ = ended;
         if (goto_claim_ != 0 && goto_setup_pending_) {
             slew_hold_.clear();
             poll_pause_.store(false);
@@ -4767,6 +4769,7 @@ private:
     // Stays set until the next GOTO, also after Tracking=true.
     bool goto_watch_only_ = false;
     bool goto_setup_pending_ = false;  // mutex_: retries remain setup until MS succeeds
+    std::uint64_t last_fenced_goto_ = 0;  // mutex_, #3921: what the newest fence_goto() returned, for a Sync
     // #2408: what the poll loop's bounds read (enforce_motion_bounds(), the landing check), all under mutex_. The
     // accepted GOTO's claim, the time ":MS" was accepted (empty while no GOTO bound runs) and its target.
     mutable std::uint64_t goto_bound_claim_ = 0;

@@ -3289,9 +3289,8 @@ TEST_CASE("ZWO telescope clock - a MoveAxis during the Tracking restore of a Mov
 }
 
 // #3921: the end of a jog never turns Tracking on between a Park's ":Td" and its ":hP" (an AM5 on firmware 1.8.8
-// ignores
-// ":hP" while it tracks, #2097), nor on a mount that has parked. The jog's end waits for a guide pulse of the other
-// axis first, and the Park starts during that wait.
+// ignores ":hP" while it tracks, #2097), nor on a mount that has parked. The jog's end waits for a guide pulse of the
+// other axis first, and the Park starts during that wait.
 TEST_CASE("ZWO telescope clock - the end of a jog does not turn Tracking on under a Park that came meanwhile (#3921)",
           "[zwo][telescope][unit][clock][park]") {
     const bool parked = GENERATE(false, true);  // the Park is about to send ":hP", or it has ended
@@ -3473,6 +3472,49 @@ TEST_CASE("ZWO telescope clock - a Sync whose stop cannot be sent leaves a GOTO 
     for (int i = 0; i < 2 * 15 && rig.mount.slewing(); ++i) rig.advance(4s);
     CHECK_FALSE(rig.mount.slewing());
     CHECK(rig.mount.count(":Q") == before + 1);
+}
+
+// #3921: a Park or a MoveAxis that took the mount while that ":Q" was on its way out owns the motion. The limit of the
+// older GOTO must not come due during it.
+TEST_CASE("ZWO telescope clock - a Sync whose stop cannot be sent leaves no GOTO limit under a newer command (#3921)",
+          "[zwo][telescope][unit][clock][sync-fence]") {
+    const bool park = GENERATE(false, true);
+    CAPTURE(park);
+    alpacacore::test::Latch took_over;
+    std::atomic<bool> sync_stops{false};
+    Rig rig;
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (sync_stops && where == (park ? "Park" : "MoveAxis fenced")) took_over.release();
+    });
+    rig.mount.set_position(12.0, 45.0);
+    rig.connect();
+    rig.mount.hold_running(true);
+    rig.driver->slew_to_coordinates_async(12.0, 46.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    for (int i = 0; i < 58 * 15 / 4; ++i) rig.advance(4s);  // 14.5 min
+    REQUIRE(rig.mount.slewing());
+    rig.mount.override_reply(":SMMC", "e4", 1);  // the mount refuses a Sync while it moves
+    std::future<void>* newer = nullptr;
+    {
+        // The newer command starts while the Sync sends its ":Q", and has fenced the GOTO before that fails.
+        alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+            EHOSTUNREACH, [&](const std::string& command) {
+                if (command.rfind(":Q#", 0) != 0 || sync_stops.exchange(true)) return false;
+                newer = &rig.call([&] { park ? rig.driver->park() : rig.driver->move_axis(0, 1.0); });
+                took_over.block();
+                return true;
+            });
+        fault.arm();
+        require_alpaca_error([&] { rig.driver->sync_to_coordinates(12.0, 46.0); }, AlpacaError::DriverException);
+        REQUIRE(fault.failed() == 1);
+        REQUIRE(ready(*newer, kReal));
+        REQUIRE_NOTHROW(newer->get());
+    }
+    rig.await_poll_resumed();
+    for (int i = 0; i < 12; ++i) rig.advance(4s);  // past the 15 min of the GOTO, inside the limit of the newer command
+    CHECK(rig.mount.count(":Q") == 0);
+    CHECK(rig.driver->get_slewing());
 }
 
 // The ":Q" of the Sync is blind. With every status read failing, nothing says that the axis stopped.
