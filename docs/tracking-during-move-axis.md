@@ -27,7 +27,8 @@ The native Celestron CGX driver (#4316) keeps the last Tracking write and leaves
 moving motor alone. The shared TrackingDuringJog scenario checks both values on the
 fake mount, with one axis, both axes and the time limit. A disconnect stops tracking.
 On a bare northern CGX over USB, tracking resumed after each RA move at ±3 degrees
-per second. Tracking stayed off after both Dec moves at ±1 degree per second.
+per second and ten alternating RA moves at ±4 degrees per second.
+Tracking stayed off after both Dec moves at ±1 degree per second.
 These hardware checks left the requested tracking mode unchanged during each move.
 
 ## How each driver preserves the write
