@@ -2583,7 +2583,7 @@ void CelestronCgxTelescopeDriver::stop_axes_checked(std::chrono::milliseconds ve
             break;
         }
     }
-    std::array<bool, 2> jogs;
+    std::array<bool, 2> jogs{};
     {
         std::lock_guard<std::mutex> lock(mutex_);
         tracking_ = false;
