@@ -1,0 +1,2 @@
+### Fixed
+- **Sky-Watcher telescope (direct motor controller): a slew, `Park` or `FindHome` that is stopped before it begins no longer moves the mount** (AlpacaCore), issue #3921. An `AbortSlew` or `Unpark` sent in the short time between the command and its first motion was lost, and the mount then drove to the target. An `AbortSlew` that the mount refused in that time left the slew before it running, with `Slewing` false. The driver now sends no motion after such a stop, and stops both axes again when the first stop failed.
