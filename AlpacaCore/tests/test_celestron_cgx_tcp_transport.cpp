@@ -26,6 +26,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -221,6 +222,24 @@ TEST_CASE("Celestron CGX AUX TCP - a query whose first re-send is lost too is re
     CHECK(protocol.is_healthy());
     CHECK(protocol.session_generation() == session);
     CHECK(protocol.recovered_retries() == 1);  // one lost reply recovered, however many sends it took
+}
+
+// #4315: 600 ms is more than the USB timeout and less than the TCP one, so the read is still one its caller cut short.
+TEST_CASE("Celestron CGX AUX TCP - a guide status read cut short after a lost reply leaves the link healthy (#4315)",
+          "[celestron][cgx][protocol][tcp]") {
+    FakeCelestronAuxTcpAdapter adapter;
+    adapter.set_position(kRa, 0x000777);
+    adapter.script(kRa, 0x27, 1, Fault::Drop);
+    adapter.script(kRa, 0x27, 2, Fault::Drop);
+    CelestronCgxProtocol protocol;
+    connect(protocol, adapter);
+    const auto session = protocol.session_generation();
+
+    CHECK(protocol.is_aux_guide_active_within(CgxAxis::RightAscension, milliseconds(600)) == std::nullopt);
+    CHECK(alpacacore::test::wait_until([&] { return adapter.count(kRa, 0x27) == 2; }));  // re-sent once, at 300 ms
+    CHECK(protocol.is_healthy());
+    CHECK(protocol.session_generation() == session);
+    CHECK(protocol.get_axis_position(CgxAxis::RightAscension) == 0x000777);
 }
 
 TEST_CASE("Celestron CGX AUX TCP - a third miss is a link fault and is never sent a fourth time",

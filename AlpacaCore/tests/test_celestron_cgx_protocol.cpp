@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -30,6 +31,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -564,6 +566,50 @@ TEST_CASE("Celestron CGX AUX wrapper - starts and polls native pulse guiding",
     mount.complete_axis_guide(0x10);
     CHECK_FALSE(protocol.is_aux_guide_active(CgxAxis::RightAscension));
     CHECK_FALSE(protocol.is_aux_guide_active(CgxAxis::Declination));
+}
+
+TEST_CASE("Celestron CGX AUX wrapper - a guide status read cut short by its caller leaves the link healthy (#4315)",
+          "[celestron][cgx][protocol][integration]") {
+    using namespace std::chrono_literals;
+    using alpacacore::vendor::celestron::CelestronCgxProtocol;
+    using alpacacore::vendor::celestron::CgxAxis;
+
+    alpacacore::test::Latch late_reply;  // before the mount: its thread blocks on it
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    mount.set_encoder_position(0x10, 0x123456);
+    mount.set_hold_guide_until_completed(true);
+    std::atomic<bool> slow_send{false};
+    auto io = alpacacore::vendor::celestron::detail::cgx_posix_io();
+    io.poll = [&](pollfd* fd, nfds_t count, int timeout) {
+        if (slow_send.load() && (fd->events & POLLOUT) != 0) std::this_thread::sleep_for(20ms);  // past the 5 ms below
+        return ::poll(fd, count, timeout);
+    };
+    CelestronCgxProtocol protocol("test CGX", io);
+    protocol.connect_serial(mount.slave_path());
+    protocol.pulse_guide_axis(CgxAxis::RightAscension, 50, 255, 5000ms);
+    CHECK(protocol.is_aux_guide_active_within(CgxAxis::RightAscension, 5000ms) == true);
+    CHECK(protocol.is_aux_guide_active_within(CgxAxis::Declination, 5000ms) == false);
+    const auto session = protocol.session_generation();
+
+    // The request goes out only after the caller's 5 ms: the send has the transport's own timeout.
+    mount.set_before_request([&] { late_reply.block(); });
+    slow_send.store(true);
+    CHECK(protocol.is_aux_guide_active_within(CgxAxis::RightAscension, 5ms) == std::nullopt);
+    slow_send.store(false);
+    CHECK(protocol.is_healthy());
+    CHECK(protocol.session_generation() == session);
+    // The late reply comes ahead of the next query's own, which skips it.
+    late_reply.release();
+    CHECK(protocol.get_axis_position(CgxAxis::RightAscension, 5000ms) == 0x123456);
+    mount.set_before_request(nullptr);
+
+    // With the transport's normal time left, no answer is a fault of the link.
+    mount.set_muted(true);
+    require_alpaca_error([&] { (void)protocol.is_aux_guide_active_within(CgxAxis::RightAscension, 500ms); },
+                         alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(protocol.is_healthy());
+    CHECK(protocol.session_generation() != session);
 }
 
 TEST_CASE("Celestron CGX AUX link - refuses an empty serial port path", "[celestron][cgx][protocol][unit]") {

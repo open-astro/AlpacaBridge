@@ -127,15 +127,23 @@ public:
     void pulse_guide_axis(CgxAxis axis, int velocity_percent, int duration_centiseconds,
                           Timeout timeout = std::nullopt);
     bool is_aux_guide_active(CgxAxis axis, Timeout timeout = std::nullopt);
+    /// is_aux_guide_active() for a caller whose own wait ends in `remaining`: nullopt when no reply came by then and
+    /// the transport's normal timeout had not passed yet. The caller cut that read short, so it says nothing about the
+    /// link, which stays healthy and in its session (#4315). A read that had the normal timeout or longer fails as
+    /// any exchange does. A reply that comes after a nullopt is skipped by the next exchange, unless that asks the
+    /// same axis for its guide status: it would take the older answer for its own.
+    std::optional<bool> is_aux_guide_active_within(CgxAxis axis, std::chrono::milliseconds remaining);
 
 private:
     void goto_axis(CgxAxis axis, std::uint32_t position, std::uint8_t command, const char* operation, Timeout timeout);
     std::chrono::milliseconds checked_timeout(Timeout requested) const;
     void resync_locked();
-    AuxFrame exchange_locked(const AuxFrame& request, std::chrono::milliseconds timeout);
+    AuxFrame exchange_locked(const AuxFrame& request, std::chrono::milliseconds timeout,
+                             std::optional<std::chrono::milliseconds> patience = std::nullopt);
     AuxFrame await_reply_locked(const AuxFrame& wire, const std::vector<std::uint8_t>& bytes,
                                 std::chrono::steady_clock::time_point sent,
-                                std::chrono::steady_clock::time_point deadline);
+                                std::chrono::steady_clock::time_point deadline,
+                                std::chrono::steady_clock::time_point give_up);
     void drain_stragglers_locked(const AuxFrame& wire, int copies, std::chrono::steady_clock::time_point last_sent,
                                  std::chrono::steady_clock::time_point deadline);
     AuxFrame query_locked(const AuxFrame& query, std::chrono::steady_clock::time_point deadline);
