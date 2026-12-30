@@ -187,8 +187,8 @@ inline FakeHttpClient& openweather_feed() {
 inline std::unique_ptr<ObservingConditionsDriver> make_openweather_observingconditions(int device_number) {
     vendor::openweather::OpenWeatherConfig config;
     config.api_key = "0123456789abcdef0123456789abcdef";  // never sent: every request goes to the fake
-    config.latitude = 48.07;
-    config.longitude = 11.62;
+    config.latitude = 52.52;
+    config.longitude = 13.405;
     return vendor::openweather::create_openweather_observingconditions(device_number, config,
                                                                        openweather_feed().client());
 }
