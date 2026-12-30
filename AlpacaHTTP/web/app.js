@@ -3742,7 +3742,7 @@ function updateGeminiFlatPanelModelFields() {
 }
 
 // WandererAstro covers three device types from one vendor config block: the
-// WandererCover V4 (covercalibrator), the WandererRotator Mini (rotator) and
+// WandererCover V4 (covercalibrator), the WandererRotator (rotator) and
 // the SFW filter wheels (filterwheel). Show the relevant sub-section based on
 // the selected device type.
 function updateWandererastroConfigFields() {

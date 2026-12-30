@@ -67,7 +67,8 @@ public:
     int get_device_number() const override { return device_number_; }
 
     std::string get_name() const override {
-        return unlisted_model_.load() ? "WandererAstro Rotator" : "WandererAstro WandererRotator Mini";
+        const RotatorModel* const model = model_.load();
+        return model != nullptr ? model->name : "WandererAstro Rotator";
     }
 
     DeviceType get_device_type() const override { return DeviceType::Rotator; }
@@ -91,7 +92,7 @@ public:
         }
     }
 
-    std::string get_description() const override { return "WandererAstro WandererRotator Mini Rotator Driver"; }
+    std::string get_description() const override { return scale_model().description; }
 
     std::string get_driver_info() const override { return "AlpacaCore WandererAstro Rotator Driver"; }
 
@@ -157,8 +158,8 @@ public:
                     AlpacaError::NotConnected);
             }
             const std::string model = detail::connect_serial(protocol_, config_, resolved_, resolver_);
-            unlisted_model_.store(model.rfind("WandererRotatorMini", 0) != 0);
-            if (unlisted_model_.load()) {
+            model_.store(find_rotator_model(model));
+            if (model_.load() == nullptr) {
                 ALPACA_LOG_WARN("WandererAstro",
                                 "Rotator reports an unlisted model '" + model + "'; connected, motion refused");
             }
@@ -245,8 +246,8 @@ public:
         return normalize_angle(mechanical_locked(state) + sync_offset_);
     }
 
-    // One full step of the 1142 steps/degree worm drive.
-    double get_step_size() const override { return 1.0 / kRotatorMiniStepsPerDegree; }
+    // One full step of the worm drive.
+    double get_step_size() const override { return 1.0 / scale_model().steps_per_degree; }
 
     double get_target_position() const override {
         ensure_connected();
@@ -267,11 +268,12 @@ public:
         protocol_.halt();
     }
 
-    // The step scale is the Mini's and a Lite differs (#2204): another version connects, but is not moved with it.
+    // The step scale differs by version (#2204): one whose scale is not known connects, but is not moved.
     void require_known_model() const {
-        if (unlisted_model_.load()) {
+        if (model_.load() == nullptr) {
             throw AlpacaException(
-                "This rotator is not a WandererRotator Mini, so its step scale is unverified; motion is refused",
+                "This rotator is not a WandererRotator Mini or Lite V2, so its step scale is unknown; motion is "
+                "refused",
                 AlpacaError::InvalidOperation);
         }
     }
@@ -425,12 +427,19 @@ private:
     // The mirror's entry in RotatorSyncOffsetStore, beside the Sync offset (decision 0008).
     std::string mirror_key() const { return get_unique_id() + util::RotatorSyncOffsetStore::kMirrorSuffix; }
 
+    // The last connected version, or the Mini when that one is unlisted.
+    const RotatorModel& scale_model() const {
+        const RotatorModel* const model = model_.load();
+        return model != nullptr ? *model : kRotatorMini;
+    }
+
     int device_number_;
     WandererRotatorSeams seams_;  // test seams, bound in the constructor; empty in production
     RotatorConnectionConfig config_;
     util::ConnectionResolver<RotatorConnectionConfig> resolver_;
     bool resolved_ = false;
-    std::atomic<bool> unlisted_model_{false};
+    // Set by each connect and kept after a disconnect; nullptr: a version find_rotator_model() does not know.
+    std::atomic<const RotatorModel*> model_{&kRotatorMini};
     std::atomic<bool> connected_;
     WandererRotatorProtocolWrapper protocol_;
 
