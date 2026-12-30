@@ -598,8 +598,8 @@ TEST_CASE("Celestron CGX USB Telescope Driver - Defaults", "[celestron][cgx][tel
     CHECK(driver->get_can_slew_async());
     CHECK(driver->get_can_pulse_guide());
     CHECK(driver->get_can_set_guide_rates());
-    CHECK_FALSE(driver->get_can_move_axis(0));
-    CHECK_FALSE(driver->get_can_move_axis(1));
+    CHECK(driver->get_can_move_axis(0));
+    CHECK(driver->get_can_move_axis(1));
     CHECK_FALSE(driver->get_can_move_axis(2));
 }
 
@@ -1949,9 +1949,10 @@ TEST_CASE("Celestron CGX USB Telescope Driver - connected capability, rate, opti
     CHECK(d.get_focal_length() == 1.5);
 
     require_alpaca_error([&] { (void)d.get_axis_rate_range(3); }, AlpacaError::InvalidValue);
-    CHECK(d.get_axis_rate_range(0) == std::pair<double, double>{0.0, 0.0});
+    CHECK(d.get_axis_rate_range(0) == std::pair<double, double>{0.0, 4.0});
     require_alpaca_error([&] { (void)d.get_axis_rate_ranges(-1); }, AlpacaError::InvalidValue);
-    CHECK(d.get_axis_rate_ranges(1).empty());
+    CHECK(d.get_axis_rate_ranges(1).size() == 1);
+    CHECK(d.get_axis_rate_ranges(2).empty());
     driver->set_connected(false);
 }
 

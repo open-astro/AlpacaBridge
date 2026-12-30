@@ -103,7 +103,7 @@
       {"key": "apertureDiameter", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0}},
       {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0}},
       {"key": "allowRawMotionCommands", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain", "appliesWhen": {"key": "protocol", "value": "nexstar"}},
-      {"key": "moveAxisTimeLimitSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 300}, "appliesWhen": {"key": "protocol", "value": "nexstar"}},
+      {"key": "moveAxisTimeLimitSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 300}},
       {"key": "maxSyncOffsetDegrees", "type": "double", "default": 5.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 1.0, "max": 30.0}}
     ]
   },

@@ -462,6 +462,7 @@ if(TARGET alpacacore_celestron)
     list(APPEND TEST_SOURCES test_celestron_telescope.cpp test_celestron_cgx_protocol.cpp
          test_celestron_cgx_geometry.cpp test_celestron_cgx_telescope.cpp
          test_celestron_cgx_telemetry.cpp
+         test_celestron_cgx_move_axis.cpp
          test_celestron_cgx_link_loss.cpp
          test_celestron_cgx_tcp_transport.cpp
          test_celestron_cgx_fake_motion_mode.cpp

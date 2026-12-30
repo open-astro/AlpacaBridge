@@ -12,9 +12,9 @@
 
 // Pins what the device form's submit handler sends for a mount's MoveAxis time
 // limit and sync limit (#2642): a filled field is
-// saved, an empty one is left out so the server default applies, and the direct
-// Celestron CGX (protocol cgx-aux), which has no MoveAxis cap setting, sends the
-// sync limit only. The handler runs over stubs, as in sky_watcher_vendor.test.js.
+// saved, and an empty one is left out so the server default applies, on both
+// Celestron protocols too (#4316).
+// The handler runs over stubs, as in sky_watcher_vendor.test.js.
 //
 // Run: node --test AlpacaHTTP/tests/web/motion_limits_submit.test.js
 
@@ -46,13 +46,13 @@ test('a Celestron NexStar mount saves both motion limits', async () => {
     assert.equal(body.maxSyncOffsetDegrees, 8);
 });
 
-test('a Celestron CGX mount drops the MoveAxis time limit and saves the sync limit', async () => {
+test('a Celestron CGX mount saves both motion limits', async () => {
     const body = await submitMount(mount('celestron', {
         celestronProtocol: 'cgx-aux', celestronConnectionType: 'serial', celestronPortPath: '/dev/ttyUSB0',
         celestronSiteLatitude: '-41.0', celestronSiteLongitude: '174.0',
         celestronMoveAxisTimeLimitSeconds: '30', celestronMaxSyncOffsetDegrees: '8',
     }));
     assert.equal(body.protocol, 'cgx-aux');
-    assert.equal('moveAxisTimeLimitSeconds' in body, false);
+    assert.equal(body.moveAxisTimeLimitSeconds, 30);
     assert.equal(body.maxSyncOffsetDegrees, 8);
 });

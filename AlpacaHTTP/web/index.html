@@ -1131,11 +1131,11 @@
                             </label>
                             <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
                         </div>
-                        <div class="form-group">
-                            <label for="celestron-move-axis-time-limit">MoveAxis time limit (s):</label>
-                            <input type="number" id="celestron-move-axis-time-limit" name="celestronMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60" data-config-blank="omit">
-                            <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
-                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="celestron-move-axis-time-limit">MoveAxis time limit (s):</label>
+                        <input type="number" id="celestron-move-axis-time-limit" name="celestronMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60" data-config-blank="omit">
+                        <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
                     </div>
                     <div class="form-group">
                         <label for="celestron-max-sync-offset">Sync limit (degrees):</label>
