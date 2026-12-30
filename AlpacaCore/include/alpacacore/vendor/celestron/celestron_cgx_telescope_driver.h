@@ -86,6 +86,8 @@ struct CelestronCgxTelescopeSeams {
     util::TestSpawn state_poll_spawn;
     /// The AbortSlew and Unpark stop slot. Set it before its first start.
     util::TestSpawn stop_spawn;
+    /// The per-axis time limit workers. Set before the first jog.
+    util::TestSpawn move_axis_cap_spawn;
 };
 
 /// The seams of a driver from create_celestron_cgx_telescope(), valid for its lifetime. Throws std::bad_cast on any

@@ -14,6 +14,7 @@
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/telescope_driver.h>
+#include <alpacacore/util/motion_guards.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
 
 #include <chrono>
@@ -22,7 +23,9 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -87,6 +90,7 @@ TEST_CASE("Celestron CGX MoveAxis - Polar Align's 3 deg/s turn moves RA, stops, 
     CHECK(driver->get_tracking());
     CHECK_FALSE(driver->get_at_home());
     CHECK(code_of([&] { driver->set_site_latitude(-30.0); }) == AlpacaError::InvalidOperation);
+    CHECK(code_of([&] { driver->sync_to_coordinates(1.0, 45.0); }) == AlpacaError::InvalidOperation);
     driver->move_axis(0, -3.0);
     CHECK(mount.last_rate_command(0x10) == Payload{0x06, 0xa8, 0xc0});
 
@@ -249,6 +253,35 @@ TEST_CASE("Celestron CGX MoveAxis - refused while a slew or home runs, which goe
     driver->set_connected(false);
 }
 
+TEST_CASE("Celestron CGX MoveAxis - a refused timer stops the motor and preserves the start error (#4316)",
+          "[celestron][cgx][telescope][moveaxis]") {
+    FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount));
+    connect_and_home(mount, *driver);
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).move_axis_cap_spawn.set(
+        [](const std::function<void()>&) -> std::thread { throw std::runtime_error("timer unavailable"); });
+
+    std::string expected;
+    SECTION("the motor acknowledged the start") { expected = "the axis was stopped"; }
+    SECTION("the motor applied the start but returned a malformed acknowledgement") {
+        mount.ack_next_with_payload(0x10, 0x07, {1});
+        expected = "MoveAxis returned an unexpected payload";
+    }
+    const auto stops = mount.count_command(0x10, 0x06);
+    try {
+        driver->move_axis(0, 3.0);
+        FAIL("MoveAxis succeeded without a timer");
+    } catch (const alpacacore::AlpacaException& error) {
+        CHECK(error.error_code() == AlpacaError::DriverException);
+        CHECK(std::string(error.what()).find(expected) != std::string::npos);
+    }
+    CHECK(mount.count_command(0x10, 0x06) == stops + 1);
+    CHECK(mount.last_rate_command(0x10) == kStopped);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron CGX MoveAxis - the time limit stops a forgotten move and Slewing says so (#4316)",
           "[celestron][cgx][telescope][moveaxis]") {
     FakeCelestronCgxMount mount;
@@ -262,17 +295,40 @@ TEST_CASE("Celestron CGX MoveAxis - the time limit stops a forgotten move and Sl
     CHECK(driver->get_slewing());
     clock.advance(59s);
     CHECK(driver->get_slewing());
-    // Small steps: the stop check needs its two encoder reads inside its 3 s budget.
-    REQUIRE(wait_until(
-        [&] {
-            clock.advance(10ms);
-            return code_of([&] { static_cast<void>(driver->get_slewing()); }) == AlpacaError::DriverException;
-        },
-        20s));
-    // Slewing can already report the cap while the stop worker sends the tracking restore with mutex_ free.
-    REQUIRE(wait_until([&] { return mount.last_rate_command(0x10) == kSidereal; }));
-    driver->move_axis(0, 0.0);  // the client's own late stop clears the error
-    CHECK_FALSE(driver->get_slewing());
+    const auto wait_for_cap_error = [&] {
+        // Small steps: the stop check needs its two encoder reads inside its 3 s budget.
+        REQUIRE(wait_until(
+            [&] {
+                clock.advance(10ms);
+                return code_of([&] { static_cast<void>(driver->get_slewing()); }) == AlpacaError::DriverException;
+            },
+            20s));
+    };
+    SECTION("the stop never receives a valid acknowledgement") {
+        const auto stops = mount.count_command(0x10, 0x06);
+        for (int i = 0; i < alpacacore::util::kStopResendRounds; ++i) mount.ack_next_with_payload(0x10, 0x06, {1});
+        wait_for_cap_error();
+        CHECK(mount.count_command(0x10, 0x06) == stops + alpacacore::util::kStopResendRounds);
+        CHECK(mount.last_rate_command(0x10) == kStopped);
+        driver->move_axis(0, 0.0);
+        REQUIRE(alpacacore::test::step_until(clock, [&] { return !driver->get_slewing(); },
+                                             {.step = 20ms, .limit = 10s, .rendezvous = 5s}));
+    }
+    SECTION("the stop verifies but restoring tracking fails and rolls back") {
+        mount.ack_next_with_payload(0x11, 0x06, {1});
+        wait_for_cap_error();
+        driver->move_axis(0, 0.0);  // serializes behind the tracking rollback
+        CHECK_FALSE(driver->get_tracking());
+        CHECK_FALSE(driver->get_slewing());
+        CHECK(mount.last_rate_command(0x10) == kStopped);
+    }
+    SECTION("the stop verifies and restores tracking") {
+        wait_for_cap_error();
+        // Slewing can already report the cap while the stop worker sends the tracking restore with mutex_ free.
+        REQUIRE(wait_until([&] { return mount.last_rate_command(0x10) == kSidereal; }));
+        driver->move_axis(0, 0.0);  // the client's own late stop clears the error
+        CHECK_FALSE(driver->get_slewing());
+    }
 }
 
 TEST_CASE("Celestron CGX MoveAxis - a start whose answer is lost still counts as moving (#4316)",

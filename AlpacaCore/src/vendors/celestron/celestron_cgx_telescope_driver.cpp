@@ -211,6 +211,7 @@ public:
         guide_rate_ = {kSiderealDegreesPerSecond * 0.5, kSiderealDegreesPerSecond * 0.5};
         seams_.state_poll_spawn.bind(polled_);
         seams_.stop_spawn.bind(stop_slot_);
+        seams_.move_axis_cap_spawn.bind(move_axis_cap_);
     }
 
     ~CelestronCgxTelescopeDriver() override {
@@ -1753,10 +1754,10 @@ std::exception_ptr CelestronCgxTelescopeDriver::send_tracking_commands(CgxHemisp
                                                                        int selected_rate, const char* operation,
                                                                        const std::array<bool, 2>& skip) {
     std::exception_ptr failure;
-    const auto send = [&](CgxAxis axis, std::uint8_t command, std::vector<std::uint8_t> payload) {
-        if (skip[pulse_index(axis)]) return;
+    const auto send = [&](CgxAxis axis, std::uint8_t command, std::initializer_list<std::uint8_t> payload) noexcept {
         try {
-            const AuxFrame request{0x00, static_cast<std::uint8_t>(axis), command, std::move(payload)};
+            if (skip[pulse_index(axis)]) return;
+            const AuxFrame request{0x00, static_cast<std::uint8_t>(axis), command, payload};
             require_cgx_ack(protocol_.exchange(request), operation);
         } catch (...) {
             if (!failure) failure = std::current_exception();
@@ -2370,8 +2371,7 @@ void CelestronCgxTelescopeDriver::start_move_axis_cap(const util::MoveAxisCap::T
         send_axis_rate_stop(ticket.axis);
         return true;
     };
-    util::MoveAxisCap::Body body;
-    body.hooks = [this, axis, stop_if_owned](util::OperationContext&) {
+    const auto hooks = [this, axis, stop_if_owned](util::OperationContext&) {
         return util::StopVerifyHooks{
             [stop_if_owned] { static_cast<void>(stop_if_owned()); },
             // The motor status says nothing about a rate move: the two position reads decide.
@@ -2386,16 +2386,18 @@ void CelestronCgxTelescopeDriver::start_move_axis_cap(const util::MoveAxisCap::T
                     util::MountPosition{axis == 0 ? degrees / 15.0 : 0.0, axis == 1 ? degrees : 0.0}, clock_.now()};
             }};
     };
-    body.outcome = [this, ticket](const util::OperationContext&, util::MoveAxisCap::Outcome outcome,
-                                  const std::string& text) { keep_move_axis_cap_outcome(ticket, outcome, text); };
-    body.emergency_stop = [this, ticket, stop_if_owned] {
+    const auto on_outcome = [this, ticket](const util::OperationContext&, util::MoveAxisCap::Outcome outcome,
+                                           const std::string& text) {
+        keep_move_axis_cap_outcome(ticket, outcome, text);
+    };
+    const auto emergency_stop = [this, ticket, stop_if_owned] {
         if (!stop_if_owned()) return false;
         std::lock_guard<std::mutex> start_lock(motion_start_mutex_);
         std::unique_lock<std::mutex> lock(mutex_);
         if (cap_owns_jog_locked(ticket)) end_jog_locked(ticket.axis, lock);
         return true;
     };
-    move_axis_cap_.start(ticket, body);
+    move_axis_cap_.start(ticket, {hooks, on_outcome, emergency_stop});
 }
 
 void CelestronCgxTelescopeDriver::keep_move_axis_cap_outcome(const util::MoveAxisCap::Ticket& ticket,
