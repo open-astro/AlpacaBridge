@@ -1212,6 +1212,11 @@ command channel. Nothing scans the network; the host is typed in.
     `:GXTR#`/`:GXTD#` read each back. No OnStepX command reports the fix, so the version is the only signal. On
     firmware before the gate nothing changes: the offsets are the mount's own, `RightAscension`, `Declination` and
     `DeviceState` serve the polled frame, and the model never runs.
+    ConformU's extended rate tests read high on the DIY controller (#3923, 2026-12-30, 10.30h): RA about 3.5%,
+    Dec about 1.7%. ConformU divides each position change by its configured 10 s, but the window also holds its
+    two rate writes (about 0.18 s each here: `:GT#`, the write, `:GXTR#` and `:GXTD#`), and RA's offset starts
+    before both. Over Wi-Fi a slow write (up to 1.4 s) passes the 5% tolerance
+    ([ConformU#46](https://github.com/ASCOMInitiative/ConformU/issues/46)); it is not a driver error.
   - **`RightAscension` / `Declination` while an offset runs** (#2241, decision 0010 OnStep row; 10.30d and later
     only). The frame is up to one poll period old and moves in the mount's whole steps (0.487 arcsec on the DIY
     controller, 0.5 on the HM-17, `:GXA1#`/`:GXA2#`), so at 40 arcsec/s it lags the mount by up to 40 arcsec, and at
@@ -1313,7 +1318,9 @@ command channel. Nothing scans the network; the host is typed in.
 - **ConformU-validated on real hardware**: the TeSeek HM-17 (OnStepX 10.23a) on Linux arm64,
   bare mount, ConformU 4.6.0-rc.1 (build 56430), on `main` at `ec0d3a351`, 2026-12-30 (#3923), over USB and
   over Wi-Fi: 0 errors, 0 warnings, 0 issues, all members within their timing targets
-  (`AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-usb.txt` and `Linux-arm64-wifi.txt`). The
+  (`AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-usb.txt` and `Linux-arm64-wifi.txt`). The DIY
+  OnStepX controller (OnStepX 10.30h) passed the same way over USB on the same build, rate-offset tests included
+  (`AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32/Linux-arm64-usb.txt`; over Wi-Fi see ConformU#46 above). The
   earlier runs (ConformU 4.5.3, 2026-10-25, 4.6.0-rc.1, 2026-11-07, and the 7.0 code, 2026-12-17, #3450)
   were clean too; their reports are in git history.
   Older ConformU 4.5.0 runs had slow first FAST reads (see the notes above; one came from
