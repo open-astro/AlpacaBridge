@@ -209,9 +209,8 @@ datagrams before each send so replies cannot get off-by-one.
   `a Tracking=false that fails on Dec during a GoTo leaves the landing its restart (#3903)`.
 - **A Tracking write or restore leaves Dec to a MoveAxis, from the MoveAxis's claim on (#4048).** It asks
   `jog_has_axis_locked()` after its wait for RA, and so do a duty burst that would start and the exit stop of a duty
-  worker. The end of the MoveAxis re-applies the offset. A `DeclinationRate` or `TrackingRate` write and the end of a
-  running burst do not ask yet: they can still end a MoveAxis that waits for Dec, and a `TrackingRate` write one that
-  waits for RA.
+  worker. The end of the MoveAxis re-applies the offset. The rate writes ask it too, through `axis_busy_locked()`, for
+  both axes (#3903). The end of a running burst does not ask yet: it can still end a MoveAxis that waits for Dec.
 - **A live `:I` on a running axis is not always applied** (EQM-35 Pro, MC firmware 3.39,
   2026-09-06): the board stores the preset (`:i` reads it back) but the motor keeps its old
   rate. Every live in-place `:I` is therefore followed by a `:J` re-latch (INDI does the
@@ -473,7 +472,8 @@ datagrams before each send so replies cannot get off-by-one.
   both axes. When that stop fails too, `start_ended_motion_stop_check()` sends it again, because a search phase runs in
   speed mode, with no target that would end it. That check is `run_abort_verify()` over the axes of
   `ended_motion_axes_`: a newer command does not end it, since the command takes one axis or fails, and the other axis
-  may still run. It leaves an axis once a stop-wait or a poll has read it at rest.
+  may still run. It leaves an axis for good once a stop-wait or a poll has read it at rest: an axis that a later MoveAxis
+  puts back into `ended_motion_axes_` is not this check's.
 - **RA with a commanded rate of zero has no rate to change in place (#3903).** After a Dec jog ended a goto, RA stands
   still or ramps down in GOTO mode, and the `:J` of an in-place RA pulse drove it on to the target of the ended goto.
   `pulse_guide()` therefore takes the stop-wait and the full start (`ra_pulse_restart`) when Tracking is on and the
@@ -482,6 +482,8 @@ datagrams before each send so replies cannot get off-by-one.
   stop-wait, which failed with 1280. The end of the pulse restarts the drive. Not while a `Tracking=false` waits for RA to
   stop (`tracking_off_pending_`): the restart would take RA from it (#4034). `set_tracking_rate()` leaves an axis that is
   busy alone, as the offset setters do: the landing, the end of the jog or the end of the pulse applies the stored rate.
+  A rate write that meets RA at a commanded rate of zero takes the stop-wait and the full start too. While a
+  `Tracking=false` waits, a rate write and an RA pulse send nothing to RA.
   A MoveAxis reads the driver's own record of a goto too (`own_slew_in_flight_locked()`), because a Tracking write
   before the goto's body ran takes RA from its claim. A drive restart that fails at the end of a jog or at a landing
   reads Tracking false (`fail_tracking_restore_locked()`), or the next `Tracking=true` is a no-op over RA at rest; it

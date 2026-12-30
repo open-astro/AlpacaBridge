@@ -2236,6 +2236,9 @@ public:
                 const Wire proto = wire();
                 if (axis == kAxisDec) {
                     start_speed_motion_locked(lock, kAxisDec, dec_rate);
+                } else if (restore_tracking && !pulse_restart && !tracking_effectively_on_locked()) {
+                    // A Tracking=false stops RA, or has stopped it, since this pulse was accepted: nothing is sent.
+                    // The ":J" below would drive RA on, to the target of the goto that a MoveAxis ended (#3903).
                 } else if (restore_tracking && !pulse_restart) {
                     // No ":i" readback here: the axis is already running at
                     // the pulse rate once ":I" is acknowledged, and the pulse
@@ -4304,8 +4307,9 @@ private:
     // manual MoveAxis takes only its own -- the same idiom the duty worker
     // and the MoveAxis stop task already use.
     bool axis_busy_locked(int channel) const {
-        // An axis that an ended goto still drives (#3306) is busy until it lands or the jog ends (#3903).
-        return goto_in_progress_ || parking_ || homing_ || slewing_cached_ || manual_axis_slewing_[channel - 1] ||
+        // An axis that an ended goto still drives (#3306) is busy until it lands or the jog ends (#3903). A jog has its
+        // axis from its claim on: a rate write in its stop-wait sent RA on to the target of the ended goto (#3903).
+        return goto_in_progress_ || parking_ || homing_ || slewing_cached_ || jog_has_axis_locked(channel - 1) ||
                pulse_axis_active_[channel - 1] || (leftover_axes_locked() & (1U << (channel - 1))) != 0;
     }
 
@@ -4321,8 +4325,8 @@ private:
     // RightAscensionRate offset cancels is a rate of zero, not a loss.
     bool ra_drive_missing_locked() const {
         return ended_goto_left_ra_stopped_ && tracking_effectively_on_locked() && cmd_axis_rate_deg_s_[0] == 0.0 &&
-               effective_ra_rate_locked() != 0.0 && !axis_busy_locked(kAxisRa) && !jog_waits_locked(0) &&
-               !restoring_tracking_ && !tracking_write_waits_locked();
+               effective_ra_rate_locked() != 0.0 && !axis_busy_locked(kAxisRa) && !restoring_tracking_ &&
+               !tracking_write_waits_locked();
     }
 
     // The last poll read RA turning at a speed while the driver commands none and nothing owns the axis.
@@ -5455,8 +5459,8 @@ private:
                             ax[i].bursting = false;
                         }
                     } else if (rate != 0.0 && now >= ax[i].next_start && connected_ &&
-                               tracking_effectively_on_locked() && !axes_busy_locked() && !jog_waits_locked(i) &&
-                               !restoring_tracking_ && !link_faulted_locked()) {
+                               tracking_effectively_on_locked() && !axes_busy_locked() && !restoring_tracking_ &&
+                               !link_faulted_locked()) {
                         // open-astro#882: a burst is a motion command the
                         // driver sends by itself, so no burst STARTS while the
                         // link is faulted or the board restarted. next_start is
@@ -5572,11 +5576,17 @@ private:
     }
 
     void apply_ra_tracking_rate_locked(StateLock& lock, double previous_effective) {
+        if (!tracking_effectively_on_locked()) {
+            return;  // a Tracking=false waits for RA to stop: the rate is stored, and anything sent here ends that wait
+        }
         double eff = effective_ra_rate_locked();
         double floor_rate = slow_mode_floor_rate_locked(kAxisRa) * kSlowModeFloorPad;
-        // An RA that an ended goto left stopped (#3903) has no rate to change in place: it is started below.
-        const bool start_missing_drive = ra_drive_missing_locked();
-        if (!start_missing_drive && std::abs(eff) >= floor_rate && std::abs(previous_effective) >= floor_rate &&
+        // An RA that stands still or still ramps down has no rate to change in place (#3903): the ":J" would drive it
+        // on to the target of the goto that a MoveAxis ended. It is started below, from its stop-wait. The same rate
+        // again needs no start while a restore, which starts RA at it, waits for RA.
+        const bool start_from_rest =
+            ra_drive_missing_locked() || (cmd_axis_rate_deg_s_[0] == 0.0 && eff != previous_effective);
+        if (!start_from_rest && std::abs(eff) >= floor_rate && std::abs(previous_effective) >= floor_rate &&
             (eff > 0.0) == (previous_effective > 0.0)) {
             // Same direction, both continuous: change the step period in
             // place — the axis never stops. ":J" kick for the same reason
@@ -5615,8 +5625,12 @@ private:
             // Stop-and-restart path: the axis is about to stop, so any
             // pending check must go first (its resend would restart it).
             cancel_rate_verify_locked();
-            ended_goto_left_ra_stopped_ = false;  // this write owns the start of RA from here, over its stop-wait
-            apply_ra_drive_locked(lock);
+            // The write owns the start of RA over its stop-wait. Refused, it leaves the drive to the end of the Dec
+            // MoveAxis that owes it (#3903).
+            const PendingWrite pending(tracking_on_pending_);
+            if (apply_ra_drive_locked(lock)) {
+                ended_goto_left_ra_stopped_ = false;
+            }
         }
     }
 
@@ -5656,7 +5670,7 @@ private:
     // RA stands still and nothing is left to start it, so Tracking reads false (#3903). A DeclinationRate offset ends
     // too, or Dec runs on where a Tracking=false is a no-op. When the stop of Dec fails, Tracking stays true for it.
     void drop_lost_tracking_locked() {
-        if (dec_offset_running_ && !axis_busy_locked(kAxisDec) && !jog_has_axis_locked(1)) {
+        if (dec_offset_running_ && !axis_busy_locked(kAxisDec)) {
             static_cast<void>(claim_axis_locked(kAxisDec));
             try {
                 wire().stop_motion(kAxisDec);
@@ -7189,14 +7203,18 @@ private:
     // `ended_motion` (#3903): the check of start_ended_motion_stop_check(). It has the axes of ended_motion_axes_, each
     // until it is at rest, whatever command comes meanwhile, and its first stop is still to be sent.
     void run_abort_verify(util::OperationContext& ctx, const util::MotionClaim& abort_generation, bool ended_motion) {
+        std::uint8_t ended_axes = util::MotionOwner::kBothAxes;
         const auto owns_locked = [&] {
+            // An axis once at rest is not this check's again: a later goto or search that a MoveAxis ends is not what
+            // it was started for, and it failed over the ramp-down of that one.
+            ended_axes &= ended_motion_axes_;
             return connected_ && ctx.stop_reason() == util::StopReason::None &&
-                   (ended_motion ? ended_motion_axes_ != 0
+                   (ended_motion ? ended_axes != 0
                                  : motion_owner_.stop_reason(abort_generation) == util::StopReason::None);
         };
         const auto rest_locked = [&] {
-            return ended_motion ? AbortAxes{(ended_motion_axes_ & util::MotionOwner::kPrimaryAxis) != 0,
-                                            (ended_motion_axes_ & util::MotionOwner::kSecondaryAxis) != 0}
+            return ended_motion ? AbortAxes{(ended_axes & util::MotionOwner::kPrimaryAxis) != 0,
+                                            (ended_axes & util::MotionOwner::kSecondaryAxis) != 0}
                                 : abort_axes_at_rest_locked();
         };
         // The axes to check, or nullopt when the check owns nothing any more.
@@ -8129,8 +8147,8 @@ private:
     mutable bool tracking_stop_unconfirmed_ = false;
     mutable std::chrono::steady_clock::time_point tracking_stop_unconfirmed_since_{};
     util::MotionClaim tracking_stop_unconfirmed_claim_;  // that stop's RA claim
-    // Number of Tracking=true writes and restores that wait for RA (under mutex_), while tracking_ may read false: a
-    // Tracking=false is no no-op then (open-astro#4048).
+    // Number of Tracking=true writes and restores, and of rate writes that start RA (#3903), that wait for RA (under
+    // mutex_), while tracking_ may read false: a Tracking=false is no no-op then (open-astro#4048).
     int tracking_on_pending_ = 0;
     // Number of Tracking=false waits for RA in flight (under mutex_), while
     // tracking_ still reads true. A counter, not a flag: a second setter can
@@ -8142,7 +8160,8 @@ private:
     // tracking_effectively_on_locked(), so it does not restart RA (which would
     // supersede the setter or leave its wait to time out).
     int tracking_off_pending_ = 0;
-    // True while a Tracking write or restore waits for the RA stop it sent: the duty worker leaves RA to it.
+    // True while a Tracking write or restore, or a rate write, waits for the RA stop it sent: the duty worker leaves RA
+    // to it.
     bool tracking_write_waits_locked() const { return tracking_off_pending_ > 0 || tracking_on_pending_ > 0; }
     // The claim of an RA burst whose duty worker ended while a Tracking=false waited for its RA stop (#4070). The next
     // worker takes the burst over; a disconnect sends its own stop.
@@ -8329,7 +8348,7 @@ private:
     std::chrono::steady_clock::time_point ended_motion_since_{};
     // #3903: a MoveAxis ended a goto or home sensor search, and none of these has come since, each of which clears
     // it: the start of a MoveAxis on RA, a Tracking write or restore that reaches set_tracking_locked(), a rate write
-    // that stops and starts RA, AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that
+    // that stops and has started RA, AbortSlew, a slew start that the slot refuses, the end of a jog by the driver that
     // turns Tracking off (its time limit), the next slot claim and a reconnect. A PulseGuide on RA leaves it set, but
     // starts the drive itself, and a duty burst leaves it set too. Set whether or not the goto had stopped the RA
     // drive: ra_drive_missing_locked() requires it and also a commanded RA rate of zero.
