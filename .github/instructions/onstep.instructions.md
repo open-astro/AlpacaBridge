@@ -1212,8 +1212,8 @@ command channel. Nothing scans the network; the host is typed in.
     `:GXTR#`/`:GXTD#` read each back. No OnStepX command reports the fix, so the version is the only signal. On
     firmware before the gate nothing changes: the offsets are the mount's own, `RightAscension`, `Declination` and
     `DeviceState` serve the polled frame, and the model never runs.
-    ConformU's extended rate tests read high on the DIY controller (#3923, 2026-12-30, 10.30h): RA about 3.5%,
-    Dec about 1.7%. ConformU divides each position change by its configured 10 s, but the window also holds its
+    ConformU's extended rate tests read high on the DIY controller (#3923, 2026-12-30, 10.30h): RA about 3 to
+    3.5%, Dec about 1.7%. ConformU divides each position change by its configured 10 s, but the window also holds its
     two rate writes (about 0.18 s each here: `:GT#`, the write, `:GXTR#` and `:GXTD#`), and RA's offset starts
     before both. Over Wi-Fi a slow write (up to 1.4 s) passes the 5% tolerance
     ([ConformU#46](https://github.com/ASCOMInitiative/ConformU/issues/46)); it is not a driver error.
