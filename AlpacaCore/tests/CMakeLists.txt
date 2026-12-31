@@ -81,6 +81,7 @@ set(TEST_SOURCES
     test_serial_by_id_scan.cpp
     test_usb_replug.cpp
     test_serial_link.cpp
+    test_shared_link.cpp
     test_serial_read.cpp
     test_mount_read_until_hangup.cpp
     test_mount_tcp_hangup.cpp

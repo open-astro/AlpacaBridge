@@ -818,7 +818,7 @@ public:
         if (success) {
             connected_ = true;
             reply_overdue_ = false;
-            link_lost_.store(false);
+            shared_link_.open();
             std::string conn_type = (info.type == ConnectionType::Serial ? "Serial" : "Network");
             ALPACA_LOG_INFO("iOptron", "Connected to mount via " + conn_type);
         } else {
@@ -839,25 +839,23 @@ public:
 
     void disconnect() {
         std::lock_guard<std::mutex> lock(mutex_);
-        disconnect_locked();
-        set_fault("");
+        if (shared_link_.caller_owns()) disconnect_locked();
+        shared_link_.clear_fault();
+        util::SharedLink::release();
     }
 
-    bool link_alive() const noexcept { return !link_lost_.load(); }
+    bool link_alive() const noexcept { return shared_link_.alive(); }
 
     void set_send_fault(std::function<int(const std::string&)> hook) {
         std::lock_guard<std::mutex> lock(send_fault_mutex_);
         send_fault_ = std::move(hook);
     }
 
-    std::string link_fault() const {
-        std::lock_guard<std::mutex> lock(fault_mutex_);
-        return fault_;
-    }
+    std::string link_fault() const { return shared_link_.fault(); }
 
     void lose_link(const std::string& reason) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (connected_) {
+        if (connected_ && shared_link_.caller_owns()) {
             latch_link_lost_locked(reason);
         }
     }
@@ -887,11 +885,8 @@ public:
     
     std::string send_command(const std::string& command, bool require_hash_terminator, int timeout_ms_override) {
         std::lock_guard<std::mutex> lock(mutex_);
-        
-        if (!connected_) {
-            throw AlpacaException("Not connected to mount");
-        }
-        
+        require_link_locked();
+
         const auto start = std::chrono::steady_clock::now();
 
         // Format command with # terminator
@@ -954,10 +949,7 @@ public:
     void send_command_blind(const std::string& command, std::chrono::milliseconds serial_ack_wait = kBlindAckWaitSerial,
                             std::chrono::milliseconds network_ack_wait = kBlindAckWaitNetwork) {
         std::lock_guard<std::mutex> lock(mutex_);
-
-        if (!connected_) {
-            throw AlpacaException("Not connected to mount");
-        }
+        require_link_locked();
 
         std::string full_command = command;
         if (full_command.empty() || full_command.back() != '#') {
@@ -1023,7 +1015,7 @@ public:
 
     void flush_input() {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_) {
+        if (!connected_ || !shared_link_.caller_owns()) {
             return;
         }
         if (connection_type_ == ConnectionType::Serial) {
@@ -1047,6 +1039,17 @@ public:
     }
 
 private:
+    // Before each exchange. #3906: a command that waited for mutex_ while its driver's link was lost and another one
+    // connected must not reach that other mount.
+    void require_link_locked() const {
+        if (!connected_) {
+            throw AlpacaException("Not connected to mount");
+        }
+        if (!shared_link_.caller_owns()) {
+            throw AlpacaException("Not connected to mount", AlpacaError::NotConnected);
+        }
+    }
+
     bool connect_serial(const std::string& port_path, int baud_rate) {
         ALPACA_LOG_INFO("iOptron",
                         "connect_serial() called with port: [" + port_path + "], baud: " + std::to_string(baud_rate));
@@ -1184,9 +1187,9 @@ private:
         }
     }
 
-    // Decision 0009 rule 2a: release the port so a replugged mount can be reopened, latch link_lost_ for the driver
+    // Decision 0009 rule 2a: release the port so a replugged mount can be reopened, latch the loss for the driver
     // (its Connected getter, its checks and its connect) and fail with NotConnected. Caller holds mutex_ inside an
-    // exchange, so the link is connected. Takes only fault_mutex_ (a leaf), never a driver lock.
+    // exchange, so the link is connected. Takes only the fault text's leaf mutex, never a driver lock.
     [[noreturn]] void fail_link_locked(const std::string& reason) {
         latch_link_lost_locked(reason);
         throw AlpacaException(reason, AlpacaError::NotConnected);
@@ -1194,8 +1197,7 @@ private:
 
     // Caller holds mutex_ and the link is connected.
     void latch_link_lost_locked(const std::string& reason) {
-        set_fault(reason);
-        link_lost_.store(true);
+        shared_link_.lose(reason);
         disconnect_locked();
         ALPACA_LOG_ERROR("iOptron", "Mount link lost on " + location_locked() + ": " + reason +
                                         " (port released; reconnect to resume)");
@@ -1205,11 +1207,6 @@ private:
         return connection_type_ == ConnectionType::Serial
                    ? connection_info_.port_path
                    : connection_info_.host + ":" + std::to_string(connection_info_.tcp_port);
-    }
-
-    void set_fault(const std::string& text) {
-        std::lock_guard<std::mutex> lock(fault_mutex_);
-        fault_ = text;
     }
 
     // The read slice of the byte-at-a-time loop: 100 ms over serial, the
@@ -1320,12 +1317,10 @@ private:
     bool connected_;
     // Set when a reply timed out, cleared by the next send_command(), which drains the late reply first. Under mutex_.
     bool reply_overdue_ = false;
-    std::atomic<bool> link_lost_{false};  // set by latch_link_lost_locked(), cleared by the next connect()
-    // The loss reason for the driver's get_link_fault() (decision 0009 rule 5), cleared by disconnect(), which
-    // the driver runs before it reconnects over a lost link. Its own leaf mutex, never held across an exchange, so a
-    // getter never waits on the wire.
-    mutable std::mutex fault_mutex_;
-    std::string fault_;
+    // The session on the link, its loss (latch_link_lost_locked(), until the next connect()) and the reason for the
+    // driver's get_link_fault() (decision 0009 rule 5), which disconnect() clears; the driver runs that before it
+    // reconnects over a lost link. A getter reads them without the wire (#3906).
+    util::SharedLink shared_link_;
     // set_send_fault_for_testing() (#2753); empty in production. Its own leaf mutex, never held across the hook.
     mutable std::mutex send_fault_mutex_;
     std::function<int(const std::string&)> send_fault_;
@@ -1339,15 +1334,18 @@ private:
 
 // Singleton instance
 iOptronProtocolWrapper& iOptronProtocolWrapper::instance() {
-    static iOptronProtocolWrapper wrapper;
+    static iOptronProtocolWrapper wrapper(/*any_session=*/true);
     return wrapper;
 }
 
-// Public interface implementation
-// Constructor must initialize pimpl_
-iOptronProtocolWrapper::iOptronProtocolWrapper() 
-    : pimpl_(std::make_unique<Impl>()) {
+const std::shared_ptr<iOptronProtocolWrapper::Impl>& iOptronProtocolWrapper::shared_impl() {
+    static const auto impl = std::make_shared<Impl>();
+    return impl;
 }
+
+// Public interface implementation
+iOptronProtocolWrapper::iOptronProtocolWrapper() : iOptronProtocolWrapper(/*any_session=*/false) {}
+iOptronProtocolWrapper::iOptronProtocolWrapper(bool any_session) : pimpl_(shared_impl(), any_session) {}
 
 iOptronProtocolWrapper::~iOptronProtocolWrapper() = default;
 
