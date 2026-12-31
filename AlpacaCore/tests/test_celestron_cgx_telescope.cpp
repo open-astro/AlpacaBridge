@@ -3187,10 +3187,25 @@ TEST_CASE("Celestron CGX USB Telescope Driver - keeps Slewing true through the c
     REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(2)));
     CHECK(driver->get_tracking());
     CHECK(driver->get_slewing());
-    clock.advance(std::chrono::seconds(10));
-    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(2)));
-    REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
-    CHECK(driver->get_tracking());
+    SECTION("settle expires") {
+        clock.advance(std::chrono::seconds(10));
+        REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(2)));
+        REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
+        CHECK(driver->get_tracking());
+    }
+    SECTION("a jog ends settle before its stop") {
+        driver->move_axis(0, 1.0);
+        // A zero rate would end settle on its own. Tracking must already accept a write.
+        REQUIRE_NOTHROW(driver->set_tracking(false));
+        CHECK_FALSE(driver->get_tracking());
+        CHECK(driver->get_slewing());
+        driver->move_axis(0, 0.0);
+        REQUIRE(wait_until([&] {
+            clock.advance(std::chrono::milliseconds(20));
+            return stop_done(*driver);
+        }));
+        CHECK_FALSE(driver->get_tracking());
+    }
     alpacacore::test::set_cgx_connected(*driver, clock, false);
 }
 

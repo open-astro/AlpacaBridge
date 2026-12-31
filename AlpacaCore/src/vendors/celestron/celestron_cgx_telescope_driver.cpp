@@ -799,7 +799,8 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
         if (kind != Initiator::Write || !driver_.stop_slot_.wait_for_return(std::chrono::milliseconds(100)))
             throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
     }
-    if (kind != Initiator::Slew && driver_.motion_slot_.running()) {
+    // An accepted jog may have ended the settle while the old body is still returning.
+    if (kind != Initiator::Slew && driver_.motion_slot_.live()) {
         std::lock_guard<std::mutex> state_lock(driver_.mutex_);
         if (kind != Initiator::Jog || driver_.slew_in_progress_)
             throw AlpacaException("Celestron CGX is already moving", AlpacaError::InvalidOperation);
