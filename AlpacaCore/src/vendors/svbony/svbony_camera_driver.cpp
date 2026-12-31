@@ -2041,7 +2041,7 @@ std::unique_ptr<CameraDriver> create_svbony_camera(int device_number, int camera
     return std::make_unique<SVBONYCameraDriver>(device_number, camera_index, sdk, clock);
 }
 
-std::unique_ptr<CameraDriver> create_bound_camera(int number, int index, SVBSDK& sdk, CameraBinding binding) {
+std::unique_ptr<CameraDriver> create_svbony_camera(int number, int index, SVBSDK& sdk, CameraBinding binding) {
     return std::make_unique<SVBONYCameraDriver>(number, index, sdk, util::default_task_clock(), std::move(binding));
 }
 

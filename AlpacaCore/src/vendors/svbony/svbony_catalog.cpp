@@ -61,8 +61,8 @@ void register_svbony_camera_factory(DeviceCatalog& catalog, vendor::svbony::SVBS
                 store(learned);
             };
         }
-        result.driver = vendor::svbony::create_bound_camera(number, static_cast<int>(config.get(kSvbonyCameraIndex)),
-                                                            sdk, std::move(binding));
+        result.driver = vendor::svbony::create_svbony_camera(number, static_cast<int>(config.get(kSvbonyCameraIndex)),
+                                                             sdk, std::move(binding));
         return result;
     };
     catalog.add(std::move(factory));

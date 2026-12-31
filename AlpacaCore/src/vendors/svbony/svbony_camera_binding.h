@@ -29,6 +29,6 @@ struct CameraBinding {
     std::function<void(const std::string&, const std::string&)> store;
 };
 
-std::unique_ptr<CameraDriver> create_bound_camera(int number, int index, SVBSDK& sdk, CameraBinding binding);
+std::unique_ptr<CameraDriver> create_svbony_camera(int number, int index, SVBSDK& sdk, CameraBinding binding);
 
 }  // namespace alpacacore::vendor::svbony
