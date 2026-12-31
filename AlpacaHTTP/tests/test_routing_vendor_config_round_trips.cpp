@@ -420,6 +420,8 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
         stale.erase("serialNumber");
         EXPECT(roundtrip_config(router, stale, "Camera", 9709).is_null());
         entry["replaces"]["serialNumber"] = "SV-17";
+        entry["cameraName"] = "bad\nmodel";
+        EXPECT(roundtrip_config(router, entry, "Camera", 9709).is_null());
         entry.erase("cameraName");  // the web edit predates learning the model
         const auto edited = roundtrip_config(router, entry, "Camera", 9709);
         EXPECT(edited.is_object() && edited.value("serialNumber", "") == "SV-17");
