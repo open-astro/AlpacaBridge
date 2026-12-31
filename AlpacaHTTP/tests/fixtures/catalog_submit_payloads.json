@@ -176,7 +176,7 @@
   },
   "qhy/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "qhy", "connectionType": null, "cameraIndex": 0},
-    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "qhy", "connectionType": null, "cameraIndex": 27.5}
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "qhy", "connectionType": null, "cameraId": "Example"}
   },
   "qhy/filterwheel": {
     "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "qhy", "connectionType": null, "wheelType": "integrated", "cameraIndex": 0},
