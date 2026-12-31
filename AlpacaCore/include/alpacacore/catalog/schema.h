@@ -106,7 +106,7 @@ struct FieldRef {
     std::optional<double> min;
     std::optional<double> max;
     ConfigValue default_value;
-    std::optional<std::int64_t> invalid_saved_index{};
+    std::optional<ConfigValue> invalid_saved_value{};
 };
 
 // An Int field's bound as the int64 it was declared as. Field::ref() widens
@@ -131,7 +131,7 @@ struct Field {
     std::optional<T> max;
     // Some drivers learn an identity on first connect. A rejected saved index must then
     // stay unusable instead of learning whichever device happens to be at the default.
-    std::optional<std::int64_t> invalid_saved_index{};
+    std::optional<T> invalid_saved_value{};
 
     FieldRef ref() const { return fill(FieldRef{}); }
 
@@ -146,11 +146,11 @@ private:
         r.record_fields = record_fields;
         r.allowed_values = allowed_values;
         r.default_value = ConfigValue{default_value};
+        if (invalid_saved_value) r.invalid_saved_value = ConfigValue{*invalid_saved_value};
         if constexpr (std::is_same_v<T, bool>) {
             r.kind = FieldRef::Kind::Bool;
         } else if constexpr (std::is_same_v<T, std::int64_t>) {
             r.kind = FieldRef::Kind::Int;
-            r.invalid_saved_index = invalid_saved_index;
         } else if constexpr (std::is_same_v<T, double>) {
             r.kind = FieldRef::Kind::Double;
         } else if constexpr (std::is_same_v<T, std::string>) {

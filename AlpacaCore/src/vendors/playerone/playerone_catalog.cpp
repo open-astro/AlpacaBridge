@@ -70,7 +70,7 @@ void register_playerone_camera_factories(DeviceCatalog& catalog, vendor::playero
             BindResult result;
             vendor::playerone::CameraBinding binding;
             binding.index = static_cast<int>(config.get(kPlayerOneCameraIndex));
-            binding.serial = config.get(kPlayerOneSerial);
+            binding.serial = config.get(kPlayerOneCameraSerial);
             binding.name = config.get(kPlayerOneCameraName);
             binding.claims = claims;
             if (!binding.serial.empty()) {
@@ -78,7 +78,7 @@ void register_playerone_camera_factories(DeviceCatalog& catalog, vendor::playero
                 const auto mode = context.source == Source::Persisted ? Mode::FromDisk : Mode::Exclusive;
                 binding.claim = claims->reserve(number, binding.serial, context.replaces_device_number, mode);
                 const auto duplicate = [&](const PeerEntry& peer) {
-                    return peer.device_number != number && peer.config.get(kPlayerOneSerial) == binding.serial;
+                    return peer.device_number != number && peer.config.get(kPlayerOneCameraSerial) == binding.serial;
                 };
                 if (context.source == Source::Api &&
                     (!binding.claim || std::any_of(context.peers.begin(), context.peers.end(), duplicate))) {
@@ -96,7 +96,7 @@ void register_playerone_camera_factories(DeviceCatalog& catalog, vendor::playero
                 binding.store = [store = context.learned_at_connect](const std::string& serial,
                                                                      const std::string& name) {
                     DeviceConfig learned;
-                    learned.set(kPlayerOneSerial.key, serial);
+                    learned.set(kPlayerOneCameraSerial.key, serial);
                     learned.set(kPlayerOneCameraName.key, name);
                     store(learned);
                 };

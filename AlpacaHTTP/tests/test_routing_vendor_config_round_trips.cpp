@@ -487,6 +487,12 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
                 EXPECT(repaired.config.is_object() && repaired.config.value("serialNumber", "") == "main");
                 EXPECT(!repaired.config.contains("cameraName"));
                 EXPECT(any_warning_contains(repaired.warnings, "cameraName"));
+                pinned["serialNumber"] = 27;
+                const auto invalid = persisted_attempt(pinned, "Camera");
+                EXPECT(invalid.listed);
+                EXPECT(invalid.config.is_object() && invalid.config.at("serialNumber").is_string());
+                EXPECT(any_warning_contains(invalid.warnings, "serialNumber"));
+                EXPECT(roundtrip_config(router, pinned, "Camera", 9611).is_null());
             }
         }
     }

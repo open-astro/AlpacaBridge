@@ -77,8 +77,13 @@ NormalizeResult validate_camera_identity(NormalizeResult result, Source source) 
         else if (!result.rejection)
             result.rejection = message;
     };
+    // A serial selects the unit on its own. Repair an unused index to its default so
+    // editing the form does not require an index change that would clear the serial.
+    if (source == Source::Persisted && !result.config.get(kPlayerOneCameraSerial).empty() &&
+        result.config.get(kPlayerOneCameraIndex) == kPlayerOneCameraIndex.invalid_saved_value)
+        result.config.set(kPlayerOneCameraIndex.key, kPlayerOneCameraIndex.default_value);
     // Keep malformed serials pinned so a damaged saved entry never selects by index.
-    if (!vendor::playerone::valid_identity_text(result.config.get(kPlayerOneSerial)))
+    if (!vendor::playerone::valid_identity_text(result.config.get(kPlayerOneCameraSerial)))
         report("Invalid value for serialNumber");
     if (!vendor::playerone::valid_identity_text(result.config.get(kPlayerOneCameraName),
                                                 vendor::playerone::kMaxCameraName)) {
