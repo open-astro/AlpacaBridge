@@ -723,6 +723,41 @@ TEST_CASE("PrimaLuceLab - an idle pull reads Connected false for both devices be
     pll::reset_primalucelab_link_registry_for_testing();
 }
 
+// A Connected read finds the pull, and a Disconnect drops the session before that read stamps the loss: a session the
+// device no longer holds is not stamped, or the next Connect would find the old loss.
+// Falsified by: primalucelab_session.h alive() noting the loss without its `link_.load() == link` check.
+TEST_CASE("PrimaLuceLab - a Disconnect that overtakes the read that finds a pull leaves no loss stamp",
+          "[primalucelab][focuser][link-lost][issue3371]") {
+    using alpacacore::logging::LogLevel;
+    FakeTaskClock clock;
+    FakePrimaLuceLab fake;
+    auto focuser = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
+    focuser->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    const std::string node = fake.slave_path();
+
+    alpacacore::test::Latch found;
+    bool connected = true;
+    {
+        // The session logs the loss inside that read, after it has judged the link lost.
+        const alpacacore::test::CaseLogSink sink(LogLevel::Error, [&](LogLevel, std::string_view message) {
+            if (message.find("ink lost") != std::string_view::npos) found.block();
+        });
+        fake.unplug();
+        // devpts removes the node once the last reference to the master is gone, which can lag the sever a little.
+        REQUIRE(alpacacore::test::wait_until([&] { return !std::filesystem::exists(node); }, std::chrono::seconds(2)));
+        std::jthread reader([&] { connected = focuser->get_connected(); });
+        const alpacacore::test::ReleaseLatchOnExit release{found};
+        REQUIRE(found.wait_entered());
+        focuser->set_connected(false);
+        found.release();
+        reader.join();
+    }
+    CHECK_FALSE(connected);
+    CHECK_FALSE(pll::consume_primalucelab_focuser_link_lost_at_for_testing(*focuser).has_value());
+    pll::reset_primalucelab_link_registry_for_testing();
+}
+
 TEST_CASE("PrimaLuceLab - a unit that stops answering faults, then loses the link for both devices",
           "[primalucelab][focuser][link-lost]") {
     FakePrimaLuceLab fake;

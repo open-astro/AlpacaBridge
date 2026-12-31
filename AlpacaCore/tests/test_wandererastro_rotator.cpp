@@ -2470,6 +2470,59 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a pull seen while Disconnect
     CHECK_FALSE(wrapper.consume_link_lost_at().has_value());
 }
 
+namespace {
+std::atomic<alpacacore::test::Latch*> rotator_read_latch{nullptr};
+// Holds the read of the pulled fd, then fails it as rotator_eio_read() does.
+ssize_t rotator_held_eio_read(int fd, void* buffer, std::size_t size) {
+    if (rotator_eio_fd.load() == fd) {
+        if (alpacacore::test::Latch* latch = rotator_read_latch.load()) latch->block();
+    }
+    return rotator_eio_read(fd, buffer, size);
+}
+}  // namespace
+
+// The pull reaches the monitor's read while a Disconnect waits for that monitor: the session is over, so this is no
+// lost link.
+// Falsified by: wandererastro_rotator_protocol_wrapper.cpp disconnect() clearing connected_ and session_open_ after
+// stop_monitor() instead of before it (the monitor latches, stamps and logs a loss of a session being closed).
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a read that fails while Disconnect joins the monitor is no loss",
+          "[wandererastro][rotator][serial][unit][link-lost][issue3371]") {
+    std::atomic<int> losses{0};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.find("link lost") != std::string_view::npos) ++losses;
+                                             });
+    alpacacore::test::Latch reading;
+    RotatorEioSeams seams;
+    SilentMotorRotator rotator;
+    const std::string port = rotator.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(port));
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
+    REQUIRE(fd >= 0);
+    wrapper.move_to(90.0);  // the fake never reports, so the monitor reads until the hangup
+
+    rotator_read_latch.store(&reading);
+    rotator_eio_fd.store(fd);
+    alpacacore::util::tty_read_syscall_for_testing().store(rotator_held_eio_read);
+    rotator.send("x");  // wakes the monitor's poll()
+    const bool held = reading.wait_entered();
+    std::jthread disconnector([&] { wrapper.disconnect(); });
+    // The session is closed and the Disconnect waits in the monitor's join.
+    const bool closing = held && alpacacore::test::wait_until([&] { return !wrapper.is_connected(); });
+    reading.release();
+    disconnector.join();
+    rotator_read_latch.store(nullptr);
+
+    REQUIRE(held);
+    CHECK(closing);
+    CHECK(losses.load() == 0);
+    CHECK_FALSE(wrapper.consume_link_lost_at().has_value());
+    CHECK(wrapper.link_fault().empty());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
 // Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp:531 deleting
 // release_port_locked() from ensure_connected_locked().
 TEST_CASE("WandererAstro Rotator Protocol Wrapper - a pull seen during a command is released by the next command",
