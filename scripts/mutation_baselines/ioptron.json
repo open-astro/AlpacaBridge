@@ -68,14 +68,6 @@
     "reason": "An exact ARM64 source replay removing this registration fails the existing iOptron schema case because the Focuser schema is missing."
   },
   {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
-    "at": 117,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_schema(catalog, DeviceType::Camera, \"iOptron iCAM Camera\", kIoptronCameraBuildOption, ioptron_camera_fields());",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
-  },
-  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
     "at": 61,
     "mutator": "cxx_replace_scalar_call_nz",
