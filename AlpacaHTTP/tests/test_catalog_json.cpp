@@ -116,6 +116,17 @@ int main() {
             saved = expected;
             saved["cameraIndex"] = 9007199254740993LL;
             candidate = expected;
+            try {
+                cj::prepare_edit(catalog, expected, &saved, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            candidate["serialNumber"] = "replacement";
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            candidate = {{"vendor", "qhy"}, {"deviceType", "camera"}};
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            candidate = expected;
             candidate["cameraIndex"] = 1;
             cj::prepare_edit(catalog, expected, &saved, candidate);
             saved = candidate;
