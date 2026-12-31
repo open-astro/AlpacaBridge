@@ -413,6 +413,24 @@ TEST_CASE("ToupTek and Altair refuse another camera's serial on save and clear a
     saved.driver->set_connected(false);
 }
 
+TEST_CASE("ToupTek and Altair keep a stored serial that only a failed entry shares while another camera is in use",
+          "[catalog][camera][touptek][altair][unit][fakesdk][4333]") {
+    Rig rig;
+    const auto key = camera_brand(rig);
+    CAPTURE(key.vendor);
+    const auto guide = camera_config(1, "TPGUIDE1", "G3M662C");
+    const auto camera = camera_config(0, "TPMAIN22", "ATR2600M");
+    // Entry 5 has the serial too, but it never registered a driver, so no device holds that serial.
+    const std::vector<PeerEntry> peers{{3, guide}, {4, camera}, {5, camera}};
+    const BindContext startup{Source::Persisted, peers};
+    const auto other = rig.catalog.bind(key, guide, 3, startup);
+    REQUIRE(other.driver);
+    const auto kept = rig.catalog.bind(key, camera, 4, startup);
+    REQUIRE(kept.driver);
+    CHECK(kept.erased.empty());
+    CHECK(kept.warnings.empty());
+}
+
 TEST_CASE("ToupTek and Altair reserve a serial across saves with the same peer snapshot",
           "[catalog][camera][touptek][altair][unit][fakesdk][4333]") {
     Rig rig;

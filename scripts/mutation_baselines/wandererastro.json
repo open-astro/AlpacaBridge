@@ -1157,5 +1157,13 @@
     "line": "double current = 0.0;",
     "classification": "equivalent",
     "reason": "Assigned under the lock before the first read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
+    "at": 830,
+    "mutator": "cxx_lt_to_le",
+    "line": "(std::fabs(travelled - move_delta_) < kReportRounding ? move_delta_ : travelled);",
+    "classification": "skipped-gap",
+    "reason": "The edit acts only when the report is exactly 0.011 degrees from the commanded distance. The report has hundredths and the distance is a whole number of steps, and no pair that meets this value to the last bit is known. The angle would then differ by 0.011 degrees."
   }
 ]
