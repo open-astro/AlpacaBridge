@@ -398,8 +398,12 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
             if (original.get<double>() != seen.get<double>()) return true;
             // Saving the browser's rounded copy as a new index can select a different unit.
             // Only an explicit, usable repair may keep this unbound selector.
-            if (get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == stored_vendor &&
-                get_string(config, "serialNumber").empty() && get_int(config, field.key, -1) < 0)
+            if (get_string(config, "deviceType") != "camera" || get_string(config, "vendor") != stored_vendor)
+                return false;
+            const auto declares_serial = [](const auto& f) { return std::string_view(f.key) == "serialNumber"; };
+            if (std::ranges::any_of(view->fields, declares_serial) && !get_string(config, "serialNumber").empty())
+                return false;
+            if (get_int(config, field.key, -1) < 0)
                 throw AlpacaException(std::string("Choose a valid camera selector for ") + field.key,
                                       alpacacore::AlpacaError::InvalidValue);
             return false;
