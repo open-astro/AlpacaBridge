@@ -4643,23 +4643,20 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
             }
             const auto origin =
                 source == ConfigSource::Api ? alpacacore::catalog::Source::Api : alpacacore::catalog::Source::Persisted;
-            const auto typed = catalog_json::config_from_json(prepared, view->fields, origin);
-            const auto result = catalog_.normalize(key, typed, origin);
+            const auto [result, corrections] = catalog_json::normalize_entry(catalog_, *view, prepared, origin);
             if (source == ConfigSource::Api) {
                 if (result.rejection) {
                     error_message = *result.rejection;
                     return false;
                 }
             } else {
-                // A descriptor may disable a damaged selector instead of falling back to a usable default.
-                const bool repairs =
-                    std::ranges::any_of(view->fields, [](const auto& field) { return field.repair_saved != nullptr; });
                 for (const auto& warning : result.warnings) {
                     util::log_warning(persisted_device_subject(vendor, device_type_str, device_number) +
                                       " config normalized: " + warning +
-                                      (repairs ? ". Check the saved setting before connecting."
-                                               : ". The saved value is not used: the field falls back to its default, "
-                                                 "or stays unset if it has none.") +
+                                      (!corrections.empty()
+                                           ? ". Check the saved setting before connecting."
+                                           : ". The saved value is not used: the field falls back to its default, "
+                                             "or stays unset if it has none.") +
                                       " Registered so it stays listed and editable in the web UI.");
                 }
                 if (learned_config != nullptr) {
@@ -4669,17 +4666,7 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                     // write it back. A coordinate the descriptor does not declare is never in
                     // `normalized`, so it is left alone.
                     const auto normalized = catalog_json::json_from_config(result.config);
-                    // Keep the edit form, discovery and later learned writes on the same repaired fields.
-                    for (const auto& field : view->fields) {
-                        if (!field.repair_saved) continue;
-                        const auto before = config.find(field.key);
-                        const auto after = normalized.find(field.key);
-                        if (after == normalized.end() && (before == config.end() || before->is_null())) continue;
-                        if (before != config.end() && after != normalized.end() && *before == *after) continue;
-                        util::log_warning(persisted_device_subject(vendor, device_type_str, device_number) +
-                                          " repaired invalid field " + field.key + ". Check the device settings.");
-                        (*learned_config)[field.key] = after == normalized.end() ? nlohmann::json(nullptr) : *after;
-                    }
+                    for (const auto& [field, value] : corrections.items()) (*learned_config)[field] = value;
                     for (const char* key : {"siteLatitude", "siteLongitude"}) {
                         const auto original = config.find(key);
                         const bool declared =
