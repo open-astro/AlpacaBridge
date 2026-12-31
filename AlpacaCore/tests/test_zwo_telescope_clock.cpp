@@ -4483,6 +4483,71 @@ TEST_CASE(
     CHECK(alpacacore::test::wait_until([&] { return !rig.mount.jogging(); }, kReal));
 }
 
+namespace {
+
+// A MoveAxis on RA whose time limit has sent its stop to a mount that moves on.
+void run_into_ignored_limit(Rig& rig) {
+    rig.connect();
+    rig.driver->set_tracking(false);
+    rig.driver->move_axis(0, 1.0);
+    rig.mount.set_ignore_axis_stops(true);
+    rig.mount.ignore_stops(100);
+    for (int n = 0; n < 62 && rig.mount.count(":Qe") == 0; ++n) rig.advance(1s);
+    REQUIRE(rig.mount.wait_for_count(":Qe", 1, kReal));
+    REQUIRE(rig.mount.jogging());
+}
+
+// MoveAxis(0, rate), whose `command` does not go out: the call fails and the jog runs on.
+void fail_move_axis(Rig& rig, double rate, const char* command) {
+    const alpacacore::test::FailedZwoSend fail(command);
+    CHECK_THROWS_AS(rig.driver->move_axis(0, rate), alpacacore::AlpacaException);
+    REQUIRE(rig.mount.jogging());
+}
+
+}  // namespace
+
+// #4029: a MoveAxis that cannot be sent gives the jog a new time limit, but does not verify the stop of the old one.
+// Falsified by: zwo_telescope_driver.cpp retire_cap_locked() without its write to limit_stop_unverified_.
+TEST_CASE(
+    "ZWO telescope clock - a limit stop the mount ignored stays owed after a MoveAxis that cannot be sent (#4029)",
+    "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    using Case = std::pair<double, const char*>;
+    // The rate, and the command of the MoveAxis that is lost: its stop, or the start of a renewal.
+    const auto [rate, command] = GENERATE(Case{0.0, ":Qe#"}, Case{1.0, ":Me#"});
+    const int times = GENERATE(1, 2);
+    CAPTURE(rate, command, times);
+    Rig rig;
+    run_into_ignored_limit(rig);
+    for (int n = 0; n < times; ++n) fail_move_axis(rig, rate, command);
+    REQUIRE(rig.driver->get_connected());  // the lost command did not end the link
+    rig.driver->set_connected(false);
+    REQUIRE(rig.mount.jogging());
+    rig.mount.set_ignore_axis_stops(false);
+    rig.mount.ignore_stops(0);
+    rig.connect();
+    CHECK(alpacacore::test::wait_until([&] { return !rig.mount.jogging(); }, kReal));
+}
+
+// The next Connect sends no stop that nothing needs: a motion that another client started since would end.
+// Falsified by: zwo_telescope_driver.cpp move_axis() without "limit_stop_unverified_[axis] = false" (the renewal), or
+// stop_motion_before_close() without its jogging(axis) (the stop).
+TEST_CASE("ZWO telescope clock - a MoveAxis that was sent ends what an ignored limit stop left owed (#4029)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    const double rate = GENERATE(0.0, 1.0);
+    CAPTURE(rate);
+    Rig rig;
+    run_into_ignored_limit(rig);
+    fail_move_axis(rig, 0.0, ":Qe#");
+    rig.mount.set_ignore_axis_stops(false);
+    rig.mount.ignore_stops(0);
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, rate));
+    rig.driver->set_connected(false);
+    REQUIRE_FALSE(rig.mount.jogging());
+    const auto stops = rig.mount.count(":Q");
+    rig.connect();
+    CHECK(rig.mount.count(":Q") == stops);
+}
+
 // Falsified by: zwo_telescope_driver.cpp abort_slew() without its owe(): neither the AbortSlew nor the Disconnect
 // reached the mount, and the GOTO runs on after the next Connect.
 TEST_CASE("ZWO telescope clock - an AbortSlew and a Disconnect that cannot be sent leave the stop to the next Connect",

@@ -1516,7 +1516,7 @@ public:
             const std::uint8_t axes = util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis);
             end_pulses(axes, [&] {
                 motion_owner_.cancel_keep_jogs(axes);
-                move_axis_cap_.cancel(axis);
+                retire_cap_locked(axis);
             });
         } else {
             claim_move_axis(axis, jog);
@@ -1668,6 +1668,7 @@ public:
             manual_axis_slewing_[axis] = true;
             // #2408, #2651: each non-zero MoveAxis restarts the dead-man, from the command's return.
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
+            limit_stop_unverified_[axis] = false;  // a new motion: the stop of the old limit is not for it
             if (tracking_before_move.has_value()) {
                 manual_axis_tracking_restore_[axis] = tracking_before_move;
             }
@@ -1738,6 +1739,18 @@ public:
         if (!other_axis_jogging) slew_hold_.clear();
         write_frame_locked();
         return true;
+    }
+
+    // #4029: the time limit of the jog on `axis` has begun a stop that no check has verified. Under mutex_.
+    bool limit_stop_unverified_locked(int axis) const {
+        return manual_axis_slewing_[axis] && (limit_stop_unverified_[axis] || move_axis_cap_.stop_begun(axis));
+    }
+
+    // Ends the cap of `axis` for a MoveAxis that is not sent yet. The jog runs on when that send fails, and a new cap
+    // does not know that the stop of the old one was not verified. Under mutex_.
+    void retire_cap_locked(int axis) {
+        limit_stop_unverified_[axis] = limit_stop_unverified_locked(axis);
+        move_axis_cap_.cancel(axis);
     }
 
     // #3905: a MoveAxis command that could not be sent ended the cap of the jog on `axis` at its claim or its cancel.
@@ -3165,7 +3178,7 @@ private:
             jog.claim(motion_owner_, axis);
             // #2651 (decision 0006 rules 3 and 6): the cap of the jog this one renews sends no stop from here on; a cap
             // stop already past its gate is waited for in end_pulses().
-            move_axis_cap_.cancel(axis);
+            retire_cap_locked(axis);
             end_stop_verify_locked();  // #2966, as in claim_slew()
         });
     }
@@ -4399,9 +4412,7 @@ private:
             if (jogging(0)) stops.insert(stops.end(), {":Qe", ":Qw"});
             if (jogging(1)) stops.insert(stops.end(), {":Qn", ":Qs"});
             // #4029: a time limit's stop that is not verified: the mount can ignore the one below too.
-            if ((jogging(0) && move_axis_cap_.stop_begun(0)) || (jogging(1) && move_axis_cap_.stop_begun(1))) {
-                relink_stop_.owe();
-            }
+            if (limit_stop_unverified_locked(0) || limit_stop_unverified_locked(1)) relink_stop_.owe();
             jogs = !stops.empty();
             if (!jogs && !stop_unsent_) return;
             if (stop_unsent_ || (!own_goto_in_flight_locked() && !park_command_active_ && !home_command_active_)) {
@@ -4893,6 +4904,9 @@ private:
                                                    {"ZWO PulseGuide (Dec)", pulse_generation_[1], clock_}};
     util::AsyncOperation teardown_slot_{"ZWO disconnect", teardown_generation_, clock_};
     // #2651, #3304: the MoveAxis cap of each axis; cancelled when the link drops (a const path).
+    // #4029: per axis, the running jog had an earlier time limit whose stop no check has verified; mutex_. Read it with
+    // limit_stop_unverified_locked().
+    std::array<bool, 2> limit_stop_unverified_{};
     mutable util::MoveAxisCap move_axis_cap_{"ZWO", clock_, "the driver stopped it"};
     // open-astro#2419: the host clock re-sync (run_clock_resync()); started and joined under transition_mutex_.
     mutable util::AsyncOperation clock_resync_slot_{"ZWO clock re-sync", clock_resync_generation_, clock_};

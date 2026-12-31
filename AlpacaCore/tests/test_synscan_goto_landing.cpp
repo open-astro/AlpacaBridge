@@ -1881,6 +1881,42 @@ TEST_CASE("SynScan GOTO landing - a failed landing stop is owed after the landin
     n.driver->set_connected(false);
 }
 
+// The same after a newer MoveAxis. The client never sent a MoveAxis on Dec, so the cap that stops the landing move has
+// no news for Slewing; the cap of the client's own MoveAxis reports (#3921).
+// Falsified by: synscan_telescope_driver.cpp nudge_axis_locked() without its write to cap_explained_move_id_ (Slewing
+// raises "MoveAxis on axis 1 ran 60 s").
+TEST_CASE("SynScan GOTO landing - a landing move left running by a newer MoveAxis keeps its time limit (#3921)",
+          "[synscan][initiator-supersede][goto-landing][send-fault]") {
+    LongDecNudge n;
+    std::atomic<int> failures{3};
+    SynScanSendFault fault(EHOSTUNREACH,
+                           [&](const std::string& c) { return is_dec_rate_stop(c) && failures.fetch_sub(1) > 0; });
+    fault.arm();
+    std::string message;
+    const auto raised = [&] {
+        return alpacacore::test::error_code_of([&] { (void)n.driver->get_slewing(); }, &message) != 0;
+    };
+    SECTION("on the other axis") {
+        REQUIRE_NOTHROW(n.driver->move_axis(0, 0.1));
+        REQUIRE_NOTHROW(n.driver->move_axis(0, 0.0));
+        REQUIRE(failures.load() <= 0);
+        CHECK(n.driver->get_slewing());  // the Dec axis
+        CHECK(capped_dec_stop(n, 0));
+        CHECK(n.st->axis_counts_per_s[1].load() == 0.0);
+        CHECK(alpacacore::test::step_until(n.clock, [&] { return raised() || !n.driver->get_slewing(); }));
+        CHECK_FALSE(raised());
+        CAPTURE(message);
+        CHECK(message.empty());
+    }
+    SECTION("on the same axis, which has a limit of its own") {
+        REQUIRE_NOTHROW(n.driver->move_axis(1, 0.1));
+        REQUIRE(failures.load() == 0);
+        CHECK(alpacacore::test::step_until(n.clock, raised, {.limit = std::chrono::seconds(70)}));
+        CHECK(message.starts_with("MoveAxis on axis 1 ran 60 s, the longest allowed"));
+    }
+    n.driver->set_connected(false);
+}
+
 // The cap of a landing move cannot start, so the driver stops the axis at once. No initiator lock is held then: a
 // MoveAxis that takes the axis during that stop's exchange keeps its flag and its own cap (#3921).
 TEST_CASE("SynScan GOTO landing - a MoveAxis during the emergency stop of a landing move keeps its own state",

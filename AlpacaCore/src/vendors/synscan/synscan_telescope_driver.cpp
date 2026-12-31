@@ -2207,6 +2207,7 @@ public:
         // its stop reason inside its own wire turn, so a body that woke at its deadline while this rate command is on
         // the wire finds itself cancelled. A rate command that throws leaves the axis capped again below. A non-zero
         // MoveAxis arms the window its cap waits for (move_axis_time_limit()); a stop arms none.
+        const bool limit_stop_unverified = limit_stop_unverified_locked(axis);  // the old cap's, before it ends
         util::MoveAxisCap::Ticket cap;
         if (moving) {
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
@@ -2271,6 +2272,7 @@ public:
             // returns first there.
             if (!rate_sent) {
                 if (const std::optional<CapStart> bound = bound_unknown_rate_outcome_locked(axis, claim)) {
+                    if (limit_stop_unverified) unverified_limit_move_id_[axis] = bound->move_id;
                     cut_short.reset();
                     lock.unlock();  // the start runs with no driver mutex (decision 0006 rule 4)
                     start_cap_after_failed_rate(*bound);
@@ -2287,6 +2289,7 @@ public:
                 move_axis_cap_.cancel(axis);
             } else {
                 // A skipped renewal retired the cap of a jog that may still be running.
+                if (limit_stop_unverified) unverified_limit_move_id_[axis] = move_id;
                 cut_short.reset();
                 lock.unlock();
                 start_move_axis_cap(CapStart{cap, move_id});
@@ -2446,6 +2449,10 @@ public:
                 // body runs and raises the failure it keeps.
                 // A retried AbortSlew clears the earlier failure (#575); the verify stores its own.
                 last_slew_error_.clear();
+                // #3921: a jog's cap that has to stop its axis after this has no news for Slewing.
+                for (const int axis : {0, 1}) {
+                    if (manual_axis_slewing_[axis]) cap_explained_move_id_[axis] = manual_axis_move_id_[axis];
+                }
                 // Taken after the stop's cancel: only a newer command or a later stop ends the check.
                 const util::MotionClaim verify_claim = motion_owner_.observe(util::MotionOwner::kBothAxes);
                 abort_verify_claim_ = verify_claim;  // Slewing holds true until the verify ends
@@ -2868,8 +2875,8 @@ private:
             dec = manual_axis_slewing_[1];
             mode = held_tracking_mode_locked();
             // #4029: a stop that no check has verified, the one of a MoveAxis time limit included.
-            if ((motion_stop_unverified_ && unverified_stop_was_of_motion_) || (ra && move_axis_cap_.stop_begun(0)) ||
-                (dec && move_axis_cap_.stop_begun(1))) {
+            if ((motion_stop_unverified_ && unverified_stop_was_of_motion_) || limit_stop_unverified_locked(0) ||
+                limit_stop_unverified_locked(1)) {
                 owe_relink_stop_locked();
             }
         }
@@ -3184,6 +3191,13 @@ private:
         return CapStart{ticket, ++manual_axis_move_id_[axis]};
     }
 
+    // #4029: the time limit of the jog on `axis` has begun a stop that no check has verified. A MoveAxis that could not
+    // be sent gives the jog a new cap, and unverified_limit_move_id_ keeps this. Under mutex_.
+    bool limit_stop_unverified_locked(int axis) const {
+        return manual_axis_slewing_[axis] &&
+               (move_axis_cap_.stop_begun(axis) || unverified_limit_move_id_[axis] == manual_axis_move_id_[axis]);
+    }
+
     // The stop of a guide pulse failed (#3921): the axis may run on at the guide rate, so it reads as moving, also over
     // a lost link, and is capped. `lock` (mutex_) is held on entry and released on return.
     void bound_failed_pulse_stop(std::unique_lock<std::mutex>& lock, int axis) {
@@ -3286,7 +3300,9 @@ private:
         // #4014: a slew or Park that waits to replace this jog owns Slewing by now.
         const bool replaced = parking_ || refining_locked();
         // #4328: why a guide pulse ran on is IsPulseGuiding's error, so a stop that ends it has no news for Slewing.
-        const bool explained = !last_slew_error_.empty() || failed_pulse_move_id_[axis] == move_id;
+        // #3921: neither has one that ends a move which the client did not start, or asked to stop before.
+        const bool explained = !last_slew_error_.empty() || failed_pulse_move_id_[axis] == move_id ||
+                               cap_explained_move_id_[axis] == move_id;
         if (!replaced && !abort_verifying_locked() && (!stopped || !explained)) {
             last_slew_error_ = util::MoveAxisCap::report(outcome, last_slew_error_, text);
         }
@@ -4269,6 +4285,7 @@ private:
             // held since the turn ended, so a command queued behind it finds the axis reading as moving.
             if (manual_axis_move_id_[axis] == move_id) {
                 if (const std::optional<CapStart> bound = bound_unknown_rate_outcome_locked(axis, std::nullopt)) {
+                    cap_explained_move_id_[axis] = bound->move_id;
                     without_lock(lock, [&] { start_cap_after_failed_rate(*bound); });
                 }
             }
@@ -5956,6 +5973,11 @@ private:
     // #4328: per axis, the move id that a guide pulse left when its stop failed. The axis still runs from that pulse
     // while this is its latest move and its manual_axis_slewing_ is set.
     std::uint64_t failed_pulse_move_id_[2] = {0, 0};
+    // #3921: per axis, the move id whose cap has no news for Slewing when its stop lands: a landing move whose stop
+    // failed, which the slew's own failure explains, or a jog that an AbortSlew was to stop.
+    std::uint64_t cap_explained_move_id_[2] = {0, 0};
+    // #4029: per axis, the move id of a jog whose earlier time limit began a stop that no check has verified.
+    std::optional<std::uint64_t> unverified_limit_move_id_[2];
     std::uint64_t tracking_on_writes_ = 0;  // #4328: Tracking=true writes the handset answered, under mutex_
     // #2412 (#2396 AB-9): a GOTO, Park or MoveAxis was running when the link dropped. Taken by the exchange that met
     // the loss (#3709) or by a Connect or a Disconnect over the lost link, before the motion flags are cleared. A
