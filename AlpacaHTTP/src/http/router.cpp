@@ -3581,7 +3581,7 @@ public:
     // Keep the latest learned model even if a connect completed after the form was opened.
     // A malformed stored label must not prevent the edit from repairing the entry.
     void retain_camera_name(nlohmann::json& config, const CameraIdentity& expected) const {
-        if (config.contains("cameraName") || !entry_ || expected.serial.empty() ||
+        if (catalog_json::has_value(config, "cameraName") || !entry_ || expected.serial.empty() ||
             catalog_json::get_string(config, "deviceType") != "camera" ||
             catalog_json::get_string(config, "serialNumber") != expected.serial ||
             catalog_json::get_string(config, "vendor") != catalog_json::get_string(*entry_, "vendor"))

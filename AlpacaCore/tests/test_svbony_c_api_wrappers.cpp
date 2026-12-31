@@ -561,7 +561,7 @@ TEST_CASE("SVBONY C API - unterminated SDK names and the firmware version are re
     fs::put_text(camera.info.FriendlyName, "bad\xff");
     CHECK(sdk().enumerate_cameras().front().name.empty());
     fs::put_text(camera.info.CameraSN, "bad\xff");
-    CHECK(error_code_of([] { (void)sdk().enumerate_cameras(); }) == AlpacaError::NotConnected);
+    CHECK(sdk().enumerate_cameras().front().serial_number == "bad\xff");
     const auto caps = sdk().get_control_caps(6);
     REQUIRE(caps.size() == 1);
     CHECK(caps[0].name == std::string(64, 'G'));

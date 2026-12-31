@@ -42,6 +42,7 @@
 #include <utility>
 
 #include "svbony_camera_binding.h"
+#include "svbony_identity_text.h"
 
 namespace alpacacore::vendor::svbony {
 
@@ -1738,6 +1739,9 @@ private:
     }
 
     SVBCameraInfo by_serial(const std::vector<SVBCameraInfo>& cameras, const std::string& serial) const {
+        if (!valid_identity_text(serial)) {
+            throw AlpacaException("SVBONY camera has an invalid serial number", AlpacaError::NotConnected);
+        }
         const SVBCameraInfo* selected = nullptr;
         for (const auto& row : cameras) {
             if (row.serial_number != serial) continue;

@@ -267,12 +267,9 @@ SVBCameraInfo convert_camera_info(const SVB_CAMERA_INFO& info, const SVB_CAMERA_
     out.camera_id = info.CameraID;
     out.name = util::sdk_text(info.FriendlyName);
     out.serial_number = util::sdk_text(info.CameraSN);
-    // These two fields enter the saved config. Omit a malformed label, but never repair a serial into
-    // another camera's identity or turn it into an index selection.
+    // Keep each row at its SDK index. Selection validates the original serial bytes
+    // so a malformed serial neither disables other cameras nor becomes an index fallback.
     if (!valid_identity_text(out.name)) out.name.clear();
-    if (!valid_identity_text(out.serial_number)) {
-        throw AlpacaException("SVBONY camera reported an invalid serial number", AlpacaError::NotConnected);
-    }
     out.max_width = static_cast<int>(prop.MaxWidth);
     out.max_height = static_cast<int>(prop.MaxHeight);
     out.is_color = (prop.IsColorCam == SVB_TRUE);
