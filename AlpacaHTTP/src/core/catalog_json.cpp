@@ -456,14 +456,9 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
         }
         if (needs_repair && same_camera_vendor) require_camera_repair(view->fields, config);
     }
-    // The schema keeps a malformed string on disk to prevent an index
-    // fallback. Clearing it must also require an explicit camera choice.
-    if (!serial.empty() && view && same_camera_vendor && get_string(config, "serialNumber").empty()) {
-        DeviceConfig identity;
-        identity.set("serialNumber", serial);
-        if (snapshot || catalog.normalize(key, identity, alpacacore::catalog::Source::Api).rejection)
-            require_camera_repair(view->fields, config);
-    }
+    // Unpinning a camera must not silently select the first SDK slot.
+    if (!serial.empty() && view && same_camera_vendor && get_string(config, "serialNumber").empty())
+        require_camera_repair(view->fields, config);
     const auto name = saved->find("cameraName");
     if (!serial.empty() && name != saved->end() && name->is_string() && !has_value(config, "cameraName") &&
         same_camera_vendor && get_string(config, "serialNumber") == serial) {

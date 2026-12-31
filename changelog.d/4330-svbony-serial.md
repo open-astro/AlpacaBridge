@@ -1,4 +1,5 @@
 ### Breaking changes
+- **Clearing a saved camera serial requires an explicit selector** (AlpacaHTTP, issue #4330). When editing a camera of the same vendor, send a valid index or camera ID if you remove its serial. Enter zero to select the first camera.
 - **Camera edits must wait for a connection change to finish** (AlpacaHTTP, issue #4330). If a camera is connecting or disconnecting, wait until Connecting is false and open the edit form again. The form also asks you to reopen it if the camera learned a serial while you edited.
 
 ### Fixed

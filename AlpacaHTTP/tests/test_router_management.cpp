@@ -813,6 +813,7 @@ int main() {
         EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712) == original);
         EXPECT(EditRig::stored("camera", 9712).value("serialNumber", "") == "SV-17");
         edit["replaces"]["serialNumber"] = "SV-17";
+        edit["unitIndex"] = 0;
         EXPECT(rig.post("configuredevice", edit.dump()) == 0);
     }
 
