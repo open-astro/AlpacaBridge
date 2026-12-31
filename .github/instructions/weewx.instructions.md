@@ -60,13 +60,22 @@ report is set to. A station can report in US, METRIC or METRICWX units, or mix t
   `pressure` in some records only (WeeWX can leave a derived value empty after a restart) would step between the two
   values, and without the fallback a feed loses its Pressure. A merge down keeps `main`'s version.
 
-#### Observation time (issue #3025)
+#### Observation time (issues #3025 and #4327)
 
 `TimeSinceLastUpdate` counts from the observation time the feed reports: `current.dateTime`, then the datasheet's
 `dateTime`, then `generation_time` (a value above 1e12 is read as milliseconds). The fetch time stands in when the feed
-carries none of them, or when the one it carries is ahead of the bridge clock: a skewed station clock or a broken feed,
-including an epoch too large for `system_clock` (about 9.2e9 s on libstdc++). The check runs on the parsed number,
-before any `time_point` conversion, so no epoch can overflow and the age is never negative from a feed timestamp.
+carries none of them, when the one it carries is ahead of the bridge clock by up to 60 s, or when it does not fit
+`system_clock` (above about 9.2e9 s on libstdc++: a broken feed). The check runs on the parsed number, with no
+`time_point` conversion, so no epoch can overflow and the age is never negative from a feed timestamp.
+
+An observation time more than 60 s ahead means that the bridge clock or the station clock is wrong. A station that
+stopped serves that same time at every fetch, so the fetch time would make it read fresh for ever (issue #4327). Its age
+counts on the task clock from the first fetch that saw it: a fetch of the unchanged time does not reset the age, nor
+does a reconnect or a step of the bridge clock. A changed time starts a new age. Once the bridge clock has passed the
+time, the larger of the two ages counts, so a clock that NTP set right gives the true age at once. The first fetch
+after a start still reads fresh. `util::ObservationAge` (`util/observation_age.h`) holds the rule, for OpenWeather too.
+An observation time behind the bridge clock is taken as it is: while that clock is behind, the age then reads too small
+by the same amount, and the driver cannot see it.
 
 Every key is read only as a member of its own object (a `"key"` followed by `:`, never a string that spells it nor a
 key of a nested object): `lcd_datasheet` and `generation_time` of the top-level object, `current` and the fallback
