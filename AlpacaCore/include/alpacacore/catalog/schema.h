@@ -238,6 +238,9 @@ struct BindContext {
     // 4: a proxied device refuses an upstream that is this server, at configure and again at Connect, so a factory
     // may keep it). AlpacaCore has no view of the server's bind; AlpacaHTTP fills it. May be unset.
     std::function<std::vector<ListenAddress>()> listen_addresses = nullptr;
+    // A renumbered entry can retain its own hardware claim while the old driver awaits commit or rollback.
+    // Only a replacement of the same device type shares its device-number namespace.
+    std::optional<int> replaces_device_number = std::nullopt;
 };
 
 // The outcome of Factory::bind. A `rejection` means no device: the router

@@ -89,14 +89,10 @@ void register_touptek_camera_factories(DeviceCatalog& catalog, vendor::touptek::
     // Both are bind factories for BindContext::learned_at_connect: the first connect stores the camera's serial.
     Factory camera;
     camera.key = DeviceKey{"touptek", DeviceType::Camera};
-    camera.bind = [&sdk, claims = std::make_shared<vendor::touptek::ToupCameraClaims>()](
-                      const DeviceConfig& config, int device_number, const BindContext& context) {
-        BindResult result;
-        result.driver = vendor::touptek::create_touptek_camera(
-            device_number,
-            toup_camera_binding(config, static_cast<int>(config.get(kTouptekCameraIndex)), claims, context), sdk);
-        return result;
-    };
+    camera.bind =
+        toup_camera_binder(kTouptekCameraIndex, [&sdk](int number, vendor::touptek::ToupCameraBinding binding) {
+            return vendor::touptek::create_touptek_camera(number, std::move(binding), sdk);
+        });
     catalog.add(std::move(camera));
 
     Factory sw;
