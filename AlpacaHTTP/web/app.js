@@ -395,10 +395,7 @@ function captureCameraEdit(deviceType, vendor, config, descriptor) {
     if (!original.serialNumber) {
         for (const field of descriptor?.fields ?? []) {
             if (field.role === 'EnumerationIndex' || field.role === 'DeviceId') {
-                const value = config[field.key] ?? field.default;
-                // A damaged integer may already have rounded during JSON parsing.
-                // Do not make its exact reproduction a condition of repairing it.
-                if (typeof value === 'string' || Number.isSafeInteger(value)) original[field.key] = value;
+                original[field.key] = config[field.key] ?? field.default;
             }
         }
     }

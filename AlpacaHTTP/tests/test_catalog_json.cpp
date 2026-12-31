@@ -109,6 +109,23 @@ int main() {
             EXPECT(error.error_code() == AlpacaError::InvalidOperation);
         }
         for (const auto* vendor : {"touptek", "altair"}) {
+            expected = {{"vendor", vendor},
+                        {"deviceType", "camera"},
+                        {"serialNumber", ""},
+                        {"cameraIndex", 9007199254740992LL}};
+            saved = expected;
+            saved["cameraIndex"] = 9007199254740993LL;
+            candidate = expected;
+            candidate["cameraIndex"] = 1;
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            saved = candidate;
+            candidate["cameraIndex"] = 0;
+            try {
+                cj::prepare_edit(catalog, expected, &saved, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidOperation);
+            }
             expected = {{"vendor", vendor}, {"deviceType", "camera"}, {"serialNumber", "SN-17"}};
             saved = expected;
             saved["cameraName"] = "bad\nmodel";
