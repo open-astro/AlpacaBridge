@@ -79,7 +79,7 @@ author must do. Read the docstring before changing a gate.
   not run and the ruleset requires. The label does not stop a CI run in flight; cancel that by hand (`gh run cancel`).
   When the label comes off, `ci-resume.yml` (`.github/scripts/ci-resume.sh`) re-runs what the hold stopped and any cancelled
   run, then the review. A new held workflow calls `ci-hold.sh` and goes on the list in `ci-resume.sh`.
-- **PR body gates** (`.github/workflows/pr-body.yml`, required checks on `main`; every job skips on `merge_group`, because the body was judged on the PR): `falsified-by`
+- **PR body gates** (`.github/workflows/pr-body.yml`; no ruleset requires them, so they hold by convention: never queue a PR while one of them is red, and `merge-gate` reports a red one in the queue, which does not hold the queue yet either (#4351); every job skips on `merge_group`, because the body was judged on the PR): `falsified-by`
   (`scripts/check_falsified_by.py`, pre-flight gate 2b2) needs a `## Falsified by` line for
   every test case the PR adds or renames (see the [testing rules](testing.instructions.md#new-test-cases-name-their-falsifying-mutation));
   `pr-template` (`scripts/check_pr_template.py`, gate 2b3) needs every `## ` section of
@@ -94,9 +94,9 @@ author must do. Read the docstring before changing a gate.
 - **Merge gate** (`.github/workflows/merge-gate.yml`, `.github/scripts/merge-gate.sh`, the `merge-gate` check, on a merge group only):
   a queued PR merges only when every check on its head ran green, not only the required ones (a skipped job does not count; the newest run of each name decides),
   and the review bot's newest verdict written during the latest `review` run is "✅ Approved". Dependabot PRs, and a PR that edits
-  `claude-review.yml` and got no review comment, pass the verdict step with a note. It holds the queue once the ruleset requires `merge-gate`.
-- **Decision-record authorization** (`.github/workflows/decision-records.yml`, the required `adr-authorization`
-  commit status; `adr-merge-queue.yml` reports that context on the queued merge commit, and never runs on a PR, so a job can't satisfy the check there): a PR that changes `docs/decisions/` needs a collaborator's `ADR authorized <sha>`
+  `claude-review.yml` and got no review comment, pass the verdict step with a note. The ruleset does not require `merge-gate` yet, so a failed gate is a report and does not hold the queue (#4351).
+- **Decision-record authorization** (`.github/workflows/decision-records.yml`, the `adr-authorization`
+  commit status, which no ruleset requires: it holds by convention, as the PR body gates do; `adr-merge-queue.yml` reports that context on the queued merge commit, and never runs on a PR, so a job can't satisfy the check there if the ruleset requires it later): a PR that changes `docs/decisions/` needs a collaborator's `ADR authorized <sha>`
   comment, which holds until a push changes one of the PR's record files; `scripts/check_adr_authorization.py` runs from the default branch, never from the PR. The
   review bot gets the in-scope rules from the default branch's `scripts/check_adr_scope.py --list`, run
   over the base branch's records; when a base with records gives no list, the review does not run. The

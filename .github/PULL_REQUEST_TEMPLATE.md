@@ -69,8 +69,9 @@
   ZWO telescope Adoption row"), or write "None". Adoption rows live in
   docs/adoption/ and need no authorization. A PR that edits a record
   must name it here (decision-records job), and a collaborator must comment
-  `ADR authorized <head sha>` before it can merge (it holds until a push
-  changes one of the PR's record files again).
+  `ADR authorized <head sha>` before anyone queues it. That is a convention:
+  no ruleset requires the status. The authorization holds until a push
+  changes one of the PR's record files again.
 -->
 
 -
