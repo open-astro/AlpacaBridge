@@ -55,7 +55,6 @@
     "playerone/switch/cameraIndex": "Set by the thermal camera picker (playerOneThermalPicker), not a named input.",
     "playerone/switch/serialNumber": "Set by the thermal camera picker (playerOneThermalPicker), not a named input.",
     "gemini/switch/switchType": "One model; the server reads the catalog default.",
-    "wandererastro/switch/switchType": "One model; the server reads the catalog default.",
-    "qhy/camera/cameraId": "No QHY camera ID input; the QHY camera submit reads the ZWO block's bare cameraId name instead."
+    "wandererastro/switch/switchType": "One model; the server reads the catalog default."
   }
 }

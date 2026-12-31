@@ -461,6 +461,23 @@ TEST_CASE("Player One PW Filter Wheel Driver - failed Position reads are not ser
     driver->set_connected(false);
 }
 
+TEST_CASE("Player One Phoenix refuses moves during a link fault", "[playerone][filterwheel][unit][link][4168]") {
+    using alpacacore::test::latch_status_fault;
+    using alpacacore::test::thrown_by;
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+    driver->set_connected(true);
+    fake.set_fail_reads(true);
+    const auto fault = latch_status_fault(*driver, [&] { driver->get_position(); });
+    fake.set_fail_reads(false);
+
+    CHECK(thrown_by([&] { driver->set_position(1); }) == fault);
+    CHECK(fake.call_count("goto_position") == 0);
+    CHECK(driver->get_position() == 0);
+    driver->set_position(1);
+    CHECK(fake.call_count("goto_position") == 1);
+}
+
 // Decision 0009 rule 2(b), issue #3253: a latched Position fault that has stood for util::kLinkStalenessBound on the
 // task clock is a lost link, found by the next failed read (the driver has no poll).
 // Falsified by: playerone_filterwheel_driver.cpp get_position() without lose_link_if_fault_stale_locked() in its catch

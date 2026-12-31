@@ -243,6 +243,19 @@ inline std::pair<int, std::string> thrown_by(const std::function<void()>& fn) {
     return {code, message};
 }
 
+// Decision 0009 rule 1: a write must report the same latched fault as the third failed status read.
+inline std::pair<int, std::string> latch_status_fault(const AlpacaDriver& driver, const std::function<void()>& read) {
+    for (int i = 0; i < 2; ++i) {
+        require_alpaca_error(read, AlpacaError::DriverException);
+    }
+    auto error = thrown_by(read);
+    REQUIRE(driver.get_connected());
+    REQUIRE_FALSE(driver.get_link_fault().empty());
+    REQUIRE(error.first == AlpacaError::DriverException);
+    REQUIRE(error.second.ends_with(" communications compromised: " + driver.get_link_fault()));
+    return error;
+}
+
 // error_code_of for a thread other than the test thread, where an escaping exception ends the whole run
 // instead of failing one case: a non-Alpaca exception returns -1. Never call it on the test thread.
 inline int worker_code_of(const std::function<void()>& fn) {
