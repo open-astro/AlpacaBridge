@@ -4683,9 +4683,12 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
             std::optional<int> replaces_device_number;
             if (catalog_.has_bind(key)) {
                 const std::string wanted_type = to_lower_copy(device_type_str);
+                // A connect can learn fields between the edit's snapshot and this one. Match the held slot.
+                const auto replaced_key = replaces ? persisted_key(*replaces) : std::nullopt;
                 for (const auto& other : persisted_store_->snapshot()) {
                     const auto other_key = persisted_key(other);
-                    if (replaces != nullptr && other == *replaces) {
+                    if (replaced_key &&
+                        PersistedConfigStore::matches(other, replaced_key->device_type, replaced_key->device_number)) {
                         if (other_key && other_key->device_type == wanted_type) {
                             replaces_device_number = other_key->device_number;
                         }
