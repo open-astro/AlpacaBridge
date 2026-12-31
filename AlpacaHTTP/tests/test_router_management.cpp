@@ -798,6 +798,11 @@ int main() {
         EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
         const auto original = alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712);
         EXPECT(original.get() == camera);
+        camera->connecting = false;
+        edit["replaces"]["vendor"] = "uuu";
+        edit["replaces"]["cameraIndex"] = 1;
+        EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
+        edit["replaces"]["cameraIndex"] = 0;
         camera->finish = [&] {
             catalog::DeviceConfig learned;
             learned.set("serialNumber", std::string("SV-17"));
