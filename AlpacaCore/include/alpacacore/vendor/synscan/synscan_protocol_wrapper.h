@@ -13,6 +13,7 @@
 #pragma once
 
 #include <alpacacore/catalog/attached_devices.h>
+#include <alpacacore/util/shared_link.h>
 
 #include <atomic>
 #include <chrono>
@@ -80,8 +81,18 @@ struct TimeInfo {
     bool dst_enabled = false;
 };
 
+/// There is one link per process. Each driver has a wrapper object of its own on it, which knows the session that its
+/// connect() opened (util::SharedLink, #3906): once another object has connected, its exchanges fail with NotConnected,
+/// its disconnect() and set_interrupt() do nothing, link_alive() is false and link_fault() keeps its own reason.
 class SynScanProtocolWrapper {
 public:
+    /// A driver's own object on the one link, with no session yet.
+    SynScanProtocolWrapper();
+    ~SynScanProtocolWrapper();
+    SynScanProtocolWrapper(const SynScanProtocolWrapper&) = delete;
+    SynScanProtocolWrapper& operator=(const SynScanProtocolWrapper&) = delete;
+
+    /// The object that acts on whatever session there is: its disconnect() closes any driver's link.
     static SynScanProtocolWrapper& instance();
 
     /// Over TCP the lookup and the connect go through util::connect_tcp() (#2712): they end within 7000 ms,
@@ -91,8 +102,8 @@ public:
     bool is_connected() const;
     /// A disconnect is coming (issue #2070): while set, a reply read in flight ends at once and every exchange that
     /// reads fails with NotConnected, with no fault text and no link loss, so the driver's teardown never waits out a
-    /// silent handset's response timeout behind the wrapper's lock. Lock-free; cleared by passing false or by the
-    /// next connect().
+    /// silent handset's response timeout behind the wrapper's lock. Never waits on the wire; cleared by passing false
+    /// or by the next connect().
     void set_interrupt(bool interrupt) noexcept;
     /// Why the last connect() returned false, written for the operator (a port
     /// another device holds, a failed open); empty when no reason is known.
@@ -161,11 +172,10 @@ public:
     void set_send_fault_for_testing(std::function<int(const std::string& command)> hook);
 
 private:
-    SynScanProtocolWrapper();
-    ~SynScanProtocolWrapper();
-
     class Impl;
-    std::unique_ptr<Impl> pimpl_;
+    explicit SynScanProtocolWrapper(bool any_session);
+    static const std::shared_ptr<Impl>& shared_impl();
+    util::SharedLinkHandle<Impl> pimpl_;
 };
 
 } // namespace alpacacore::vendor::synscan
