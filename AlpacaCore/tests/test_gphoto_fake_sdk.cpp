@@ -4058,6 +4058,45 @@ TEST_CASE("GPhoto camera fake - StartExposure beside a failed body that outlasts
     driver->set_connected(false);
 }
 
+// ImageReady is true a moment before the body returns, so a client's next StartExposure can meet a body that is only
+// returning. That body makes no more SDK calls: the start waits for it and runs.
+// Falsified by: gphoto_camera_driver.cpp start_exposure() refusing on `!idle` alone (InvalidOperation).
+TEST_CASE("GPhoto camera fake - StartExposure while the last frame's body is returning waits for it and runs",
+          "[gphoto][camera][unit][fakesdk][capture-session][taskclock][issue3371]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    std::atomic<int> captures{0};
+    std::atomic<int> widget_reads{0};
+    fake.before_call = [&](const std::string& name) {
+        if (name == "capture_and_download") ++captures;
+        if (name == "has_widget") ++widget_reads;
+    };
+    alpacacore::test::Latch published;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    alpacacore::vendor::gphoto::seams_for_testing(*driver).frame_published.set([&] { published.block(); });
+    alpacacore::test::ReleaseLatchOnExit release{published};
+    driver->set_connected(true);
+    driver->start_exposure(0.01, true);
+    REQUIRE(published.wait_entered());
+    REQUIRE(driver->get_image_ready());
+    const int first_captures = captures.load();
+    const int first_reads = widget_reads.load();
+
+    auto second = alpacacore::test::async_on_clock(
+        clock, [&] { return alpacacore::test::worker_code_of([&] { driver->start_exposure(0.01, true); }); });
+    CHECK(widget_reads.load() > first_reads);  // past the busy check, so it waits in the session's start
+    CHECK(captures.load() == first_captures);  // no second capture beside the first body
+    published.release();
+    CHECK(second.get() == 0);
+    await_exposure_worker(*driver);
+    CHECK(driver->get_image_ready());
+    CHECK(captures.load() == first_captures + 1);
+    driver->set_connected(false);
+}
+
 // Decision 0020 rules 5 and 9 (#3331 review): a StartExposure waiting for the aborted native capture holds its
 // reservation, so an AbortExposure sent while it waits is recorded and no second exposure fires once the capture
 // returns.
