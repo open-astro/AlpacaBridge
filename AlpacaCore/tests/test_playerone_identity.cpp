@@ -197,6 +197,12 @@ TEST_CASE("A Player One edit can renumber its own camera without releasing it to
 
 TEST_CASE("Player One keeps an invalid saved serial from selecting by index", "[playerone][catalog][4329]") {
     Cameras rig;
+    auto pinned = pin("fake-17");
+    pinned.set("cameraIndex", std::int64_t{-1});
+    const auto repaired = rig.catalog.normalize(kPlayer, pinned, Source::Persisted);
+    REQUIRE(repaired.config.has("cameraIndex"));
+    CHECK(std::get<std::int64_t>(*repaired.config.find_value("cameraIndex")) == 0);
+    CHECK(std::get<std::string>(*repaired.config.find_value("serialNumber")) == "fake-17");
     auto bad = pin("bad\n");
     bad.set("cameraName", std::string("Valid"));
     const auto named = rig.catalog.normalize(kPlayer, bad, Source::Persisted);
