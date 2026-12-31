@@ -413,7 +413,8 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
     // A minimal replaces object names only the slot. Its stored selectors
     // still need validation, even without a browser snapshot to compare.
     if (!snapshot && !saved) return;
-    const auto serial = saved ? get_string(*saved, "serialNumber") : std::string{};
+    const bool damaged_serial = saved && has_value(*saved, "serialNumber") && !saved->at("serialNumber").is_string();
+    const auto serial = saved && !damaged_serial ? get_string(*saved, "serialNumber") : std::string{};
     const auto id = get_string(expected, "uniqueId");
     const auto vendor = get_string(expected, "vendor");
     const auto stored_vendor = saved ? get_string(*saved, "vendor") : std::string{};
@@ -425,11 +426,11 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
         throw alpacacore::AlpacaException("The camera entry changed. Reopen the edit form.",
                                           alpacacore::AlpacaError::InvalidOperation);
     };
-    if (!saved || (snapshot && get_string(expected, "serialNumber") != serial) ||
+    if (!saved || (snapshot && (damaged_serial || get_string(expected, "serialNumber") != serial)) ||
         (!id.empty() && get_string(*saved, "uniqueId") != id) || (!vendor.empty() && stored_vendor != vendor))
         stale();
     if (serial.empty() && view) {
-        bool needs_repair = false;
+        bool needs_repair = damaged_serial;
         for (const auto& field : view->fields) {
             if (!camera_selector(field)) continue;
             const auto original = value_or_default(*saved, field);

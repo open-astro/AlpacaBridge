@@ -185,6 +185,23 @@ int main() {
             } catch (const AlpacaException& error) {
                 EXPECT(error.error_code() == AlpacaError::InvalidOperation);
             }
+            const nlohmann::json minimal = {{"deviceType", "camera"}, {"deviceNumber", 17}};
+            saved["serialNumber"] = 123;
+            candidate.erase("cameraIndex");
+            try {
+                cj::prepare_edit(catalog, minimal, &saved, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            candidate["cameraIndex"] = 0;
+            cj::prepare_edit(catalog, minimal, &saved, candidate);
+            try {
+                cj::prepare_edit(catalog, expected, &saved, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidOperation);
+            }
             expected = {{"vendor", vendor}, {"deviceType", "camera"}, {"serialNumber", "SN-17"}};
             saved = expected;
             saved["cameraName"] = "bad\nmodel";
