@@ -13157,6 +13157,78 @@ TEST_CASE("SkyWatcher async - a MoveAxis with no limit guard whose stop is refus
     rig.driver->set_connected(false);
 }
 
+// #3921: neither the time limit nor its stop, or neither the start nor the stop after it, is answered. The axis may
+// run, so the motion limits watch it, also when nothing moved before.
+TEST_CASE("SkyWatcher async - a MoveAxis that the driver could not stop is watched by the motion limits (#3921)",
+          "[skywatcher][async][moveaxis][limits][goto-safety]") {
+    const bool limit_refused = GENERATE(true, false);
+    CAPTURE(limit_refused);
+    alpacacore::util::MotionLimits limits;
+    limits.min_altitude_deg = 45.0;  // the rig starts at 47.3 degrees
+    GotoRig rig{FakeMountProfile::wave_100i(), limits};
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    rig.run_for(5s);  // the guard of the tracking has ended
+    REQUIRE(sw::detail::limit_guard_bodies_running() == 0);
+    if (limit_refused) {
+        sw::set_move_axis_cap_spawn_for_testing(*rig.driver, [&](const std::function<void()>& body) -> std::thread {
+            rig.mount.reject_instant_stop(2, 1);
+            return no_thread(body);
+        });
+        CHECK(rig.jog(1, -1.0) != 0);
+    } else {
+        const int starts = rig.mount.start_count(2);
+        rig.mount.ignore_instant_stops(2, 3);
+        rig.mount.set_reply_hook([&] {
+            if (rig.mount.start_count(2) <= starts) return;
+            rig.mount.ignore_ramped_stops(2, 10);
+            rig.mount.set_silent(true);
+        });
+        CHECK(code_of([&] { rig.driver->move_axis(1, -1.0); }) != 0);
+        rig.mount.set_reply_hook({});
+        rig.mount.ignore_instant_stops(2, 0);
+        rig.mount.ignore_ramped_stops(2, 0);
+        rig.mount.set_silent(false);
+    }
+    REQUIRE(rig.mount.axis_running(2));
+    CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 20s));  // the time limit is 60 s
+    CHECK(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    rig.driver->set_connected(false);
+}
+
+// #3921: a slew, Park or FindHome takes the axis of a MoveAxis and ends its time limit. When the board refuses the
+// stop, and the one after the failure too, the MoveAxis drove on with no limit. The driver now stops it.
+TEST_CASE("SkyWatcher async - a slew that fails over a MoveAxis it could not stop stops it later (#3921)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const std::string command = GENERATE("GoTo", "Park", "FindHome", "refused GoTo");
+    CAPTURE(command);
+    GotoRig rig(FakeMountProfile::eqm35_pro());
+    REQUIRE(rig.jog(1, 1.0) == 0);
+    rig.mount.reject_ramped_stops(2, 1);
+    rig.mount.reject_instant_stop(2, 1);
+    if (command == "refused GoTo") {
+        sw::set_slew_spawn_for_testing(*rig.driver, no_thread);
+        CHECK(code_of([&] { rig.start_goto(); }) != 0);
+    } else if (command == "GoTo") {
+        rig.start_goto();
+    } else {
+        command == "Park" ? rig.driver->park() : rig.driver->find_home();
+    }
+    rig.run_for(500ms);
+    REQUIRE(rig.mount.axis_running(2));
+    if (command == "refused GoTo") {
+        CHECK(rig.driver->get_slewing());  // the call itself reported the failure
+    } else {
+        CHECK(rig.slewing_raises());
+    }
+    CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 3s));  // the time limit was 60 s
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.driver->get_tracking());
+    if (command == "refused GoTo") {
+        CHECK(rig.until([&] { return !rig.driver->get_slewing(); }, 3s));
+    }
+    rig.driver->set_connected(false);
+}
+
 // #3921: a stop waits for room in its slot with the locks free, and a new MoveAxis takes the axis there. The stop's
 // body starts after it, or not at all, and must leave the new one its Slewing and its time limit.
 TEST_CASE("SkyWatcher async - a MoveAxis stop whose check starts late leaves a newer MoveAxis alone (#3921)",

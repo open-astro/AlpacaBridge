@@ -545,7 +545,9 @@ datagrams before each send so replies cannot get off-by-one.
     task clock until the window the move armed has passed; a new MoveAxis call on the axis, or a
     `MoveAxis(axis, 0)` or AbortSlew that the board answered, ends it, a slew, Park or FindHome cancels it, and a
     disconnect joins it. A stop that failed leaves it running (#3921). It starts before the limit guard, whose own
-    refused start may fail to stop the axis. On expiry the body runs
+    refused start may fail to stop the axis; a cap that can neither start nor stop the axis leaves it to the guard
+    (`start_jog_watches()`). A slew, Park or FindHome that took over a MoveAxis (`slew_over_jog_`) and then failed, its
+    stop included, hands the axes to the stop check (`stop_jog_of_failed_slew_locked()`). On expiry the body runs
     `util::run_motion_deadline()`: `:L` on that axis, verified by its running bit and its own axis angle, up to 3
     stops in all. A verified stop leaves RA's drive off (no tracking restore: the client that owned the jog is gone)
     and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving, sets

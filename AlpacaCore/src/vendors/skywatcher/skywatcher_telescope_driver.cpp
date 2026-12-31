@@ -1788,13 +1788,13 @@ public:
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, homing_);
                     } else {
-                        fail_async_phase_locked(ctx, homing_, std::string("FindHome failed: ") + ex.what());
+                        fail_async_phase_locked(lock, ctx, homing_, std::string("FindHome failed: ") + ex.what());
                     }
                 } catch (...) {
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, homing_);
                     } else {
-                        fail_async_phase_locked(ctx, homing_, "FindHome failed with unknown exception");
+                        fail_async_phase_locked(lock, ctx, homing_, "FindHome failed with unknown exception");
                     }
                 }
             },
@@ -1888,13 +1888,13 @@ public:
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, parking_);
                     } else {
-                        fail_async_phase_locked(ctx, parking_, std::string("Park failed: ") + ex.what());
+                        fail_async_phase_locked(lock, ctx, parking_, std::string("Park failed: ") + ex.what());
                     }
                 } catch (...) {
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, parking_);
                     } else {
-                        fail_async_phase_locked(ctx, parking_, "Park failed with unknown exception");
+                        fail_async_phase_locked(lock, ctx, parking_, "Park failed with unknown exception");
                     }
                 }
             },
@@ -2770,7 +2770,8 @@ public:
                     // other operation has failed or finished. A superseded body
                     // leaves it to the operation that replaced it. The goto this one
                     // displaced sends no stop, so a failed AbortSlew leaves it here (#3921).
-                    fail_async_slew_locked(ctx, slew_epoch, "SlewToCoordinatesAsync was stopped before it started");
+                    fail_async_slew_locked(lock, ctx, slew_epoch,
+                                           "SlewToCoordinatesAsync was stopped before it started");
                     return;
                 }
                 goto_in_progress_ = true;
@@ -2793,7 +2794,7 @@ public:
                         restoring_tracking_ = false;
                     }
                 } catch (const SlewTimedOut& ex) {
-                    if (fail_async_slew_locked(ctx, slew_epoch,
+                    if (fail_async_slew_locked(lock, ctx, slew_epoch,
                                                std::string("SlewToCoordinatesAsync failed: ") + ex.what())) {
                         start_stop_check(lock);
                     }
@@ -2803,10 +2804,12 @@ public:
                         ALPACA_LOG_DEBUG("SkyWatcher", std::string("GoTo ended by a MoveAxis: ") + ex.what());
                         return;
                     }
-                    fail_async_slew_locked(ctx, slew_epoch, std::string("SlewToCoordinatesAsync failed: ") + ex.what());
+                    fail_async_slew_locked(lock, ctx, slew_epoch,
+                                           std::string("SlewToCoordinatesAsync failed: ") + ex.what());
                     ALPACA_LOG_WARN("SkyWatcher", std::string("Async slew failed: ") + ex.what());
                 } catch (...) {
-                    fail_async_slew_locked(ctx, slew_epoch, "SlewToCoordinatesAsync failed with an unknown error");
+                    fail_async_slew_locked(lock, ctx, slew_epoch,
+                                           "SlewToCoordinatesAsync failed with an unknown error");
                     ALPACA_LOG_WARN("SkyWatcher", "Async slew failed with unknown exception");
                 }
             });
@@ -3145,7 +3148,7 @@ public:
                         }
                     } else if (const auto kept = recover_failed_jog_start_locked(axis, axis_rate)) {
                         lock.unlock();
-                        start_move_axis_cap(*kept, jog);
+                        start_jog_watches(*kept, jog);
                     }
                 };
                 try {
@@ -3210,10 +3213,7 @@ public:
         }
         if (started) {
             run_move_axis_cap_before_start_hook();
-            // With no driver lock held (decision 0006 rule 4). A refused start stops the axis and throws. Before the
-            // limit guard, whose own refused start may fail to stop the axis (#3921).
-            start_move_axis_cap(cap, jog);
-            start_limit_guard();
+            start_jog_watches(cap, jog);
         }
         if (!need_stop_task) {
             return;
@@ -7155,6 +7155,26 @@ private:
         return move_axis_cap_.arm(axis, move_axis_time_limit());
     }
 
+    // What ends a jog that nobody stops: its cap, then the limit guard. With no driver lock held (decision 0006 rule
+    // 4). The cap first: a guard that cannot start may fail to stop the axis. A cap that cannot start stops the axis
+    // and throws, and a jog that this stop does not end still gets the guard (#3921).
+    void start_jog_watches(const util::MoveAxisCap::Ticket& ticket, std::uint64_t jog) {
+        try {
+            start_move_axis_cap(ticket, jog);
+        } catch (const AlpacaException&) {
+            bool runs_on = false;
+            {
+                StateLock lock(lock_gate_, StateLock::Mode::State);
+                runs_on = manual_axis_slewing_[ticket.axis] && jog_serial_[ticket.axis] == jog;
+            }
+            if (runs_on) {
+                start_limit_guard();
+            }
+            throw;
+        }
+        start_limit_guard();
+    }
+
     // Starts the cap body of `ticket`. With no driver lock held (decision 0006 rule 4).
     void start_move_axis_cap(const util::MoveAxisCap::Ticket& ticket, std::uint64_t owner) {
         const int axis = ticket.axis;
@@ -7566,8 +7586,8 @@ private:
     // counts as a body in flight, since its axis may be moving at the guide rate.
     bool claim_slew_slot_locked(SlewStart& claim) {
         // A MoveAxis too (#3903): a refused start leaves it without its time limit, and Slewing reads false over it.
-        const bool displaced = slew_.running() || pulse_ops_[0].running() || pulse_ops_[1].running() ||
-                               jog_has_axis_locked(0) || jog_has_axis_locked(1);
+        slew_over_jog_ = jog_has_axis_locked(0) || jog_has_axis_locked(1);
+        const bool displaced = slew_.running() || pulse_ops_[0].running() || pulse_ops_[1].running() || slew_over_jog_;
         slew_generation_.bump();
         goto_ended_by_jog_ = false;
         ended_goto_unsettled_ = false;
@@ -7605,8 +7625,8 @@ private:
                 throw;  // the refusal belongs to a retired claim; preserve the replacement's state and drive
             }
             rollback_locked();
-            if (displaced) {
-                stop_axes_after_refused_start_locked();
+            if (displaced && !stop_axes_after_refused_start_locked()) {
+                stop_jog_of_failed_slew_locked(lock);
             }
             throw;
         }
@@ -7715,7 +7735,8 @@ private:
     // MoveAxis during a FindHome used to make this return before homing_ dropped, and Slewing stayed true with
     // nothing moving.
     // Every caller has checked under the lock it still holds that the body is neither cancelled nor superseded.
-    void fail_async_phase_locked(util::OperationContext& ctx, bool& phase_flag, const std::string& message) {
+    void fail_async_phase_locked(StateLock& lock, util::OperationContext& ctx, bool& phase_flag,
+                                 const std::string& message) {
         const std::string stop_error = stop_axes_after_operation_failure_locked();
         if (!owns_slew_state_locked(ctx) || ctx.stop_reason() != util::StopReason::None) {
             return;
@@ -7740,6 +7761,9 @@ private:
         slew_hold_.clear();
         invalidate_position_cache_locked(false);
         ALPACA_LOG_WARN("SkyWatcher", full_error);
+        if (!stop_error.empty()) {
+            stop_jog_of_failed_slew_locked(lock);
+        }
     }
 
     // #2824, #2823: a Park past util::park_time_budget() or an AutoHome past util::kMaxHomeSearchDuration. Both axes
@@ -7795,11 +7819,11 @@ private:
             return;
         }
         if (stop_failure.empty()) {
-            fail_async_phase_locked(ctx, phase_flag, timed_out + "; the driver stopped the mount");
+            fail_async_phase_locked(lock, ctx, phase_flag, timed_out + "; the driver stopped the mount");
             return;
         }
         driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
-        fail_async_phase_locked(ctx, phase_flag,
+        fail_async_phase_locked(lock, ctx, phase_flag,
                                 timed_out + "; the stop failed (" + stop_failure + "), the mount may still be moving");
     }
 
@@ -7847,7 +7871,8 @@ private:
     // a driver member rather than the slot's last_failure(): AbortSlew,
     // MoveAxis and a reconnect must clear it without starting a body.
     // Returns true when this failure owns the axes and its stop was answered.
-    bool fail_async_slew_locked(util::OperationContext& ctx, uint64_t slew_epoch, const std::string& message) {
+    bool fail_async_slew_locked(StateLock& lock, util::OperationContext& ctx, uint64_t slew_epoch,
+                                const std::string& message) {
         if (!owns_slew_state_locked(ctx)) {
             return false;
         }
@@ -7897,21 +7922,37 @@ private:
         if (slew_error_epoch_ == slew_epoch) {
             stop_axes_if_cancelled_locked();
         }
+        if (!stop_error.empty()) {
+            stop_jog_of_failed_slew_locked(lock);
+        }
         return answered;
     }
 
     // #2699: a GoTo past its 180 s deadline whose stop of both axes was answered, and #3921: a slew whose AbortSlew
-    // failed. An answered ":L" is not an axis at rest, so the AbortSlew stop check (run_abort_verify()) confirms it:
-    // Slewing holds true until the axes read stopped and still (abort_braking_watch_), ":L" is sent again as
-    // util::StopVerifier asks, and a stop that never verifies leaves util::kStopNotVerifiedText for Slewing and owes
-    // the next connect a stop. A newer motion command or stop takes its own axis from the check (#4018). `lock` is held
-    // on entry and on return, released around the start.
+    // failed, or one that failed over a MoveAxis with its own stop. An answered ":L" is not an axis at rest, so the
+    // AbortSlew stop check (run_abort_verify()) confirms it: Slewing holds true until the axes read stopped and still
+    // (abort_braking_watch_), ":L" is sent again as util::StopVerifier asks, and a stop that never verifies leaves
+    // util::kStopNotVerifiedText for Slewing and owes the next connect a stop. A newer motion command or stop takes its
+    // own axis from the check (#4018). `lock` is held on entry and on return, released around the start.
     void start_stop_check(StateLock& lock) {
         const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
         abort_braking_watch_ = watch;
         lock.unlock();
         start_abort_verify(watch);
         lock.lock();
+    }
+
+    // #3921: a slew, Park or FindHome failed and so did its stop. The MoveAxis that it had taken over may still run:
+    // its time limit ended with the claim, and an axis in speed mode has no target that would end it. So the stop check
+    // sends the stop again, to both axes, and Tracking goes off. A slew that took over no MoveAxis is left to the next
+    // connect, as before.
+    void stop_jog_of_failed_slew_locked(StateLock& lock) {
+        if (!slew_over_jog_) {
+            return;
+        }
+        tracking_ = false;
+        restore_tracking_after_slew_ = false;
+        start_stop_check(lock);
     }
 
     // #3903: a MoveAxis that ended a goto or a home sensor search failed, and so did the stop of both axes. The check
@@ -8390,6 +8431,9 @@ private:
     std::array<int, 2> jog_pending_{};
     // The claim of the newest MoveAxis start per axis. A stop, AbortSlew say, or a newer command takes it.
     std::array<util::MotionClaim, 2> jog_claim_{};
+    // The newest slew, Park or FindHome took an axis over from a MoveAxis, and ended its time limit (#3921). Under
+    // mutex_.
+    bool slew_over_jog_ = false;
     // True while a MoveAxis that still has its axis (0 RA, 1 Dec) waits for it to stop.
     bool jog_waits_locked(int axis) const { return jog_pending_[axis] > 0 && !claim_lost_locked(jog_claim_[axis]); }
     // True while a MoveAxis has the axis, from its claim on: no DeclinationRate offset or duty burst starts or stops
