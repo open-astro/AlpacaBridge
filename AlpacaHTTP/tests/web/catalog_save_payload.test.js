@@ -59,6 +59,8 @@ test('catalog save assignments reproduce the hand-written payload for every gene
 test('Player One and iCAM edits keep the saved camera serial', async () => {
     for (const vendor of ['playerone', 'ioptron']) {
         const camera = descriptors.find(d => d.vendor === vendor && d.deviceType === 'camera');
+        const exponent = inputs(camera, 'defaults', { cameraIndex: '0.1e1' });
+        assert.equal((await submit(exponent.fields, exponent.elements)).cameraIndex, 1);
         // Startup marks an unreadable stored index as -1. An edit must not turn it into zero.
         const invalid = inputs(camera, 'defaults', { cameraIndex: -1 });
         assert.equal((await submit(invalid.fields, invalid.elements)).cameraIndex, -1);
