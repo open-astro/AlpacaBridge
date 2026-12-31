@@ -262,8 +262,6 @@ function zwoPickerRig({ form, deviceNumber, devices }) {
     };
     const elements = {
         'zwo-camera-picker': select,
-        'camera-index': { value: '7' },
-        'camera-id': { value: '3' },
         'zwo-camera-picker-hint': { textContent: '' },
         'zwo-camera-picker-refresh': { addEventListener() {} },
         'zwo-camera-manual-fields': { style: {} },
@@ -303,10 +301,12 @@ test('the ZWO camera picker says it is listing until the listing lands, and an e
 
     const config = { cameraIndex: 7, serialNumber: [], cameraName: MM432.Name };
     const setFormValue = (id, value) => { rig.elements[id] = { value }; };
+    const start = app.indexOf("    const zwo = cameraEdit?.original.vendor");
     const load = new Function('zwoCameraPicker', 'setFormValue', 'config',
-        wholeFunction('captureCameraEdit') + wholeFunction('restoreZwoCamera') +
-        "restoreZwoCamera(captureCameraEdit('camera', 'zwo', config), config);");
-    load(rig.picker, setFormValue, config);
+        wholeFunction('captureCameraEdit') + wholeFunction('cameraEditValues') +
+        "const cameraEdit = captureCameraEdit('camera', 'zwo', config);" +
+        app.slice(start, app.indexOf('\n\n', start)) + 'return cameraEditValues(cameraEdit, config);');
+    const values = load(rig.picker, setFormValue, config);
     for (const id of ['zwo-camera-serial', 'zwo-camera-name', 'zwo-camera-loaded-index', 'zwo-camera-loaded-id']) {
         assert.equal(rig.elements[id].value, '');
     }
@@ -314,8 +314,8 @@ test('the ZWO camera picker says it is listing until the listing lands, and an e
         'return zwoCameraIdentityFields(formData);');
     assert.deepEqual(identity({ getElementById: id => rig.elements[id] }, { get: () => '7' }), {});
     assert.equal(rig.picker.read(), null);
-    assert.equal(rig.elements['camera-index'].value, '');
-    assert.equal(rig.elements['camera-id'].value, '');
+    assert.equal(values.cameraIndex, '');
+    assert.equal(values.cameraId, '');
     rig.select.value = 'sn:' + MM432.Serial;
     assert.equal(rig.picker.read().serialNumber, MM432.Serial);
 });

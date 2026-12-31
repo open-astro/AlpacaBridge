@@ -403,22 +403,11 @@ function captureCameraEdit(deviceType, vendor, config, descriptor) {
     return { original, changed: false };
 }
 
-// #914: the picker and hidden form fields must agree about the loaded
-// identity. A malformed serial requires an explicit selection, never a model match.
-function restoreZwoCamera(edit, config) {
-    const zwo = edit?.original.vendor === 'zwo';
-    const saved = zwo && !edit.original.damagedSerial ? config : null;
-    if (zwo) {
-        zwoCameraPicker.reset(saved);
-        if (!saved) {
-            setFormValue('camera-index', '');
-            setFormValue('camera-id', '');
-        }
-    }
-    setFormValue('zwo-camera-serial', saved?.serialNumber ?? '');
-    setFormValue('zwo-camera-name', saved?.cameraName ?? '');
-    setFormValue('zwo-camera-loaded-index', saved?.cameraIndex ?? '');
-    setFormValue('zwo-camera-loaded-id', saved?.cameraId ?? '');
+// Do not prefill a manual selector or model from a damaged identity.
+function cameraEditValues(edit, config) {
+    return edit?.original.damagedSerial
+        ? { ...config, cameraIndex: '', cameraId: '', serialNumber: '', cameraName: '' }
+        : config;
 }
 
 function applyCameraEdit(edit, device, uniqueId, fields, values) {
@@ -1870,7 +1859,9 @@ async function startEditDevice(device) {
     // catalog default.
     const formFields = readFormFields();
     const descriptor = catalog.find(d => d.vendor === vendor && d.deviceType === deviceType);
-    const discriminators = fillAssignments(editAssignments(descriptor, config, formFields));
+    const cameraEdit = captureCameraEdit(deviceType, vendor, config, descriptor);
+    const values = cameraEditValues(cameraEdit, config);
+    const discriminators = fillAssignments(editAssignments(descriptor, values, formFields));
 
     // Issue #3195: a Secret field is never returned; its box is emptied and says whether a value is stored.
     showSecretStates(secretStates(descriptor, formFields, device.SecretsSet));
@@ -1957,8 +1948,14 @@ async function startEditDevice(device) {
     if (vendor === 'zwo' && deviceType === 'switch' && (config.switchType || 'dewheater') === 'dewheater') {
         zwoDewHeaterPicker.reset(config);
     }
-    const cameraEdit = captureCameraEdit(deviceType, vendor, config, descriptor);
-    restoreZwoCamera(cameraEdit, config);
+    // #914: the picker and hidden fields use the same trusted snapshot.
+    const zwo = cameraEdit?.original.vendor === 'zwo';
+    const saved = zwo && !cameraEdit.original.damagedSerial ? config : null;
+    if (zwo) zwoCameraPicker.reset(saved);
+    setFormValue('zwo-camera-serial', saved?.serialNumber ?? '');
+    setFormValue('zwo-camera-name', saved?.cameraName ?? '');
+    setFormValue('zwo-camera-loaded-index', saved?.cameraIndex ?? '');
+    setFormValue('zwo-camera-loaded-id', saved?.cameraId ?? '');
 
     // Populate the ASIAIR Pro Switch per-port table from the saved config.
     // When the saved device omits ports/gpioChip/pwmFrequencyHz (one-click
