@@ -652,6 +652,7 @@ test('editing a SVBONY camera keeps its serial until the index changes', async (
         assert.equal(body.replaces.uniqueId, 'original-slot-id');
         assert.equal(body.replaces.vendor, 'svbony');
         assert.equal(body.replaces.cameraIndex, originalCameraSerial ? undefined : 0);
+        assert.equal(body.cameraIndex, originalCameraSerial ? undefined : 0);
         assert.equal(body.serialNumber, undefined);
     }
     const invalid = inputs(descriptor, 'defaults', { cameraIndex: -1 });
@@ -668,7 +669,11 @@ test('editing a SVBONY camera keeps its serial until the index changes', async (
     assert.equal(corrected.serialNumber, 'SV17');
     for (const cameraIndex of ['', '0']) {
         const control = inputs(descriptor, 'defaults', { serialNumber: '', cameraIndex });
-        const repaired = await submit(control.fields, control.elements, {}, edit);
+        const cleared = await submit(control.fields, control.elements, {}, edit);
+        assert.equal(cleared.cameraIndex, undefined);
+        const repaired = await submit(control.fields, control.elements, {}, {
+            ...edit, cameraEdit: { ...edit.cameraEdit, indexEdited: true }
+        });
         assert.equal(repaired.cameraIndex, cameraIndex === '' ? undefined : 0);
     }
 });

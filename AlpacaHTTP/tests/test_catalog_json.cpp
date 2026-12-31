@@ -152,6 +152,16 @@ int main() {
                 }
                 repair["cameraIndex"] = 0;
                 cj::prepare_edit(catalog, minimal, &damaged, repair);
+                auto pinned = damaged;
+                pinned["serialNumber"] = "SN17";
+                cj::prepare_edit(catalog, pinned, &pinned, repair);
+                repair.erase("cameraIndex");
+                try {
+                    cj::prepare_edit(catalog, pinned, &pinned, repair);
+                    EXPECT(false);
+                } catch (const AlpacaException& error) {
+                    EXPECT(error.error_code() == AlpacaError::InvalidValue);
+                }
             }
         }
         for (const auto* vendor : {"qhy", "zwo"}) {

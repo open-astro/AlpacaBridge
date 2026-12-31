@@ -415,22 +415,18 @@ function applyCameraEdit(edit, device, uniqueId, fields, values) {
     // Text inputs strip CR/LF. Preserve the original for validation until an
     // explicit edit. ZWO's picker supplies its own selection.
     const { vendor, serialNumber, cameraIndex } = edit.original;
-    if (edit.original.damagedSerial && device.vendor === vendor && device.deviceType === 'camera' && vendor !== 'zwo') {
-        // A malformed serial can render as an empty string or a stringified
-        // object. Neither it nor a prefilled index is an operator selection.
-        if (!edit.serialEdited) delete device.serialNumber;
-        if (!edit.indexEdited) delete device.cameraIndex;
+    if (device.vendor !== vendor || device.deviceType !== 'camera' || vendor === 'zwo') return;
+    if (!edit.changed && serialNumber) device.serialNumber = serialNumber;
+    if (edit.original.damagedSerial && !edit.serialEdited) delete device.serialNumber;
+    // Clearing a serial must not turn an untouched default into an index selection.
+    if ((edit.original.damagedSerial || (serialNumber && !device.serialNumber)) && !edit.indexEdited) {
+        delete device.cameraIndex;
     }
     // Both manual and catalog controls can supply a zero default for a blank.
-    // During repair only an explicit index may select the first camera.
-    if (device.deviceType === 'camera' && device.vendor === vendor && vendor !== 'zwo' &&
-        (serialNumber || edit.original.damagedSerial || (cameraIndex !== undefined &&
-            (!Number.isInteger(cameraIndex) || cameraIndex < 0 || cameraIndex > 2147483647)))) {
+    if (serialNumber || edit.original.damagedSerial || (cameraIndex !== undefined &&
+        (!Number.isInteger(cameraIndex) || cameraIndex < 0 || cameraIndex > 2147483647))) {
         const control = fields.find(field => field.configKey === 'cameraIndex');
         if (control && !String(values[control.id] ?? '').trim()) delete device.cameraIndex;
-    }
-    if (!edit.changed && serialNumber && vendor !== 'zwo' && device.deviceType === 'camera' && vendor === device.vendor) {
-        device.serialNumber = serialNumber;
     }
 }
 

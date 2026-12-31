@@ -461,7 +461,7 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
     if (!serial.empty() && view && same_camera_vendor && get_string(config, "serialNumber").empty()) {
         DeviceConfig identity;
         identity.set("serialNumber", serial);
-        if (catalog.normalize(key, identity, alpacacore::catalog::Source::Api).rejection)
+        if (snapshot || catalog.normalize(key, identity, alpacacore::catalog::Source::Api).rejection)
             require_camera_repair(view->fields, config);
     }
     const auto name = saved->find("cameraName");
