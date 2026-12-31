@@ -912,8 +912,9 @@ void CelestronCgxTelescopeDriver::wait_for_guide_end(const std::array<bool, 2>& 
         if (!axes[pulse_index(axis)]) continue;
         // A timeout on the RA axis throws before Dec is read: the command is refused either way, so a Dec read
         // would only spend time. A stop accepted meanwhile owns cleanup, and MotionTransition refuses the displaced
-        // command. The deadline is checked before each read, and the read gets only the time left, so a read that
-        // blocks near its I/O timeout cannot carry the wait past the bound.
+        // command. The deadline is checked before each read. A read gets the time left, but never less than the
+        // transport's normal timeout: a read cut short would take a slow answer for a lost link (#4315). So the last
+        // read can carry the wait past the bound, by that timeout at most.
         const auto timed_out = [&] {
             return AlpacaException(
                 std::string("Celestron CGX still reports a ") + (axis == CgxAxis::RightAscension ? "RA" : "Dec") +
@@ -923,8 +924,9 @@ void CelestronCgxTelescopeDriver::wait_for_guide_end(const std::array<bool, 2>& 
         while (!stop_pending_.load()) {
             const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - clock_.now());
             if (remaining <= std::chrono::milliseconds::zero()) throw timed_out();
-            run_hook_for_testing(guide_end_read_hook_for_testing_, CelestronCgxProtocol::Timeout{remaining});
-            if (!protocol_.is_aux_guide_active(axis, remaining)) break;
+            const CelestronCgxProtocol::Timeout read_timeout = std::max(remaining, protocol_.normal_timeout());
+            run_hook_for_testing(guide_end_read_hook_for_testing_, read_timeout);
+            if (!protocol_.is_aux_guide_active(axis, read_timeout)) break;
             if (clock_.now() >= deadline) throw timed_out();
             clock_.sleep_for(std::chrono::milliseconds(20));
         }
