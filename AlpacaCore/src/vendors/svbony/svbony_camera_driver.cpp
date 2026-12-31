@@ -1351,7 +1351,7 @@ private:
     SvbonyCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
     bool identity_unsaved_ = false;  // transition_mutex_, retry failed saves on reconnect
-    CameraBinding binding_;  // CameraSN from enumeration, independent of the post-open hex UniqueID
+    CameraBinding binding_;          // CameraSN from enumeration, independent of the post-open hex UniqueID
     int camera_id_;
     std::string serial_number_;
     // firmware_ has its OWN narrow mutex, not the class mutex_, so a poll-time

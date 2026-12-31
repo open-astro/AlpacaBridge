@@ -589,6 +589,16 @@ test('editAssignments leaves a Secret field out', () => {
         ['openweather-latitude']);
 });
 
-test('editing a SVBONY camera keeps its serial until the index changes', () => {
+test('editing a SVBONY camera keeps its serial until the index changes', async () => {
     checkCameraSerialEdit('svbony');
+    const { inputs, submit } = require('./catalog_submit_form.js');
+    const descriptor = catalog.find(d => d.vendor === 'svbony' && d.deviceType === 'camera');
+    const { fields, elements } = inputs(descriptor, 'defaults', {});
+    for (const originalCameraSerial of ['', 'SV-17']) {
+        const body = await submit(fields, elements, {}, {
+            editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3', originalCameraSerial
+        });
+        assert.equal(body.replaces.serialNumber, originalCameraSerial);
+        assert.equal(body.serialNumber, undefined);
+    }
 });

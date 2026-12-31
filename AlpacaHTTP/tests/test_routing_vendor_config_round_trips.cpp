@@ -404,7 +404,11 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
         EXPECT(cfg.value("cameraName", "") == "SV905C2");
         entry["deviceNumber"] = 9709;
         EXPECT(roundtrip_config(router, entry, "Camera", 9709).is_null());
-        entry["replaces"] = {{"deviceType", "camera"}, {"deviceNumber", 9609}};
+        entry["replaces"] = {{"deviceType", "camera"}, {"deviceNumber", 9609}, {"serialNumber", ""}};
+        auto stale = entry;
+        stale.erase("serialNumber");
+        EXPECT(roundtrip_config(router, stale, "Camera", 9709).is_null());
+        entry["replaces"]["serialNumber"] = "SV-17";
         const auto edited = roundtrip_config(router, entry, "Camera", 9709);
         EXPECT(edited.is_object() && edited.value("serialNumber", "") == "SV-17");
         remove_device(router, "svbony", "camera", 9709);

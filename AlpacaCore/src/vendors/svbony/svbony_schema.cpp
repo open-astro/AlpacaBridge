@@ -16,8 +16,27 @@
 
 #include "../../catalog/builtin_descriptors.h"
 #include "svbony_fields.h"
+#include "svbony_identity_text.h"
 
 namespace alpacacore::catalog {
+
+namespace {
+NormalizeResult check_identity(NormalizeResult result, Source source) {
+    for (const auto* field : {&kSvbonySerial, &kSvbonyName}) {
+        if (vendor::svbony::valid_identity_text(result.config.get(*field))) continue;
+        const auto message =
+            std::string("Invalid value for ") + field->key + ": expected up to 32 printable ASCII bytes";
+        if (source == Source::Api) {
+            result.rejection = message;
+            return result;
+        }
+        result.warnings.push_back(message);
+        // Only a label can be dropped. Keep a malformed serial unmatched so Connect never falls back to an index.
+        if (field == &kSvbonyName) result.config.erase(field->key);
+    }
+    return result;
+}
+}  // namespace
 
 void register_svbony_schema(DeviceCatalog& catalog) {
     Schema schema;
@@ -25,6 +44,9 @@ void register_svbony_schema(DeviceCatalog& catalog) {
     schema.display_name = "SVBONY Camera";
     schema.build_option = "ALPACACORE_ENABLE_SVBONY";
     schema.fields = svbony_camera_fields();
+    schema.normalize = [](const DeviceConfig& config, Source source) {
+        return check_identity(NormalizeResult{config, {}, {}}, source);
+    };
     catalog.add(std::move(schema));
 
     // The SV241 power box: its own build option, as it needs no SDK.

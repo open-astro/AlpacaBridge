@@ -25,7 +25,7 @@ function wholeFunction(name) {
 }
 
 // Submits the device form with `fields` and returns the configuredevice body.
-async function submit(fields, elements, extraScope = {}) {
+async function submit(fields, elements, extraScope = {}, dataset = {}) {
     const marker = "document.getElementById('device-form').addEventListener('submit', ";
     const start = app.indexOf(marker);
     assert.ok(start >= 0, 'app.js has no device-form submit handler');
@@ -56,7 +56,7 @@ async function submit(fields, elements, extraScope = {}) {
         resetDeviceForm: () => {}, setTimeout: () => {}, loadDevices: () => {}, showTab: () => {},
     };
     const handler = new Function('scope', `with (scope) { ${helpers} return (${handlerSource}); }`)(scope);
-    await handler.call({ dataset: {} }, { preventDefault: () => {} });
+    await handler.call({ dataset }, { preventDefault: () => {} });
     assert.deepEqual(posts.map((p) => p.url), ['/management/v1/configuredevice']);
     return posts[0].body;
 }

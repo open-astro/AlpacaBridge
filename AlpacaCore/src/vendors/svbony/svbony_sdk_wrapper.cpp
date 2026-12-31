@@ -15,7 +15,6 @@
 #include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/svbony/svbony_sdk_wrapper.h>
 
-#include <algorithm>
 #include <chrono>
 #include <iomanip>
 #include <mutex>
@@ -23,6 +22,8 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+
+#include "svbony_identity_text.h"
 
 namespace alpacacore::vendor::svbony {
 
@@ -268,9 +269,8 @@ SVBCameraInfo convert_camera_info(const SVB_CAMERA_INFO& info, const SVB_CAMERA_
     out.serial_number = util::sdk_text(info.CameraSN);
     // These two fields enter the saved config. Omit a malformed label, but never repair a serial into
     // another camera's identity or turn it into an index selection.
-    const auto printable = [](char c) { return c >= ' ' && c <= '~'; };
-    if (!std::all_of(out.name.begin(), out.name.end(), printable)) out.name.clear();
-    if (!std::all_of(out.serial_number.begin(), out.serial_number.end(), printable)) {
+    if (!valid_identity_text(out.name)) out.name.clear();
+    if (!valid_identity_text(out.serial_number)) {
         throw AlpacaException("SVBONY camera reported an invalid serial number", AlpacaError::NotConnected);
     }
     out.max_width = static_cast<int>(prop.MaxWidth);

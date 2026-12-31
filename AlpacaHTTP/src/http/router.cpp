@@ -3632,11 +3632,15 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         // An edit names the device it replaces, which may have another type or
         // number. That device stays when the new config is refused.
         std::optional<PersistedKey> replaces;
+        std::optional<std::string> expected_camera_serial;
         if (catalog_json::has_value(config, "replaces")) {
             replaces = persisted_key(config["replaces"]);
             if (!replaces || replaces->device_number < 0) {
                 return call.error(util::ErrorCode::INVALID_VALUE,
                                   "Field 'replaces' must be an object with a deviceType and a deviceNumber");
+            }
+            if (replaces->device_type == "camera" && catalog_json::has_value(config["replaces"], "serialNumber")) {
+                expected_camera_serial = catalog_json::get_string(config["replaces"], "serialNumber");
             }
             try {
                 (void)string_to_device_type(replaces->device_type);
@@ -3674,6 +3678,12 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
 
         std::optional<DeviceBeingReplaced> old_device;
         if (replaces) old_device.emplace(*this, *replaces);
+        // The web form gives the serial it saw, including an empty one. A retry after a first Connect
+        // must reopen the editor if the camera learned its identity while the form was open.
+        if (expected_camera_serial && old_device && old_device->entry() &&
+            catalog_json::get_string(*old_device->entry(), "serialNumber") != *expected_camera_serial) {
+            return call.error(util::ErrorCode::INVALID_OPERATION, "The camera serial changed. Reopen the edit form.");
+        }
         // Issue #4033: what a client wrote since this call began, for the new driver; add_or_replace() has the rest.
         persisted_store_->apply_kept_edits(config);
 
