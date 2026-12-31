@@ -87,6 +87,8 @@ on:
       - "AlpacaCore/include/alpacacore/vendor/altair/**"
       - "AlpacaCore/src/vendors/deepskydad/**"
       - "AlpacaCore/include/alpacacore/vendor/deepskydad/**"
+      - "AlpacaCore/src/vendors/pegasusastro/**"
+      - "AlpacaCore/include/alpacacore/vendor/pegasusastro/**"
       # The fakes, clocks and ConformU factories that fake_conformu_server
       # includes.
       - "AlpacaCore/tests/fake_skywatcher_*.h"
@@ -141,6 +143,7 @@ on:
       - "AlpacaCore/tests/fake_gemini_flatpanel_lite.h"
       - "AlpacaCore/tests/fake_gemini_flatpanel_rev2.h"
       - "AlpacaCore/tests/fake_deepskydad_flatpanel.h"
+      - "AlpacaCore/tests/fake_pegasusastro_falcon.h"
       - "AlpacaCore/tests/fake_serial_streamer.h"
       - "AlpacaCore/tests/fake_wandererastro_rotator.h"
       - "AlpacaCore/tests/conformu_switch_factories.h"

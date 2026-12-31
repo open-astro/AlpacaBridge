@@ -433,6 +433,18 @@
     ]
   },
   {
+    "vendor": "pegasusastro",
+    "deviceType": "rotator",
+    "displayName": "Pegasus Astro Falcon Rotator v2",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_PEGASUSASTRO",
+    "fields": [
+      {"key": "connectionType", "type": "string", "default": "auto", "required": false, "secret": false, "role": "Discriminator"},
+      {"key": "portPath", "type": "string", "default": "", "required": false, "secret": false, "role": "PortPath", "appliesWhen": {"key": "connectionType", "value": "serial"}},
+      {"key": "rotatorIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"}
+    ]
+  },
+  {
     "vendor": "playerone",
     "deviceType": "camera",
     "displayName": "Player One Camera",

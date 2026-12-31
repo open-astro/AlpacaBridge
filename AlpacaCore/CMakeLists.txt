@@ -57,6 +57,7 @@ endif()
 option(ALPACACORE_ENABLE_WANDERERASTRO "Enable WandererAstro CoverCalibrator vendor support" OFF)
 option(ALPACACORE_ENABLE_ASTROASIS "Enable Astroasis Oasis Focuser vendor support" OFF)
 option(ALPACACORE_ENABLE_DEEPSKYDAD "Enable Deep Sky Dad flat panel (CoverCalibrator) vendor support" OFF)
+option(ALPACACORE_ENABLE_PEGASUSASTRO "Enable Pegasus Astro Falcon Rotator v2 vendor support" OFF)
 option(ALPACACORE_ENABLE_PRIMALUCELAB "Enable PrimaLuceLab ESATTO / SESTO SENSO 3 focuser and ARCO rotator support" OFF)
 option(ALPACACORE_ENABLE_RAINBOWASTRO "Enable Rainbow Astro RST/MC mount (Telescope) vendor support" OFF)
 option(ALPACACORE_ENABLE_GPHOTO "Enable libgphoto2 DSLR/mirrorless camera vendor support" OFF)
@@ -97,6 +98,7 @@ if(ALPACACORE_ENABLE_ALL_VENDORS)
     set(ALPACACORE_ENABLE_WANDERERASTRO ON)
     set(ALPACACORE_ENABLE_ASTROASIS ON)
     set(ALPACACORE_ENABLE_DEEPSKYDAD ON)
+    set(ALPACACORE_ENABLE_PEGASUSASTRO ON)
     set(ALPACACORE_ENABLE_PRIMALUCELAB ON)
     set(ALPACACORE_ENABLE_RAINBOWASTRO ON)
     set(ALPACACORE_ENABLE_GPHOTO ON)
@@ -173,6 +175,7 @@ add_library(alpacacore_builtins STATIC
     src/vendors/altair/altair_schema.cpp
     src/vendors/astroasis/astroasis_schema.cpp
     src/vendors/deepskydad/deepskydad_schema.cpp
+    src/vendors/pegasusastro/pegasusastro_schema.cpp
     src/vendors/primalucelab/primalucelab_schema.cpp
     src/vendors/rainbowastro/rainbowastro_schema.cpp
     src/vendors/skywatcher/skywatcher_schema.cpp
@@ -464,6 +467,15 @@ if(ALPACACORE_ENABLE_DEEPSKYDAD)
     endif()
 endif()
 
+if(ALPACACORE_ENABLE_PEGASUSASTRO)
+    add_subdirectory(src/vendors/pegasusastro)
+    if(TARGET alpacacore_pegasusastro)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_pegasusastro)
+        # register_builtin_factories() guards its Pegasus Astro factory behind this macro.
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_PEGASUSASTRO)
+    endif()
+endif()
+
 # Custom target to clean everything including CMake cache
 # Usage: cmake --build . --target alpacacore-clean-all
 # Note: Named with project prefix to avoid conflicts when used as subdirectory
@@ -680,6 +692,15 @@ endif()
 
 if(ALPACACORE_ENABLE_DEEPSKYDAD AND TARGET alpacacore_deepskydad)
     install(TARGETS alpacacore_deepskydad
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
+if(ALPACACORE_ENABLE_PEGASUSASTRO AND TARGET alpacacore_pegasusastro)
+    install(TARGETS alpacacore_pegasusastro
         EXPORT AlpacaCoreTargets
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib

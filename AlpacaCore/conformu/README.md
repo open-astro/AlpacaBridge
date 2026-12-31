@@ -28,6 +28,7 @@ One folder per vendor, one subfolder per tested model. See [SUPPORTED-DRIVERS.md
 - **iOptron** - HEM27, HAE43, HAE29C, HAE16 telescopes; iCAM178M, iCAM462C, iCAM464C cameras; iEFW-15, iEFW-18 filter wheels; iEAF, iAFS2 focusers; iMate PowerBox switch
 - **OnStep** - TeSeek HM-17 telescope; a DIY OnStepX controller (CNC Shield V3, ESP32): telescope over USB, focuser, rotator and switch (`DIY OnStepX CNC3 ESP32/`, `DIY OnStepX CNC3 ESP32 Focuser/`, `… Rotator/`, `… Switch/`)
 - **Open-Meteo** - forecast API (ObservingConditions); site coordinates redacted
+- **Pegasus Astro** - Falcon Rotator v2 (Rotator)
 - **Player One** - Ceres 462M, Uranus-C PRO, Mars-C II cameras; PW8 filter wheel; Uranus-C PRO thermal switch
 - **PrimaLuceLab** - ESATTO 2" LP, ESATTO 2", SESTO SENSO 3 and SESTO SENSO 3 SC focusers; ARCO 2 rotator (plugged into the ESATTO, sharing its USB link); ECCO2 environmental module (ObservingConditions, its own USB port); ALTO-1 and ALTO-2 cover motors (CoverCalibrator, no calibrator)
 - **QHY** - QHY268C, miniCam8M cameras; miniCam8M CFW filter wheel
@@ -36,7 +37,7 @@ One folder per vendor, one subfolder per tested model. See [SUPPORTED-DRIVERS.md
 - **Sky-Watcher** - two drivers share `Sky-Watcher/`. Direct motor controller (EQMOD): Wave 100i telescope (USB and Wi-Fi reports); EQM-35 Pro telescope (built-in USB; site coordinates rounded to whole degrees). SynScan V3/V4 hand controller (serial): HEQ5 PRO and EQM-35 Pro telescopes; site coordinates rounded to whole degrees
 - **SVBONY** - SV905C2 camera; SV241 Pro power box switch; SC715C camera (rebadged ToupTek G3M715C, served by the ToupTek driver); SC571CC camera (rebadged ToupTek ATR2600C, served by the ToupTek driver)
 - **ToupTek** - GPCMOS01200KPF, GPCMOS02000KPA, ATR2600M, GPM662M, ATR585M, G3M678C cameras (also G3M715C and ATR2600C, whose reports are filed under `SVBONY/SC715C/` and `SVBONY/SC571CC/` after the badges they were validated under); AFW-M filter wheel; AAF focuser; ATR2600M and ATR585M thermal switches; StellaVita PowerBox switch
-- **WandererAstro** - WandererCover V4 (CoverCalibrator); SFW36S filter wheel; WandererRotator Mini V2 (Rotator); WandererBox Pro V3 (Switch)
+- **WandererAstro** - WandererCover V4 (CoverCalibrator); SFW36S filter wheel; WandererRotator Mini V2 and Lite V2 (Rotator); WandererBox Pro V3 (Switch)
 - **WeeWX** - HTTP JSON ObservingConditions source; fake report under `WeeWX/Fake/` (a scripted feed)
 - **ZWO** - ASI120MM Mini, ASI174MM Mini, ASI178MC, ASI290MM Mini, ASI294MC Pro, ASI462MM, ASI533MC Pro, ASI585MC Pro, ASI662MC, ASI2600MC Pro, ASI2600MM Pro, ASI6200MM Pro cameras; EFW filter wheel; EAF, EAFN focusers; CAA rotator; Dew Heater, ASIAIR Pro, ASIAIR Plus (Pi CM4 and RK3568) switches; AM3, AM5N telescopes
 

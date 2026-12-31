@@ -103,7 +103,7 @@ const OFFERED = {
     filterwheel: ['ioptron', 'playerone', 'qhy', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
     focuser: ['astroasis', 'celestron', 'gemini', 'ifr', 'ioptron', 'onstep', 'primalucelab', 'qhy', 'remotealpaca', 'svbony', 'touptek', 'zwo'],
     observingconditions: ['allsky', 'openmeteo', 'openweather', 'primalucelab', 'remotealpaca', 'weewx'],
-    rotator: ['ifr', 'onstep', 'primalucelab', 'remotealpaca', 'wandererastro', 'zwo'],
+    rotator: ['ifr', 'onstep', 'pegasusastro', 'primalucelab', 'remotealpaca', 'wandererastro', 'zwo'],
     safetymonitor: ['conditions', 'jackery', 'remotealpaca'],
     switch: ['celestron', 'gemini', 'ioptron', 'jackery', 'onstep', 'playerone', 'remotealpaca', 'skywatcher', 'svbony', 'touptek', 'wandererastro', 'zwo'],
     telescope: ['bisque', 'celestron', 'ioptron', 'onstep', 'rainbowastro', 'remotealpaca', 'skywatcher', 'synscan', 'zwo'],
@@ -229,6 +229,7 @@ const INDEX_FIELDS_AT_BASE = [
     { fieldId: 'gemini-flatpanel-pro-index', vendor: 'gemini', deviceType: 'covercalibrator', configKey: 'panelIndex' },
     { fieldId: 'gemini-pdh-index', vendor: 'gemini', deviceType: 'switch', configKey: 'hubIndex' },
     { fieldId: 'deepskydad-panel-index', vendor: 'deepskydad', deviceType: 'covercalibrator', configKey: 'panelIndex' },
+    { fieldId: 'pegasusastro-rotator-index', vendor: 'pegasusastro', deviceType: 'rotator', configKey: 'rotatorIndex' },
     { fieldId: 'wandererastro-cover-index', vendor: 'wandererastro', deviceType: 'covercalibrator', configKey: 'coverIndex' },
     { fieldId: 'wandererastro-rotator-index', vendor: 'wandererastro', deviceType: 'rotator', configKey: 'rotatorIndex' },
     { fieldId: 'wandererastro-filterwheel-index', vendor: 'wandererastro', deviceType: 'filterwheel', configKey: 'wandererFilterwheelIndex' },
@@ -575,6 +576,6 @@ test('editAssignments leaves a Secret field out', () => {
         { id: 'openweather-api-key', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'apiKey' },
         { id: 'openweather-latitude', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'latitude' }
     ];
-    assert.deepEqual(editAssignments(descriptor, { apiKey: 'leaked', latitude: 48.07 }, fields).map(a => a.id),
+    assert.deepEqual(editAssignments(descriptor, { apiKey: 'leaked', latitude: 52.52 }, fields).map(a => a.id),
         ['openweather-latitude']);
 });

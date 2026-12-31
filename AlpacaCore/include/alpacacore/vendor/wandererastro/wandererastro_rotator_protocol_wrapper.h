@@ -28,19 +28,60 @@ namespace alpacacore::vendor::wandererastro {
 /// Steps per degree for the WandererRotator Mini (V1/V2) worm drive.
 inline constexpr int kRotatorMiniStepsPerDegree = 1142;
 
-/// Every move ends within this many degrees of the unit's zero, either way, so the cables never twist by more (issue
-/// #3912). A full turn in all, so every angle can be reached, plus 5 degrees at each end, so small corrections about
-/// 180 degrees do not turn the camera all the way round each time.
+/// Steps per degree for the WandererRotator Lite V2, from INDI's wanderer_rotator_lite_v2.cpp; a quarter turn on a unit
+/// agreed.
+inline constexpr int kRotatorLiteV2StepsPerDegree = 1199;
+
+/// Below kRotatorLimitFirmware, every move ends within this many degrees of the unit's zero, either way, so the cables
+/// never twist by more (issue #3912). A full turn in all, so every angle can be reached, plus 5 degrees at each end, so
+/// small corrections about 180 degrees do not turn the camera all the way round each time.
 inline constexpr double kRotatorMiniTravelDegrees = 185.0;
 
-/// Minimum firmware (YYYYMMDD) the Mini protocol implemented here requires.
+/// Minimum firmware (YYYYMMDD) the rotator protocol implemented here requires, the same for the Mini and the Lite V2.
 inline constexpr int kRotatorMiniMinFirmware = 20240226;
 
 /// Newest firmware (YYYYMMDD) INDI knows of; older firmware still works and only draws a warning.
 inline constexpr int kRotatorMiniLatestFirmware = 20261025;
 
+/// From this firmware (YYYYMMDD) on the unit itself answers LIMIT to a move that would end below 0 or above 360 degrees
+/// of its zero (measured on a Lite V2).
+inline constexpr int kRotatorLimitFirmware = 20261025;
+
+/// The unit's own angles a move may end at, in degrees.
+struct RotatorTravel {
+    double min;
+    double max;
+};
+
+/// The travel for a unit's firmware: 0..360 where the unit enforces it, else kRotatorMiniTravelDegrees either way.
+constexpr RotatorTravel rotator_travel(int firmware) {
+    return firmware >= kRotatorLimitFirmware ? RotatorTravel{0.0, 360.0}
+                                             : RotatorTravel{-kRotatorMiniTravelDegrees, kRotatorMiniTravelDegrees};
+}
+
+/// A rotator version whose step scale is known, so the driver may move it.
+struct RotatorModel {
+    const char* token;        // what the handshake's model field starts with
+    const char* name;         // the Alpaca Name
+    const char* description;  // the Alpaca Description
+    int steps_per_degree;
+};
+
+/// The WandererRotator Mini (V1/V2): what the driver reports before its first connect.
+inline constexpr RotatorModel kRotatorMini{"WandererRotatorMini", "WandererAstro WandererRotator Mini",
+                                           "WandererAstro WandererRotator Mini Rotator Driver",
+                                           kRotatorMiniStepsPerDegree};
+
+inline constexpr RotatorModel kRotatorLiteV2{"WandererRotatorLiteV2", "WandererAstro WandererRotator Lite V2",
+                                             "WandererAstro WandererRotator Lite V2 Rotator Driver",
+                                             kRotatorLiteV2StepsPerDegree};
+
+/// The known version a handshake token names, or nullptr. The first Lite ("WandererRotatorLite") and the Pro are not
+/// known here: their scales differ.
+const RotatorModel* find_rotator_model(const std::string& token);
+
 /**
- * @brief Connection configuration for the WandererRotator Mini.
+ * @brief Connection configuration for a WandererRotator.
  *
  * The rotator is USB-serial only (CH340 adapter, fixed 19200 8N1); DC power
  * is separate and the serial link stays up even when motor power is absent.
@@ -91,7 +132,7 @@ struct RotatorState {
 };
 
 /**
- * @brief Enumerate serial ports that could be a WandererRotator Mini.
+ * @brief Enumerate serial ports that could be a WandererRotator.
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
  * probes each with the handshake command ("1500001") and accepts ports whose
@@ -122,12 +163,13 @@ std::optional<std::string> raw_rotator_skip_reason(const std::optional<util::Usb
 }  // namespace detail
 
 /**
- * @brief Protocol wrapper for the WandererRotator Mini (V1/V2).
+ * @brief Protocol wrapper for the WandererRotator Mini (V1/V2) and Lite V2.
  *
  * Isolates all serial I/O from the Alpaca driver. ASCII protocol at 19200 8N1:
  *   - handshake "1500001" -> "<name>A<firmware>A<angle*1000>A<backlash>A<reverse>A"
- *   - relative move: "(deltaDegrees * 1142) + 1000000" (device replies with the
- *     final mechanical angle only when the move finishes)
+ *   - relative move: "(deltaDegrees * steps per degree) + 1000000", the scale
+ *     from RotatorModel (device replies with the final mechanical angle only
+ *     when the move finishes)
  *   - halt "Stop"; reverse "1700001"/"1700000"; set-zero "1500002";
  *     backlash "(degrees * 10) + 1600000"
  *
@@ -197,12 +239,13 @@ public:
     /**
      * @brief Turn to an angle (fire-and-forget on the wire).
      *
-     * Takes the way round that ends within kRotatorMiniTravelDegrees of the
-     * unit's zero, sends "(delta * 1142) + 1000000" and starts the completion
-     * monitor. A unit already at that angle gets no command, however far it is
-     * wound. A unit wound past the travel comes back by a turn at most a move.
-     * Throws InvalidOperation if a move is already in flight, and
-     * DriverException with nothing sent if the monitor thread cannot start.
+     * Takes the way round that ends inside rotator_travel() for the unit's
+     * firmware, sends "(delta * steps per degree) + 1000000" and starts the
+     * completion monitor. The scale is the connected model's, and the Mini's for
+     * a version find_rotator_model() does not know: the driver refuses to move one. A unit already at that angle gets
+     * no command, however far it is wound. A unit wound past the travel comes back by a turn at most a move. Throws
+     * InvalidOperation if a move is already in flight, and DriverException with nothing sent if the monitor thread
+     * cannot start.
      *
      * @param angle_degrees Target in the unit's own coordinate; whole turns do not matter
      */
