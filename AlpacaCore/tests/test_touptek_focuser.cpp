@@ -519,6 +519,26 @@ TEST_CASE("ToupTek AAF Focuser Driver - A dead link refuses reads instead of ser
     CHECK(driver->get_link_fault().empty());
 }
 
+TEST_CASE("ToupTek AAF refuses Move and SetZero but sends Halt during a link fault",
+          "[touptek][focuser][unit][link][4168]") {
+    using alpacacore::test::latch_status_fault;
+    using alpacacore::test::thrown_by;
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = make_connected(fake);
+    fake.throw_from.insert("aaf_get");
+    const auto fault = latch_status_fault(*driver, [&] { driver->get_position(); });
+    fake.throw_from.clear();
+
+    CHECK(thrown_by([&] { driver->move(42); }) == fault);
+    CHECK(thrown_by([&] { driver->action("SetZero", ""); }) == fault);
+    CHECK(fake.call_count("aaf_set") == 0);
+    driver->halt();
+    CHECK(fake.call_count("aaf_set") == 1);
+    CHECK(driver->get_position() == 0);
+    driver->move(42);
+    CHECK(fake.call_count("aaf_set") == 2);
+}
+
 // Decision 0009 rule 2(b), issue #3253: a latched status fault that has stood for util::kLinkStalenessBound on the
 // task clock is a lost link, found by the next failed read (the driver has no poll).
 // Falsified by: touptek_focuser_driver.cpp read_status() without lose_link_if_fault_stale_locked() in its catch

@@ -276,8 +276,10 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
         rig.mount->clear_log();
         rig.driver->slew_to_alt_az_async(40.0, 0.0);
         // OnStepX turned tracking on with the GOTO; it ends on the RA it was sent, with a stop code (a limit the
-        // tracking then crossed), which the #2296 watch judges by where the mount ended. 6 minutes: the watch takes
-        // an end within 1 degree as landed, and the RA an untracked GOTO would hold moves 1.5 degrees in that time.
+        // tracking then crossed), which the #2296 watch judges by where the mount ended. 6 minutes: the end is on the
+        // RA it was sent (0 arcsec, inside the 600 arcsec the far-miss judge allows), and the RA an untracked GOTO
+        // would hold moves 1.5 degrees in that time (about 1.44 degrees, 5200 arcsec, on the sky at the target's
+        // declination of 16 degrees).
         run_and_end("pEW180#", "NpEW187#", 0.0, 360);
         CHECK_NOTHROW(rig.driver->get_slewing());
         CHECK(rig.mount->count(":Q#") == 0);

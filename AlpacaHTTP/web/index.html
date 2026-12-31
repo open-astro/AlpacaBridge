@@ -1687,6 +1687,11 @@
                             <input type="number" id="qhy-camera-index" name="qhyCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-save="manual">
                             <small>0-based index from the QHY SDK enumeration.</small>
                         </div>
+                        <div class="form-group">
+                            <label for="qhy-camera-id">Camera ID (optional):</label>
+                            <input type="text" id="qhy-camera-id" name="qhyCameraId" data-config-key="cameraId" placeholder="Leave blank to use the index" data-config-save="manual">
+                            <small>The QHY SDK camera ID takes priority over the index. Clear the ID to select by index.</small>
+                        </div>
                     </div>
 
                     <!-- Integrated CFW (e.g. miniCam8M): controlled through the SAME
