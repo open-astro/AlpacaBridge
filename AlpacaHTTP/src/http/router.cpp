@@ -3547,7 +3547,10 @@ public:
         auto& registry = alpacacore::management::DeviceRegistry::instance();
         const auto type = router_.string_to_device_type(key_.device_type);
         driver_ = registry.get_device(type, key_.device_number);
-        if (!driver_) return capture_entry(expected_serial);
+        if (!driver_) {
+            capture_entry(expected_serial);
+            return;
+        }
         // Under the op mutex, as a removal is, so no connection op is in progress
         // on the driver when it leaves.
         const auto op_mutex =
