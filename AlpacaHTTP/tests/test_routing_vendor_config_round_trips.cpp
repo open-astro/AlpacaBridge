@@ -394,6 +394,17 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
 
 #ifdef ALPACACORE_ENABLE_SVBONY
     {
+        // case: invalid saved SVBONY indices stay editable without selecting camera zero
+        for (const auto& index : nlohmann::json::array({"1", true, 1.5})) {
+            const nlohmann::json entry = {
+                {"vendor", "svbony"}, {"deviceType", "camera"}, {"deviceNumber", 9609}, {"cameraIndex", index}};
+            const auto saved = persisted_attempt(entry, "Camera");
+            EXPECT(saved.listed);
+            EXPECT(any_warning_contains(saved.warnings, "cameraIndex"));
+            EXPECT(roundtrip_config(router, entry, "Camera", 9609).is_null());
+        }
+    }
+    {
         // A serial stays with the camera on a renumber. A different device cannot take it.
         nlohmann::json entry = {{"vendor", "svbony"}, {"deviceType", "camera"},  {"deviceNumber", 9609},
                                 {"cameraIndex", 2},   {"serialNumber", "SV-17"}, {"cameraName", "SV905C2"}};
@@ -409,8 +420,10 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
         stale.erase("serialNumber");
         EXPECT(roundtrip_config(router, stale, "Camera", 9709).is_null());
         entry["replaces"]["serialNumber"] = "SV-17";
+        entry.erase("cameraName");  // the web edit predates learning the model
         const auto edited = roundtrip_config(router, entry, "Camera", 9709);
         EXPECT(edited.is_object() && edited.value("serialNumber", "") == "SV-17");
+        EXPECT(edited.value("cameraName", "") == "SV905C2");
         stale["deviceNumber"] = 9609;
         EXPECT(roundtrip_config(router, stale, "Camera", 9609).is_null());  // original was renumbered
         remove_device(router, "svbony", "camera", 9709);
