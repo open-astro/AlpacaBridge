@@ -259,6 +259,11 @@ void erase_key(NmSettings& s, std::string_view section, std::string_view key) {
     }
 }
 
+// The daemon prefers the legacy ipv4.addresses: with it in the payload, address-data is ignored.
+void prefer_legacy_addresses(NmSettings& s) {
+    if (find_setting(s, "ipv4", "addresses")) erase_key(s, "ipv4", "address-data");
+}
+
 NmSettings without_secrets(NmSettings s) {
     erase_key(s, "802-11-wireless-security", "psk");
     return s;
@@ -489,6 +494,7 @@ int call_method(FakeNmBus& nm, const std::string& path, const std::string& iface
             if (!args_are(args, {"a{sa{sv}}"})) return invalid_args(e, member);
             NmSettings s = from_value(args[0]);
             if (const int r = check_settings(s, e); r < 0) return r;
+            prefer_legacy_addresses(s);
             std::string uuid = setting_text(s, "connection", "uuid");
             if (uuid.empty()) {
                 uuid = "fake-uuid-" + std::to_string(nm.next_id_++);
@@ -538,6 +544,7 @@ int call_method(FakeNmBus& nm, const std::string& path, const std::string& iface
             if (!args_are(args, {"a{sa{sv}}"})) return invalid_args(e, member);
             NmSettings s = from_value(args[0]);
             if (const int r = check_settings(s, e); r < 0) return r;
+            prefer_legacy_addresses(s);
             const std::string stored_uuid = setting_text(c->settings, "connection", "uuid");
             const std::string uuid = setting_text(s, "connection", "uuid");
             if (!uuid.empty() && uuid != stored_uuid) {
