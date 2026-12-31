@@ -472,6 +472,27 @@ and delegates. `connect()` calls `disconnect_locked()`; external callers call
 `disconnect()`. All protocol wrappers follow this (gemini/ioptron/synscan/
 celestron/bisque/zwo-mount).
 
+### One link per process: each driver acts on its own session only (#3906)
+
+The iOptron, Celestron NexStar and SynScan protocol wrappers hold one link per process. A lost link releases the port,
+so another entry of the brand can connect while the entry that lost its link still has a poll, bodies and a Disconnect
+to run.
+
+- Each driver owns a wrapper object (`wrapper_`) on the shared implementation (`util::SharedLinkHandle` in
+  `util/shared_link.h`). `connect()` opens a session, and the object keeps its number. Once another object has opened a
+  session, the exchanges of the first one throw `NotConnected`, its `disconnect()` does nothing, its `link_alive()`
+  stays false and its `link_fault()` keeps its own reason. The check runs under the wrapper's exchange lock, so a
+  command that waited there while the link changed hands is refused too.
+- Call the wrapper through `wrapper_`, never through `instance()`. `instance()` acts on whatever session there is. It is
+  for tests, and for the two closes that keep the behaviour of 7.0.0: a Connect of an entry that lost its link takes the
+  link from the entry connected since (each of these drivers), and a Connect refused because another entry has the link
+  closes that link (NexStar and SynScan). A Connect that opened its own link and then failed closes no other link.
+- The owed stop of a lost entry (`relink_stop_`) stays on record until that entry connects again. It never goes to the
+  mount of the other entry, and polls of that mount do not clear it.
+- The mutex of `util::SharedLink` (the fault text) is a leaf that no exchange holds.
+- Tests: `tests/lost_mount_entry_cases.h`, run by the telescope test file of each of them (`[second-entry]`), and
+  `test_shared_link.cpp`. Bisque keeps a session number of its own (`wrapper_session_`).
+
 ### Arduino-class serial devices reset when the port opens (QHYCFW3)
 
 A USB-serial bridge (CP2102, CH340, FTDI) asserts DTR on `open()`, and an

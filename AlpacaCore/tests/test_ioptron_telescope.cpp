@@ -57,6 +57,7 @@
 #include "fake_pty_write.h"
 #include "fake_task_clock.h"
 #include "gps_status_check.h"
+#include "lost_mount_entry_cases.h"
 #include "send_fault_guard.h"
 #include "sidereal_time_check.h"
 
@@ -5009,6 +5010,82 @@ TEST_CASE("iOptron mount wrapper clears its transport fault on explicit disconne
     CHECK(protocol.link_alive());
     CHECK(protocol.link_fault().empty());
     protocol.disconnect();
+}
+
+// #3906: two entries of one brand on the process-wide wrapper, one of which lost its link (lost_mount_entry_cases.h).
+namespace {
+
+const alpacacore::test::lost_entry::Vendor& ioptron_entries() {
+    static const alpacacore::test::lost_entry::Vendor vendor{
+        [] {
+            auto fake = std::make_shared<alpacacore::test::FakeIoptronMount>("0012", /*landing_ra_error_arcsec=*/0.0);
+            REQUIRE(fake->ok());
+            return alpacacore::test::lost_entry::Mount{fake->port(), [fake] { return fake->commands(); },
+                                                       [fake] { fake->reset_link(); }};
+        },
+        [](int device_number, int port, alpacacore::util::TaskClock& clock) {
+            return io::create_ioptron_telescope(device_number, loopback_endpoint(port), clock);
+        },
+        io::set_state_poll_paused_for_testing,
+        alpacacore::test::kIoptronConnectWaiters,
+        15.0 / 3600.0,
+        ":GLS#",
+        ":MS1#",
+        [](const std::vector<std::string>& session) { return !session.empty() && session.front() == ":Q#"; }};
+    return vendor;
+}
+
+}  // namespace
+
+TEST_CASE("iOptron second entry - an entry that lost its link leaves the mount connected since alone (#3906)",
+          "[ioptron][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
+    using alpacacore::test::lost_entry::Leave;
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
+    const auto leave = GENERATE(Leave::Stays, Leave::Disconnect, Leave::Removal);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::leaves_the_other_mount_alone(ioptron_entries(), motion, leave);
+}
+
+TEST_CASE("iOptron second entry - the stop owed by a lost entry goes out at its own next Connect (#3906)",
+          "[ioptron][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
+    using alpacacore::test::lost_entry::Leave;
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
+    const auto leave = GENERATE(Leave::Stays, Leave::Disconnect);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::keeps_the_owed_stop(ioptron_entries(), motion, leave);
+}
+
+TEST_CASE("iOptron second entry - a Connect of the entry that lost its link takes the link (#3906)",
+          "[ioptron][telescope][unit][fake][link-lost][second-entry]") {
+    alpacacore::test::lost_entry::a_connect_takes_the_link(ioptron_entries());
+}
+
+TEST_CASE("iOptron mount wrapper - an object whose session another one replaced does not reach the mount (#3906)",
+          "[ioptron][telescope][unit][fake][link-loss][second-entry]") {
+    FakeIoptronMount lost_mount("0036", 0.0);
+    FakeIoptronMount live_mount("0036", 0.0);
+    REQUIRE(lost_mount.ok());
+    REQUIRE(live_mount.ok());
+    io::iOptronProtocolWrapper lost;
+    io::iOptronProtocolWrapper live;
+    REQUIRE(lost.connect(loopback_endpoint(lost_mount.port())));
+    lost.lose_link("status remained stale");
+    REQUIRE(live.connect(loopback_endpoint(live_mount.port())));
+
+    CHECK(alpacacore::test::error_code_of([&] { (void)lost.send_command(":GLS#"); }) == AlpacaError::NotConnected);
+    CHECK(alpacacore::test::error_code_of([&] { lost.send_command_blind(":Q#"); }) == AlpacaError::NotConnected);
+    lost.flush_input();
+    lost.lose_link("a later check");
+    CHECK(lost.link_fault() == "status remained stale");
+    lost.disconnect();
+    CHECK(lost.link_fault().empty());
+    CHECK(live_mount.commands().empty());
+    CHECK(live.is_connected());
+    CHECK(live.link_alive());
+    CHECK(live.link_fault().empty());
+    CHECK_NOTHROW((void)live.send_command(":GLS#"));
+    live.disconnect();
+    CHECK_FALSE(live.is_connected());
 }
 
 TEST_CASE("iOptron mount wrapper refuses missing endpoints and preserves the first connected mount",

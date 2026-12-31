@@ -55,6 +55,7 @@
 #include "fake_mount_server.h"
 #include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
+#include "lost_mount_entry_cases.h"
 #include "pty_responder.h"
 
 namespace {
@@ -1996,6 +1997,172 @@ TEST_CASE("SynScan Link - a Disconnect over a lost link keeps the relink stop fo
     alpacacore::test::call_stepping(rig.clock(), [&] { driver.set_connected(true); });  // the relink stop is verified
     REQUIRE(driver.get_connected());
     CHECK(relink_stops_first(rig.fake().handset->received()));
+}
+
+// #3906: two entries of one brand on the process-wide wrapper, one of which lost its link (lost_mount_entry_cases.h).
+namespace {
+
+using alpacacore::test::lost_entry::Leave;
+
+sc::ConnectionInfo network_endpoint(int port) {
+    sc::ConnectionInfo info;
+    info.type = sc::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = port;
+    return info;
+}
+
+const alpacacore::test::lost_entry::Vendor& synscan_entries() {
+    static const alpacacore::test::lost_entry::Vendor vendor{
+        [] {
+            auto state = std::make_shared<Handset>();
+            return alpacacore::test::lost_entry::recording_mount(
+                [state](const std::string& command) { return reply(*state, command); });
+        },
+        [](int device_number, int port, alpacacore::util::TaskClock& clock) {
+            return sc::create_synscan_telescope_with_site(device_number, network_endpoint(port), sc::SynScanVersion::V4,
+                                                          -33.856784, 151.215297, 42.0, false,
+                                                          sc::SynScanAlignmentSetting::Auto, clock);
+        },
+        sc::set_status_poll_paused_for_testing,
+        1,
+        1.0,
+        "V",
+        "r",
+        [](const std::vector<std::string>& session) {
+            std::string received;
+            for (const auto& command : session) received += command;
+            return relink_stops_first(received);
+        }};
+    return vendor;
+}
+
+}  // namespace
+
+TEST_CASE("SynScan second entry - an entry that lost its link leaves the mount connected since alone (#3906)",
+          "[synscan][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
+    const auto leave = GENERATE(Leave::Stays, Leave::Disconnect, Leave::Removal);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::leaves_the_other_mount_alone(synscan_entries(), motion, leave);
+}
+
+TEST_CASE("SynScan second entry - the stop owed by a lost entry goes out at its own next Connect (#3906)",
+          "[synscan][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
+    const auto leave = GENERATE(Leave::Stays, Leave::Disconnect);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::keeps_the_owed_stop(synscan_entries(), motion, leave);
+}
+
+TEST_CASE("SynScan second entry - a Connect of the entry that lost its link takes the link (#3906)",
+          "[synscan][telescope][unit][fake][link-lost][second-entry]") {
+    alpacacore::test::lost_entry::a_connect_takes_the_link(synscan_entries());
+}
+
+TEST_CASE("SynScan second entry - a Connect that lost its own link leaves the entry connected since alone (#3906)",
+          "[synscan][telescope][unit][fake][link-lost][second-entry]") {
+    alpacacore::test::lost_entry::a_connect_that_lost_its_link_closes_no_other(synscan_entries(),
+                                                                               "Configured site was not written");
+}
+
+TEST_CASE("SynScan second entry - a refused Connect closes the link of the connected entry (#3906)",
+          "[synscan][telescope][unit][fake][second-entry]") {
+    alpacacore::test::lost_entry::a_refused_connect_closes_the_link(synscan_entries(),
+                                                                    "Only one SynScan mount per bridge");
+}
+
+// The interrupt that ends a read in flight (#2070) is the wrapper's, which both entries share. The other entry's
+// handset answers 300 ms after the teardown has raised its interrupt, several read slices later.
+TEST_CASE("SynScan second entry - the teardown of a lost entry does not cut the other entry's exchange (#3906)",
+          "[synscan][telescope][unit][fake][link-lost][second-entry]") {
+    const auto leave = GENERATE(Leave::Disconnect, Leave::Removal);
+    CAPTURE(static_cast<int>(leave));
+    alpacacore::test::lost_entry::Entry lost(synscan_entries(), 0);
+    lost.connect();
+    lost.lose_link_during(alpacacore::test::lost_entry::Motion::Jog);
+
+    std::promise<void> asked;
+    std::promise<void> answer;
+    const auto may_answer = answer.get_future().share();
+    const auto live_mount = alpacacore::test::lost_entry::recording_mount([&](const std::string& command) {
+        if (command != "L") return std::string("#");
+        asked.set_value();
+        may_answer.wait();
+        return std::string("0#");
+    });
+    sc::SynScanProtocolWrapper live;
+    REQUIRE(live.connect(network_endpoint(live_mount.port)));
+    std::atomic<int> code{-1};
+    std::thread exchange([&] { code = alpacacore::test::worker_code_of([&] { (void)live.is_goto_in_progress(); }); });
+    const bool in_flight = asked.get_future().wait_for(kSettle) == std::future_status::ready;
+    std::atomic<bool> answered{false};
+    sc::set_closing_hook_for_testing(*lost.driver, [&] {
+        if (answered.exchange(true)) return;  // a removal tears down twice
+        std::this_thread::sleep_for(milliseconds(300));
+        answer.set_value();
+    });
+    if (leave == Leave::Disconnect) lost.driver->set_connected(false);
+    if (leave == Leave::Removal) lost.driver.reset();
+    if (!answered.exchange(true)) answer.set_value();
+    exchange.join();
+    CHECK(in_flight);
+    CHECK(code == 0);
+    CHECK(live.is_connected());
+    live.disconnect();
+}
+
+// SiderealTime answers without a connection, so an entry that is not connected must not take the other entry's Connect
+// for a loss of its own link.
+TEST_CASE("SynScan second entry - SiderealTime of a disconnected entry answers while another is connected (#3906)",
+          "[synscan][telescope][unit][fake][second-entry]") {
+    alpacacore::test::lost_entry::Entry first(synscan_entries(), 0);
+    const bool connected_before = GENERATE(false, true);
+    CAPTURE(connected_before);
+    if (connected_before) {
+        first.connect();
+        first.driver->set_connected(false);
+    }
+    CHECK_NOTHROW((void)first.driver->get_sidereal_time());
+    alpacacore::test::lost_entry::Entry second(synscan_entries(), 1);
+    second.connect();
+    CHECK_NOTHROW((void)first.driver->get_sidereal_time());
+}
+
+TEST_CASE("SynScan wrapper - an object whose session another one replaced does not reach the mount (#3906)",
+          "[synscan][telescope][unit][fake][link-lost][second-entry]") {
+    const auto lost_mount = synscan_entries().mount();
+    const auto live_mount = alpacacore::test::lost_entry::recording_mount(
+        [](const std::string& command) { return std::string(command == "V" ? "042A00#" : ""); });
+    sc::SynScanProtocolWrapper lost;
+    sc::SynScanProtocolWrapper live;
+    REQUIRE(lost.connect(network_endpoint(lost_mount.port)));
+    REQUIRE_NOTHROW((void)lost.send_command("V"));  // so that the fake has accepted the connection it drops
+    lost_mount.drop();
+    require_alpaca_error([&] { (void)lost.send_command("V"); }, err::NotConnected);
+    const std::string reason = lost.link_fault();
+    CHECK_FALSE(reason.empty());
+    REQUIRE(live.connect(network_endpoint(live_mount.port)));
+
+    CHECK_FALSE(lost.link_alive());
+    CHECK(lost.link_fault() == reason);
+    require_alpaca_error([&] { (void)lost.send_command("V"); }, err::NotConnected);
+    require_alpaca_error([&] { lost.send_command_blind("M"); }, err::NotConnected);
+    require_alpaca_error([&] { lost.stop_axes_before_close(true, true, 1, seconds(1)); }, err::NotConnected);
+    lost.disconnect();
+    CHECK(live_mount.commands().empty());
+    CHECK(live.is_connected());
+    CHECK(live.link_alive());
+    CHECK(live.link_fault().empty());
+
+    lost.set_interrupt(true);
+    CHECK_NOTHROW((void)live.send_command("V"));
+    live.set_interrupt(true);
+    lost.set_interrupt(false);  // nor does it end the interrupt that the session's own Disconnect raised
+    require_alpaca_error([&] { (void)live.send_command("L"); }, err::NotConnected);  // which gets no reply
+    live.set_interrupt(false);
+    live.disconnect();
+    CHECK_FALSE(live.is_connected());
 }
 
 // The SynScan handset has no home command (CanFindHome is false).

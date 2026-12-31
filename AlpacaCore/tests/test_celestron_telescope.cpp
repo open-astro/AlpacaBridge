@@ -59,6 +59,7 @@
 #include "fake_usb_serial_tree.h"
 #include "gps_status_check.h"
 #include "hc_motion_rig.h"
+#include "lost_mount_entry_cases.h"
 #include "pty_responder.h"
 #include "sidereal_time_check.h"
 
@@ -3567,6 +3568,109 @@ TEST_CASE("Celestron Link - over TCP a hangup is a lost link at once",
     CHECK_FALSE(driver->get_connected());
     CHECK_FALSE(driver->get_link_fault().empty());
     driver->set_connected(false);
+}
+
+// #3906: two entries of one brand on the process-wide wrapper, one of which lost its link (lost_mount_entry_cases.h).
+namespace {
+
+cel::ConnectionInfo network_endpoint(int port) {
+    cel::ConnectionInfo info;
+    info.type = cel::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = port;
+    return info;
+}
+
+const alpacacore::test::lost_entry::Vendor& nexstar_entries() {
+    static const alpacacore::test::lost_entry::Vendor vendor{
+        [] {
+            auto state = std::make_shared<SnapshotMount>();
+            state->pier = '0';            // no pier side: no forced flip, which a GOTO refuses (#2767)
+            state->home_switches = true;  // an absent switch costs the connect's bus probe a real read timeout
+            return alpacacore::test::lost_entry::recording_mount(
+                [state](const std::string& command) { return snapshot_reply(*state, command); });
+        },
+        [](int device_number, int port, alpacacore::util::TaskClock& clock) {
+            return cel::create_celestron_telescope_with_site(device_number, network_endpoint(port), -33.856784,
+                                                             151.215297, 42.0, false,
+                                                             cel::CelestronAlignmentSetting::Auto, clock);
+        },
+        cel::set_status_poll_paused_for_testing,
+        1,
+        1.0,
+        "V",
+        "r",
+        [](const std::vector<std::string>& session) {
+            std::string received;
+            for (const auto& command : session) received += command;
+            return received.starts_with('M') && relink_stops_lead(received, 0x10) && relink_stops_lead(received, 0x11);
+        }};
+    return vendor;
+}
+
+}  // namespace
+
+TEST_CASE("Celestron second entry - an entry that lost its link leaves the mount connected since alone (#3906)",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
+    using alpacacore::test::lost_entry::Leave;
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
+    const auto leave = GENERATE(Leave::Stays, Leave::Disconnect, Leave::Removal);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::leaves_the_other_mount_alone(nexstar_entries(), motion, leave);
+}
+
+TEST_CASE("Celestron second entry - the stop owed by a lost entry goes out at its own next Connect (#3906)",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
+    using alpacacore::test::lost_entry::Leave;
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
+    const auto leave = GENERATE(Leave::Stays, Leave::Disconnect);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::keeps_the_owed_stop(nexstar_entries(), motion, leave);
+}
+
+TEST_CASE("Celestron second entry - a Connect of the entry that lost its link takes the link (#3906)",
+          "[celestron][telescope][unit][fake][link-lost][second-entry]") {
+    alpacacore::test::lost_entry::a_connect_takes_the_link(nexstar_entries());
+}
+
+TEST_CASE("Celestron second entry - a Connect that lost its own link leaves the entry connected since alone (#3906)",
+          "[celestron][telescope][unit][fake][link-lost][second-entry]") {
+    alpacacore::test::lost_entry::a_connect_that_lost_its_link_closes_no_other(nexstar_entries(), "model query failed");
+}
+
+TEST_CASE("Celestron second entry - a refused Connect closes the link of the connected entry (#3906)",
+          "[celestron][telescope][unit][fake][second-entry]") {
+    alpacacore::test::lost_entry::a_refused_connect_closes_the_link(nexstar_entries(),
+                                                                    "Only one Celestron mount per bridge");
+}
+
+TEST_CASE("Celestron NexStar wrapper - an object whose session another one replaced does not reach the mount (#3906)",
+          "[celestron][telescope][protocol][unit][second-entry]") {
+    const auto lost_mount = nexstar_entries().mount();
+    const auto live_mount = nexstar_entries().mount();
+    cel::CelestronProtocolWrapper lost;
+    cel::CelestronProtocolWrapper live;
+    REQUIRE(lost.connect(network_endpoint(lost_mount.port)));
+    REQUIRE_NOTHROW((void)lost.send_command("V"));  // so that the fake has accepted the connection it drops
+    lost_mount.drop();
+    require_alpaca_error([&] { (void)lost.send_command("V"); }, err::NotConnected);
+    const std::string reason = lost.link_fault();
+    CHECK_FALSE(reason.empty());
+    REQUIRE(live.connect(network_endpoint(live_mount.port)));
+
+    CHECK_FALSE(lost.link_alive());
+    CHECK(lost.link_fault() == reason);
+    require_alpaca_error([&] { (void)lost.send_command("V"); }, err::NotConnected);
+    require_alpaca_error([&] { lost.send_command_blind("M"); }, err::NotConnected);
+    require_alpaca_error([&] { lost.stop_axes_before_close(true, true, std::chrono::seconds(1)); }, err::NotConnected);
+    lost.disconnect();
+    CHECK(live_mount.commands().empty());
+    CHECK(live.is_connected());
+    CHECK(live.link_alive());
+    CHECK(live.link_fault().empty());
+    CHECK_NOTHROW((void)live.send_command("V"));
+    live.disconnect();
+    CHECK_FALSE(live.is_connected());
 }
 
 // ── #1478 spec-audit items ───────────────────────────────────────────────────
