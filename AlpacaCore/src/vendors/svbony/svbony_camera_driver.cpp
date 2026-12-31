@@ -140,7 +140,8 @@ public:
     }
 
     std::string get_name() const override {
-        const_cast<SVBONYCameraDriver*>(this)->refresh_cached_camera_info_if_needed();
+        // Registration logs Name under the registry lock. Catalog devices use only the stored or learned model.
+        if (!binding_.claims) const_cast<SVBONYCameraDriver*>(this)->refresh_cached_camera_info_if_needed();
         std::lock_guard<std::mutex> lock(mutex_);
         if (camera_info_valid_ && !camera_info_.name.empty()) {
             return util::branded_name("SVBONY", camera_info_.name);
@@ -407,8 +408,12 @@ public:
             open_pulses();
             lock.lock();
             binding_.reservation = reservation;
-            binding_.serial = info.serial_number;
-            if (!info.name.empty()) binding_.name = info.name;
+            if (!info.serial_number.empty() &&
+                (binding_.serial != info.serial_number || (!info.name.empty() && binding_.name != info.name))) {
+                binding_.serial = info.serial_number;
+                if (!info.name.empty()) binding_.name = info.name;
+                identity_unsaved_ = true;
+            }
             camera_id_ = resolved_id;
             camera_info_ = std::move(info);
             camera_info_valid_ = true;
@@ -432,9 +437,10 @@ public:
             opened_.store(true);
             link_.publish_open();
             lock.unlock();
-            if (!binding_.serial.empty() && binding_.store) {
+            if (identity_unsaved_ && binding_.store) {
                 try {
                     binding_.store(binding_.serial, binding_.name);
+                    identity_unsaved_ = false;
                 } catch (const std::exception& e) {
                     ALPACA_LOG_WARN("SVBONY", "Cannot save camera identity: " + std::string(e.what()));
                 }
@@ -1344,6 +1350,7 @@ private:
     int device_number_;
     SvbonyCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
+    bool identity_unsaved_ = false;  // transition_mutex_, retry failed saves on reconnect
     CameraBinding binding_;  // CameraSN from enumeration, independent of the post-open hex UniqueID
     int camera_id_;
     std::string serial_number_;

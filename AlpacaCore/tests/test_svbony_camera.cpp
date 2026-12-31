@@ -2979,7 +2979,11 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
     register_svbony_camera_factory(catalog, sdk);
     const DeviceKey key{"svbony", alpacacore::DeviceType::Camera};
     DeviceConfig saved;
-    const BindContext context{Source::Api, {}, [&](const DeviceConfig& learned) { saved = learned; }};
+    int writes = 0;
+    const BindContext context{Source::Api, {}, [&](const DeviceConfig& learned) {
+                                  ++writes;
+                                  saved = learned;
+                              }};
     DeviceConfig entry;
     entry.set("cameraIndex", std::int64_t{0});
     entry.set("serialNumber", std::string("listed-17"));
@@ -2989,6 +2993,7 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
         sdk.set_camera_present(false);
         auto camera = catalog.bind(key, entry, 7, context).driver;
         CHECK(camera->get_name() == "SVBONY First");
+        CHECK(sdk.call_count("enumerate_cameras") == 1);  // only the setup read above
         const auto [code, text] = error_of([&] { camera->set_connected(true); });
         CHECK(code == alpacacore::AlpacaError::NotConnected);
         CHECK(text.find("listed-17") != std::string::npos);
@@ -3019,6 +3024,7 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
             CHECK(dynamic_cast<alpacacore::CameraDriver&>(*camera).get_camera_x_size() == 16);
             camera->set_connected(false);
         }
+        CHECK(writes == 1);
     }
     SECTION("a missing serial keeps the index") {
         other.serial_number.clear();

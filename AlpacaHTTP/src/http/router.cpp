@@ -1249,7 +1249,11 @@ void Router::store_learned_config(const std::weak_ptr<const alpacacore::AlpacaDr
         merge_learned(saved, learned);
         return true;
     };
-    persisted_store_->edit_entry_of(driver, device_type, merge);
+    const auto result = persisted_store_->edit_entry_of(driver, device_type, merge);
+    if (result.changed && !result.saved) {
+        // The driver keeps the learned identity and retries the write at the next connection.
+        throw alpacacore::AlpacaException(persisted_store_->not_saved_text(), alpacacore::AlpacaError::DriverException);
+    }
 }
 
 void Router::run_motion_watchdogs(std::chrono::steady_clock::time_point now) {
@@ -3551,6 +3555,12 @@ public:
         const auto op_mutex =
             router_.client_ledger_->op_mutex(driver_.get(), [this] { return device_is_current(driver_); });
         std::lock_guard<std::mutex> op_lock(*op_mutex);
+        // An asynchronous connect outlives the op lock. Its learned serial could otherwise
+        // reach storage after the replacement has already bound to the old index.
+        if (type == alpacacore::DeviceType::Camera && driver_->get_connecting()) {
+            throw alpacacore::AlpacaException("Wait for the camera connection to finish before editing it",
+                                              alpacacore::AlpacaError::InvalidOperation);
+        }
         registry.unregister_device(type, key_.device_number);
     }
     ~DeviceBeingReplaced() {

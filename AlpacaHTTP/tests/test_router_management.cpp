@@ -769,6 +769,23 @@ int main() {
     }
 
     {
+        // case: an edit cannot replace a camera while its first connection can still learn a serial
+        EditRig rig("connecting-camera");
+        struct ConnectingCamera final : route_table_stubs::CameraStub {
+            using CameraStub::CameraStub;
+            bool get_connecting() const override { return connecting; }
+            bool connecting = true;
+        };
+        auto camera = std::make_shared<ConnectingCamera>(9712);
+        const Registered registered(camera);
+        const auto edit = EditRig::config("camera", 9712, 9712);
+        EXPECT(rig.post("configuredevice", edit) == alpacacore::AlpacaError::InvalidOperation);
+        EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712) == camera);
+        camera->connecting = false;
+        EXPECT(rig.post("configuredevice", edit) == 0);
+    }
+
+    {
         // case: replacing a camera ends its stalled image download and releases the old driver (#4170)
         EditRig rig("replace-camera");
         expect_download_ended(rig.router, "configuredevice", EditRig::config("camera", 9712, 9712));
@@ -1766,6 +1783,24 @@ int main() {
         EXPECT(write.answer() == 0);
         EXPECT(!EditRig::agreed_id("focuser", 9750).empty() && EditRig::agreed_id("telescope", 9750).empty());
         EXPECT(!EditRig::stored("focuser", 9750).contains("siteLatitude"));
+    }
+
+    {
+        // case: a failed save of learned identity reaches the driver so it can retry
+        EditRig rig("learned_write_failure");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        const auto learn = [&] { rig.hooks->learned_at_connect(EditRig::learned_port("retry")); };
+        fs::permissions("config", fs::perms::owner_read | fs::perms::owner_exec);
+        bool failed = false;
+        try {
+            learn();
+        } catch (const alpacacore::AlpacaException&) {
+            failed = true;
+        }
+        fs::permissions("config", fs::perms::owner_all);
+        EXPECT(failed);
+        learn();
+        EXPECT(EditRig::stored("focuser", 9750).value("portPath", "") == "retry");
     }
 
     {
