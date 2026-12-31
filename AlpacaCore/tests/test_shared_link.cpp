@@ -14,8 +14,10 @@
 
 #include <alpacacore/util/shared_link.h>
 
+#include <atomic>
 #include <memory>
 #include <string>
+#include <thread>
 
 #include "catch2_compat.h"
 
@@ -125,4 +127,27 @@ TEST_CASE("SharedLink - a call made inside a call of another entry names its own
     CHECK_FALSE(other_owns);
     CHECK_FALSE(e.second->owns_during_a_call_of(e.first, other_owns));  // the outer call is the second entry's again
     CHECK(other_owns);
+}
+
+TEST_CASE("SharedLink - a read during the entry's own Connect does not take the new session for a lost one",
+          "[util][shared_link][unit]") {
+    Entries e;
+    std::atomic<bool> reading{false};
+    std::atomic<bool> done{false};
+    int read_as_lost = 0;
+    std::thread reader([&] {
+        while (!done) {
+            if (!e.first->alive()) ++read_as_lost;
+            reading = true;
+        }
+    });
+    while (!reading) std::this_thread::yield();
+    for (int connect = 0; connect < 200000; ++connect) {
+        e.first->forget();
+        e.first->open();
+        e.first->release();
+    }
+    done = true;
+    reader.join();
+    CHECK(read_as_lost == 0);
 }

@@ -49,11 +49,12 @@ public:
         Slot* outer_;
     };
 
-    /// A new session, not lost, held by the caller.
+    /// A new session, not lost, held by the caller. The caller's slot comes last: until then it has no session, which
+    /// alive() does not take for a lost one.
     void open() noexcept {
         const std::uint64_t word = (id() + 1) << 1;
-        if (Slot* slot = current_slot()) slot->store(word);
         word_.store(word);
+        if (Slot* slot = current_slot()) slot->store(word);
     }
 
     /// The link of the present session is gone.
@@ -88,8 +89,12 @@ public:
     bool alive() const noexcept {
         const Slot* slot = current_slot();
         if (slot == nullptr) return !lost();
-        const std::uint64_t mine = slot->load();
-        const std::uint64_t word = word_.load();
+        std::uint64_t mine = 0;
+        std::uint64_t word = 0;
+        do {  // the two of one moment: the caller may connect on another thread
+            mine = slot->load();
+            word = word_.load();
+        } while (slot->load() != mine);
         if ((mine >> 1) == (word >> 1)) return (word & kLost) == 0;
         return mine == 0 || (mine & kReleased) != 0;
     }
