@@ -17,6 +17,7 @@
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/observation_age.h>
 #include <alpacacore/vendor/weewx/weewx_observingconditions_driver.h>
 #include <alpacacore/version.h>
 
@@ -26,6 +27,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <limits>
@@ -100,10 +102,12 @@ struct SensorSnapshot {
     double pressure_hpa{std::numeric_limits<double>::quiet_NaN()};
     double sky_quality{std::numeric_limits<double>::quiet_NaN()};
     double sky_temperature_c{std::numeric_limits<double>::quiet_NaN()};
-    std::chrono::system_clock::time_point timestamp{};
+    double observed_epoch_s{std::numeric_limits<double>::quiet_NaN()};  // NaN when the feed reports no time
+    std::chrono::system_clock::time_point fetched{};
     // The feed keys whose value was read as its US unit, because the feed names no unit or one the driver does not
     // know (#3916).
     std::vector<std::string> assumed_us;
+    std::uint64_t fetch_serial{0};  // the order the fetches started in; a later one is newer
 };
 
 // Takes its copy by value and edits it in place: a local string built here would leave its exception-only cleanup on
@@ -338,12 +342,8 @@ SensorSnapshot parse_snapshot(std::string_view payload) {
     // A sky quality is in mag/arcsec2 in every unit system, and WeeWX has no unit for it: its label is not read.
     snapshot.sky_quality = parse_current_value(current, "sqm").value_or(std::numeric_limits<double>::quiet_NaN());
 
-    // Stamp with the OBSERVATION time reported by WeeWX, not the fetch time:
-    // stamping at fetch would make a dead station (serving a stale payload)
-    // report TimeSinceLastUpdate ≈ 0 forever. Fall back to fetch time only if
-    // the payload carries no usable epoch, or one ahead of the bridge clock (issue #3025: a skewed station clock or
-    // a broken feed). The comparison runs on the double, before any conversion: an epoch past about 9.2e9 s does not
-    // fit system_clock's 64-bit nanosecond count.
+    // The OBSERVATION time reported by WeeWX, not the fetch time: stamping at fetch would make a dead station (serving
+    // a stale payload) report TimeSinceLastUpdate ≈ 0 forever. util::ObservationAge turns it into the age.
     std::optional<double> epoch = parse_epoch_seconds(*current_block, "dateTime");
     if (!epoch.has_value()) {
         epoch = parse_epoch_seconds(*lcd_block, "dateTime");
@@ -351,13 +351,8 @@ SensorSnapshot parse_snapshot(std::string_view payload) {
     if (!epoch.has_value()) {
         epoch = parse_epoch_seconds(*top_block, "generation_time");
     }
-    const auto fetched = std::chrono::system_clock::now();
-    if (epoch.has_value() && epoch.value() <= std::chrono::duration<double>(fetched.time_since_epoch()).count()) {
-        snapshot.timestamp =
-            std::chrono::system_clock::time_point(std::chrono::seconds(static_cast<long long>(epoch.value())));
-    } else {
-        snapshot.timestamp = fetched;
-    }
+    snapshot.observed_epoch_s = epoch.value_or(std::numeric_limits<double>::quiet_NaN());
+    snapshot.fetched = std::chrono::system_clock::now();
     return snapshot;
 }
 
@@ -464,7 +459,7 @@ public:
             SensorSnapshot snapshot = fetch_snapshot();
             {
                 std::lock_guard<std::mutex> lock(data_mutex_);
-                commit_snapshot_locked(snapshot);
+                (void)commit_snapshot_locked(snapshot);  // nothing else commits while disconnected
             }
             warn_assumed_units(snapshot);
             connected_.store(true);
@@ -561,14 +556,15 @@ public:
         // every read must hold the same lock.
         std::lock_guard<std::mutex> lock(data_mutex_);
         require_connected_locked();  // the poll may have lost the feed since the check above
-        std::optional<std::chrono::system_clock::time_point> last_update;
+        const auto now = std::chrono::system_clock::now();
+        const auto task_now = clock_.now();
+        std::optional<double> age;
         if (key.empty()) {
             require_not_faulted_locked();
             // An empty name asks for the most recent update of any sensor.
             for (const auto& entry : property_last_update_) {
-                if (!last_update || entry.second > *last_update) {
-                    last_update = entry.second;
-                }
+                const double sensor_age = entry.second.age_s(now, task_now);
+                age = std::min(age.value_or(sensor_age), sensor_age);
             }
         } else {
             if (!supported_properties_.count(key)) {
@@ -577,15 +573,10 @@ public:
             require_not_faulted_locked();
             auto it = property_last_update_.find(key);
             if (it != property_last_update_.end()) {
-                last_update = it->second;
+                age = it->second.age_s(now, task_now);
             }
         }
-        if (!last_update) {
-            return -1.0;
-        }
-        auto now = std::chrono::system_clock::now();
-        std::chrono::duration<double> elapsed = now - *last_update;
-        return elapsed.count();
+        return age.value_or(-1.0);
     }
 
     std::string get_sensor_description(std::string_view property_name) const override {
@@ -614,8 +605,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
             require_connected_locked();  // lost or disconnected during the fetch: serve nothing
-            commit_snapshot_locked(snapshot);
-            restored = link_health_.on_reply();
+            restored = commit_snapshot_locked(snapshot) && link_health_.on_reply();
         }
         warn_assumed_units(snapshot);
         if (restored) {
@@ -690,23 +680,31 @@ private:
         if (std::isfinite(snapshot.sky_temperature_c)) supported_properties_.insert("skytemperature");
     }
 
-    void update_property_timestamp_locked(std::string_view property, double value) {
+    void update_property_timestamp_locked(std::string_view property, double value,
+                                          const util::ObservationAge::Stamp& stamp) {
         if (!std::isfinite(value)) {
             return;
         }
-        property_last_update_[normalize_property_name(std::string(property))] = last_snapshot_.timestamp;
+        property_last_update_[normalize_property_name(std::string(property))] = stamp;
     }
 
-    void commit_snapshot_locked(const SensorSnapshot& snapshot) {
+    // Returns false, and keeps what is served, when the served reading comes from a fetch that started later: a slow
+    // Refresh never puts an older reading over a newer poll's, nor the other way round (#3922).
+    bool commit_snapshot_locked(const SensorSnapshot& snapshot) {
+        if (snapshot.fetch_serial < last_snapshot_.fetch_serial) {
+            return false;
+        }
         last_snapshot_ = snapshot;
         rebuild_supported_properties_locked(snapshot);
-        update_property_timestamp_locked("temperature", snapshot.temperature_c);
-        update_property_timestamp_locked("humidity", snapshot.humidity);
-        update_property_timestamp_locked("dewpoint", snapshot.dewpoint_c);
-        update_property_timestamp_locked("windspeed", snapshot.wind_speed_ms);
-        update_property_timestamp_locked("pressure", snapshot.pressure_hpa);
-        update_property_timestamp_locked("skyquality", snapshot.sky_quality);
-        update_property_timestamp_locked("skytemperature", snapshot.sky_temperature_c);
+        const auto stamp = observation_age_.on_fetch(snapshot.observed_epoch_s, snapshot.fetched, clock_.now());
+        update_property_timestamp_locked("temperature", snapshot.temperature_c, stamp);
+        update_property_timestamp_locked("humidity", snapshot.humidity, stamp);
+        update_property_timestamp_locked("dewpoint", snapshot.dewpoint_c, stamp);
+        update_property_timestamp_locked("windspeed", snapshot.wind_speed_ms, stamp);
+        update_property_timestamp_locked("pressure", snapshot.pressure_hpa, stamp);
+        update_property_timestamp_locked("skyquality", snapshot.sky_quality, stamp);
+        update_property_timestamp_locked("skytemperature", snapshot.sky_temperature_c, stamp);
+        return true;
     }
 
     // One WARN for each feed key, once per Connect, whose value was read as its US unit because the feed names no unit
@@ -730,13 +728,16 @@ private:
 
     // The feed through the HTTP seam (decision 0023). It bounds the body, the schemes and the call time; an
     // HTTP error status is a failed fetch here.
-    SensorSnapshot fetch_snapshot() const {
+    SensorSnapshot fetch_snapshot() {
+        const std::uint64_t serial = fetch_serial_.fetch_add(1) + 1;
         const util::HttpResponse response = http_->get(config_.url, config_.timeout);
         if (response.status >= 400) {
             throw AlpacaException("HTTP request returned status " + std::to_string(response.status),
                                   AlpacaError::DriverException);
         }
-        return parse_snapshot(response.body);
+        SensorSnapshot snapshot = parse_snapshot(response.body);
+        snapshot.fetch_serial = serial;
+        return snapshot;
     }
 
     // Decision 0006 rule 1: the poll is a slot body. set_connected() runs under
@@ -773,8 +774,7 @@ private:
         bool restored = false;
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
-            commit_snapshot_locked(snapshot);
-            restored = link_health_.on_reply();
+            restored = commit_snapshot_locked(snapshot) && link_health_.on_reply();
         }
         warn_assumed_units(snapshot);
         if (restored) {
@@ -836,17 +836,19 @@ private:
     int device_number_;
     WeeWxHttpConfig config_;
     std::shared_ptr<util::HttpClient> http_;
-    // The fault stamp and the loss bound (decision 0005); the poll waits on it through poll_op_.
+    // The fault stamp, the loss bound and an observation's age (decision 0005); the poll waits on it through poll_op_.
     util::TaskClock& clock_;
 
     std::atomic<bool> connected_;
+    std::atomic<std::uint64_t> fetch_serial_{0};  // fetches started, by the Connect, the poll and Refresh
 
     // A leaf: guards the snapshot, the sensor sets and link_health_; never held across a fetch.
     mutable std::mutex data_mutex_;
     util::PolledLinkHealth link_health_;  // decision 0009: the poll's fault latch, stamped on clock_
     util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3: when the feed was lost, on clock_; consumed by Connect
     SensorSnapshot last_snapshot_{};
-    std::unordered_map<std::string, std::chrono::system_clock::time_point> property_last_update_;
+    std::unordered_map<std::string, util::ObservationAge::Stamp> property_last_update_;
+    util::ObservationAge observation_age_;  // kept across a Disconnect and a loss: an old observation stays old
     std::unordered_set<std::string> supported_properties_;
     std::unordered_set<std::string> assumed_units_warned_;  // feed keys warn_assumed_units() has logged this Connect
     const std::unordered_map<std::string, std::string> property_descriptions_ = {

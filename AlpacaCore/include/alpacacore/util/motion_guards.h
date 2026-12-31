@@ -74,6 +74,16 @@ inline double axis_miss_arcsec(const MountPosition& a, const MountPosition& b) {
     return std::max(ra, dec);
 }
 
+/// How far a mount came to rest from its target, in arcsec (#4147): the smaller of axis_miss_arcsec() and the distance
+/// on the sky, so a landing is a miss only when both are above the limit. Near the pole a large RA angle is a short
+/// distance on the sky. Only for a mount at rest: a turning RA axis hardly changes the pointing there, so "does it
+/// move" stays axis_miss_arcsec(). 180 degrees when a position is not finite, so a comparison with `>` fails closed.
+inline double landing_miss_arcsec(const MountPosition& at, const MountPosition& target) {
+    return std::min(axis_miss_arcsec(at, target),
+                    angular_separation_arcsec(at.ra_hours * kPointingHoursToDegrees, at.dec_degrees,
+                                              target.ra_hours * kPointingHoursToDegrees, target.dec_degrees));
+}
+
 /**
  * "The mount is still": two position reads at least kStillSampleSpacing apart that agree within
  * kStillToleranceArcsec. Keeps the earlier read of the pair and its time; a read that moved beyond the tolerance
@@ -350,9 +360,9 @@ enum class Landing : std::uint8_t { Settling, Landed, FarMiss };
 /**
  * Decides when a slew has landed, fed the position reads that follow the device's own slew-end (which may come early:
  * #2396). Settling until the mount is still (StillnessCheck); then Landed, or FarMiss when the still position is
- * more than kLandingFarMissArcsec from `target` on either axis (axis_miss_arcsec). A moving mount is never a far
- * miss, however far it still is. Holds the earlier read and its time, never waits, takes no lock; the driver keeps
- * Slewing true while it is Settling.
+ * more than kLandingFarMissArcsec from `target` (landing_miss_arcsec). A moving mount is never a far miss, however far
+ * it still is. Holds the earlier read and its time, never waits, takes no lock; the driver keeps Slewing true while it
+ * is Settling.
  */
 class LandingGate {
 public:
@@ -362,8 +372,8 @@ public:
         if (!reading || !still_.feed(reading)) {
             return Landing::Settling;
         }
-        return axis_miss_arcsec(reading->position, target_) > kLandingFarMissArcsec ? Landing::FarMiss
-                                                                                    : Landing::Landed;
+        return landing_miss_arcsec(reading->position, target_) > kLandingFarMissArcsec ? Landing::FarMiss
+                                                                                       : Landing::Landed;
     }
 
 private:
@@ -446,6 +456,8 @@ public:
         still_.restart(sent_at.value_or(MotionTime{}));
     }
     bool stop_owed() const { return owed_; }
+    /// Owed, and no stop is known to have gone out: the motion runs on as it was.
+    bool stop_unanswered() const { return owed_ && !went_out_; }
     void stop_sent() { owed_ = false; }
 
     /// One status poll, whose reads began at `began`. The record ends when the polls after the stop show the mount at

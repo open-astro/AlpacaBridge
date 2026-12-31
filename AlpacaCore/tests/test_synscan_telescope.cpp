@@ -1864,6 +1864,80 @@ TEST_CASE("SynScan Telescope Driver - a refused pulse timer whose stop fails lea
     CHECK(d.get_slewing());               // the stop never went out: the axis may still be moving
 }
 
+// #3921: a guide pulse whose stop failed may run on at the guide rate, so the axis gets the 60 s limit of a MoveAxis.
+// Slewing raises nothing for a pulse: it reads true until the limit has stopped the axis.
+TEST_CASE("SynScan Telescope Driver - a pulse whose stop failed is stopped by the time limit",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    std::atomic<int> failures{0};
+    SendFault fault([&](const std::string& c) {
+        const bool stop = c[0] == 'M' || (c[0] == 'P' && c[4] == 0 && c[5] == 0);
+        return stop && failures.fetch_sub(1) > 0;
+    });
+    const auto dec_stops = [&] {
+        const auto wire = rig.handset.command_snapshot();
+        return std::count(wire.begin(), wire.end(), variable_rate(17, 6, 0));
+    };
+    const auto step_until = [&](const std::function<bool()>& done) {
+        return alpacacore::test::advance_verify_until(rig.clock, done, std::chrono::seconds(70));
+    };
+    const auto no_thread = [](const std::function<void()>&) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
+    };
+    // A step of the clock is lost to a body that does not wait on it yet, so each body parks before the first step.
+    std::atomic<std::thread::id> pulse_body;
+    std::atomic<std::thread::id> cap_body;
+    const auto record = [](std::atomic<std::thread::id>& id) {
+        return [&id](std::function<void()> body) {
+            std::thread thread(std::move(body));
+            id = thread.get_id();
+            return thread;
+        };
+    };
+    const auto parked = [&](const std::atomic<std::thread::id>& id) {
+        return alpacacore::test::wait_until([&] { return id.load() != std::thread::id(); }) &&
+               rig.clock.wait_for_waiter_thread(id, std::chrono::seconds(5));
+    };
+    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(d, record(pulse_body));
+    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(d, record(cap_body));
+    alpacacore::test::wait_for_a_parked_waiter(rig.clock);  // the status poll
+    bool capped = true;
+    bool aborted = false;
+    SECTION("the stop after a refused timer start") {
+        failures = 1;
+        alpacacore::vendor::synscan::set_pulse_spawn_for_testing(d, no_thread);
+        CHECK_THROWS(d.pulse_guide(0, 200));  // North: Dec
+        CHECK(d.get_slewing());
+    }
+    SECTION("the stop at the end of the pulse") {
+        failures = 3;
+        d.pulse_guide(0, 200);
+        REQUIRE(parked(pulse_body));
+        CHECK(step_until([&] { return d.get_slewing(); }));
+    }
+    SECTION("the stop at the end of the pulse, and the time limit cannot start: the stop goes out at once") {
+        failures = 3;
+        alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(d, no_thread);
+        d.pulse_guide(0, 200);
+        REQUIRE(parked(pulse_body));
+        CHECK(step_until([&] { return failures.load() < 0; }));
+        capped = false;
+        CHECK(alpacacore::test::wait_until([&] { return !d.get_slewing(); }));
+    }
+    SECTION("the stop of a pulse that an AbortSlew cut short, whose own stops fail") {
+        failures = 4;
+        d.pulse_guide(0, 5000);
+        CHECK_THROWS(d.abort_slew());
+        aborted = true;
+    }
+    if (capped) CHECK(parked(cap_body));
+    CHECK(step_until([&] { return dec_stops() > 0; }));
+    if (!aborted) {  // else Slewing raises that AbortSlew's error
+        CHECK(step_until([&] { return !d.get_slewing(); }));
+    }
+}
+
 TEST_CASE("SynScan Telescope Driver - a cancelled pulse whose stop lands logs no failure",
           "[synscan][telescope][unit]") {
     SynScanLogLines log;

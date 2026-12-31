@@ -4045,6 +4045,48 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a refinement that fails turns tr
     CHECK(rig.mount.axis_position(0x10) == ra);
 }
 
+// #4147: where a slew would fail, the distance on the sky counts too. At the pole the encoders read back on the other
+// pointing side, so RA reads 12 h off; near it an RA residual that never closes is a fraction of an arcsecond.
+// Falsified by: finish_slew_operation() without its landing_miss_arcsec() test.
+TEST_CASE("Celestron CGX USB Telescope Driver - a GOTO that is on its target at the pole lands (#4147)",
+          "[celestron][cgx][telescope][integration]") {
+    using namespace std::chrono_literals;
+    const double latitude = GENERATE(45.0, -45.0);
+    CAPTURE(latitude);
+    LatencyArrivalRig rig(21ms, latitude);
+    const double pole = latitude > 0.0 ? 90.0 : -90.0;
+    SECTION("the pole itself, from the BeyondPole side") {
+        rig.slew(-1.0, pole);
+        CHECK(rig.mount.count_command(0x10, 0x17) == 0);
+    }
+    SECTION("0.1 degrees from the pole, with an RA residual of 23 arcsec that no correction closes") {
+        // Back, away from where the sky goes; the southern axis turns the other way.
+        rig.mount.set_ra_tracking_drift_per_read(latitude > 0.0 ? (1U << 24) - 300 : 300);
+        rig.slew(1.0, latitude > 0.0 ? 89.9 : -89.9);
+        CHECK(rig.mount.count_command(0x10, 0x17) == 3);  // it is still corrected first
+    }
+    std::string failure;
+    static_cast<void>(alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &failure));
+    CHECK(failure.empty());
+    if (failure.empty()) CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.dec_error_arcseconds() <= 3.0);
+}
+
+// #4147: a real miss near the pole still fails. Each RA read of the tracking axis jumps 30000 counts, about 39 arcmin
+// of the axis and 4 arcsec on the sky at Dec 89.9, past the 3 arcsec an arrival allows.
+// Falsified by: finish_slew_operation() accepting any landing that has no correction left.
+TEST_CASE("Celestron CGX USB Telescope Driver - a GOTO that misses its target near the pole still fails (#4147)",
+          "[celestron][cgx][telescope][integration]") {
+    using namespace std::chrono_literals;
+    LatencyArrivalRig rig(21ms, 45.0);
+    rig.mount.set_ra_tracking_drift_per_read((1U << 24) - 30000);
+    rig.slew(1.0, 89.9);
+    require_alpaca_error([&] { static_cast<void>(rig.driver->get_slewing()); },
+                         alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(rig.driver->get_tracking());
+}
+
 TEST_CASE("Celestron CGX USB Telescope Driver - a refinement past its deadline sends no further correction",
           "[celestron][cgx][telescope][integration]") {
     using namespace std::chrono_literals;

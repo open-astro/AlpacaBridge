@@ -444,6 +444,48 @@ TEST_CASE("WeeWX ObservingConditions Driver - a future observation time falls ba
     }
 }
 
+// #4327: a feed that stopped serves its last observation for ever. With the host clock 10 h behind the feed's, that
+// time is ahead of the host clock at every fetch, and the age still grows by the time between the fetches. It also
+// survives a reconnect: the observation is still the same one.
+// Falsified by: AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp
+// commit_snapshot_locked(): stamping through a new util::ObservationAge (the age after the three polls reads 0).
+TEST_CASE("WeeWX ObservingConditions Driver - a stopped feed grows old while the host clock is behind it", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{[body = full_payload(/*age_s=*/-36000)] { return body; }};
+    const auto poll = std::chrono::seconds(900);
+    auto driver = make_fake_driver(fake, clock, poll);
+    connect_parked(*driver, clock);
+    CHECK(driver->get_time_since_last_update("") == 0.0);
+    for (int i = 0; i < 3; ++i) poll_once(clock, poll);
+    CHECK(driver->get_time_since_last_update("") == 2700.0);
+    CHECK(driver->get_time_since_last_update("Temperature") == 2700.0);
+
+    driver->set_connected(false);
+    connect_parked(*driver, clock);
+    CHECK(driver->get_time_since_last_update("") == 2700.0);
+    driver->set_connected(false);
+}
+
+// A feed that still updates reads fresh with the host clock behind it: each new observation time starts a new age. A
+// sensor the new reply leaves out keeps the age of its last value, and an empty name asks for the youngest.
+// Falsified by: AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp
+// get_time_since_last_update(): taking the largest sensor age for an empty name (it reads 900 s, not 0).
+TEST_CASE("WeeWX ObservingConditions Driver - a new observation reads fresh while the host clock is behind it",
+          "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{[body = full_payload(/*age_s=*/-36000)] { return body; }};
+    const auto poll = std::chrono::seconds(900);
+    auto driver = make_fake_driver(fake, clock, poll);
+    connect_parked(*driver, clock);
+    fake.set_body_source([body = std::string(R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"dateTime":)") +
+                                 std::to_string(std::time(nullptr) + 36900) + "}}}"] { return body; });
+    poll_once(clock, poll);
+    CHECK(driver->get_time_since_last_update("Temperature") == 0.0);
+    CHECK(driver->get_time_since_last_update("Humidity") == 900.0);
+    CHECK(driver->get_time_since_last_update("") == 0.0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("WeeWX ObservingConditions Driver - connect refuses a feed that never answers", "[weewx]") {
     FakeWeeWxFeed feed;
     feed.set_mode(FakeWeeWxFeed::Mode::Stall);
@@ -1733,5 +1775,44 @@ TEST_CASE("WeeWX ObservingConditions Driver - a value read as its US unit is log
     driver->set_connected(false);
     connect_parked(*driver, clock);
     CHECK(logged().empty());
+    driver->set_connected(false);
+}
+
+// #3922: a Refresh whose fetch started before a poll's and ends after it serves nothing: the poll's newer reading
+// stays, and so does a fault latched since. The poll runs inside the Refresh's fetch, so the order is fixed.
+// Falsified by: weewx_observingconditions_driver.cpp commit_snapshot_locked() without its fetch_serial check (the
+// Refresh puts 10 C back over 20 C and clears the fault).
+TEST_CASE("WeeWX ObservingConditions Driver - a slow Refresh never overwrites a newer poll", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    const auto at = [](int c) {
+        return R"({"lcd_datasheet":{"current":{"outTemp":{"value":)" + std::to_string(c) + R"(,"units":"C"}}}})";
+    };
+    alpacacore::test::FakeHttpClient fake{[&] { return at(10); }};
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+
+    bool with_fault = false;
+    const auto slow_refresh = [&] {
+        std::atomic<bool> first{true};
+        fake.set_body_source([&] {
+            if (!first.exchange(false)) return at(20);  // the poll's fetch
+            poll_once(clock);
+            if (with_fault) {
+                fake.fail_next(3);
+                latch_fault(clock);
+            }
+            return at(10);
+        });
+        driver->refresh();
+        fake.set_body_source([&] { return at(20); });
+    };
+    slow_refresh();
+    CHECK(std::abs(driver->get_temperature() - 20.0) < 1e-6);
+
+    with_fault = true;
+    slow_refresh();
+    CHECK_FALSE(driver->get_link_fault().empty());
+    driver->refresh();  // one that starts now is newer than everything served
+    CHECK(driver->get_link_fault().empty());
     driver->set_connected(false);
 }

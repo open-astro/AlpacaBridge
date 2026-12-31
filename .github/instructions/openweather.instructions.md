@@ -49,7 +49,8 @@ policy with the same two deltas:
 - **No HTTP failure is a loss by itself.** No reply, a status of 400 or more and a reply that is not current weather
   each count as one failed poll fetch for `util::PolledLinkHealth`; three in a row latch the fault (sensor reads and
   `TimeSinceLastUpdate` throw `DriverException` with the fault text, `Connected` stays true). A failed `Refresh` reports
-  its own error and does not count; a good one clears the fault.
+  its own error and does not count; a good one clears the fault. A reply is dropped when the served one comes from a
+  fetch that started later, so a slow `Refresh` never overwrites a newer poll (#3922).
 - **The staleness bound is `max(util::kLinkStalenessBound, 2 x poll_interval)`**, from the latch stamp on the task
   clock. With the default 600 s poll the feed latches at the third failed poll and is lost at the fifth: `Connected`
   false, every member `NotConnected`, the poll ends and the cached snapshot and sensor times are dropped. Only the
@@ -61,8 +62,10 @@ once spends the free plan's budget (1000 calls a day) for nothing.
 #### Observation time
 
 `TimeSinceLastUpdate` counts from the reply's `dt`, OpenWeather's observation time. The fetch time stands in when the
-reply has no usable `dt`, or one ahead of the bridge clock (the WeeWX rule, issue #3025): the comparison runs on the
-parsed number, so no epoch can overflow and the age is never negative.
+reply has no usable `dt`, or one ahead of the bridge clock by up to 60 s (the WeeWX rule, issue #3025): the comparison
+runs on the parsed number, so no epoch can overflow and the age is never negative. An unchanged `dt` more than 60 s
+ahead ages on the task clock from the first fetch that saw it (issue #4327): `util::ObservationAge` holds the rule for
+both drivers, and the [WeeWX file](weewx.instructions.md#observation-time-issues-3025-and-4327) states it in full.
 
 #### Served state
 
