@@ -47,19 +47,21 @@ namespace detail {
 
 // Typed NetworkManager connection settings used by the profile test seam.
 struct WifiSettingValue {
-    // 's', 'b', 'i', 'u', 'y' (byte array), 'a' (one IPv4 address in the address-data form:
+    // 's', 'b', 'i', 'u', 'y' (byte array), 'l' (string list), 'a' (one IPv4 address in the address-data form:
     // string_value/integer_value), or 0: the key is removed (patch_connection) or left out (add_connection).
     char type = 0;
     std::string string_value;
     std::int64_t integer_value = 0;
     bool boolean_value = false;
     std::vector<std::uint8_t> bytes;
+    std::vector<std::string> strings;
 
     static WifiSettingValue str(std::string value);
     static WifiSettingValue boolean(bool value);
     static WifiSettingValue i32(std::int32_t value);
     static WifiSettingValue u32(std::uint32_t value);
     static WifiSettingValue bytearr(const std::string& value);
+    static WifiSettingValue strlist(std::vector<std::string> values);
     static WifiSettingValue ip4_address(std::string address, std::uint32_t prefix);
     static WifiSettingValue removed();
 };
@@ -211,6 +213,7 @@ public:
     // "a"/"bg"; channel 0 lets NM pick. enabled maps to autoconnect +
     // immediate activate/deactivate. An existing profile is edited in place:
     // every setting not listed in docs/wifi-api.md stays as stored (#4355).
+    // A new one, or one with none of proto, pairwise and group, is WPA2/CCMP only.
     nlohmann::json set_ap(const std::string& ssid, const std::string& passphrase, const std::string& band,
                           std::uint32_t channel, bool enabled);
 

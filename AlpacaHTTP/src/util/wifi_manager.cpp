@@ -69,7 +69,14 @@ WifiSettingValue WifiSettingValue::u32(std::uint32_t value) {
 }
 
 WifiSettingValue WifiSettingValue::bytearr(const std::string& value) {
-    return {'y', {}, 0, false, std::vector<std::uint8_t>(value.begin(), value.end())};
+    return {'y', {}, 0, false, std::vector<std::uint8_t>(value.begin(), value.end()), {}};
+}
+
+WifiSettingValue WifiSettingValue::strlist(std::vector<std::string> values) {
+    WifiSettingValue result;
+    result.type = 'l';
+    result.strings = std::move(values);
+    return result;
 }
 
 WifiSettingValue WifiSettingValue::ip4_address(std::string address, std::uint32_t prefix) {
@@ -287,7 +294,7 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
     }
 
     // Parse a connection's GetSettings() a{sa{sv}} into json (scalars and
-    // ssid byte-arrays only; nested containers we don't need are skipped).
+    // ssid byte-arrays only; a nested container's key is kept with a null).
     nlohmann::json get_settings(const std::string& conn_path) {
         sd_bus_error err = SD_BUS_ERROR_NULL;
         sd_bus_message* m = nullptr;
@@ -336,6 +343,7 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
                                 sec[key] = data && n ? std::string(static_cast<const char*>(data), n) : std::string();
                             } else {
                                 sd_bus_message_skip(m, ct.c_str());
+                                sec[key] = nullptr;
                             }
                             sd_bus_message_exit_container(m);  // v
                         }
@@ -376,6 +384,12 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
             case 'y':
                 sd_bus_message_open_container(m, 'v', "ay");
                 sd_bus_message_append_array(m, 'y', val.bytes.data(), val.bytes.size());
+                break;
+            case 'l':
+                sd_bus_message_open_container(m, 'v', "as");
+                sd_bus_message_open_container(m, 'a', "s");
+                for (const auto& value : val.strings) sd_bus_message_append(m, "s", value.c_str());
+                sd_bus_message_close_container(m);
                 break;
             case 'a':  // [{address: <string>, prefix: <u32>}]
                 sd_bus_message_open_container(m, 'v', "aa{sv}");
@@ -1504,6 +1518,12 @@ nlohmann::json WifiManager::set_ap(const std::string& ssid, const std::string& p
         // Hardware-verified 2026-08-09 on the Pi 5 rig: Update() with only
         // key-mgmt left psk= untouched in the NM keyfile (PR #198 review).
         if (!passphrase.empty()) security.push_back({"psk", SVal::str(passphrase)});
+        // With none of the three, NetworkManager also offers WPA1 and TKIP.
+        if (!stored.contains("proto") && !stored.contains("pairwise") && !stored.contains("group")) {
+            security.push_back({"proto", SVal::strlist({"rsn"})});
+            security.push_back({"pairwise", SVal::strlist({"ccmp"})});
+            security.push_back({"group", SVal::strlist({"ccmp"})});
+        }
         spec.push_back({"802-11-wireless-security", security});
     }
 

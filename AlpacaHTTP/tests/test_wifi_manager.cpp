@@ -2099,6 +2099,42 @@ int main() {
     }
 
     {
+        // case: WifiManager limits a hotspot with none of proto, pairwise and group to WPA2 with CCMP (#4355)
+        const auto is_wpa2_ccmp = [](const NmSettings& settings) {
+            const auto is = [&](const char* key, const char* value) {
+                const auto* v = find_setting(settings, "802-11-wireless-security", key);
+                return v && flat(*v) == flat(string_list(value));
+            };
+            return is("proto", "rsn") && is("pairwise", "ccmp") && is("group", "ccmp");
+        };
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0");
+        WifiManager manager("unused");
+        manager.set_ap("Rig", "password1", "bg", 0, true);  // a new profile
+        EXPECT(nm.count("AddConnection") == 1 && is_wpa2_ccmp(nm.connections[0].settings));
+
+        NmSettings bare = image_hotspot();
+        for (const char* key : {"proto", "pairwise", "group"}) remove_setting(bare, "802-11-wireless-security", key);
+        nm.connections[0].settings = bare;
+        manager.set_ap("Rig", "", "bg", 0, true);
+        EXPECT(is_wpa2_ccmp(nm.connections[0].settings));
+        nm.connections[0].settings = nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap");  // open: gets its first psk
+        manager.set_ap("Rig", "password1", "bg", 0, true);
+        EXPECT(is_wpa2_ccmp(nm.connections[0].settings));
+
+        // One stored value of the three is a choice: it stays, and the other two are not added.
+        for (const std::string stored : {"proto", "pairwise", "group"}) {
+            nm.connections[0].settings = bare;
+            add_setting(nm.connections[0].settings, "802-11-wireless-security", stored, string_list("other"));
+            manager.set_ap("Rig", "newpassword1", "bg", 0, true);
+            for (const std::string key : {"proto", "pairwise", "group"}) {
+                const auto* v = find_setting(nm.connections[0].settings, "802-11-wireless-security", key);
+                EXPECT(key == stored ? v && flat(*v) == flat(string_list("other")) : v == nullptr);
+            }
+        }
+    }
+
+    {
         // case: WifiManager refuses a hotspot without a Wi-Fi device and reports NetworkManager's refusals
         auto& nm = fresh_nm();
         {
