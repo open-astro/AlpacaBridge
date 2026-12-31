@@ -2090,6 +2090,26 @@ TEST_CASE("SynScan Telescope Driver - a Tracking write after a failed RA pulse",
     CHECK_FALSE(pulse_error(d).empty());
 }
 
+// #4328: a Tracking write that waits behind the last try of the pulse end is answered. RA then tracks for the client,
+// so the time limit must not stop it.
+TEST_CASE("SynScan Telescope Driver - a Tracking write right after the last try of a failed RA pulse keeps RA",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.rig.handset.reject_tracking = true;
+    const int writes = f.rig.handset.command_count('T');
+    d.pulse_guide(3, 100);  // West
+    REQUIRE(f.pulse.parked(f.rig.clock));
+    REQUIRE(f.step_until([&] { return f.rig.handset.command_count('T') >= writes + 3; }));
+    f.rig.handset.reject_tracking = false;
+    d.set_tracking(true);
+    alpacacore::test::advance_verify_for(f.rig.clock, std::chrono::seconds(70));
+    CHECK_FALSE(d.get_slewing());
+    CHECK(f.stops(0) == 0);
+    CHECK(d.get_tracking());
+    CHECK_FALSE(pulse_error(d).empty());  // the three tries did fail
+}
+
 // An Alt-Az mount ends the pulse with rate 0 and then its `T`: the `T` alone does not end the motion.
 TEST_CASE("SynScan Telescope Driver - Tracking on leaves a failed azimuth pulse to the time limit on an Alt-Az mount",
           "[synscan][telescope][unit]") {

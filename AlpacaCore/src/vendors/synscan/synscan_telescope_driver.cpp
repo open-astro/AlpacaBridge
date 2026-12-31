@@ -808,6 +808,7 @@ public:
         // estimate keeps only what that pulse drove up to now (#2595).
         trim_pulse_estimate_locked(0);
         end_failed_ra_pulse_locked(mode);
+        if (tracking) ++tracking_on_writes_;
         set_tracking_mode_cached_locked(mode);
         tracking_mode_valid_ = true;
         ra_stop_unconfirmed_ = false;  // the write landed, so the mode is known again
@@ -1715,6 +1716,7 @@ public:
             constexpr int kStopAttempts = 3;
             bool stopped = false;
             std::string last_error;
+            std::uint64_t tracking_on_writes = 0;  // tracking_on_writes_ when the last try failed
             auto& proto = wrapper_;
             // An RA pulse ran the motor at an absolute rate in place of tracking; while tracking, the tracking
             // command alone ends it (see ra_motor_rate_locked). Without the equatorial model the pulse ran the guide
@@ -1756,6 +1758,7 @@ public:
                         if (connected_ && restore_mode > 0) {
                             ra_stop_unconfirmed_ = true;
                         }
+                        tracking_on_writes = tracking_on_writes_;
                         throw;
                     }
                     if (connected_ && restore_mode == 0) {
@@ -1798,7 +1801,9 @@ public:
                                                 " — axis may still be moving (mount runaway risk): " + last_error);
                 pulse_hold_[axis_index].clear();
                 // Surface the error state: report the axis as slewing until an AbortSlew/MoveAxis(0), its time limit
-                // or a disconnect clears it. The turn is passed on first: the stop of a refused cap takes its own.
+                // or a disconnect clears it. Not an RA that a Tracking=true took since the last try (#4328): it was
+                // answered, so RA tracks and the time limit must not stop it. The turn is passed on first: the stop of
+                // a refused cap takes its own.
                 if (connected_) {
                     // #4328: kept for IsPulseGuiding, unless the client ended this pulse itself (AbortSlew or
                     // MoveAxis(axis, 0), which send their own stop and report it).
@@ -1808,6 +1813,7 @@ public:
                                                     " attempts; the axis may still be moving: " + last_error;
                     }
                     turn.release();
+                    if (axis == 0 && tracking_on_writes != tracking_on_writes_ && equatorial_geometry_locked()) return;
                     bound_failed_pulse_stop(lock, axis);
                 }
             }
@@ -5973,6 +5979,7 @@ private:
     // #4328: per axis, the move id that a guide pulse left when its stop failed. The axis still runs from that pulse
     // while this is its latest move and its manual_axis_slewing_ is set.
     std::uint64_t failed_pulse_move_id_[2] = {0, 0};
+    std::uint64_t tracking_on_writes_ = 0;  // #4328: Tracking=true writes the handset answered, under mutex_
     // #2412 (#2396 AB-9): a GOTO, Park, MoveAxis or pulse guide was running when the link dropped. Taken by the
     // exchange that met the loss (#3709) or by a Connect or a Disconnect over the lost link, before the motion flags
     // are cleared, and kept until the stops are sent as the first commands after the next Connect's echo test. A stop

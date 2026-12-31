@@ -13867,3 +13867,157 @@ TEST_CASE("SkyWatcher async - a disconnect ends the time limit that a failed pul
     sw::set_slots_cancelled_hook_for_testing(*rig.driver, nullptr);
     sw::set_move_axis_cap_spawn_for_testing(*rig.driver, nullptr);
 }
+
+// #4328: the board answers the start of the pulse with an error and turns the axis all the same (open-astro#4009), and
+// refuses the stop after it. The pulse is over, so the axis needs the error and the time limit here too.
+TEST_CASE("SkyWatcher async - a pulse that starts its axis and cannot stop it gets the MoveAxis time limit (#4328)",
+          "[skywatcher][async][pulse][goto-safety]") {
+    GotoRig rig;
+    rig.driver->set_move_axis_time_limit(5s);
+    rig.mount.reject_but_start(2, 1);
+    // The pulse stops Dec before it starts it, so the refusal is armed after that first stop.
+    const int stops = rig.mount.frames_seen('K');
+    std::atomic<bool> armed{false};
+    rig.mount.set_reply_hook([&] {
+        if (rig.mount.frames_seen('K') > stops && !armed.exchange(true)) rig.mount.reject_ramped_stops(2, 1);
+    });
+    rig.driver->pulse_guide(0, 500);  // North
+    REQUIRE(rig.until([&] { return !failed_pulse_error(*rig.driver).empty(); }, 5s));
+    rig.mount.set_reply_hook({});
+    CHECK(failed_pulse_error(*rig.driver).starts_with("PulseGuide on axis 1 did not start and its axis took no stop"));
+    CHECK(rig.driver->get_slewing());
+    CHECK(rig.mount.axis_running(2));
+    CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 10s));
+    CHECK(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+namespace {
+
+// An East pulse at nearly the sidereal rate stops RA and starts it again at its end. `refuse` arms the refusals of that
+// end once the pulse runs. Returns with the pulse failed.
+void fail_restarted_ra_pulse(GotoRig& rig, const std::function<void()>& refuse) {
+    rig.driver->set_move_axis_time_limit(5s);
+    rig.driver->set_guide_rate(
+        {0.97 * FakeSkyWatcherMount::kSiderealDegPerSec, 0.5 * FakeSkyWatcherMount::kSiderealDegPerSec});
+    const int starts = rig.mount.start_count(1);
+    rig.driver->pulse_guide(2, 500);
+    REQUIRE(rig.until([&] { return rig.mount.start_count(1) > starts; }, 5s));
+    refuse();
+    REQUIRE(rig.until([&] { return rig.driver->get_slewing(); }, 10s));
+    REQUIRE(failed_pulse_error(*rig.driver).starts_with(kRaRanOn));
+}
+
+}  // namespace
+
+// #4328: the next pulse on RA is accepted, takes RA from the time limit of the failed one, and then does not start.
+TEST_CASE("SkyWatcher async - a new pulse that does not start leaves RA an error, and its limit if it runs (#4328)",
+          "[skywatcher][async][pulse][goto-safety]") {
+    GotoRig rig;
+    FakeSlotGate gate;
+    const auto runs_on_until_its_limit = [&] {
+        REQUIRE(rig.until([&] { return !failed_pulse_error(*rig.driver).empty(); }, 5s));
+        CHECK(failed_pulse_error(*rig.driver).starts_with("PulseGuide on axis 0 did not start"));
+        CHECK(rig.driver->get_slewing());
+        CHECK(rig.mount.axis_running(1));
+        CHECK(rig.until([&] { return !rig.mount.axis_running(1); }, 10s));
+        CHECK(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+        CHECK_FALSE(rig.driver->get_tracking());
+    };
+    SECTION("RA still turns and refuses every stop") {
+        fail_restarted_ra_pulse(rig, [&] { rig.mount.reject_ramped_stops(1, 3); });
+        rig.mount.reject_ramped_stops(1, 2);  // of the start, and of the drive restore after it
+        rig.driver->pulse_guide(3, 500);
+        runs_on_until_its_limit();
+    }
+    SECTION("the same with two pulses, the first one replaced before it sent anything") {
+        fail_restarted_ra_pulse(rig, [&] { rig.mount.reject_ramped_stops(1, 3); });
+        rig.mount.reject_ramped_stops(1, 2);
+        gate.close();
+        sw::set_pulse_spawn_for_testing(*rig.driver, 1, gate.spawn());
+        rig.driver->pulse_guide(3, 500);
+        rig.driver->pulse_guide(3, 500);
+        gate.release();
+        runs_on_until_its_limit();
+    }
+    SECTION("RA still turns and the pulse gets no thread") {
+        fail_restarted_ra_pulse(rig, [&] { rig.mount.reject_ramped_stops(1, 3); });
+        sw::set_pulse_spawn_for_testing(*rig.driver, 1, no_thread);
+        CHECK(code_of([&] { rig.driver->pulse_guide(3, 500); }) != 0);
+        sw::set_pulse_spawn_for_testing(*rig.driver, 1, nullptr);
+        runs_on_until_its_limit();
+    }
+    SECTION("RA stands still and refuses every start") {
+        fail_restarted_ra_pulse(rig, [&] { rig.mount.reject_start_motion(1, 3); });
+        rig.mount.reject_start_motion(1, 2);
+        rig.driver->pulse_guide(3, 500);
+        REQUIRE(rig.until([&] { return !failed_pulse_error(*rig.driver).empty(); }, 5s));
+        CHECK(failed_pulse_error(*rig.driver).starts_with("PulseGuide could not restore the RA drive rate"));
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK_FALSE(rig.mount.axis_running(1));
+    }
+    rig.driver->set_connected(false);
+}
+
+// #4328: on a board that gets no ":J" for a rate change, the next pulse must start the RA that the failed one left at
+// rest: a bare ":I" moves nothing.
+TEST_CASE("SkyWatcher async - a new pulse starts an RA at rest on a board that applies a bare rate (#4328)",
+          "[skywatcher][async][pulse]") {
+    GotoRig rig(FakeMountProfile::eq_al55i());
+    fail_restarted_ra_pulse(rig, [&] { rig.mount.reject_start_motion(1, 3); });
+    REQUIRE_FALSE(rig.mount.axis_running(1));
+    rig.driver->pulse_guide(3, 500);  // West
+    CHECK(rig.until([&] { return rig.mount.axis_running(1); }, 2s));
+    CHECK(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 5s));
+    CHECK(rig.ra_tracks());
+    CHECK(rig.driver->get_tracking());
+    CHECK_FALSE(rig.driver->get_slewing());
+    rig.driver->set_connected(false);
+}
+
+// #4328: a Tracking=true that waits behind the last refused stop starts the drive. RA is its axis from there, and the
+// time limit of the failed pulse must not stop it.
+TEST_CASE("SkyWatcher async - a Tracking write right after the last refused stop of a pulse keeps RA (#4328)",
+          "[skywatcher][async][pulse][goto-safety]") {
+    GotoRig rig;
+    rig.driver->set_move_axis_time_limit(5s);
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    rig.driver->pulse_guide(3, 500);  // West
+    REQUIRE(rig.until([&] { return rig.mount.axis_running(1); }, 5s));
+    rig.mount.reject_ramped_stops(1, 3);
+    const int stops = rig.mount.frames_seen('K');
+    REQUIRE(rig.until([&] { return rig.mount.frames_seen('K') >= stops + 3; }, 5s));
+    CHECK(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
+    rig.run_for(500ms);
+    CHECK_FALSE(rig.driver->get_slewing());
+    rig.run_for(8s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK(failed_pulse_error(*rig.driver).starts_with(kRaRanOn));  // the three tries did fail
+    rig.driver->set_connected(false);
+}
+
+// #4328: the board takes the last stop of the pulse, and a Tracking=false takes RA while RA brakes. The pulse has
+// nothing left to report.
+TEST_CASE("SkyWatcher async - a Tracking=false during the last stop of a pulse leaves no error (#4328)",
+          "[skywatcher][async][pulse]") {
+    GotoRig rig;
+    rig.driver->set_guide_rate(
+        {0.97 * FakeSkyWatcherMount::kSiderealDegPerSec, 0.5 * FakeSkyWatcherMount::kSiderealDegPerSec});
+    const int starts = rig.mount.start_count(1);
+    rig.driver->pulse_guide(2, 500);  // East: ends with a stop and a start of RA
+    REQUIRE(rig.until([&] { return rig.mount.start_count(1) > starts; }, 5s));
+    rig.mount.set_stop_ramp_ms(1000);
+    rig.mount.reject_ramped_stops(1, 2);
+    const int stops = rig.mount.frames_seen('K');
+    REQUIRE(rig.until([&] { return rig.mount.frames_seen('K') >= stops + 3; }, 5s));
+    CHECK(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    rig.run_for(500ms);
+    CHECK(failed_pulse_error(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    rig.driver->set_connected(false);
+}

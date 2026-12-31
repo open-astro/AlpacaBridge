@@ -298,8 +298,11 @@ datagrams before each send so replies cannot get off-by-one.
   as does a later stop of the same pulse, which ends the error too. The cap starts as the last thing the pulse body
   does, with no lock held. No limit guard starts there: its stop calls `move_axis()`, which joins the pulse slot. A
   stop of RA by the cap turns Tracking off, as for a MoveAxis, and adds no text to Slewing. When a pulse cannot start
-  and RA cannot be put back to the drive rate, `IsPulseGuiding` raises that too, with no cap: Tracking is on and RA
-  belongs to it.
+  or has ended, and RA cannot be put back to the drive rate, `IsPulseGuiding` raises that too, with no cap: Tracking is
+  on and RA belongs to it. The end of the pulse notes the axis in the lock hold of its last try, so a Tracking write
+  that waited behind that try finds the note and takes RA from the cap. A pulse that did not start leaves the same error
+  and cap when its axis may turn all the same (`axis_unstopped_`): its start failed and so did the stop after it, or it
+  took RA from a failed pulse and could not stop it either.
 - **AutoHome (home index sensors)**: the Wave reports feature bit 0x04 (":q" data
   0x000001 -> 0x100C) on both axes. FindHome ports the EQMod AutoHome procedure:
   arm the indexer (":W" data 0x000008), read it (":q" data 0x000000 -> 0 below /
