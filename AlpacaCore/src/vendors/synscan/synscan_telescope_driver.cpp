@@ -3206,8 +3206,8 @@ private:
             ALPACA_LOG_WARN("SynScan", text);
             return;
         }
+        manual_axis_slewing_[axis] = false;          // first: gcc -O2 warns after the book's range check (0 to 2)
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
-        manual_axis_slewing_[axis] = false;
         if (!replaced && !manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
             set_slewing_locked(false);
         }
