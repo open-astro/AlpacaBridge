@@ -3466,6 +3466,31 @@ bool is_readable_integer(const nlohmann::json& value) {
     return std::isfinite(d) && d == std::trunc(d) && d >= -kTwo63 && d < kTwo63;
 }
 
+// Keep a damaged saved entry editable and use the same selector for discovery and learned writes.
+void repair_saved_camera(nlohmann::json& prepared, const alpacacore::catalog::FieldRef& field,
+                         nlohmann::json* learned_config, const std::string& subject) {
+    const auto name = prepared.find("cameraName");
+    if (name != prepared.end() && !name->is_string() && !name->is_null()) {
+        util::log_warning(subject + " has an invalid cameraName. Ignoring the label.");
+        prepared.erase(name);
+        if (learned_config) (*learned_config)["cameraName"] = nullptr;
+    }
+    const auto value = prepared.find(field.key);
+    if (value == prepared.end() || value->is_null()) return;
+    if (is_readable_integer(*value) && (!field.min || *value >= *field.min) && (!field.max || *value <= *field.max))
+        return;
+    // A pinned camera ignores the index. Repair its unused field so the user need not
+    // change the index (and thereby clear the pin) just to submit the web form.
+    const auto serial = prepared.find("serialNumber");
+    const bool pinned = serial != prepared.end() && serial->is_string() && *serial != "";
+    if (pinned) {
+        util::log_warning(subject + " has an invalid index. Keeping the saved serial number.");
+    }
+    const auto repaired = pinned ? std::get<std::int64_t>(field.default_value) : *field.invalid_saved_index;
+    if (learned_config && *value != repaired) (*learned_config)[field.key] = repaired;
+    *value = repaired;
+}
+
 // A stored selector (an enumeration index or device id) that is not an integer
 // config_from_json can read -- "1", true, 1.5 -- is removed from `config` and its
 // key returned, so the entry still registers and stays listed with the selector
@@ -4670,17 +4695,11 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
         if (auto view = catalog_.describe(key)) {
             nlohmann::json prepared =
                 with_object_record_entries(without_unknown_alignment_mode(config, view->fields), view->fields);
-            // Keep the entry editable when a damaged index would otherwise fail JSON conversion.
-            // The field's sentinel is outside its range so normalization still issues a warning.
             if (source == ConfigSource::Persisted) {
                 for (const auto& field : view->fields) {
-                    if (!field.invalid_saved_index) continue;
-                    const auto value = prepared.find(field.key);
-                    if (value != prepared.end() && !value->is_null() && !is_readable_integer(*value)) {
-                        *value = *field.invalid_saved_index;
-                        // Discovery, the edit form and subsequent learned writes must see the same selector.
-                        if (learned_config) (*learned_config)[field.key] = *value;
-                    }
+                    if (field.invalid_saved_index)
+                        repair_saved_camera(prepared, field, learned_config,
+                                            persisted_device_subject(vendor, device_type_str, device_number));
                 }
             }
             if (view->forget_dropped_selectors && source == ConfigSource::Persisted) {

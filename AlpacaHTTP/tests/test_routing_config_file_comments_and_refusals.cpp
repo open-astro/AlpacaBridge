@@ -467,6 +467,19 @@ void run_config_file_comments_and_refusals() {
         EXPECT(saved.listed);
         EXPECT(saved.config.is_object() && saved.config.at("cameraIndex") == -1);
         EXPECT(any_warning_contains(saved.warnings, "cameraIndex"));
+        auto pinned = entry;
+        pinned["serialNumber"] = "main";
+        pinned["cameraName"] = 11;
+        const auto repaired = persisted_attempt(pinned, "Camera");
+        EXPECT(repaired.listed);
+        EXPECT(repaired.config.is_object() && repaired.config.value("cameraIndex", -1) == 0);
+        EXPECT(repaired.config.is_object() && repaired.config.value("serialNumber", "") == "main");
+        EXPECT(!repaired.config.contains("cameraName"));
+        EXPECT(any_warning_contains(repaired.warnings, "cameraName"));
+        pinned["serialNumber"] = 42;
+        const auto malformed = persisted_attempt(pinned, "Camera");
+        EXPECT(!malformed.listed && malformed.failed_listed);
+        EXPECT(any_warning_contains(malformed.errors, "serialNumber"));
 #else
         EXPECT(!saved.listed);
         EXPECT(saved.failed_listed);
