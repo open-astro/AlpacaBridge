@@ -3660,7 +3660,6 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('qhy-config').style.display = 'block';
     } else if (vendor === 'svbony') {
         document.getElementById('svbony-config').style.display = 'block';
-        updateSvbonyConfigFields();
     } else if (vendor === 'altair') {
         document.getElementById('altair-config').style.display = 'block';
     } else if (vendor === 'iguider') {
@@ -3705,6 +3704,7 @@ document.getElementById('vendor').addEventListener('change', function() {
     updateTouptekConfigFields();
     updatePlayerOneConfigFields();
     updateQhyConfigFields();
+    updateSvbonyConfigFields();
     updateAutoNumbering();
     syncAddPage();
 });
@@ -3908,7 +3908,7 @@ function updateSvbonyConfigFields() {
     const deviceTypeSelect = document.getElementById('device-type');
     const type = deviceTypeSelect ? normalizeDeviceType(deviceTypeSelect.value) : 'camera';
     const groups = { switch: 'svbony-sv241-config', focuser: 'svbony-sv242-config', camera: 'svbony-camera-config' };
-    const shownId = groups[type] || groups.camera;
+    const shownId = document.getElementById('vendor').value === 'svbony' ? groups[type] : undefined;
     for (const id of Object.values(groups)) {
         const group = document.getElementById(id);
         if (!group) {

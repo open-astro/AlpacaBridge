@@ -600,6 +600,16 @@ test('editAssignments leaves a Secret field out', () => {
 
 test('editing a SVBONY camera keeps its serial until the index changes', async () => {
     checkCameraSerialEdit('svbony');
+    // A rejected index (-1) must not block a different vendor's form through browser validation.
+    const start = app.indexOf('function updateSvbonyConfigFields()');
+    const source = app.slice(start, app.indexOf('\n}', start) + 2);
+    const nodes = { 'device-type': { value: 'camera' }, vendor: { value: 'svbony' }, 'svbony-camera-config': { style: {} } };
+    const update = new Function('document', 'normalizeDeviceType', 'setFieldGroupEnabled', source + '; updateSvbonyConfigFields();');
+    for (const vendor of ['svbony', 'qhy', 'svbony']) {
+        nodes.vendor.value = vendor;
+        update({ getElementById: id => nodes[id] }, type => type, (group, enabled) => { group.enabled = enabled; });
+        assert.equal(nodes['svbony-camera-config'].enabled, vendor === 'svbony');
+    }
     const { inputs, submit } = require('./catalog_submit_form.js');
     const descriptor = catalog.find(d => d.vendor === 'svbony' && d.deviceType === 'camera');
     const { fields, elements } = inputs(descriptor, 'defaults', {});
