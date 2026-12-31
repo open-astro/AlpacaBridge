@@ -113,12 +113,27 @@ int main() {
         saved = expected;
         saved["cameraIndex"] = 9007199254740993LL;
         candidate = expected;
+        candidate.erase("cameraIndex");
         candidate["serialNumber"] = "ignored";
         try {
             cj::prepare_edit(catalog, expected, &saved, candidate);
             EXPECT(false);
         } catch (const AlpacaException& error) {
             EXPECT(error.error_code() == AlpacaError::InvalidValue);
+        }
+        for (const auto* vendor : {"playerone", "ioptron", "qhy"}) {
+            const nlohmann::json damaged = {
+                {"vendor", vendor}, {"deviceType", "camera"}, {"serialNumber", ""}, {"cameraIndex", -1}};
+            candidate = damaged;
+            candidate.erase("cameraIndex");
+            try {
+                cj::prepare_edit(catalog, damaged, &damaged, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            candidate["cameraIndex"] = 0;
+            cj::prepare_edit(catalog, damaged, &damaged, candidate);
         }
         for (const auto* vendor : {"qhy", "zwo"}) {
             expected["vendor"] = vendor;
