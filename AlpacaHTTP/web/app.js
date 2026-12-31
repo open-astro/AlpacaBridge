@@ -5199,7 +5199,7 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (deviceData.connectionType !== 'serial') {
             deviceData.focuserIndex = parseInt(formData.get('qhyFocuserIndex')) || 0;
         }
-    } else if (deviceData.vendor === 'qhy' && deviceData.wheelType === 'cfw3-usb') {
+    } else if (deviceData.vendor === 'qhy' && normalizedType === 'filterwheel' && deviceData.wheelType === 'cfw3-usb') {
         // Standalone CFW3 on its own CP2102 serial port, fixed 9600 baud.
         if (deviceData.connectionType !== 'serial') {
             deviceData.filterwheelIndex = readOptionalNumber(formData, 'qhyCfw3FilterwheelIndex') ?? 0;
