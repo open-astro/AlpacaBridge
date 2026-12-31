@@ -490,14 +490,15 @@ const char* limit_stop_reason(int code) {
 
 // #2296: a GOTO whose end frame carries a stop code landed when the mount is this close to its target, unless the
 // far-miss judge (#2406) still judges the GOTO: then util::kLandingFarMissArcsec (600 arcsec) decides, as the judge
-// fails any GOTO farther off on the same frame. Only a GOTO that judge leaves alone (a Tracking write that changed
-// tracking mid-GOTO) uses this 1 degree. The driver has no landing tolerance of its own (landing is a :GU# with no
-// GOTO), so it is generous: 1 degree is 4 minutes of a stopped mount's RA drift, far beyond the arcseconds an OnStep
-// GOTO lands within (other drivers here use 3 to 600 arcseconds), so a landing is never read as a stop.
-// It is not tightened: a healthy GOTO can end farther from the target the driver sent than the arcseconds it lands
-// within (a Tracking write during the GOTO changes whether the firmware holds the target's RA or its hour angle, and a
-// tracking OnStepX GOTO follows the RA and Dec rate offsets on its final approach, Goto.cpp poll()), and a stop that
-// ends inside it is still logged with the code (at WARN the first time, its repeats at INFO: log_motion_stop_locked()).
+// fails any GOTO farther off on the same frame. Only a GOTO that judge does not judge (a SideOfPier flip, a GOTO whose
+// tracking a Tracking write changed, a GOTO no status showed running) uses this 1 degree. The driver has no landing
+// tolerance of its own (landing is a :GU# with no GOTO), so it is generous: 1 degree is 4 minutes of a stopped mount's
+// RA drift, far beyond the arcseconds an OnStep GOTO lands within (other drivers here use 3 to 600 arcseconds), so a
+// landing is never read as a stop. It is not tightened for those GOTOs: a healthy GOTO can end farther from the target
+// the driver sent than the arcseconds it lands within (a Tracking write during the GOTO changes whether the firmware
+// holds the target's RA or its hour angle, and a tracking OnStepX GOTO follows the RA and Dec rate offsets on its final
+// approach, Goto.cpp poll()), and a stop that ends inside it is still logged with the code (at WARN the first time, its
+// repeats at INFO: log_motion_stop_locked()).
 constexpr double kStopLandedToleranceDegrees = 1.0;
 
 // Sidereal seconds per SI second: a target held at a fixed hour angle moves this fast in RA (#2296).
@@ -3784,8 +3785,9 @@ private:
     //   is not evidence: OnStepX writes the limits as they stand (a GOTO that lands close to a limit and then tracks
     //   across it shows the code in its first end frame), and OnStep 4.x latches the code until :Te#, an unpark, a
     //   home reset or a reboot (a code from an older stop). Within util::kLandingFarMissArcsec of the target (a
-    //   flip: on the requested pier side) it landed; kStopLandedToleranceDegrees instead when the far-miss judge
-    //   (#2406) no longer judges the GOTO (watched_goto_landed_locked()), and the log names the code
+    //   flip: on the requested pier side) it landed; kStopLandedToleranceDegrees instead for a GOTO the far-miss judge
+    //   (#2406) does not judge (a flip, a Tracking write that changed tracking, no status showed it running;
+    //   watched_goto_landed_locked()), and the log names the code
     //   (log_motion_stop_locked()); away from it the mount stopped short, and the slew fails. Either way the #1230
     //   tracking restore is not sent: the code says a limit stopped tracking or is standing, and OnStepX does not
     //   limit-check :Te#.
@@ -3978,7 +3980,8 @@ private:
             ra += fixed_hour_angle_ra_drift_hours(commanded_at, clock_.now());
         }
         // The far-miss judge (#2406) fails a GOTO more than util::kLandingFarMissArcsec off on this same frame, so a
-        // stop in that band is not a landing; the 1 degree only decides when that judge will not judge this GOTO.
+        // stop in that band is not a landing; the 1 degree only decides a GOTO that judge does not judge
+        // (a flip, a GOTO whose tracking a Tracking write changed, a GOTO no status showed running).
         const bool far_miss_judged = goto_target_.has_value() && goto_seen_slewing_;
         const double tolerance_arcsec =
             far_miss_judged ? util::kLandingFarMissArcsec : kStopLandedToleranceDegrees * 3600.0;

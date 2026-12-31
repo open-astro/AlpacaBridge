@@ -854,12 +854,12 @@ TEST_CASE("OnStep limit stop - a GOTO whose end frame has a general error that i
 
 // #4334: a GOTO that ends with a stop code is judged on one tolerance by both checks. While the far-miss judge (#2406)
 // still judges the GOTO, a stop more than util::kLandingFarMissArcsec (600 arcsec) from the target is no landing, and
-// fails with the stop code in its text, not after a "reached its target" line; only a GOTO that judge leaves alone (a
-// Tracking write that changed tracking mid-GOTO) keeps the 1 degree of #2296. The far-from-target cases above (7
-// degrees, no Tracking write) pin "beyond 1 degree".
-// Falsified by: watched_goto_landed_locked() using 1 degree whatever the judge does (the first section: it logs
-// "reached its target" and raises only the far-miss text, with no stop code), or 600 arcsec whatever it does (the
-// third section: the Tracking-write GOTO fails).
+// fails with the stop code in its text, not after a "reached its target" line; only a GOTO that judge does not judge (a
+// flip, a GOTO whose tracking a Tracking write changed, a GOTO no status showed running) keeps the 1 degree of #2296.
+// The far-from-target cases above (7 degrees, no Tracking write) pin "beyond 1 degree". Falsified by:
+// watched_goto_landed_locked() using 1 degree whatever the judge does (the first section: it logs "reached its target"
+// and raises only the far-miss text, with no stop code), or 600 arcsec whatever it does (the third section: the
+// Tracking-write GOTO fails).
 TEST_CASE("OnStep limit stop - a stop code between 600 arcsec and 1 degree off is a far miss that names the code",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;

@@ -818,8 +818,8 @@ command channel. Nothing scans the network; the host is typed in.
     same way on both firmwares, since the code alone is not evidence: OnStepX writes the limits as they stand, so a
     GOTO that lands close to a limit (a target may lie right at it: `Limits::validateTarget()` refuses only one beyond)
     and then tracks across it shows the code in its first end frame, and OnStep 4.x latches the code, so a GOTO can
-    start with an older stop's code. Within `util::kLandingFarMissArcsec` (600 arcsec) of the target it landed, or within 1 degree when the far-miss judge no
-    longer judges the GOTO (a `Tracking` write that changed tracking mid-GOTO), and the log names the code (at WARN the
+    start with an older stop's code. Within `util::kLandingFarMissArcsec` (600 arcsec) of the target it landed, or within 1 degree for a GOTO the far-miss judge
+    does not judge (a SideOfPier flip, a GOTO whose tracking a `Tracking` write changed, a GOTO no status showed running), and the log names the code (at WARN the
     first time, as above); away from it, or with a position that cannot be read (a stop code is never read as a landing
     without the position that shows it), the mount stopped short: "<member> failed: OnStep stopped the GOTO at the
     horizon limit (:GU# general error 2)". A GOTO started with tracking off (the Alt/Az slews) holds its target's
@@ -833,7 +833,7 @@ command channel. Nothing scans the network; the host is typed in.
     is judged against the position it slews back to and, when the frame reports a side, the requested pier side; the
     side alone is not enough, since OnStepX derives it from axis2 and a flip stopped part-way can already show it. The 1 degree is generous on purpose (the driver had no
     landing tolerance; other drivers here use 3 to 600 arcseconds, and it is 4 minutes of a stopped mount's RA drift),
-    so a landing is never read as a stop; a stop that ends inside the tolerance in force reads as a landing. It is not tightened, for the
+    so a landing is never read as a stop; a stop that ends inside the tolerance in force reads as a landing. The 1 degree is not tightened for those GOTOs, for the
     same reasons a GOTO that ends with no stop code is not judged by its position (below), and the log names the code.
     The frame's position decides on the poll; a control-path read without one reads `:GRa#`/`:GDe#` at once (the only
     new exchange, and only then), and if that fails the next status decides. No #1230 tracking restore follows a stop code on OnStepX, landed or not:
