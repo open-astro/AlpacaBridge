@@ -710,7 +710,7 @@ TEST_CASE("Player One camera C API - a pulled camera reads -300 until a re-enume
     CHECK(wrapper.get_temperature_c(kCameraId) == -300.0);
     CHECK_FALSE(wrapper.get_cooler_on(kCameraId));  // the last value, with success
 
-    CHECK_THROWS_AS(wrapper.enumerate_cameras(), AlpacaException);  // anything that lists cameras re-enumerates
+    CHECK(wrapper.enumerate_cameras().empty());  // anything that lists cameras re-enumerates
     try {
         static_cast<void>(wrapper.get_temperature_c(kCameraId));
         FAIL("The SDK no longer knows the id");
