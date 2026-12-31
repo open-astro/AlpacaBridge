@@ -13,6 +13,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -37,7 +38,7 @@ struct CameraClaim {
 class CameraClaims {
 public:
     // A duplicate from disk stays registered and holds its place if earlier owners are removed.
-    enum class Mode { Exclusive, FromDisk };
+    enum class Mode : std::uint8_t { Exclusive, FromDisk };
 
     std::shared_ptr<const CameraClaim> reserve(int number, const std::string& serial,
                                                std::optional<int> replaces = std::nullopt,
