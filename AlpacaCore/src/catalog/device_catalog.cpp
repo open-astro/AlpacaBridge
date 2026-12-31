@@ -248,6 +248,13 @@ NormalizeResult DeviceCatalog::normalize(const DeviceKey& key, const DeviceConfi
         }
         result.config = std::move(normalized);
     } else {
+        if (schema->invalid_saved_index && !messages.empty()) {
+            for (const auto& field : schema->fields) {
+                if (field.role == Role::EnumerationIndex && folded.has(field.key) && !normalized.has(field.key)) {
+                    normalized.set(field.key, *schema->invalid_saved_index);
+                }
+            }
+        }
         result.warnings = std::move(messages);
         result.config = std::move(normalized);
     }

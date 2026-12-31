@@ -4754,10 +4754,12 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                  [sink = learned_sink_, registered](const alpacacore::catalog::DeviceConfig& learned_at_connect) {
                      const nlohmann::json learned = catalog_json::json_from_config(learned_at_connect);
                      std::lock_guard<std::mutex> lock(sink->mutex);
-                     if (sink->router != nullptr) {
-                         sink->router->store_learned_config(registered->driver, registered->config, learned);
-                     }
+                     // A failed disk write still commits the in-memory entry. Keep its snapshot for retries.
+                     const auto previous = registered->config;
                      merge_learned(registered->config, learned);
+                     if (sink->router != nullptr) {
+                         sink->router->store_learned_config(registered->driver, previous, learned);
+                     }
                  },
                  // Decision 0023 rule 4: the listener binds the wildcard of both families, so every local and
                  // loopback address on this port is this server.

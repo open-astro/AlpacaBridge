@@ -1799,6 +1799,8 @@ int main() {
         }
         fs::permissions("config", fs::perms::owner_all);
         EXPECT(failed);
+        rig.hooks->learned_at_connect(EditRig::learned_port("renamed"));
+        EXPECT(EditRig::stored("focuser", 9750).value("portPath", "") == "renamed");
         learn();
         EXPECT(EditRig::stored("focuser", 9750).value("portPath", "") == "retry");
     }

@@ -102,6 +102,7 @@ void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view displa
     schema.build_option = build_option;
     schema.fields = fields;
     schema.normalize = std::move(normalize);
+    if (type == DeviceType::Camera) schema.invalid_saved_index = -1;
     catalog.add(std::move(schema));
 }
 

@@ -66,6 +66,7 @@ void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view displa
     schema.fields = fields;
     schema.vendor_label = kPlayerOneLabel;
     schema.normalize = std::move(normalize);
+    if (type == DeviceType::Camera) schema.invalid_saved_index = -1;
     catalog.add(std::move(schema));
 }
 

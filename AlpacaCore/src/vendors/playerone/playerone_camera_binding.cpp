@@ -15,6 +15,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 
+#include <algorithm>
 #include <utility>
 
 #include "camera_identity_text.h"
@@ -51,18 +52,24 @@ void CameraBinding::remember(std::shared_ptr<const util::CameraClaim> held, cons
 PlayerOneCameraInfo CameraBinding::select(const std::vector<PlayerOneCameraInfo>& cameras) const {
     if (!valid_identity_text(serial))
         throw AlpacaException("Invalid saved Player One serial number", AlpacaError::NotConnected);
-    if (!serial.empty()) {
-        for (const auto& camera : cameras) {
-            if (camera.serial_number == serial) return camera;
-        }
-        throw AlpacaException("Player One camera " + name + " (serial " + serial + ") is not attached",
-                              AlpacaError::NotConnected);
+    auto selected = cameras.end();
+    if (serial.empty()) {
+        if (cameras.empty()) throw AlpacaException("No Player One cameras detected", AlpacaError::NotConnected);
+        if (index < 0 || index >= static_cast<int>(cameras.size()))
+            throw AlpacaException("Camera index out of range", AlpacaError::InvalidValue);
+        selected = cameras.begin() + index;
+    } else {
+        selected =
+            std::find_if(cameras.begin(), cameras.end(), [&](const auto& c) { return c.serial_number == serial; });
+        if (selected == cameras.end())
+            throw AlpacaException("Player One camera " + name + " (serial " + serial + ") is not attached",
+                                  AlpacaError::NotConnected);
     }
-    if (cameras.empty()) throw AlpacaException("No Player One cameras detected", AlpacaError::NotConnected);
-    if (index < 0 || index >= static_cast<int>(cameras.size())) {
-        throw AlpacaException("Camera index out of range", AlpacaError::InvalidValue);
-    }
-    return cameras[static_cast<std::size_t>(index)];
+    const auto& wanted = selected->serial_number;
+    if (!wanted.empty() &&
+        std::count_if(cameras.begin(), cameras.end(), [&](const auto& c) { return c.serial_number == wanted; }) > 1)
+        throw AlpacaException("Multiple Player One cameras report the same serial number", AlpacaError::NotConnected);
+    return *selected;
 }
 
 }  // namespace alpacacore::vendor::playerone

@@ -224,3 +224,32 @@ TEST_CASE("Player One keeps malformed SDK bytes out of learned config", "[player
     REQUIRE(rig.stored.back().has("cameraName"));
     CHECK(std::get<std::string>(*rig.stored.back().find_value("cameraName")) == "Main");
 }
+
+TEST_CASE("An invalid saved camera index cannot teach Player One or iCAM the first serial",
+          "[playerone][catalog][4329]") {
+    Cameras rig;
+    const auto& key = GENERATE(false, true) ? kPlayer : kIcam;
+    DeviceConfig config;
+    config.set("cameraIndex", GENERATE(std::int64_t{-1}, std::int64_t{1} << 32));
+    const auto saved = rig.catalog.normalize(key, config, Source::Persisted);
+    REQUIRE_FALSE(saved.warnings.empty());
+    auto camera = rig.catalog.bind(key, saved.config, 0, rig.context).driver;
+    REQUIRE(camera);
+    test::require_alpaca_error([&] { camera->set_connected(true); }, AlpacaError::InvalidValue);
+    CHECK(rig.sdk.open_count() == 0);
+    CHECK(rig.stored.empty());
+}
+
+TEST_CASE("Duplicate Player One hardware serials block both learning and reconnect", "[playerone][catalog][4329]") {
+    Cameras rig;
+    rig.sdk.set_serial("guide-18");
+    const auto config = GENERATE(false, true) ? pin("guide-18") : DeviceConfig{};
+    auto camera = rig.catalog.bind(kPlayer, config, 0, rig.context).driver;
+    REQUIRE(camera);
+    for (bool reversed : {false, true}) {
+        rig.sdk.set_listing(true, reversed);
+        test::require_alpaca_error([&] { camera->set_connected(true); }, AlpacaError::NotConnected);
+        CHECK(rig.sdk.open_count() == 0);
+        CHECK(rig.stored.empty());
+    }
+}
