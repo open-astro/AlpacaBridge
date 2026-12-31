@@ -196,8 +196,19 @@ int main() {
             }
             candidate["cameraIndex"] = 0;
             cj::prepare_edit(catalog, minimal, &saved, candidate);
+            auto repair_snapshot = minimal;
+            repair_snapshot["damagedSerial"] = true;
+            cj::prepare_edit(catalog, repair_snapshot, &saved, candidate);
+            expected["cameraIndex"] = saved.at("cameraIndex");
             try {
                 cj::prepare_edit(catalog, expected, &saved, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidOperation);
+            }
+            saved.erase("serialNumber");
+            try {
+                cj::prepare_edit(catalog, repair_snapshot, &saved, candidate);
                 EXPECT(false);
             } catch (const AlpacaException& error) {
                 EXPECT(error.error_code() == AlpacaError::InvalidOperation);

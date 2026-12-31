@@ -388,8 +388,9 @@ function showTab(tabName, options) {
 // One snapshot per edit. A later connect or a save from another tab can change
 // the slot before submission, even when the slot keeps its UniqueID.
 function captureCameraEdit(deviceType, vendor, config, descriptor) {
-    if (deviceType !== 'camera' || (config.serialNumber != null && typeof config.serialNumber !== 'string')) {
-        return undefined;
+    if (deviceType !== 'camera') return undefined;
+    if (config.serialNumber != null && typeof config.serialNumber !== 'string') {
+        return { original: { vendor, damagedSerial: true } };
     }
     const original = { vendor, serialNumber: config.serialNumber || '' };
     if (!original.serialNumber) {
@@ -407,10 +408,17 @@ function applyCameraEdit(edit, device, uniqueId, fields, values) {
     // Text inputs strip CR/LF. Preserve the original for validation until an
     // explicit edit. ZWO's picker supplies its own selection.
     const { vendor, serialNumber, cameraIndex } = edit.original;
+    if (edit.original.damagedSerial && device.vendor === vendor && device.deviceType === 'camera' && vendor !== 'zwo') {
+        // A malformed serial can render as an empty string or a stringified
+        // object. Neither it nor a prefilled index is an operator selection.
+        if (!edit.serialEdited) delete device.serialNumber;
+        if (!edit.indexEdited) delete device.cameraIndex;
+    }
     // Both manual and catalog controls can supply a zero default for a blank.
     // During repair only an explicit index may select the first camera.
     if (device.deviceType === 'camera' && device.vendor === vendor && vendor !== 'zwo' &&
-        cameraIndex !== undefined && (!Number.isInteger(cameraIndex) || cameraIndex < 0 || cameraIndex > 2147483647)) {
+        (edit.original.damagedSerial || (cameraIndex !== undefined &&
+            (!Number.isInteger(cameraIndex) || cameraIndex < 0 || cameraIndex > 2147483647)))) {
         const control = fields.find(field => field.configKey === 'cameraIndex');
         if (control && !String(values[control.id] ?? '').trim()) delete device.cameraIndex;
     }
@@ -4344,11 +4352,13 @@ document.getElementById('device-form').addEventListener('input', event => {
     if (indexFields.some(field => field.fieldId === event.target.id)) {
         event.target.dataset.userModified = 'true';
     }
-    if (event.target.dataset.clearsSerial || event.target.dataset.configKey === 'serialNumber') {
+    if (event.target.dataset.clearsSerial || ['serialNumber', 'cameraIndex'].includes(event.target.dataset.configKey)) {
         const edit = event.currentTarget.cameraEdit;
         if (edit && event.target.closest('[data-vendor]')?.dataset.vendor === edit.original.vendor &&
             event.target.closest('[data-device-type]')?.dataset.deviceType === 'camera') {
             edit.changed = true;
+            if (event.target.dataset.configKey !== 'serialNumber') edit.indexEdited = true;
+            else edit.serialEdited = true;
         }
     }
     if (event.target.dataset.clearsSerial) setFormValue(event.target.dataset.clearsSerial, '');
