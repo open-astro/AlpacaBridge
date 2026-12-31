@@ -5818,27 +5818,30 @@ private:
             return;
         }
         // The stop itself failed, so RA may still turn at the old rate: Tracking reads true until a poll shows RA at
-        // rest. Not with a running Dec offset: Tracking=false stops that one, and is a no-op once Tracking reads false.
+        // rest. Not with an armed duty rate: the duty worker drives RA on, and RA rests between its bursts.
         if (connected_ && dynamic_cast<const MotionSupersededError*>(&e) == nullptr && !axis_busy_locked(kAxisRa) &&
-            !dec_offset_running_) {
+            ra_duty_rate_deg_s_ == 0.0) {
             tracking_stop_unconfirmed_ = true;
             tracking_stop_unconfirmed_since_ = clock_.now();
             tracking_stop_unconfirmed_claim_ = motion_owner_.observe(util::MotionOwner::kPrimaryAxis);
         }
     }
 
-    // A Tracking=false whose stop-wait threw left tracking_ true. Once a poll
+    // A Tracking=false or a rate write (#4388) whose stop-wait threw left tracking_ true. Once a poll
     // measured after that throw shows the RA axis stopped, the stop did land:
     // Tracking must not read true for a stopped axis. Served from the polled
     // frame, never the board (decision 0010). Only while that stop still owns
     // RA: a newer motion command (its claim on RA) or a pulse, slew or
     // tracking restore holding RA stopped took the axis over, and settling
     // then would end the limit guard while a slew is set to restore tracking.
+    // Not while a DeclinationRate offset runs: only a Tracking=false stops it,
+    // and that is a no-op once Tracking reads false.
     void settle_unconfirmed_tracking_stop_locked() const {
         if (!tracking_stop_unconfirmed_ || !tracking_) {
             return;
         }
-        if (claim_lost_locked(tracking_stop_unconfirmed_claim_) || axis_busy_locked(kAxisRa) || restoring_tracking_) {
+        if (claim_lost_locked(tracking_stop_unconfirmed_claim_) || axis_busy_locked(kAxisRa) || restoring_tracking_ ||
+            dec_offset_running_) {
             return;
         }
         const auto reading = snapshot_.read();

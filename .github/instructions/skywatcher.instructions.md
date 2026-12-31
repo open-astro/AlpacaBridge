@@ -517,8 +517,9 @@ datagrams before each send so replies cannot get off-by-one.
   and keeps Tracking true when that stop fails. It is
   logged and raises nothing on Slewing. The same for a RightAscensionRate, TrackingRate or SiteLatitude write whose new
   start of RA is refused (#4388, `note_failed_ra_restart_locked()`); that write also raises its own error. When its stop
-  of RA fails, RA may still turn: Tracking stays true until a poll shows RA at rest, or until `Tracking=false` when a
-  DeclinationRate offset runs. Tests: `[goto-safety]`.
+  of RA fails, RA may still turn: Tracking stays true until a poll shows RA at rest. A poll settles nothing while a
+  DeclinationRate offset runs, which only a `Tracking=false` stops, nor after a rate write while a duty rate drives RA,
+  which rests between its bursts. Tests: `[goto-safety]`.
 - **AbortSlew must cancel the async slew body** (`slew_.cancel()`; the slot joins
   it when the next body starts or on disconnect) or the landing refinement
   re-slews after the abort. A cancelled body (AbortSlew, Unpark, disconnect)

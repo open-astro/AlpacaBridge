@@ -11485,15 +11485,57 @@ TEST_CASE("SkyWatcher async - a rate write whose RA stop fails keeps Tracking tr
         REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
         CHECK(rig.ra_tracks());
     }
-    SECTION("the wait runs out with a DeclinationRate offset: Tracking=false still stops Dec") {
-        REQUIRE(rig.call([&] { rig.driver->set_declination_rate(30.0); }) == 0);
-        rig.mount.hold_running(1, true);
-        CHECK(rig.call([&] { rig.driver->set_right_ascension_rate(3.0); }) != 0);
-        rig.mount.hold_running(1, false);
-        rig.run_for(2s);
-        CHECK(rig.driver->get_tracking());
+    SECTION("one refused stop of a duty-cycled RA: the bursts go on") {
+        REQUIRE(rig.call([&] { rig.driver->set_right_ascension_rate(0.99); }) == 0);
+        REQUIRE(rig.until([&] { return rig.mount.axis_running(1); }, 8s));
+        REQUIRE(rig.until([&] { return !rig.mount.axis_running(1); }, 8s));
+        rig.run_for(200ms);
+        rig.mount.reject_ramped_stops(1, 1);
+        CHECK(rig.call([&] { rig.driver->set_right_ascension_rate(0.991); }) != 0);
+        const int starts = rig.mount.start_count(1);
+        for (int i = 0; i < 40; ++i) {
+            rig.run_for(250ms);
+            CHECK(rig.driver->get_tracking());
+        }
+        CHECK(rig.mount.start_count(1) > starts);
+    }
+    rig.driver->set_connected(false);
+}
+
+// #4388: Tracking=false stops a DeclinationRate offset, and does nothing once Tracking reads false. So a poll that sees
+// RA at rest after a failed stop does not turn Tracking off while the offset runs.
+TEST_CASE("SkyWatcher async - Tracking=false stops the Dec offset after an RA stop that failed (#4388)",
+          "[skywatcher][async][goto-safety]") {
+    enum class Offset : std::uint8_t { BeforeRateWrite, AfterRateWrite, BeforeTrackingOff };
+    const auto offset = GENERATE(Offset::BeforeRateWrite, Offset::AfterRateWrite, Offset::BeforeTrackingOff);
+    CAPTURE(static_cast<int>(offset));
+    GotoRig rig;
+    const auto start_offset = [&] { REQUIRE(rig.call([&] { rig.driver->set_declination_rate(30.0); }) == 0); };
+    if (offset != Offset::AfterRateWrite) start_offset();
+    rig.mount.hold_running(1, true);
+    CHECK(rig.call([&] {
+        if (offset == Offset::BeforeTrackingOff) {
+            rig.driver->set_tracking(false);
+        } else {
+            rig.driver->set_right_ascension_rate(3.0);
+        }
+    }) != 0);
+    if (offset == Offset::AfterRateWrite) start_offset();
+    rig.mount.hold_running(1, false);
+    rig.run_for(2s);
+    REQUIRE(rig.mount.axis_running(2));
+    CHECK(rig.driver->get_tracking());
+    SECTION("Tracking=false") {
         REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
         CHECK_FALSE(rig.mount.axis_running(2));
+        CHECK_FALSE(rig.driver->get_tracking());
+    }
+    SECTION("DeclinationRate = 0: nothing turns, so Tracking reads false") {
+        REQUIRE(rig.call([&] { rig.driver->set_declination_rate(0.0); }) == 0);
+        rig.run_for(1s);
+        CHECK_FALSE(rig.driver->get_tracking());
+        REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
+        CHECK(rig.ra_tracks());
     }
     rig.driver->set_connected(false);
 }
