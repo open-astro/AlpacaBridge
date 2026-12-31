@@ -477,9 +477,11 @@ void run_config_file_comments_and_refusals() {
         EXPECT(!repaired.config.contains("cameraName"));
         EXPECT(any_warning_contains(repaired.warnings, "cameraName"));
         pinned["serialNumber"] = 42;
+        pinned.erase("cameraIndex");
         const auto malformed = persisted_attempt(pinned, "Camera");
         EXPECT(malformed.listed);
-        EXPECT(malformed.config.is_object() && malformed.config.at("serialNumber").is_string());
+        EXPECT(malformed.config.is_object() && !malformed.config.contains("serialNumber"));
+        EXPECT(malformed.config.is_object() && malformed.config.at("cameraIndex") == -1);
         EXPECT(any_warning_contains(malformed.warnings, "serialNumber"));
 #else
         EXPECT(!saved.listed);
