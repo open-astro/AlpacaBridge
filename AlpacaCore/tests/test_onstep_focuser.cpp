@@ -315,6 +315,24 @@ TEST_CASE("OnStep Focuser Driver - a Move whose replies are lost reads moving un
     driver->set_connected(false);
 }
 
+// The :GE# after an unreadable reply names a refusal, so the focuser does not read moving (#3922).
+TEST_CASE("OnStep Focuser Driver - a Move with an unreadable reply and an error code is refused",
+          "[onstep][focuser][unit]") {
+    Controller controller;
+    auto driver = controller.focuser();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->goto_reply = "?";
+        controller.state->ge_code = "05#";
+    }
+    require_alpaca_error([&] { driver->move(11000); }, AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_is_moving());
+    driver->set_connected(false);
+}
+
 // A '0' is a refusal, also when the :GE# that names its reason is lost (#3922).
 TEST_CASE("OnStep Focuser Driver - a refused move whose reason is lost does not read moving",
           "[onstep][focuser][unit]") {

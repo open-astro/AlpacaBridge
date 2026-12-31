@@ -682,9 +682,12 @@ TEST_CASE("SkyWatcher state - a Tracking write that takes RA from a jog ends the
         rig.call([&] { rig.driver->set_tracking(true); });
     }
     rig.call([&] { rig.driver->move_axis(0, 1.0); });
+    auto& book = rig.driver->move_axis_leases();
+    book.note_move_axis("client-1", 0, 1.0, std::chrono::steady_clock::now(), book.generation());
     REQUIRE(rig.mount.axis_in_goto(2) == write.over_goto);
     rig.call([&] { rig.driver->set_tracking(write.tracking); });
     CHECK(rig.until([&] { return rig.idle(); }, 2s));
+    CHECK_FALSE(book.move_axis_running());  // else the client's lease stops the drive when it ends (#2856)
     rig.run_for(8s);
     CHECK(rig.slewing_error().empty());
     CHECK(rig.driver->get_tracking() == write.tracking);
@@ -2214,6 +2217,31 @@ TEST_CASE("SkyWatcher state - a refused RA jog over a tracking mount turns Track
     rig.call([&] { rig.driver->set_tracking(true); });
     CHECK(rig.ra_tracks());
     rig.driver->set_connected(false);
+}
+
+// The stop of the refused start is for Dec only: RA tracks on, so Tracking still reads true.
+TEST_CASE("SkyWatcher state - a refused Dec jog over a tracking mount leaves RA tracking (#3921)",
+          "[skywatcher][async][moveaxis]") {
+    Rig rig;
+    rig.call([&] { rig.driver->set_tracking(true); });
+    REQUIRE(rig.ra_tracks());
+    rig.mount.reject_start_motion(2, 1);
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->move_axis(1, 1.0); }); }) != 0);
+    rig.run_for(1s);
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+// The value outlives the session (decision 0019), so only the connection check keeps the getter from answering it.
+TEST_CASE("SkyWatcher state - SiteElevation is NotConnected after a disconnect, also when it was set",
+          "[skywatcher][async]") {
+    Rig rig;
+    rig.driver->set_site_elevation(250.0);
+    CHECK(rig.driver->get_site_elevation() == 250.0);
+    rig.driver->set_connected(false);
+    CHECK(error_code_of([&] { (void)rig.driver->get_site_elevation(); }) == alpacacore::AlpacaError::NotConnected);
 }
 
 // #3921: the renewal stopped the old jog and the board refused the new one, so no jog is left and Slewing says so.

@@ -587,6 +587,7 @@ TEST_CASE("OnStep Telescope Driver - SiteElevation throws InvalidOperation until
     unset->set_site_elevation(250.0);
     CHECK(unset->get_site_elevation() == 250.0);
     unset->set_connected(false);
+    require_alpaca_error([&] { (void)unset->get_site_elevation(); }, alpacacore::AlpacaError::NotConnected);
 
     alpacacore::vendor::onstep::ConnectionInfo conn;
     conn.type = alpacacore::vendor::onstep::ConnectionType::Network;
@@ -5802,6 +5803,29 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis cap stop the mount ignores is se
     CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
     fake.advance(std::chrono::seconds(30));
     CHECK(fake.count(":Qe#") == 3);  // no further retry from the cap
+    driver->set_connected(false);
+}
+
+// #4029: the mount ignored the cap's stop, so the one the Disconnect sends proves nothing either.
+TEST_CASE("OnStep Telescope Driver - a Disconnect after a MoveAxis cap stop the mount ignored owes the stop",
+          "[onstep][telescope][unit][goto-safety]") {
+    MoveAxisFake fake(true);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    fake.guide_active->store(true);  // the mount keeps moving through every stop
+    fake.start_move(*driver, 0, 1.0);
+    for (int i = 0; i < 8; ++i) {
+        fake.advance(std::chrono::seconds(7));  // 56 s
+    }
+    fake.advance(std::chrono::seconds(4));  // 60 s: the cap's first stop
+    REQUIRE(fake.count(":Qe#") >= 1);
+    const auto stops = fake.count(":Q#");
+    driver->set_connected(false);
+    CHECK(fake.count(":Q#") == stops);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(fake.count(":Q#") == stops + 1);
     driver->set_connected(false);
 }
 

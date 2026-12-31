@@ -1224,8 +1224,8 @@ TEST_CASE(
     REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(10000)));
     clock.advance(std::chrono::milliseconds(2000));  // the end-of-pulse stop ramps on after IsPulseGuiding drops
     clock.wait_for_woken_settled(kRendezvous);
-    CHECK(mount.axis_running(1) == live);      // stopped, or handed back to tracking
-    CHECK(mount.axis_running(2));              // the Dec jog survives the pulse
+    CHECK(mount.axis_running(1) == live);  // stopped, or handed back to tracking
+    CHECK(mount.axis_running(2));          // the Dec jog survives the pulse
     driver->move_axis(1, 0.0);
     driver->set_connected(false);
 }
@@ -10975,6 +10975,11 @@ TEST_CASE("SkyWatcher async - after a jog, a pulse on the axis the GOTO still dr
         CHECK(code == alpacacore::AlpacaError::InvalidOperation);
         CHECK(mount.stop_count(2) == stops);
         CHECK(mount.axis_running(2));
+    }
+    SECTION("a DeclinationRate, which waits for that axis") {
+        driver->set_declination_rate(10.0);
+        CHECK(mount.stop_count(2) == stops);
+        CHECK(mount.axis_in_goto(2));
     }
     SECTION("the end of the jog") {
         driver->move_axis(0, 0.0);

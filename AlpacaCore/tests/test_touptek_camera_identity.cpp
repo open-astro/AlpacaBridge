@@ -314,9 +314,23 @@ TEST_CASE("ToupTek thermal switch - Auto or a camera with no serial number store
         index = 1;
         rig.fake.serials["id-main"] = "";
     }
+    SECTION("a serial number that names no camera") {
+        index = 1;
+        rig.fake.serials["id-main"] = "0000";
+    }
     auto heater = rig.bind(kSwitch, thermal_config(index));
     heater->set_connected(true);
     CHECK(rig.stored.empty());
+}
+
+TEST_CASE("ToupTek thermal switch - an entry for camera index 0 stores its serial number",
+          "[touptek][switch][unit][fakesdk]") {
+    Rig rig;
+    rig.swap_order();  // the camera with a heater is the first one
+    auto heater = rig.bind(kSwitch, thermal_config(0));
+    heater->set_connected(true);
+    REQUIRE(rig.stored.size() == 1);
+    CHECK(text(rig.stored.front(), "serialNumber") == "TPMAIN22");
 }
 
 TEST_CASE("ToupTek thermal switch - a serial number that could not be saved is saved by the next connect",
@@ -397,6 +411,24 @@ TEST_CASE("ToupTek and Altair refuse another camera's serial on save and clear a
     CHECK(text(learned, "serialNumber") == "TPGUIDE1");
     CHECK(text(learned, "cameraName") == "G3M662C");
     saved.driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek and Altair keep a stored serial that only a failed entry shares while another camera is in use",
+          "[catalog][camera][touptek][altair][unit][fakesdk][4333]") {
+    Rig rig;
+    const auto key = camera_brand(rig);
+    CAPTURE(key.vendor);
+    const auto guide = camera_config(1, "TPGUIDE1", "G3M662C");
+    const auto camera = camera_config(0, "TPMAIN22", "ATR2600M");
+    // Entry 5 has the serial too, but it never registered a driver, so no device holds that serial.
+    const std::vector<PeerEntry> peers{{3, guide}, {4, camera}, {5, camera}};
+    const BindContext startup{Source::Persisted, peers};
+    const auto other = rig.catalog.bind(key, guide, 3, startup);
+    REQUIRE(other.driver);
+    const auto kept = rig.catalog.bind(key, camera, 4, startup);
+    REQUIRE(kept.driver);
+    CHECK(kept.erased.empty());
+    CHECK(kept.warnings.empty());
 }
 
 TEST_CASE("ToupTek and Altair reserve a serial across saves with the same peer snapshot",

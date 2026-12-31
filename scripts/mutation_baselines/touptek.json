@@ -2266,5 +2266,215 @@
       42,
       "((void)(link_), false)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 649,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!handle) return {};",
+    "classification": "skipped-gap",
+    "reason": "It differs only for a camera that closed between the listing and this read. The end iterator then has no defined value to compare."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 649,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!handle) return {};",
+    "classification": "skipped-gap",
+    "reason": "The listing then shows no serial for a camera another device holds. The camera is still opened by its id."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 938,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "serials_.erase(handle);",
+    "classification": "skipped-gap",
+    "reason": "A stale serial then stays in the map. It differs only when the SDK gives a later open of another camera the same handle value, and that open reads its serial again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 938,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "serials_.erase(handle);",
+    "classification": "skipped-gap",
+    "reason": "A stale serial then stays in the map. It differs only when the SDK gives a later open of another camera the same handle value, and that open reads its serial again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 165,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (binding_.claims && !binding_.serial.empty()) (void)binding_.claims->claim(this, binding_.serial);",
+    "classification": "skipped-gap",
+    "reason": "The claim at construction reserves the camera of a bound entry before its first connect. The connect claims it again.",
+    "identity": [
+      1,
+      13,
+      0,
+      28,
+      "((void)(binding_.claims), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 165,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (binding_.claims && !binding_.serial.empty()) (void)binding_.claims->claim(this, binding_.serial);",
+    "classification": "skipped-gap",
+    "reason": "The claim at construction reserves the camera of a bound entry before its first connect. The connect claims it again.",
+    "identity": [
+      1,
+      33,
+      0,
+      56,
+      "((void)(binding_.serial), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 165,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (binding_.claims && !binding_.serial.empty()) (void)binding_.claims->claim(this, binding_.serial);",
+    "classification": "skipped-gap",
+    "reason": "The claim at construction reserves the camera of a bound entry before its first connect. The connect claims it again.",
+    "identity": [
+      1,
+      13,
+      0,
+      28,
+      "((void)(binding_.claims), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 165,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (binding_.claims && !binding_.serial.empty()) (void)binding_.claims->claim(this, binding_.serial);",
+    "classification": "skipped-gap",
+    "reason": "The claim at construction reserves the camera of a bound entry before its first connect. The connect claims it again.",
+    "identity": [
+      1,
+      33,
+      0,
+      56,
+      "((void)(binding_.serial), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 572,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (binding_.claims && binding_.serial.empty()) binding_.claims->release(this);",
+    "classification": "skipped-gap",
+    "reason": "It differs only when the first connect of an entry without a claim book fails after its open.",
+    "identity": [
+      1,
+      32,
+      0,
+      55,
+      "((void)(binding_.serial), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 589,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const std::string stored_name = toup_camera_name_valid(name) ? name : std::string();",
+    "classification": "skipped-gap",
+    "reason": "It differs only for a model name with control characters or more than 64 characters, which no SDK listing has shown."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 593,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!identity_unsaved_ || !binding_.on_identity_learned) return;",
+    "classification": "skipped-gap",
+    "reason": "The callback or claim book is always set where the catalog builds the driver, and an empty one is an empty function call with no defined result to compare."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 2073,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return camera.name == binding_.camera_name;",
+    "classification": "skipped-gap",
+    "reason": "Before the first connect the listing then stands in with the first camera or with none. The connect reads the information of its own camera."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 2073,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return camera.name == binding_.camera_name;",
+    "classification": "skipped-gap",
+    "reason": "Before the first connect the listing then stands in with the first camera or with none. The connect reads the information of its own camera."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 2075,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "slot = static_cast<std::size_t>(same - cameras.begin());",
+    "classification": "skipped-gap",
+    "reason": "Before the first connect the listing then stands in with the first camera. The connect reads the information of its own camera."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 2233,
+    "mutator": "cxx_assign_const",
+    "line": "binding.camera_index = camera_index;",
+    "classification": "skipped-gap",
+    "reason": "This overload opens the vendor SDK itself, which a unit case cannot do. The overload with an injected SDK is covered.",
+    "identity": [
+      2,
+      26,
+      0,
+      27,
+      "= 42;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_listing.cpp",
+    "at": 35,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (!vendor::touptek::toup_serial_names_a_camera(serial)) serial.clear();",
+    "classification": "misreport",
+    "reason": "killed by the alpacacore_touptek_c_api_tests case for the serial \"0000\" of an open camera, a binary the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 51,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (store) {",
+    "classification": "skipped-gap",
+    "reason": "The callback or claim book is always set where the catalog builds the driver, and an empty one is an empty function call with no defined result to compare."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 497,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (busy_after_open_locked()) return deferred_target_.has_value();",
+    "classification": "skipped-gap",
+    "reason": "The return value then says wrongly whether a move is held while the wheel is busy after an open. Position reads -1 in that time either way."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 497,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (busy_after_open_locked()) return deferred_target_.has_value();",
+    "classification": "skipped-gap",
+    "reason": "The return value then says wrongly whether a move is held while the wheel is busy after an open. Position reads -1 in that time either way."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 194,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "std::string serial_number = binding_.serial.empty() ? sdk.get_serial_number(handle) : opened.serial;",
+    "classification": "skipped-gap",
+    "reason": "The serial then comes from the open instead of the SDK. For an entry without a stored serial it is empty, so the entry learns none until the next connect."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 653,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!serial_unsaved_ || !binding_.on_serial_learned) return;",
+    "classification": "skipped-gap",
+    "reason": "The callback or claim book is always set where the catalog builds the driver, and an empty one is an empty function call with no defined result to compare."
   }
 ]
