@@ -1671,8 +1671,6 @@ function setEditMode(isEditing, name = '') {
             delete form.dataset.originalDeviceNumber;
             delete form.dataset.originalUniqueId;
             delete form.dataset.originalCameraSerial;
-            delete form.dataset.originalCameraName;
-            delete form.dataset.originalCameraVendor;
             const deviceNumberInput = document.getElementById('device-number');
             if (deviceNumberInput) {
                 delete deviceNumberInput.dataset.userModified;
@@ -1986,17 +1984,9 @@ async function startEditDevice(device) {
         form.dataset.originalDeviceNumber = String(device.DeviceNumber);
         // An edit opened before a camera first connects must not overwrite the serial it learns meanwhile.
         delete form.dataset.originalCameraSerial;
-        delete form.dataset.originalCameraName;
-        delete form.dataset.originalCameraVendor;
         if (deviceType === 'camera' && descriptor?.fields?.some(field => field.key === 'serialNumber') &&
             (config.serialNumber == null || typeof config.serialNumber === 'string')) {
             form.dataset.originalCameraSerial = config.serialNumber || '';
-            // ZWO has its own identity controls. Otherwise keep the learned model with its serial.
-            if (vendor !== 'zwo' && config.serialNumber && typeof config.cameraName === 'string' &&
-                descriptor.fields.some(field => field.key === 'cameraName')) {
-                form.dataset.originalCameraName = config.cameraName;
-                form.dataset.originalCameraVendor = vendor;
-            }
         }
         // Decision 0018: an edit removes the entry and adds it again, so it sends
         // the device's stored ID back to keep its UniqueID (and a rotator's offset).
@@ -5432,11 +5422,6 @@ document.getElementById('device-form').addEventListener('submit', async function
     };
     try {
         const isEditing = this.dataset.editing === 'true';
-        if (isEditing && this.dataset.originalCameraName && normalizedType === 'camera' &&
-            deviceData.vendor === this.dataset.originalCameraVendor && deviceData.serialNumber &&
-            deviceData.serialNumber === this.dataset.originalCameraSerial) {
-            deviceData.cameraName = this.dataset.originalCameraName;
-        }
         if (isEditing && this.dataset.originalUniqueId) {
             deviceData.uniqueId = this.dataset.originalUniqueId;
         }

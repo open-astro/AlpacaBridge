@@ -3578,6 +3578,26 @@ public:
 
     const nlohmann::json* entry() const { return entry_ ? &*entry_ : nullptr; }
 
+    // Keep the latest learned model even if a connect completed after the form was opened.
+    // A malformed stored label must not prevent the edit from repairing the entry.
+    void retain_camera_name(nlohmann::json& config, const CameraIdentity& expected) const {
+        if (config.contains("cameraName") || !entry_ || expected.serial.empty() ||
+            catalog_json::get_string(config, "deviceType") != "camera" ||
+            catalog_json::get_string(config, "serialNumber") != expected.serial ||
+            catalog_json::get_string(config, "vendor") != catalog_json::get_string(*entry_, "vendor"))
+            return;
+        const auto name = entry_->find("cameraName");
+        if (name == entry_->end() || !name->is_string()) return;
+        const alpacacore::catalog::DeviceKey key{catalog_json::get_string(*entry_, "vendor"),
+                                                 alpacacore::DeviceType::Camera};
+        const auto view = router_.catalog_.describe(key);
+        if (!view) return;
+        const auto label = catalog_json::config_from_json({{"cameraName", *name}}, view->fields);
+        if (label.has("cameraName") &&
+            !router_.catalog_.normalize(key, label, alpacacore::catalog::Source::Api).rejection)
+            config["cameraName"] = *name;
+    }
+
     // The new device, with the config `now`, is registered: forgets the old one and returns its driver. The caller
     // stores the new entry and saves, then releases its reference after its DeviceEdit has ended.
     std::shared_ptr<alpacacore::AlpacaDriver> replaced(const nlohmann::json& now) {
@@ -3701,6 +3721,7 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
 
         std::optional<DeviceBeingReplaced> old_device;
         if (replaces) old_device.emplace(*this, *replaces, expected_camera);
+        if (expected_camera) old_device->retain_camera_name(config, *expected_camera);
         // Issue #4033: what a client wrote since this call began, for the new driver; add_or_replace() has the rest.
         persisted_store_->apply_kept_edits(config);
 
@@ -4647,6 +4668,17 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
         if (auto view = catalog_.describe(key)) {
             nlohmann::json prepared =
                 with_object_record_entries(without_unknown_alignment_mode(config, view->fields), view->fields);
+            // Keep the entry editable when a damaged index would otherwise fail JSON conversion.
+            // The field's sentinel is outside its range so normalization still issues a warning.
+            if (source == ConfigSource::Persisted) {
+                for (const auto& field : view->fields) {
+                    if (!field.invalid_saved_index) continue;
+                    const auto value = prepared.find(field.key);
+                    if (value != prepared.end() && !value->is_null() && !is_readable_integer(*value)) {
+                        *value = *field.invalid_saved_index;
+                    }
+                }
+            }
             if (view->forget_dropped_selectors && source == ConfigSource::Persisted) {
                 for (const std::string& dropped : drop_unreadable_selectors(prepared, view->fields)) {
                     util::log_warning(persisted_device_subject(vendor, device_type_str, device_number) +

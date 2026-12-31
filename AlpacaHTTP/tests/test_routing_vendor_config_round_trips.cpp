@@ -468,6 +468,19 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
 
 #ifdef ALPACACORE_ENABLE_PLAYERONE
     {
+        // case: invalid saved Player One and iCAM indices stay editable without selecting camera zero
+        for (const char* vendor : {"playerone", "ioptron"}) {
+            for (const auto& index : nlohmann::json::array({"1", true, 1.5})) {
+                const nlohmann::json entry = {
+                    {"vendor", vendor}, {"deviceType", "camera"}, {"deviceNumber", 9611}, {"cameraIndex", index}};
+                const auto saved = persisted_attempt(entry, "Camera");
+                EXPECT(saved.listed);
+                EXPECT(any_warning_contains(saved.warnings, "cameraIndex"));
+                EXPECT(roundtrip_config(router, entry, "Camera", 9611).is_null());
+            }
+        }
+    }
+    {
         // playerone / camera — full round-trip (previous test was configure-only).
         const auto cfg = roundtrip_config(router,
                                           {{"vendor", "playerone"},
@@ -481,6 +494,18 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
         EXPECT(cfg.value("cameraIndex", -1) == 3);
         EXPECT(cfg.value("serialNumber", "") == " SN-9611 ");
         EXPECT(cfg.value("cameraName", "") == "Player One");
+        nlohmann::json edit = {
+            {"vendor", "playerone"},
+            {"deviceType", "camera"},
+            {"deviceNumber", 9611},
+            {"cameraIndex", 3},
+            {"serialNumber", " SN-9611 "},
+            {"replaces", {{"deviceType", "camera"}, {"deviceNumber", 9611}, {"serialNumber", " SN-9611 "}}}};
+        const auto unchanged = roundtrip_config(router, edit, "Camera", 9611);
+        EXPECT(unchanged.is_object() && unchanged.value("cameraName", "") == "Player One");
+        edit["serialNumber"] = "replacement";
+        const auto changed = roundtrip_config(router, edit, "Camera", 9611);
+        EXPECT(changed.is_object() && !changed.contains("cameraName"));
         remove_device(router, "playerone", "camera", 9611);
     }
     {
