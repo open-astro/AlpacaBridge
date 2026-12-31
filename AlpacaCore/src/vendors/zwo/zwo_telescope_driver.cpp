@@ -4769,6 +4769,9 @@ private:
     mutable bool timezone_valid_;
 
     std::array<bool, 2> manual_axis_slewing_;
+    // #4029: per axis, the running jog had an earlier time limit whose stop no check has verified; mutex_. Read it with
+    // limit_stop_unverified_locked().
+    std::array<bool, 2> limit_stop_unverified_{};
     std::array<std::optional<bool>, 2> manual_axis_tracking_restore_;
     // #3921, under mutex_: the jog ends that still put Tracking back (begin_tracking_restore_locked()), and the state
     // that the newest of them, or a client Tracking write since, leaves behind.
@@ -4904,9 +4907,6 @@ private:
                                                    {"ZWO PulseGuide (Dec)", pulse_generation_[1], clock_}};
     util::AsyncOperation teardown_slot_{"ZWO disconnect", teardown_generation_, clock_};
     // #2651, #3304: the MoveAxis cap of each axis; cancelled when the link drops (a const path).
-    // #4029: per axis, the running jog had an earlier time limit whose stop no check has verified; mutex_. Read it with
-    // limit_stop_unverified_locked().
-    std::array<bool, 2> limit_stop_unverified_{};
     mutable util::MoveAxisCap move_axis_cap_{"ZWO", clock_, "the driver stopped it"};
     // open-astro#2419: the host clock re-sync (run_clock_resync()); started and joined under transition_mutex_.
     mutable util::AsyncOperation clock_resync_slot_{"ZWO clock re-sync", clock_resync_generation_, clock_};

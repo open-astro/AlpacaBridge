@@ -861,7 +861,7 @@ private:
         const AxisStops stops = axis_stops_locked();
         for (int axis = 0; axis < 2; ++axis) {
             // #4029: the time limit's stop is not verified, so the mount can ignore the one below too.
-            if (jog_[static_cast<std::size_t>(axis)] && move_axis_cap_.stop_begun(axis)) relink_stop_.owe();
+            if (limit_stop_unverified_locked(axis)) relink_stop_.owe();
         }
         published_connected_ = false;
         connected_ = false;
@@ -4230,6 +4230,8 @@ private:
         at_home_ = false;
         rates_.release_axes(bit);
         rates_.users[slot] = static_cast<std::uint8_t>(rates_.users[slot] | bit);
+        // #4029: the old jog runs on when this move cannot be sent, and the new cap does not know the old one's stop.
+        limit_stop_unverified_[index] = limit_stop_unverified_locked(axis);
         jog_[index] = true;
         jog_rate_[index] = rate;
         // Armed before the rate command (#2651): the cap owns the move from its first byte.
@@ -4268,6 +4270,7 @@ private:
                 throw_reply_failure_locked(moved, "MoveAxis");
             }
             jog_start.confirm();
+            limit_stop_unverified_[index] = false;  // a new motion: the stop of the old limit is not for it
         } catch (const AlpacaException& e) {
             // The wire outcome is not known, so jog_[index] stays set and the axis stays jogging for PulseGuide until
             // a stop, the cap, or the loss or disconnect (cancel_session_work_locked()) ends both.
@@ -4392,6 +4395,12 @@ private:
     }
 
     // ── The MoveAxis cap (util::MoveAxisCap, #2651) ──
+
+    // #4029: the time limit of the jog on `axis` has begun a stop that no check has verified. Under mutex_.
+    bool limit_stop_unverified_locked(int axis) const {
+        const auto index = static_cast<std::size_t>(axis);
+        return jog_[index] && (limit_stop_unverified_[index] || move_axis_cap_.stop_begun(axis));
+    }
 
     // True while the cap body's jog still owns its axis: connected, not cancelled or superseded, the axis still
     // jogging. Under mutex_.
@@ -4941,6 +4950,9 @@ private:
     std::array<Direction, 2> pulse_direction_{};             // of the pulse that owes the turn-off
     std::array<bool, 2> jog_{};
     std::array<double, 2> jog_rate_{};
+    // #4029: per axis, the running jog had an earlier time limit whose stop no check has verified; mutex_. Read it with
+    // limit_stop_unverified_locked().
+    std::array<bool, 2> limit_stop_unverified_{};
     std::optional<bool> tracking_before_move_;
     int expected_mme_ = 0;  // MME frames the driver's own :Q# will cause (B.4)
     util::HoldWindow expected_mme_window_;

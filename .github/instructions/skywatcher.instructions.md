@@ -201,7 +201,9 @@ datagrams before each send so replies cannot get off-by-one.
     `MoveAxis(axis, 0)` with no thread, a pulse that ends on a faulted link. A stop of Dec that fails stays owed
     (`dec_stop_`) and joins the stored error. The time limit of an RA MoveAxis alone leaves the offset running (#4048
     below). When a newer command takes RA alone from a restore, the restore still starts the offset while Dec is its own
-    (`start_owed_dec_offset_locked()`), because an RA command never does. `dec_offset_running_` goes false where a goto,
+    (`start_owed_dec_offset_locked()`), because an RA command never does. A refusal there is only logged: RA is the
+    newer command's, so the restore must not end as one that left RA stopped. A goto whose stop of Dec throws leaves
+    that stop owed (`dec_stop_`), because the offset may still turn Dec. `dec_offset_running_` goes false where a goto,
     a jog or a pulse that runs on takes Dec, so `dec_offset_missing_locked()` sees an offset that nothing puts back and
     the same `DeclinationRate` or `Tracking=true` again starts it.
   - *RA with a commanded rate of zero has no rate to change in place.* After a Dec jog ended a goto, RA stands still or
@@ -250,7 +252,10 @@ datagrams before each send so replies cannot get off-by-one.
   (`tracking_off_pending_`): it takes RA, and the older wait ends as superseded. An older restore that lost Dec only
   leaves Dec to the newer command. Consequences:
   - A `RightAscensionRate`, `TrackingRate`, `DeclinationRate` or `SiteLatitude` write while a `Tracking=false` waits for
-    RA is stored and sends nothing (`tracking_effectively_on_locked()`): its start would take RA from that wait.
+    RA is stored and sends nothing (`tracking_effectively_on_locked()`): its start would take RA from that wait. When
+    that `Tracking=false` fails, Tracking stays on, and it applies the DeclinationRate offset of the write to Dec
+    (`dec_write_`, `apply_dec_write_locked()`), unless a newer command has Dec.
+  - A Sync that takes RA from a waiting `Tracking=false` starts no tracking after its write: Tracking reads false.
   - During a GOTO, Park or FindHome that has RA, `Tracking=false` sends nothing. A Park and a FindHome end with Tracking
     off, so the motion goes on to its end. On a faulted link the stop goes out and ends the motion (#2068).
   - `Tracking=true` while Tracking reads true is a repeated value (clients send it as a keep-alive). During a FindHome it
@@ -271,6 +276,16 @@ datagrams before each send so replies cannot get off-by-one.
     start on Dec settles it. A command that takes Dec and cannot stop it (a PulseGuide, a Sync) does not: `dec_stop_`
     stays set, whatever its claim reads. The limit guard runs while the offset runs, whatever Tracking reads
     (`drive_moves_locked()`).
+  - A `RightAscensionRate`, `TrackingRate` or `SiteLatitude` write that turns RA round, or changes its speed mode, stops
+    RA and starts it again (#4388, `note_failed_ra_restart_locked()`). When the board refuses that start, the write
+    raises its own error (`Slewing` raises nothing), Tracking reads false, the offset stops, and `Tracking=true` starts
+    RA again. When the stop itself fails, RA may still turn: Tracking stays true until a poll shows RA at rest
+    (`ra_stop_`), and the offset of the write still goes to Dec. Not over an armed duty rate, because the duty worker
+    drives RA on and RA rests between its bursts. A Dec MoveAxis that ended a goto owes the start of RA, so a refused
+    write under it leaves Tracking on. A goto, Park or FindHome that failed, and whose stop after that failed too, sets
+    `ra_stop_` as well.
+  - No poll turns Tracking false while a DeclinationRate offset runs, because the offset ends with `Tracking=false`. An
+    offset whose own stop is owed (`dec_stop_`) does not hold Tracking true.
   - When RA tracks and the start of the DeclinationRate offset fails, the call throws, `tracking_` stays true and
     `dec_offset_running_` goes false. `Tracking=true` or the same `DeclinationRate` again is then no repeated value
     (`dec_offset_missing_locked()`): it starts the offset, or throws again, and leaves RA alone. A stop of Dec is owed

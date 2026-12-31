@@ -1728,11 +1728,16 @@ public:
     // drives the other, as a MoveAxis stop then does, else its own. #4068: both too for the last of two jogs that took
     // over a GOTO, which the hand controller may still run, unless that would cut a pulse on the other axis: the check
     // that follows stops what still moves after the pulse. #3921: and while the other axis may still run from a stop
-    // that the mount never answered (unstopped_axes_). Under mutex_.
+    // that the mount never answered, also under a pulse, which does not end that motion. Under mutex_.
     std::uint8_t cap_stop_axes_locked(int axis) const {
-        return (tracking_restore_due_ || unstopped_axes_ != 0) && !jogs_or_pulses_locked(1 - axis)
+        return may_run_unstopped_locked(1 - axis) || (tracking_restore_due_ && !jogs_or_pulses_locked(1 - axis))
                    ? util::MotionOwner::kBothAxes
                    : util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis);
+    }
+
+    // #3921: `axis` may run on from a stop that the mount never answered (unstopped_axes_). Under mutex_.
+    bool may_run_unstopped_locked(int axis) const {
+        return (unstopped_axes_ & util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis)) != 0;
     }
 
     bool jogs_or_pulses_locked(int axis) const {
@@ -2770,9 +2775,11 @@ public:
         // A rate 0 on one axis alone would leave the other moving after Slewing reads false.
         // #3306: so does a stop while a GOTO or FindHome that a jog took one axis from still drives the other.
         // #3921: so does one after a stop of both axes that got no answer. It ends the check that would have sent that
-        // stop again; once the check gave up, a jog or a pulse of the other axis runs on.
+        // stop again; once the check gave up, a jog or a pulse of the other axis runs on, unless that axis may still
+        // run from such a stop: a pulse does not end that motion.
         const bool unstopped =
-            relink_stop_.stop_unanswered() && (abort_verify_.running() || !jogs_or_pulses_locked(1 - axis));
+            may_run_unstopped_locked(1 - axis) ||
+            (relink_stop_.stop_unanswered() && (abort_verify_.running() || !jogs_or_pulses_locked(1 - axis)));
         const bool stop_goto = !moving && (motion_owner_.slew_running() || goto_axes_ != 0 || unstopped);
         const bool verify_stop = stop_goto && motion_to_verify_locked();
         // Supersedes a slew body in flight; it is not joined. A stop of one axis claims below, once it was answered.

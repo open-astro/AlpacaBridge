@@ -1118,7 +1118,8 @@ public:
                 anchor_model_locked();  // continuous anchor: no position jump on a rate change
             }
             // #4048: a zero stops an offset in any state. While a Tracking=false waits for RA the rate is only stored:
-            // that write ends the offset itself.
+            // that write ends the offset itself, or applies the rate when it fails.
+            dec_write_ = motion_owner_.observe(axis_bit(kAxisDec));
             if (tracking_effectively_on_locked() ||
                 (rate == 0.0 && tracking_off_pending_ == 0 && dec_offset_moves_locked())) {
                 apply_dec_rate_offset_locked(lock, /*defer_motion=*/busy);
@@ -1147,6 +1148,22 @@ public:
     }
 
     void set_tracking(bool tracking) override {
+        const auto dec_duty_rate = [this] {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            return dec_duty_rate_deg_s_;
+        };
+        const double before = dec_duty_rate();
+        try {
+            write_tracking(tracking);
+        } catch (...) {
+            // A Tracking=false that failed may have armed a DeclinationRate under the floor (apply_dec_write_locked()).
+            const double armed = dec_duty_rate();
+            if (armed != 0.0 && armed != before) start_duty_worker();
+            throw;
+        }
+    }
+
+    void write_tracking(bool tracking) {
         bool need_duty = false;
         bool started = false;
         {
@@ -1520,6 +1537,9 @@ public:
                 check_writable_locked();  // the re-apply below writes to the board
             }
             if (!crossing) {
+                if (connected_ && tracking_off_pending_ > 0 && hemisphere_south_locked() != (latitude < 0.0)) {
+                    dec_write_ = motion_owner_.observe(axis_bit(kAxisDec));  // the offset turns round, as below
+                }
                 publish_site_latitude(latitude);
                 return;
             }
@@ -1542,7 +1562,13 @@ public:
             if (still_crossing) {
                 anchor_model_locked();  // the counts are unchanged; only their reading flips
                 if (!ra_busy) {
-                    apply_ra_tracking_rate_locked(lock, previous);
+                    if (!dec_busy) dec_write_ = motion_owner_.observe(axis_bit(kAxisDec));
+                    try {
+                        apply_ra_tracking_rate_locked(lock, previous);
+                    } catch (...) {
+                        apply_dec_write_locked(lock);  // the offset turns round, whatever RA does
+                        throw;
+                    }
                 } else if (ra_duty_rate_deg_s_ != 0.0) {
                     // Sub-floor RA drive: the axis is stopped between bursts,
                     // so the owner's restore only has to stop it -- the duty
@@ -1664,14 +1690,21 @@ public:
         dec_rate_arcsec_per_sec_ = 0.0;
         ra_duty_rate_deg_s_ = 0.0;
         dec_duty_rate_deg_s_ = 0.0;
+        dec_write_ = motion_owner_.observe(axis_bit(kAxisDec));
         if (tracking_effectively_on_locked()) {
             // An operation that owns an axis applies the new rate when it releases it (#3903), as for the offsets.
             if (!axis_busy_locked(kAxisRa)) {
-                apply_ra_tracking_rate_locked(lock, previous);
+                try {
+                    apply_ra_tracking_rate_locked(lock, previous);
+                } catch (...) {
+                    apply_dec_write_locked(lock);  // the offset is zero now, whatever RA does
+                    throw;
+                }
             }
             apply_dec_rate_offset_locked(lock, /*defer_motion=*/axis_busy_locked(kAxisDec));
         } else if (tracking_off_pending_ == 0 && dec_offset_moves_locked()) {
-            // DeclinationRate reads zero from here (#4048). A Tracking=false that waits for RA stops Dec itself.
+            // DeclinationRate reads zero from here (#4048). A Tracking=false that waits for RA stops Dec itself, also
+            // when it fails.
             stop_dec_offset_locked(lock);
         }
     }
@@ -3111,6 +3144,8 @@ public:
         target_dec_degrees_ = dec;
         target_ra_set_ = true;
         target_dec_set_ = true;
+        // Not while a Tracking=false waits for RA (#4048): the Sync takes RA from it, and is no Tracking write itself.
+        const bool restore_tracking = tracking_effectively_on_locked();
         const bool was_tracking = tracking_;
         // ":E" on EITHER axis needs that motor stopped, and the reap above
         // cancelled any pulse without touching the hardware (open-astro#630):
@@ -3148,12 +3183,17 @@ public:
                 dec_offset_running_ = false;
                 dec_stop_.reset();
             }
+            if (was_tracking && !restore_tracking) {  // RA rests: the Tracking=false has its way
+                tracking_ = false;
+                ra_duty_rate_deg_s_ = 0.0;
+                dec_duty_rate_deg_s_ = 0.0;
+            }
         }
         // Aim the frame at the expected restart moment (two ":E" writes plus
         // the tracking start sequence).
         constexpr double kSyncRestartLatencySeconds = 0.25;
         auto [axis1, axis2] = ra_dec_to_axis_degrees_locked(
-            ra, dec, was_tracking ? kSyncRestartLatencySeconds * kLstHoursPerSecond : 0.0);
+            ra, dec, restore_tracking ? kSyncRestartLatencySeconds * kLstHoursPerSecond : 0.0);
         try {
             protocol.set_position(kAxisRa, degrees_to_counts(axis1, axis_params_[0].counts_per_revolution));
             protocol.set_position(kAxisDec, degrees_to_counts(axis2, axis_params_[1].counts_per_revolution));
@@ -3171,7 +3211,7 @@ public:
         // window must read the new frame, not take the old one as its baseline.
         invalidate_position_cache_locked();
         limit_guard_baseline_.reset();
-        if (was_tracking) {
+        if (restore_tracking) {
             set_tracking_locked(lock, true);
         }
         invalidate_position_cache_locked();
@@ -4043,6 +4083,7 @@ private:
         dec_duty_rate_deg_s_ = 0.0;
         dec_offset_running_ = false;
         dec_stop_.reset();
+        dec_write_.reset();
         set_commanded_rate_locked(0, 0.0);
         set_commanded_rate_locked(1, 0.0);
         position_cache_valid_ = false;
@@ -5366,9 +5407,10 @@ private:
     // reads no position back) anchors the model before the stop drops
     // the old rate and again once the new one starts, so neither rate is
     // applied over the other's time.
-    // Returns the command's claim on `channel`.
+    // Returns the command's claim on `channel`. `at_rest`, if given, is set once the stop-wait ended: a throw after it
+    // is a refused start, not a stop that may have failed.
     util::MotionClaim start_speed_motion_locked(StateLock& lock, int channel, double signed_rate_deg_per_sec,
-                                                bool jog = false) {
+                                                bool jog = false, bool* at_rest = nullptr) {
         const Wire protocol = wire();
         util::MotionOwner::JogStart start;
         const util::MotionClaim claim = jog ? start.claim(motion_owner_, channel - 1) : claim_axis_locked(channel);
@@ -5379,6 +5421,7 @@ private:
         if (!kept) {
             throw MotionSupersededError("Motion superseded before dispatch", motion_owner_.stop_reason(claim));
         }
+        if (at_rest != nullptr) *at_rest = true;
         const bool fast = std::abs(signed_rate_deg_per_sec) > kFastModeThresholdDegPerSec;
         // Motion mode: '1' = speed slow, '3' = speed fast.
         // No hemisphere handling HERE: this is the mechanical layer, and a
@@ -5489,6 +5532,7 @@ private:
     // tracking toggle, a rate write) already re-reads the axis position
     // fresh, which is the only case that ever needed covering.
     void apply_dec_rate_offset_locked(StateLock& lock, bool defer_motion = false) {
+        dec_write_.reset();
         try {
             run_dec_rate_offset_locked(lock, defer_motion);
         } catch (const MotionSupersededError&) {
@@ -5726,13 +5770,13 @@ private:
     // creep). The duty worker must be running when this sets a duty rate —
     // callers check duty rates after and start it outside the mutex.
     // False when a newer command took RA in the stop-wait of a duty or zero rate; a continuous rate throws
-    // MotionSupersededError then.
-    bool apply_ra_drive_locked(StateLock& lock) {
+    // MotionSupersededError then. `at_rest` as for start_speed_motion_locked().
+    bool apply_ra_drive_locked(StateLock& lock, bool* at_rest = nullptr) {
         double eff = effective_ra_rate_locked();
         double floor_rate = slow_mode_floor_rate_locked(kAxisRa) * kSlowModeFloorPad;
         if (std::abs(eff) >= floor_rate) {
             ra_duty_rate_deg_s_ = 0.0;
-            start_speed_motion_locked(lock, kAxisRa, eff);
+            start_speed_motion_locked(lock, kAxisRa, eff, /*jog=*/false, at_rest);
             return true;
         }
         const util::MotionClaim claim = claim_axis_locked(kAxisRa);
@@ -5796,10 +5840,39 @@ private:
             // Stop-and-restart path: the axis is about to stop, so any
             // pending check must go first (its resend would restart it).
             cancel_rate_verify_locked();
-            // RA is at rest in that wait because of this write: the end of a Dec jog there must not read the drive as
-            // lost and turn Tracking off over an RA that starts next (#3903).
-            const PendingWrite drive(ra_drive_pending_);
-            apply_ra_drive_locked(lock);
+            // Before the write takes the drive: a Dec jog that ended a goto starts RA at its end (#3903).
+            const bool jog_owes_ra =
+                cmd_axis_rate_deg_s_[0] == 0.0 && (manual_axis_slewing_[1] || motion_owner_.jogging(1));
+            bool at_rest = false;
+            try {
+                // RA is at rest in that wait because of this write: the end of a Dec jog there must not read the drive
+                // as lost and turn Tracking off over an RA that starts next (#3903).
+                const PendingWrite drive(ra_drive_pending_);
+                apply_ra_drive_locked(lock, &at_rest);
+            } catch (const MotionSupersededError&) {
+                throw;  // the command that took RA owns the state
+            } catch (...) {
+                note_failed_ra_restart_locked(lock, at_rest, jog_owes_ra);
+                throw;
+            }
+        }
+    }
+
+    // A rate write stopped RA and did not start it again (#4388). The write reports its own error, so Slewing raises
+    // nothing. Tracking must not go on reading true over RA at rest, where the next Tracking=true does nothing.
+    void note_failed_ra_restart_locked(StateLock& lock, bool at_rest, bool jog_owes_ra) {
+        // A pulse that has RA reports the failure itself (#4328). A Dec jog that owes the start of RA keeps Tracking
+        // on, because it starts RA at its end.
+        if (!connected_ || axis_busy_locked(kAxisRa) || jog_owes_ra) {
+            return;
+        }
+        if (at_rest && !axis_unstopped_[0]) {
+            static_cast<void>(drop_lost_tracking_locked(lock));  // logs a stop of Dec that fails, which stays owed
+        } else if (ra_duty_rate_deg_s_ == 0.0) {
+            // The stop itself failed, so RA may still turn: Tracking reads true until a poll shows RA at rest. Not over
+            // an armed duty rate, because the duty worker drives RA on and RA rests between its bursts. A write from a
+            // duty rate to a continuous rate has already cleared the duty rate (apply_ra_drive_locked()).
+            ra_stop_ = RaStop{motion_owner_.observe(axis_bit(kAxisRa)), clock_.now(), /*owes_tracking=*/false};
         }
     }
 
@@ -5810,10 +5883,12 @@ private:
     // RA: a newer motion command (its claim on RA) or a pulse, slew or
     // tracking restore holding RA stopped took the axis over, and settling
     // then would end the limit guard while a slew is set to restore tracking.
+    // Not while a DeclinationRate offset runs, because it ends with Tracking=false (#4388). An offset whose own stop
+    // is owed (dec_stop_) does not run by the driver's will, and Tracking=false stops Dec then whatever Tracking reads.
     bool read_tracking_locked() const {
         const std::optional<RaStop> stop = ra_stop_;
         if (!tracking_ || !stop || claim_lost_locked(stop->claim) || axis_busy_locked(kAxisRa) ||
-            tracking_restart_pending_locked()) {
+            tracking_restart_pending_locked() || (dec_offset_running_ && !dec_stop_)) {
             return tracking_;
         }
         const auto reading = snapshot_.read();
@@ -5958,7 +6033,33 @@ private:
             ~ClaimOneAxis() { slew_claim_ = slew; }
         } const claim_one_axis;
         if (claim_one_axis.slew && leftover_axes_locked() == axis_bit(kAxisDec)) leftover_.reset();
-        if (dec_offset_lost_locked()) start_dec_offset_locked(lock, /*defer_motion=*/false);
+        if (!dec_offset_lost_locked()) return;
+        try {
+            start_dec_offset_locked(lock, /*defer_motion=*/false);
+        } catch (const std::exception& e) {
+            // Not thrown: the caller reports that RA went to the newer command, and must not take RA for lost. The
+            // offset is missing now, so the same DeclinationRate again starts it.
+            ALPACA_LOG_WARN("SkyWatcher", std::string("Dec rate offset not started: ") + e.what());
+        }
+    }
+
+    // #4048: a write changed what the DeclinationRate offset does, and Dec was not told: a Tracking=false waited for
+    // RA, or the RA part of the write failed. Tracking stays on after that failure, so Dec gets the new rate, unless a
+    // newer command took Dec and applies the rate at its own end. Keeps dec_write_ while another Tracking=false waits.
+    // Never throws: the caller has an error of its own to report, and an offset that Dec refused is missing
+    // (dec_offset_missing_locked()). The caller starts the duty worker for a rate under the floor.
+    void apply_dec_write_locked(StateLock& lock) {
+        if (!dec_write_ || !connected_ || link_faulted_locked() || !tracking_effectively_on_locked() ||
+            held_axes_locked(*dec_write_) == 0) {
+            return;
+        }
+        try {
+            apply_dec_rate_offset_locked(lock, /*defer_motion=*/axis_busy_locked(kAxisDec));
+        } catch (const MotionSupersededError& e) {
+            ALPACA_LOG_DEBUG("SkyWatcher", std::string("Dec rate offset not applied: ") + e.what());
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN("SkyWatcher", std::string("Dec rate offset not applied: ") + e.what());
+        }
     }
 
     // True while the RA drive or a DeclinationRate offset moves an axis: the offset can outlive Tracking (#4048).
@@ -6071,11 +6172,13 @@ private:
                 // poll taken after this point sees RA stopped.
                 if (connected_ && drives) tracking_ = true;  // it was false over a restore that waited (#4048)
                 ra_stop_ = RaStop{claim, clock_.now(), /*owes_tracking=*/false};
+                apply_dec_write_locked(lock);
                 throw;
             }
             if (!stopped) {
                 // A newer motion command took the axes while the mutex was
                 // released: it owns the tracking state now — do not stomp it.
+                apply_dec_write_locked(lock);
                 throw AlpacaException("Tracking change superseded by a concurrent motion command");
             }
             tracking_ = false;
@@ -6206,9 +6309,18 @@ private:
         // never emits stops that could clobber the superseding command's
         // fresh motion (round-6 finding).
         const bool ra_stopped = !moves[0] || stop_axis_and_wait_locked(lock, kAxisRa, claim);
-        // Lost in the wait for RA, it sends Dec no stop, and the DeclinationRate offset runs on (#3903).
-        if (moves[1] && ra_stopped) dec_offset_running_ = false;
-        const bool dec_stopped = !moves[1] || stop_axis_and_wait_locked(lock, kAxisDec, claim);
+        // Lost in the wait for RA, it sends Dec no stop, and the DeclinationRate offset runs on (#3903). The flag goes
+        // before the wait for Dec, because a newer command that takes Dec there may set it again.
+        const bool ends_dec_offset = moves[1] && ra_stopped && dec_offset_running_;
+        if (ends_dec_offset) dec_offset_running_ = false;
+        bool dec_stopped = false;
+        try {
+            dec_stopped = !moves[1] || stop_axis_and_wait_locked(lock, kAxisDec, claim);
+        } catch (...) {
+            // The offset may still turn Dec: its stop is owed, or Tracking=false and DeclinationRate=0 send Dec none.
+            if (connected_ && ends_dec_offset) dec_stop_ = motion_owner_.observe(axis_bit(kAxisDec));
+            throw;
+        }
         if (!ra_stopped || !dec_stopped) {
             throw AlpacaException("Slew superseded before dispatch");
         }
@@ -8078,6 +8190,11 @@ private:
         if (!errors.empty()) {
             // open-astro#2407: the axes may still run, and the next connect stops them first.
             driver_stop_unverified_ = true;
+            // The operation has stopped the drive of RA, and Tracking stays true for the axis that took no stop. Once
+            // RA is seen at rest it reads false, and Tracking=true starts RA again (#4388).
+            if (connected_ && tracking_) {
+                ra_stop_ = RaStop{motion_owner_.observe(axis_bit(kAxisRa)), clock_.now(), /*owes_tracking=*/false};
+            }
         }
         return errors;
     }
@@ -8814,6 +8931,9 @@ private:
     double ra_duty_rate_deg_s_ = 0.0;            // sub-floor effective RA rate (duty-cycled)
     double dec_duty_rate_deg_s_ = 0.0;           // sub-floor Dec rate (duty-cycled)
     bool dec_offset_running_ = false;
+    // Set from a DeclinationRate, TrackingRate or SiteLatitude write until the offset is applied again: Dec as that
+    // write found it (apply_dec_write_locked()).
+    std::optional<util::MotionClaim> dec_write_;
     // Set from a stop, or a failed start, of the DeclinationRate offset until a stop of it or a Sync saw Dec at rest,
     // or a start put a new rate on Dec. A command that takes Dec and cannot stop it leaves it set: Dec may still run at
     // the old rate (#4048). The claim tells a stop that lost Dec whether a newer stop is the one that waits.

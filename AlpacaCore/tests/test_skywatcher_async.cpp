@@ -10043,7 +10043,7 @@ TEST_CASE("SkyWatcher async - a SiteLatitude crossing keeps a sub-floor Declinat
     driver->set_connected(false);
 }
 
-TEST_CASE("SkyWatcher async - a SiteLatitude crossing whose RA restart the board refuses keeps the duty cycle",
+TEST_CASE("SkyWatcher async - a SiteLatitude crossing whose RA stop the board refuses keeps the duty cycle",
           "[skywatcher][async][duty][hemisphere]") {
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
@@ -10051,13 +10051,15 @@ TEST_CASE("SkyWatcher async - a SiteLatitude crossing whose RA restart the board
     auto driver = connected_driver(mount, clock);
     driver->set_tracking(true);
     driver->set_declination_rate(0.1);
-    mount.reject_start_motion(1, 3);
+    // RA tracks on, so Tracking stays true and the Dec offset with it. A refused restart ends both (#4388).
+    mount.reject_ramped_stops(1, 3);
     int code = 0;
     REQUIRE(call_on_clock(
         clock, [&] { code = alpacacore::test::error_code_of([&] { driver->set_site_latitude(-33.856784); }); },
         std::chrono::seconds(10)));
-    mount.reject_start_motion(1, 0);
+    mount.reject_ramped_stops(1, 0);
     CHECK(code != 0);
+    CHECK(driver->get_tracking());
     const int starts = mount.start_count(2);
     CHECK(run_clock_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(7500)));
     driver->set_connected(false);

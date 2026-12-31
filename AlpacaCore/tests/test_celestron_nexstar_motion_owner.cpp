@@ -2307,6 +2307,39 @@ TEST_CASE("Celestron motion owner - a MoveAxis limit stops the other axis that a
     CHECK(pulse_code(driver, 1) == 0);  // the answered stop ended the record
 }
 
+// #3921: a pulse does not end such a motion, so it does not keep the stop of the other axis' MoveAxis from it. Dec ran
+// on with Slewing false, and every Dec pulse was refused.
+// Falsified by: celestron_telescope_driver.cpp move_axis() without may_run_unstopped_locked() in `unstopped`.
+TEST_CASE("Celestron motion owner - a MoveAxis stop beside a pulse stops an axis that an unanswered stop left (#3921)",
+          "[celestron][telescope][pulseguide][motion-owner][motion-limits][goto-safety]") {
+    const bool by_limit = GENERATE(false, true);
+    CAPTURE(by_limit);
+    NexstarRig rig(200, kKnownModel);
+    auto& driver = *rig.driver;
+    connect_with_unstopped_dec(rig);
+    REQUIRE(advance_until(rig.clock, [&] {
+        return slewing_error(driver).find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
+    }));
+    rig.lose_cancels = 0;
+    rig.lose_rate_stops = 0;
+    driver.pulse_guide(0, 10000);
+    if (by_limit) {
+        const auto cap = jog_capped(rig, 0);
+        CHECK(alpacacore::test::step_until(rig.clock, [&] { return rig.axis[0] == NexstarRig::Moves::Nothing; },
+                                           {.on_thread = cap}));
+    } else {
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.5));
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    }
+    CHECK(rig.axis[0] == NexstarRig::Moves::Nothing);
+    CHECK(rig.axis[1] == NexstarRig::Moves::Nothing);
+    cel::set_status_poll_paused_for_testing(driver, false);
+    step_virtual(rig.clock, 15s);  // past the end of the pulse
+    CHECK(rig.axis[1] == NexstarRig::Moves::Nothing);
+    CHECK_FALSE(driver.get_is_pulse_guiding());
+    CHECK(pulse_code(driver, 1) == 0);
+}
+
 // #3921: the pulse of an axis that may still run would be lost in the motion, so it is refused until a stop of that
 // axis was answered or a newer command took the axis.
 // Falsified by: celestron_telescope_driver.cpp pulse_guide() testing goto_axes_ alone (the first check reads 0).
@@ -2344,7 +2377,6 @@ TEST_CASE("Celestron motion owner - a PulseGuide on an axis that an unanswered s
         CHECK(pulse_code(driver, 1) == 0);
     }
     SECTION("until a slew takes both axes") {
-        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));  // beside the pulse it stops RA only, so the slew stops no jog
         kSlewAsync(driver);
         REQUIRE(wait_until([&] { return rig.st->goto_count == 1; }, 5s));
         CHECK(advance_until(rig.clock, [&] { return pulse_code(driver, 1) == 0; }));
