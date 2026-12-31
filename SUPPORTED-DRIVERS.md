@@ -101,7 +101,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 <summary><strong>iOptron Camera Driver Notes</strong></summary>
 
 - **Backend**: the iCAM cameras are rebadged Player One cameras (iCAM178M = USB `a0a0:178b`, iCAM462C = `a0a0:462a`, iCAM464C = `a0a0:464a`; the Player One SDK enumerates them by their iCAM names). It is served by the Player One camera driver (Player One Camera SDK v3.11.0) and needs the `ALPACACORE_ENABLE_PLAYERONE` build flag; iOptron publishes no camera SDK.
-- **Configuration**: select vendor iOptron, device type Camera, and the Player One SDK camera index. The index is shared with any Player One-branded cameras on the same system.
+- **Configuration**: select vendor iOptron, device type Camera, and the camera serial number or index. iCAM shares the Player One camera list and serial binding rules below.
 - **Behavior**: identical to the Player One camera driver (see Player One Driver Notes below), including dew heater and fan Actions on cooled models.
 - **Validated**: ConformU 4.5.0 on iCAM178M (mono), iCAM462C (color, RGGB) and iCAM464C (color) hardware (Raspberry Pi, Linux arm64, 2026-08-26): 0 errors, 0 issues, all members within timing targets on all three.
 - **USB link health matters**: a marginal cable/port shows up as `libusb: error [op_set_configuration] failed, error -1 errno 71` in the server log, and the camera then answers with a -300 CCDTemperature, fails PulseGuide (`POASetConfig(bool): operation failed`) and never delivers a frame before dropping off the bus. Re-seat the camera on a direct USB 3 port with a known-good cable; the driver is not at fault. Cold ConformU processes on the Pi show ~0.1-0.16 s first-use marks on enum-typed members (CameraState, SensorType); these are ConformU-side JIT, not the driver, and a warm re-run in the same session is clean.
@@ -122,6 +122,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 <details>
 <summary><strong>Player One Driver Notes</strong></summary>
 
+- **Camera selection** (#4329, fake SDK tests): Player One and iOptron iCAM cameras use a saved serial number even if the USB order changes. An absent serial-bound camera fails to connect. An index-only entry learns the serial and model on its first successful connection. Check the index before that connection. A camera without a serial keeps using its index. Change the index in the web form to clear a saved serial.
 - **SDK**: Player One Camera SDK v3.11.0 (build target)
 - **Connection**: USB (requires udev rules `99-player_one_astronomy.rules`)
 - **Tested models**: Ceres 462M (uncooled), Mars-C II (uncooled guide camera, IMX290), and Uranus-C PRO (cooled, IMX585) on Linux arm64.

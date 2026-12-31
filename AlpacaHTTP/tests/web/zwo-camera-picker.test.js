@@ -308,18 +308,18 @@ test('editing a damaged ZWO serial clears manual selectors and refuses an automa
     await new Promise(resolve => setImmediate(resolve));
     const config = { cameraIndex: 7, cameraId: 3, serialNumber: [], cameraName: MM432.Name };
     const { readCatalogFixture, formFields } = require('./catalog_form_fields.js');
-    const element = id => rig.elements[id] ??= { value: '', style: {}, dispatchEvent() {} };
+    const element = id => rig.elements[id] ??= { value: '', style: {}, defaultValue: '', dispatchEvent() {} };
     const scope = {
         ...format, ...require('../../web/catalog_schema.js'), document: { getElementById: element },
         ensureCatalog: async () => readCatalogFixture(), readFormFields: () => formFields(html),
         zwoCameraPicker: rig.picker, setFormValue(id, value) { element(id).value = value; },
         showTab() {}, setEditMode() {}, updateDeviceTypeOptions() {}, updateVendorOptions() {},
         showSecretStates() {}, updateFieldApplicability() {}, syncAddPage() {}, deviceName: () => 'Camera',
-        opticsMetersToMm: () => '', normalizeAlignmentMode: () => '', restoreMarkupDefault() {},
+        opticsMetersToMm: () => '', normalizeAlignmentMode: () => '',
         ioptronFilterwheelSlotUI: {}, qhyFilterwheelSlotUI: {}, touptekFilterwheelSlotUI: {},
         playerOneFilterwheelSlotUI: {}, wandererFilterwheelSlotUI: {}, zwoFilterwheelSlotUI: {},
     };
-    const helpers = ['captureCameraEdit', 'cameraEditValues', 'normalizeDeviceType', 'fillAssignments']
+    const helpers = ['captureCameraEdit', 'cameraEditValues', 'normalizeDeviceType', 'fillAssignments', 'restoreMarkupDefault']
         .map(wholeFunction).join('');
     const load = new Function('scope', 'with(scope) { let keepType, keepVendor; ' + helpers +
         'async ' + wholeFunction('startEditDevice') + 'return startEditDevice; }')(scope);
@@ -332,7 +332,13 @@ test('editing a damaged ZWO serial clears manual selectors and refuses an automa
         'zwo-camera-name': MM432.Name, 'zwo-camera-loaded-index': 7, 'zwo-camera-loaded-id': 3
     })) assert.equal(rig.elements[id].value, value, id);
 
+    element('iguider-device-path').value = '/dev/video7';
+    element('remotealpaca-camera-host').value = 'old.local';
+    element('ioptron-camera-serial').value = 'previous-camera';
     await edit(config);
+    assert.equal(element('ioptron-camera-serial').value, '');
+    assert.equal(element('iguider-device-path').value, '');
+    assert.equal(element('remotealpaca-camera-host').value, '');
     for (const id of ['camera-index', 'camera-id', 'zwo-camera-serial', 'zwo-camera-name',
         'zwo-camera-loaded-index', 'zwo-camera-loaded-id']) {
         assert.equal(rig.elements[id].value, '', id);

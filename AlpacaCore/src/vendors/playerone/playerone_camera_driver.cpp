@@ -43,6 +43,8 @@
 #include <utility>
 #include <vector>
 
+#include "playerone_camera_binding.h"
+
 namespace alpacacore::vendor::playerone {
 
 namespace {
@@ -152,11 +154,11 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    PlayerOneCameraDriver(int device_number, int camera_index, PlayerOneSDK& sdk,
+    PlayerOneCameraDriver(int device_number, CameraBinding binding, PlayerOneSDK& sdk,
                           std::chrono::steady_clock::duration completion_grace, util::TaskClock& clock)
         : AsyncConnectable("PlayerOne"),
           device_number_(device_number),
-          camera_index_(camera_index),
+          binding_(std::move(binding)),
           sdk_(sdk),
           completion_grace_(completion_grace),
           clock_(clock),
@@ -333,18 +335,14 @@ public:
                 ~ClearInFlight() { flag.store(false); }
             } clear_in_flight{connect_in_flight_};
 
-            auto cameras = sdk.enumerate_cameras();
-            if (cameras.empty()) {
-                throw AlpacaException("No Player One cameras detected", AlpacaError::NotConnected);
-            }
-            if (camera_index_ < 0 || camera_index_ >= static_cast<int>(cameras.size())) {
-                throw AlpacaException("Camera index out of range", AlpacaError::InvalidValue);
-            }
-            PlayerOneCameraInfo info = cameras[static_cast<std::size_t>(camera_index_)];
+            PlayerOneCameraInfo info = binding_.select(sdk.enumerate_cameras());
+            const auto serial = info.serial_number;
+            // A failed open releases a provisional claim when this scope ends.
+            auto claim = binding_.reserve(device_number_, serial);
             const int camera_id = info.camera_id;
 
             ALPACA_LOG_INFO("PlayerOne", "SDK version: " + sdk.get_sdk_version());
-            ALPACA_LOG_INFO("PlayerOne", "Opening camera index " + std::to_string(camera_index_) +
+            ALPACA_LOG_INFO("PlayerOne", "Opening camera index " + std::to_string(info.index) +
                                              " (id=" + std::to_string(camera_id) + "): " + info.name);
 
             // The thermal switch can still hold an open from before a pull and a replug (issue #3922).
@@ -353,6 +351,28 @@ public:
 
             // Guard the whole post-open init: one close here balances the ref-counted open on every failure.
             try {
+                // Check before init: it can reset cooler and temperature settings.
+                const auto refresh_identity = [&] {
+                    try {
+                        auto fresh = sdk.get_camera_properties_by_id(camera_id);
+                        // Keep our enumeration index but take the fresh identity fields.
+                        int idx = info.index;
+                        info = fresh;
+                        info.index = idx;
+                    } catch (const std::exception& e) {
+                        if (!serial.empty()) {
+                            throw AlpacaException("Cannot verify Player One camera " + serial + " after open",
+                                                  AlpacaError::NotConnected);
+                        }
+                        ALPACA_LOG_DEBUG("PlayerOne", "get_camera_properties_by_id failed: " + std::string(e.what()));
+                    }
+
+                    if (info.serial_number != serial) {
+                        throw AlpacaException("Player One camera identity changed during connect",
+                                              AlpacaError::NotConnected);
+                    }
+                };
+                refresh_identity();
                 try {
                     sdk.init_camera(camera_id);
                 } catch (const std::exception& e) {
@@ -369,17 +389,8 @@ public:
                     ALPACA_LOG_WARN("PlayerOne", "probe_config_caps failed: " + std::string(e.what()));
                 }
 
-                // Refresh properties post-init (Player One fills in some fields
-                // only after init — most notably localPath).
-                try {
-                    auto fresh = sdk.get_camera_properties_by_id(camera_id);
-                    // Keep our enumeration index but take the fresh identity fields.
-                    int idx = info.index;
-                    info = fresh;
-                    info.index = idx;
-                } catch (const std::exception& e) {
-                    ALPACA_LOG_DEBUG("PlayerOne", "get_camera_properties_by_id failed: " + std::string(e.what()));
-                }
+                // Initialization fills in localPath and other properties. Check the serial again.
+                refresh_identity();
 
                 // Select default image format (prefer RAW16 on ≥10-bit sensors).
                 const PlayerOneImageFormat format = choose_default_format(info);
@@ -484,6 +495,8 @@ public:
             reset_exposure_state_locked();
             session_.open();
             link_.publish_open();
+            lock.unlock();
+            binding_.remember(std::move(claim), info);
             return;
         }
 
@@ -1480,7 +1493,7 @@ public:
 private:
     int device_number_;
     PlayerOneCameraSeams seams_;  // test seams, bound in the constructor; empty in production
-    int camera_index_;
+    CameraBinding binding_;
     PlayerOneSDK& sdk_;
     const std::chrono::steady_clock::duration completion_grace_;
     util::TaskClock& clock_;
@@ -1878,14 +1891,11 @@ private:
     void preload_camera_info() {
         // Enumerate outside mutex_ (decision 0016 rule 1); the constructor has no other thread yet.
         try {
-            auto cameras = sdk_.enumerate_cameras();
-            if (camera_index_ >= 0 && camera_index_ < static_cast<int>(cameras.size())) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                camera_info_ = cameras[static_cast<std::size_t>(camera_index_)];
-                camera_info_valid_ = true;
-                cached_name_ = camera_info_.name;
-            }
+            camera_info_ = binding_.select(sdk_.enumerate_cameras());
+            camera_info_valid_ = true;
+            cached_name_ = camera_info_.name;
         } catch (const std::exception& e) {
+            cached_name_ = binding_.name;
             ALPACA_LOG_DEBUG("PlayerOne", "Preload enumerate failed: " + std::string(e.what()));
         }
     }
@@ -1985,7 +1995,14 @@ std::unique_ptr<CameraDriver> create_playerone_camera(int device_number, int cam
 std::unique_ptr<CameraDriver> create_playerone_camera(int device_number, int camera_index, PlayerOneSDK& sdk,
                                                       std::chrono::steady_clock::duration completion_grace,
                                                       util::TaskClock& clock) {
-    return std::make_unique<PlayerOneCameraDriver>(device_number, camera_index, sdk, completion_grace, clock);
+    CameraBinding binding;
+    binding.index = camera_index;
+    return std::make_unique<PlayerOneCameraDriver>(device_number, std::move(binding), sdk, completion_grace, clock);
+}
+
+std::unique_ptr<CameraDriver> create_playerone_camera(int device_number, CameraBinding binding, PlayerOneSDK& sdk) {
+    return std::make_unique<PlayerOneCameraDriver>(device_number, std::move(binding), sdk, std::chrono::seconds(15),
+                                                   util::default_task_clock());
 }
 
 }  // namespace alpacacore::vendor::playerone

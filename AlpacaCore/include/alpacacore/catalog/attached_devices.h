@@ -29,9 +29,8 @@
 //   4. A lister that throws is reported in `errors` beside the results the
 //      other listers found.
 //   5. A result whose port, HID path or camera serial a configured device
-//      names lists that device in `configured_as`. A camera entry with no
-//      `serialNumber` field (Player One) names the camera at its enumeration
-//      index (#3868).
+//      names lists that device in `configured_as`. For an entry without a serial, only a listing
+//      that binds by index alone can identify the camera by that index (#3868, #4329).
 //   6. A listing that reads the serials of open cameras only (ToupTek) names a
 //      camera by index for an entry with no stored serial. An entry with one
 //      names the open camera that has it, else the only camera of its stored
