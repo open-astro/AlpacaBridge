@@ -769,6 +769,23 @@ int main() {
     }
 
     {
+        // case: an edit cannot replace a camera while its first connection can still learn a serial
+        EditRig rig("connecting-camera");
+        struct ConnectingCamera final : route_table_stubs::CameraStub {
+            using CameraStub::CameraStub;
+            bool get_connecting() const override { return connecting; }
+            bool connecting = true;
+        };
+        auto camera = std::make_shared<ConnectingCamera>(9712);
+        const Registered registered(camera);
+        const auto edit = EditRig::config("camera", 9712, 9712);
+        EXPECT(rig.post("configuredevice", edit) == alpacacore::AlpacaError::InvalidOperation);
+        EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712) == camera);
+        camera->connecting = false;
+        EXPECT(rig.post("configuredevice", edit) == 0);
+    }
+
+    {
         // case: replacing a camera ends its stalled image download and releases the old driver (#4170)
         EditRig rig("replace-camera");
         expect_download_ended(rig.router, "configuredevice", EditRig::config("camera", 9712, 9712));

@@ -88,6 +88,8 @@ TEST_CASE("Player One learns only on success and keeps the serial across reconne
     rig.sdk.set_init_failure(false);
     camera->set_connected(true);
     REQUIRE(rig.stored.size() == 1);
+    REQUIRE(rig.stored[0].has("serialNumber"));
+    REQUIRE(rig.stored[0].has("cameraName"));
     CHECK(std::get<std::string>(*rig.stored[0].find_value("serialNumber")) == "fake-17");
     CHECK(std::get<std::string>(*rig.stored[0].find_value("cameraName")) == "Main");
     camera->set_connected(false);
@@ -200,4 +202,25 @@ TEST_CASE("Player One retries a failed identity save after reconnect", "[playero
     camera->set_connected(false);
     camera->set_connected(true);
     CHECK(attempts == 2);
+}
+
+TEST_CASE("Player One keeps malformed SDK bytes out of learned config", "[playerone][catalog][4329]") {
+    Cameras rig;
+    rig.sdk.set_serial("bad\xff");
+    auto camera = rig.catalog.bind(kPlayer, {}, 0, rig.context).driver;
+    test::require_alpaca_error([&] { camera->set_connected(true); }, AlpacaError::NotConnected);
+    CHECK(rig.sdk.open_count() == 0);
+    CHECK(rig.stored.empty());
+    rig.sdk.set_serial("good");
+    rig.sdk.set_camera_name("model [\xff]");
+    camera->set_connected(true);
+    REQUIRE(rig.stored.size() == 1);
+    REQUIRE(rig.stored.front().has("cameraName"));
+    CHECK(std::get<std::string>(*rig.stored.front().find_value("cameraName")).empty());
+    camera->set_connected(false);
+    rig.sdk.set_camera_name("Main");
+    camera->set_connected(true);
+    REQUIRE(rig.stored.size() == 2);
+    REQUIRE(rig.stored.back().has("cameraName"));
+    CHECK(std::get<std::string>(*rig.stored.back().find_value("cameraName")) == "Main");
 }

@@ -20,6 +20,7 @@
 #include <string>
 
 #include "../../catalog/builtin_descriptors.h"
+#include "camera_identity_text.h"
 #include "playerone_fields.h"
 
 namespace alpacacore::catalog {
@@ -73,9 +74,9 @@ void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view displa
 // Invalid camera identities must not silently select another unit by index.
 NormalizeResult normalize_playerone_camera(const DeviceConfig& in, Source source) {
     NormalizeResult result{in, {}, {}};
-    if (!valid_camera_text(in.get(kPlayerOneSerial))) result.rejection = "Invalid value for serialNumber";
-    // POACameraProperties has 256 bytes for the model and 16 for the optional " [custom ID]" suffix.
-    if (!valid_camera_text(in.get(kPlayerOneCameraName), 256 + 16 + 3))
+    if (!vendor::playerone::valid_identity_text(in.get(kPlayerOneSerial)))
+        result.rejection = "Invalid value for serialNumber";
+    if (!vendor::playerone::valid_identity_text(in.get(kPlayerOneCameraName), vendor::playerone::kMaxCameraName))
         result.rejection = "Invalid value for cameraName";
     if (source == Source::Persisted && result.rejection) {
         result.warnings.push_back(*result.rejection);

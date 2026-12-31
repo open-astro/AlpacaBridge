@@ -3555,6 +3555,12 @@ public:
         const auto op_mutex =
             router_.client_ledger_->op_mutex(driver_.get(), [this] { return device_is_current(driver_); });
         std::lock_guard<std::mutex> op_lock(*op_mutex);
+        // An asynchronous connect outlives the op lock. Its learned serial could otherwise
+        // reach storage after the replacement has already bound to the old index.
+        if (type == alpacacore::DeviceType::Camera && driver_->get_connecting()) {
+            throw alpacacore::AlpacaException("Wait for the camera connection to finish before editing it",
+                                              alpacacore::AlpacaError::InvalidOperation);
+        }
         registry.unregister_device(type, key_.device_number);
     }
     ~DeviceBeingReplaced() {
@@ -4687,9 +4693,12 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
             std::optional<int> replaces_device_number;
             if (catalog_.has_bind(key)) {
                 const std::string wanted_type = to_lower_copy(device_type_str);
+                // A connect can learn fields between the edit's snapshot and this one. Match the held slot.
+                const auto replaced_key = replaces ? persisted_key(*replaces) : std::nullopt;
                 for (const auto& other : persisted_store_->snapshot()) {
                     const auto other_key = persisted_key(other);
-                    if (replaces != nullptr && other == *replaces) {
+                    if (replaced_key &&
+                        PersistedConfigStore::matches(other, replaced_key->device_type, replaced_key->device_number)) {
                         if (other_key && other_key->device_type == wanted_type) {
                             replaces_device_number = other_key->device_number;
                         }

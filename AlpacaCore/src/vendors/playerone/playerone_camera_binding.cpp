@@ -17,9 +17,13 @@
 
 #include <utility>
 
+#include "camera_identity_text.h"
+
 namespace alpacacore::vendor::playerone {
 
 std::shared_ptr<const util::CameraClaim> CameraBinding::reserve(int number, const std::string& selected) const {
+    if (!valid_identity_text(selected))
+        throw AlpacaException("Invalid serial number from Player One camera", AlpacaError::NotConnected);
     if (!claims || selected.empty()) return {};
     auto held = claim ? claim : claims->reserve(number, selected);
     if (!held || !held->predecessor.expired())
@@ -30,9 +34,10 @@ std::shared_ptr<const util::CameraClaim> CameraBinding::reserve(int number, cons
 void CameraBinding::remember(std::shared_ptr<const util::CameraClaim> held, const PlayerOneCameraInfo& camera) {
     claim = std::move(held);
     if (camera.serial_number.empty()) return;
-    unsaved = unsaved || serial != camera.serial_number || name != camera.name;
+    const auto model = valid_identity_text(camera.name, kMaxCameraName) ? camera.name : std::string{};
+    unsaved = unsaved || serial != camera.serial_number || name != model;
     serial = camera.serial_number;
-    name = camera.name;
+    name = model;
     if (unsaved && store) {
         try {
             store(serial, name);
@@ -44,6 +49,8 @@ void CameraBinding::remember(std::shared_ptr<const util::CameraClaim> held, cons
 }
 
 PlayerOneCameraInfo CameraBinding::select(const std::vector<PlayerOneCameraInfo>& cameras) const {
+    if (!valid_identity_text(serial))
+        throw AlpacaException("Invalid saved Player One serial number", AlpacaError::NotConnected);
     if (!serial.empty()) {
         for (const auto& camera : cameras) {
             if (camera.serial_number == serial) return camera;

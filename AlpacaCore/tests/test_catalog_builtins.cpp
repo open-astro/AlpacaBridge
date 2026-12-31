@@ -755,6 +755,7 @@ TEST_CASE("Builtin catalog - Player One index range refuses values the int cast 
         std::int64_t lowest;
     };
     const Target targets[]{{kPlayerOneCameraKey, "cameraIndex", 0},
+                           {{"ioptron", DeviceType::Camera}, "cameraIndex", 0},
                            {kPlayerOneSwitchKey, "cameraIndex", -1},
                            {kPlayerOneWheelKey, "filterwheelIndex", 0}};
     for (const auto& [key, field, lowest] : targets) {
@@ -5315,8 +5316,7 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the iOptron devi
     CHECK(camera->build_option == "ALPACACORE_ENABLE_PLAYERONE");
     CHECK_FALSE(camera->available);
     CHECK(keys_of(camera) == std::vector<std::string>{"cameraIndex", "serialNumber", "cameraName"});
-    // No range: the arm this replaces never validated the index.
-    CHECK_FALSE(find_field(camera->fields, "cameraIndex")->min.has_value());
+    CHECK(find_field(camera->fields, "cameraIndex")->min == 0);
 
     CHECK(keys_of(find_view(views, kIoptronTelescopeKey)) ==
           std::vector<std::string>{"connectionType", "mountIndex", "portPath", "baudRate", "host", "tcpPort",
