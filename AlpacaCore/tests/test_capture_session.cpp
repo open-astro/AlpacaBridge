@@ -632,7 +632,7 @@ TEST_CASE("CaptureSession - a body reads Cancelled once cancel takes its exposur
 }
 
 // Falsified by: capture_session.h start_locked() refusing after its wait on running_ > 0 alone (the new exposure
-// starts under the cancel, which then cancels it).
+// starts under the cancel, which then cancels it), or settings_locked_locked() losing its `pending_ > 0`.
 TEST_CASE("CaptureSession - start refuses after kStartTimeout when a cancel is still running after its body ended",
           "[util][capture-session]") {
     alpacacore::test::Latch gap;
@@ -654,6 +654,7 @@ TEST_CASE("CaptureSession - start refuses after kStartTimeout when a cancel is s
     REQUIRE(gap.wait_entered());
     sdk->open();
     REQUIRE(wait_until([&] { return returned.load(); }));  // only the cancel keeps the session busy now
+    CHECK(h.session->settings_locked());                   // and it still holds the settings
 
     auto next = std::make_shared<Probe>();
     auto work = std::async(std::launch::async, [&] { h.session->start(1.0, instant_body(next, 3)); });
