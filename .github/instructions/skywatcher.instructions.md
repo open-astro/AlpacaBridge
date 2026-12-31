@@ -493,7 +493,8 @@ datagrams before each send so replies cannot get off-by-one.
   frame, and sends `:K2` when Dec still turns at a speed and no goto, Park, FindHome, MoveAxis or pulse has it. A
   `Tracking=true` does so before it starts RA, so a stop that fails leaves Tracking as it was and RA alone. A refused
   `:K2` fails the call, and so does a `:f2` that fails, after which no stop is sent; the next call tries again. A Dec in
-  GOTO mode is left alone. `TrackingRate` and `RightAscensionRate` writes and `MoveAxis(1, 0)` do not stop that Dec. A
+  GOTO mode is left alone. `TrackingRate` and `RightAscensionRate` writes and `MoveAxis(1, 0)` do not stop that Dec, nor
+  does `DeclinationRate = 0` at a `TrackingRate` other than sidereal, which refuses it. A
   deliberate Disconnect stops both axes. The owed stop of this session's own offset (`dec_stop_`) is another record: it
   goes out with no look at the board, so it would also stop a Dec at rest or in GOTO mode. `stop_surviving_dec_locked()`
   does not invalidate the last frame: a `Tracking=false` before the next poll looks for RA in it (#4009), and with a
