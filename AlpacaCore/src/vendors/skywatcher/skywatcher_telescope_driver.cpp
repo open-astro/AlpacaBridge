@@ -1086,6 +1086,9 @@ public:
                 throw AlpacaException("DeclinationRate can only be set at the Sidereal drive rate",
                                       AlpacaError::InvalidOperation);
             }
+            if (rate == 0.0) {
+                stop_surviving_dec_locked("DeclinationRate=0");
+            }
             if (rate == dec_rate_arcsec_per_sec_ && !dec_offset_missing_locked() &&
                 !(rate == 0.0 && dec_offset_moves_locked())) {
                 return;  // idempotent rewrite: leave the running motion alone (a start or stop that failed goes again)
@@ -1148,17 +1151,18 @@ public:
     }
 
     void set_tracking(bool tracking) override {
-        const auto dec_duty_rate = [this] {
+        const auto duty_rates = [this] {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            return dec_duty_rate_deg_s_;
+            return std::pair{ra_duty_rate_deg_s_, dec_duty_rate_deg_s_};
         };
-        const double before = dec_duty_rate();
+        const auto before = duty_rates();
         try {
             write_tracking(tracking);
         } catch (...) {
-            // A Tracking=false that failed may have armed a DeclinationRate under the floor (apply_dec_write_locked()).
-            const double armed = dec_duty_rate();
-            if (armed != 0.0 && armed != before) start_duty_worker();
+            // A write that failed may have armed a rate under the floor all the same: RA of a Tracking=true whose start
+            // of Dec the board refused, or a DeclinationRate in a Tracking=false (apply_dec_write_locked()). With no
+            // new rate the worker is left alone: a start that a link fault refuses sends nothing.
+            if (duty_rates() != before) restart_duty_worker_if_armed();
             throw;
         }
     }
@@ -1175,10 +1179,15 @@ public:
             } else {
                 check_stop_allowed_locked();  // open-astro#2068: the stop is sent on a faulted link
             }
+            // #4394: a Dec that turns on from before the connect must not turn on under Tracking=true either. Before
+            // RA starts, so a stop that fails ends the call with Tracking as it was. A Tracking=false stops RA first.
+            if (tracking) {
+                stop_surviving_dec_locked("Tracking=true");
+            }
             // Tracking=false with tracking already off sends nothing, faulted or not (a no-op stop). The last write
             // holds (#4048), so a write is no no-op while another write or a restore still waits for an axis, nor
             // after a stop of RA that nobody saw the end of. Tracking=false also stops a DeclinationRate offset that
-            // runs on with Tracking off.
+            // runs on with Tracking off, and a Dec that turns on from before the connect (#4394).
             const bool already = tracking ? tracking_effectively_on_locked() && !ra_stop_held_locked()
                                           : !tracking_ && !tracking_write_waits_locked() && !dec_offset_moves_locked();
             const bool start_dec = tracking && dec_offset_missing_locked();
@@ -1192,6 +1201,9 @@ public:
                 invalidate_position_cache_locked();
             }
             if (already && !start_dec) {
+                if (!tracking) {
+                    stop_surviving_dec_locked("Tracking=false");
+                }
                 // Keep-alive reassertion (many clients poll-set Tracking):
                 // the requested state already holds — do not stop/restart
                 // the axes or churn the duty worker. MoveAxis restore needs
@@ -1222,6 +1234,9 @@ public:
                 const PendingWrite pending(tracking_on_pending_, tracking);
                 if (tracking && homing_) end_find_home_locked(lock);
                 set_tracking_locked(lock, tracking);
+            }
+            if (!tracking) {
+                stop_surviving_dec_locked("Tracking=false");
             }
             need_duty = tracking_ && (ra_duty_rate_deg_s_ != 0.0 || dec_duty_rate_deg_s_ != 0.0);
             started = tracking_;
@@ -3582,10 +3597,11 @@ public:
         const bool faulted = link_faulted_locked();
         std::exception_ptr stop_error;
         bool ra_stopped = false;
+        bool dec_stopped = false;
         for (const int channel : {kAxisRa, kAxisDec}) {
             try {
                 protocol.instant_stop(channel);
-                ra_stopped = ra_stopped || channel == kAxisRa;
+                (channel == kAxisRa ? ra_stopped : dec_stopped) = true;
             } catch (...) {
                 stop_error = stop_error ? stop_error : std::current_exception();
             }
@@ -3600,6 +3616,7 @@ public:
             if (dec_stop_) {
                 dec_stop_ = motion_owner_.observe(axis_bit(kAxisDec));
             }
+            if (dec_stopped) end_stopped_dec_offset_locked();
             if (was_slewing) {
                 // The slew's body is cancelled, so nobody else ends what still moves: the stop check sends the stop
                 // again and holds Slewing. RA is one of the axes to stop, so Tracking goes off.
@@ -3910,6 +3927,9 @@ private:
             const bool goto_after_loss = lost_at.has_value() && !status.speed_mode;
             if (!long_unmonitored_outage && !driver_motion_owed_stop && !goto_after_loss) {
                 motion_preserved = true;
+                if (channel == kAxisDec) {
+                    dec_survived_connect_ = status.speed_mode;  // for stop_surviving_dec_locked()
+                }
                 // Preserve the motion and leave every session flag clear.
                 //
                 // manual_axis_slewing_ means "a MoveAxis THIS driver issued
@@ -3953,9 +3973,11 @@ private:
                 message += gap;
                 message += " with ";
                 message += where;
-                message +=
-                    " still running; motion preserved and left under client control"
-                    " (AbortSlew stops it; MoveAxis(axis, 0) cannot, the session flag is clear)";
+                message += " still running; motion preserved and left under client control (";
+                message += !status.speed_mode    ? "AbortSlew stops it"
+                           : channel == kAxisDec ? "a Tracking write, DeclinationRate=0 or AbortSlew stops it"
+                                                 : "Tracking=false or AbortSlew stops it";
+                message += "; MoveAxis(axis, 0) cannot, the session flag is clear)";
                 ALPACA_LOG_WARN("SkyWatcher", message);
             } else {
                 std::string message = "Link restored after ";
@@ -4082,6 +4104,7 @@ private:
         ra_duty_rate_deg_s_ = 0.0;
         dec_duty_rate_deg_s_ = 0.0;
         dec_offset_running_ = false;
+        dec_survived_connect_ = false;
         dec_stop_.reset();
         dec_write_.reset();
         set_commanded_rate_locked(0, 0.0);
@@ -4592,6 +4615,28 @@ private:
         return reading && reading->value.status_current && reading->value.ra_running && reading->value.ra_speed_mode;
     }
 
+    // #4394: a DeclinationRate offset runs on over a short link loss or a killed service. The new session reads
+    // DeclinationRate 0 and Tracking false, so `command` has to stop that Dec. Nothing is sent unless the connect left
+    // Dec running, it has not been read at rest since and no command has it. The board is asked first: a polled frame
+    // may be old, and Dec may run a goto of another controller by now. When it gives no answer, no stop is sent: the
+    // call fails, and the next one asks again. No claim on Dec, which would take the axis from the stop check of an
+    // AbortSlew. The last frame stays current, because Tracking=false looks for RA in it (ra_running_unowned_locked()).
+    void stop_surviving_dec_locked(const char* command) {
+        const auto unowned = [this] { return dec_survived_connect_ && !axis_busy_locked(kAxisDec); };
+        if (!unowned()) {
+            return;
+        }
+        faulted_stop_locked([&] {
+            const AxisStatus status = wire().inquire_status(kAxisDec);
+            if (status.running && status.speed_mode && unowned()) {
+                ALPACA_LOG_WARN("SkyWatcher", std::string(command) +
+                                                  ": Dec still turns from before the connect with no command that "
+                                                  "owns it; stopping it");
+                wire().stop_motion(kAxisDec);
+            }
+        });
+    }
+
     // True while a goto/park/home/pulse/manual motion owns EITHER axis: rate
     // setters must not issue motion then (they would hijack the axis and
     // make get_hardware_slewing_locked read "not slewing" mid-goto); the
@@ -4904,6 +4949,7 @@ private:
             !(leftover == util::MotionOwner::kPrimaryAxis ? frame.ra_running : frame.dec_running)) {
             leftover_.reset();
         }
+        if (!frame.dec_running) dec_survived_connect_ = false;
         if (sampled_at > ended_legs_since_) {  // #3903: the same for the legs of an interrupted goto
             if (!frame.ra_running || frame.ra_speed_mode) end_leg_locked(kAxisRa);
             if (!frame.dec_running || frame.dec_speed_mode) end_leg_locked(kAxisDec);
@@ -5374,6 +5420,7 @@ private:
             }
             AxisStatus status = protocol.inquire_status(channel);
             if (!status.running) {
+                if (channel == kAxisDec) dec_survived_connect_ = false;
                 end_leg_locked(channel);
                 return true;
             }
@@ -5862,8 +5909,10 @@ private:
     // nothing. Tracking must not go on reading true over RA at rest, where the next Tracking=true does nothing.
     void note_failed_ra_restart_locked(StateLock& lock, bool at_rest, bool jog_owes_ra) {
         // A pulse that has RA reports the failure itself (#4328). A Dec jog that owes the start of RA keeps Tracking
-        // on, because it starts RA at its end.
-        if (!connected_ || axis_busy_locked(kAxisRa) || jog_owes_ra) {
+        // on, because it starts RA at its end. Not one that ended while the write waited for RA: it left RA to the
+        // write.
+        const bool dec_jog = manual_axis_slewing_[1] || motion_owner_.jogging(1);
+        if (!connected_ || axis_busy_locked(kAxisRa) || (jog_owes_ra && dec_jog)) {
             return;
         }
         if (at_rest && !axis_unstopped_[0]) {
@@ -5892,8 +5941,12 @@ private:
             return tracking_;
         }
         const auto reading = snapshot_.read();
-        if (!reading || reading->measured_at <= stop->since || !reading->value.status_current ||
-            reading->value.ra_running) {
+        bool at_rest = stop->at_rest;  // holds over a frame that a later write (a stop of Dec) has made stale
+        if (reading && reading->measured_at > stop->since && reading->value.status_current) {
+            at_rest = !reading->value.ra_running;
+            ra_stop_->at_rest = at_rest;
+        }
+        if (!at_rest) {
             return true;
         }
         if (!stop->owes_tracking) {
@@ -5960,6 +6013,18 @@ private:
         } else if (dec_offset_running_ || dec_stop_) {
             stop_dec_offset_locked(lock);
         }
+    }
+
+    // A failed AbortSlew or slew has stopped Dec, although RA took no stop, and nothing starts the DeclinationRate
+    // offset again. Its flag would hold Tracking true over a mount at rest (read_tracking_locked()). The stop stays
+    // owed (dec_stop_), as after a failed start: a Dec that answers it may run on (#2407), and Tracking=false or
+    // DeclinationRate=0 must stop it then. An offset under the slow-mode floor runs on: the duty worker sends its next
+    // burst, and Tracking=false must still stop that.
+    void end_stopped_dec_offset_locked() {
+        if (!dec_offset_running_ || dec_duty_rate_deg_s_ != 0.0) return;
+        dec_stop_ = motion_owner_.observe(axis_bit(kAxisDec));
+        dec_offset_running_ = false;
+        set_commanded_rate_locked(1, 0.0);
     }
 
     // RA is at rest and nothing starts it again, so Tracking goes off, and the DeclinationRate offset with it (#3903).
@@ -8177,6 +8242,7 @@ private:
             try {
                 wire().instant_stop(axis);
                 set_commanded_rate_locked(index, 0.0);
+                if (axis == kAxisDec) end_stopped_dec_offset_locked();
             } catch (const std::exception& ex) {
                 if (!errors.empty()) errors += "; ";
                 errors += "axis " + std::to_string(axis) + ": " + ex.what();
@@ -8792,6 +8858,7 @@ private:
         std::chrono::steady_clock::time_point since;
         // tracking_ stays true all the same: the end of a jog, or the next AbortSlew or Tracking write, has work to do.
         bool owes_tracking;
+        bool at_rest = false;  // what the last current poll showed
     };
     mutable std::optional<RaStop> ra_stop_;
     // Number of Tracking=true writes and restores in flight. They wait for RA and then for Dec, while tracking_ may
@@ -8931,6 +8998,9 @@ private:
     double ra_duty_rate_deg_s_ = 0.0;            // sub-floor effective RA rate (duty-cycled)
     double dec_duty_rate_deg_s_ = 0.0;           // sub-floor Dec rate (duty-cycled)
     bool dec_offset_running_ = false;
+    // The connect left Dec turning at a speed (adopt_surviving_motion_locked()) and no read since found it at rest. Not
+    // dec_stop_: that stop goes out with no look at the board, and nothing of this session has moved this Dec.
+    bool dec_survived_connect_ = false;
     // Set from a DeclinationRate, TrackingRate or SiteLatitude write until the offset is applied again: Dec as that
     // write found it (apply_dec_write_locked()).
     std::optional<util::MotionClaim> dec_write_;

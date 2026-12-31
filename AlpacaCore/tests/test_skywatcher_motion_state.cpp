@@ -21,6 +21,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -34,6 +35,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -60,6 +62,10 @@ struct Rig {
                  const alpacacore::util::MotionLimits& limits = {})
         : mount(profile, clock) {
         REQUIRE(mount.ok());
+        start_service(std::move(wrapper), limits);
+    }
+    void start_service(std::unique_ptr<sw::SkyWatcherProtocolWrapper> wrapper = {},
+                       const alpacacore::util::MotionLimits& limits = {}) {
         sw::ConnectionInfo info;
         info.type = sw::ConnectionType::Network;
         info.host = "127.0.0.1";
@@ -67,6 +73,13 @@ struct Rig {
         info.response_timeout_ms = 250;
         driver = sw::create_skywatcher_telescope(0, info, 51.477833, -0.0015, 42.0, std::move(wrapper), limits, clock);
         driver->set_connected(true);
+    }
+    // The service is killed and started again: no stop of the old driver reaches the board.
+    void restart_killed_service() {
+        mount.lose_frames("KL");
+        call([&] { driver.reset(); });
+        mount.lose_frames("");
+        start_service();
     }
 
     bool until(const std::function<bool()>& done, std::chrono::nanoseconds limit = 60s) {
@@ -2459,6 +2472,278 @@ TEST_CASE("SkyWatcher state - a stop that the stop check verified is no longer o
     rig.driver->set_connected(false);
 }
 
+namespace {
+
+// A DeclinationRate offset that outlived its session: both axes turn, and the new session knows neither. The connect
+// sends no stop.
+struct LeftoverRig : Rig {
+    explicit LeftoverRig(bool killed = false) {
+        mount.jump_axis_degrees(2, 20.0);
+        call([&] { driver->set_tracking(true); });
+        call([&] { driver->set_declination_rate(10.0); });
+        REQUIRE(mount.axis_running(2));
+        const int stops = mount.stop_count(1) + mount.stop_count(2);
+        if (killed) {
+            restart_killed_service();
+        } else {
+            lose_link();
+            reconnect();
+        }
+        run_for(1s);
+        REQUIRE(mount.stop_count(1) + mount.stop_count(2) == stops);
+        REQUIRE(ra_tracks());
+        REQUIRE(mount.axis_running(2));
+        REQUIRE_FALSE(driver->get_tracking());
+        REQUIRE(driver->get_declination_rate() == 0.0);
+    }
+    // Tracking=true stops that Dec, but the board only answers the stop: Tracking is on and Dec still turns.
+    void track_over_dec_that_turns() {
+        const int stops = mount.stop_count(2);
+        mount.ignore_ramped_stops(2, 1);
+        call([&] { driver->set_tracking(true); });
+        REQUIRE(mount.stop_count(2) == stops + 1);
+        REQUIRE(driver->get_tracking());
+        REQUIRE(mount.axis_running(2));
+    }
+    // RA turns at the drive rate, over 10 s.
+    bool ra_turns_at_the_drive_rate() {
+        const double before = mount.physical_degrees(1);
+        run_for(10s);
+        return std::abs((mount.physical_degrees(1) - before) / 10.0 - FakeSkyWatcherMount::kSiderealDegPerSec) < 0.0004;
+    }
+};
+
+}  // namespace
+
+// #4394: only AbortSlew stopped that Dec. Tracking=false stopped RA alone (#4009), also with Tracking on.
+TEST_CASE("SkyWatcher async - Tracking=false stops a Dec offset that outlived its session (#4394)",
+          "[skywatcher][async][relink][goto-safety]") {
+    const bool killed = GENERATE(false, true);
+    const bool tracking_on_first = GENERATE(false, true);
+    CAPTURE(killed, tracking_on_first);
+    LeftoverRig rig(killed);
+    if (tracking_on_first) rig.track_over_dec_that_turns();
+    rig.call([&] { rig.driver->set_tracking(false); });
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_tracking());
+    rig.run_for(1s);
+    const int stops = rig.mount.stop_count(2);
+    rig.call([&] { rig.driver->set_tracking(false); });
+    CHECK(rig.mount.stop_count(2) == stops);  // at rest: a no-op again
+    rig.driver->set_connected(false);
+}
+
+// #4394: Tracking read true and DeclinationRate 0 while Dec drifted on.
+TEST_CASE("SkyWatcher async - Tracking=true stops a Dec offset that outlived its session (#4394)",
+          "[skywatcher][async][relink][goto-safety]") {
+    const bool killed = GENERATE(false, true);
+    const bool tracking_already_on = GENERATE(false, true);
+    CAPTURE(killed, tracking_already_on);
+    LeftoverRig rig(killed);
+    if (tracking_already_on) rig.track_over_dec_that_turns();
+    rig.mount.clear_motion_log();
+    rig.call([&] { rig.driver->set_tracking(true); });
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_turns_at_the_drive_rate());
+    const std::vector<std::string> log = rig.mount.motion_log();
+    REQUIRE_FALSE(log.empty());
+    CHECK(log.front() == ":K2");  // before RA stops and starts
+    CHECK(std::count_if(log.begin(), log.end(), [](const std::string& frame) { return frame[2] == '2'; }) == 1);
+    // Dec has been read at rest: the next Tracking=true sends nothing at all.
+    sw::set_status_poll_paused_for_testing(*rig.driver, true);
+    rig.run_for(500ms);
+    const int frames = rig.mount.frames_seen();
+    rig.call([&] { rig.driver->set_tracking(true); });
+    CHECK(rig.mount.frames_seen() == frames);
+    sw::set_status_poll_paused_for_testing(*rig.driver, false);
+    rig.driver->set_connected(false);
+}
+
+// #4394: DeclinationRate already reads 0, so that write was a no-op over a Dec that turned.
+TEST_CASE("SkyWatcher async - DeclinationRate=0 stops a Dec offset that outlived its session (#4394)",
+          "[skywatcher][async][relink][goto-safety]") {
+    const bool tracking_on_first = GENERATE(false, true);
+    CAPTURE(tracking_on_first);
+    LeftoverRig rig;
+    if (tracking_on_first) rig.track_over_dec_that_turns();
+    rig.call([&] { rig.driver->set_declination_rate(0.0); });
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(rig.ra_tracks());
+    CHECK(rig.driver->get_tracking() == tracking_on_first);
+    rig.driver->set_connected(false);
+}
+
+// #4394: a client ends its session with both writes, faster than the next status poll. Tracking=false finds the RA that
+// outlived its session in the last poll (#4009), so the stop of Dec must leave that poll valid.
+TEST_CASE("SkyWatcher async - Tracking=false right after DeclinationRate=0 stops both leftover axes (#4394)",
+          "[skywatcher][async][relink][goto-safety]") {
+    LeftoverRig rig;
+    sw::set_status_poll_paused_for_testing(*rig.driver, true);
+    rig.run_for(500ms);
+    rig.call([&] { rig.driver->set_declination_rate(0.0); });
+    CHECK_FALSE(rig.mount.axis_running(2));
+    REQUIRE(rig.ra_tracks());
+    rig.call([&] { rig.driver->set_tracking(false); });
+    CHECK_FALSE(rig.mount.axis_running(1));
+    sw::set_status_poll_paused_for_testing(*rig.driver, false);
+    rig.driver->set_connected(false);
+}
+
+// #4394: the board refuses the stop, or the status read before it. The call fails, and the next one tries again. A
+// Tracking=true that fails here has not started RA.
+TEST_CASE("SkyWatcher async - a refused stop of a Dec that outlived its session is sent again (#4394)",
+          "[skywatcher][async][relink][goto-safety]") {
+    enum class Write : std::uint8_t { TrackingOff, TrackingOn, RateZero };
+    const auto write = GENERATE(Write::TrackingOff, Write::TrackingOn, Write::RateZero);
+    const bool status_fails = GENERATE(false, true);
+    CAPTURE(static_cast<int>(write), status_fails);
+    LeftoverRig rig;
+    sw::set_status_poll_paused_for_testing(*rig.driver, true);  // the poll reads the status too
+    rig.run_for(500ms);
+    const auto send = [&] {
+        return error_code_of([&] {
+            rig.call([&] {
+                if (write == Write::RateZero) {
+                    rig.driver->set_declination_rate(0.0);
+                } else {
+                    rig.driver->set_tracking(write == Write::TrackingOn);
+                }
+            });
+        });
+    };
+    const int stops = rig.mount.stop_count(2);
+    const int ra_starts = rig.mount.start_count(1);
+    if (status_fails) {
+        rig.mount.fail_status_replies(2, 1);
+    } else {
+        rig.mount.reject_ramped_stops(2, 1);
+    }
+    CHECK(send() != 0);
+    CHECK(rig.mount.stop_count(2) == stops);
+    REQUIRE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK(rig.mount.start_count(1) == ra_starts);
+    REQUIRE(send() == 0);
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(rig.driver->get_tracking() == (write == Write::TrackingOn));
+    sw::set_status_poll_paused_for_testing(*rig.driver, false);
+    rig.driver->set_connected(false);
+}
+
+// #4394: a command that has Dec keeps it from its claim on, before the axis has come to rest for it.
+TEST_CASE("SkyWatcher async - a Tracking write leaves a Dec that outlived its session to a newer command (#4394)",
+          "[skywatcher][async][relink][moveaxis][goto-safety]") {
+    enum class Owner : std::uint8_t { MoveAxis, PulseGuide, Park };
+    const auto owner = GENERATE(Owner::MoveAxis, Owner::PulseGuide, Owner::Park);
+    const bool tracking_on = GENERATE(false, true);
+    CAPTURE(static_cast<int>(owner), tracking_on);
+    LeftoverRig rig;
+    if (owner == Owner::PulseGuide) rig.track_over_dec_that_turns();  // a pulse needs Tracking (#3909)
+    const int stops = rig.mount.stop_count(2);
+    const int starts = rig.mount.start_count(2);
+    // A Park refuses Tracking=true.
+    const int tracking_code = tracking_on && owner == Owner::Park ? AlpacaError::InvalidWhileParked : 0;
+    const auto write_tracking = [&] {
+        return error_code_of([&] { rig.call([&] { rig.driver->set_tracking(tracking_on); }); });
+    };
+    rig.mount.set_stop_ramp_ms(1500);
+    auto command = async_on_clock(rig.clock, [&] {
+        return error_code_of([&] {
+            if (owner == Owner::MoveAxis) rig.driver->move_axis(1, 1.0);
+            if (owner == Owner::PulseGuide) rig.driver->pulse_guide(0, 5000);
+            if (owner == Owner::Park) rig.driver->park();
+        });
+    });
+    REQUIRE(rig.until([&] { return rig.mount.stop_count(2) == stops + 1; }, 5s));
+    REQUIRE(rig.mount.start_count(2) == starts);
+    rig.call([&] { rig.driver->set_declination_rate(0.0); });
+    CHECK(write_tracking() == tracking_code);
+    CHECK(rig.mount.stop_count(2) == stops + 1);  // the command's own stop
+    REQUIRE(rig.until([&] { return rig.mount.start_count(2) == starts + 1; }, 5s));
+    REQUIRE(rig.until([&] { return command.wait_for(0s) == std::future_status::ready; }, 5s));
+    CHECK(command.get() == 0);
+    CHECK(write_tracking() == tracking_code);
+    CHECK(rig.mount.stop_count(2) == stops + 1);
+    CHECK(rig.mount.axis_running(2));
+    rig.call([&] { rig.driver->abort_slew(); });
+    rig.driver->set_connected(false);
+}
+
+// #4394: only a Dec that has turned since the connect counts, and the board says whether it still does.
+TEST_CASE("SkyWatcher async - a Tracking write leaves a Dec that came to rest after the connect alone (#4394)",
+          "[skywatcher][async][relink][goto-safety]") {
+    LeftoverRig rig;
+    const int stops = rig.mount.stop_count(2);
+    const bool tracking_on = GENERATE(false, true);
+    CAPTURE(tracking_on);
+    SECTION("the last poll is older than the rest") {
+        sw::set_status_poll_paused_for_testing(*rig.driver, true);
+        rig.run_for(500ms);
+        rig.mount.set_axis_running(2, false);
+        rig.call([&] { rig.driver->set_tracking(tracking_on); });
+        CHECK(rig.mount.stop_count(2) == stops);
+        sw::set_status_poll_paused_for_testing(*rig.driver, false);
+    }
+    SECTION("a new DeclinationRate has Dec") {
+        rig.track_over_dec_that_turns();
+        rig.call([&] { rig.driver->set_declination_rate(5.0); });
+        REQUIRE(rig.mount.stop_count(2) == stops + 2);
+        rig.call([&] { rig.driver->set_tracking(tracking_on); });
+        CHECK(rig.mount.axis_running(2) == tracking_on);
+        rig.call([&] { rig.driver->set_declination_rate(0.0); });
+        CHECK(rig.mount.stop_count(2) == stops + 3);  // the new offset's own stop, none for the old one
+        CHECK_FALSE(rig.mount.axis_running(2));
+    }
+    SECTION("Dec turns again, from another controller") {
+        rig.mount.set_axis_running(2, false);
+        rig.run_for(500ms);
+        rig.mount.set_axis_running(2, true);
+        rig.run_for(500ms);
+        rig.call([&] { rig.driver->set_tracking(tracking_on); });
+        CHECK(rig.mount.stop_count(2) == stops);
+        CHECK(rig.mount.axis_running(2));
+    }
+    rig.driver->set_connected(false);
+}
+
+// #4394: a Dec in GOTO mode is no DeclinationRate offset: a goto runs there that this session did not start.
+TEST_CASE("SkyWatcher async - Tracking and DeclinationRate writes leave a Dec in GOTO mode alone (#4394)",
+          "[skywatcher][async][relink][goto-safety]") {
+    const auto write_all = [](Rig& rig) {
+        for (const bool tracking : {false, true, true, false}) {
+            CAPTURE(tracking);
+            rig.call([&] { rig.driver->set_tracking(tracking); });
+            rig.call([&] { rig.driver->set_declination_rate(0.0); });
+        }
+    };
+    SECTION("found by the first connect") {
+        Rig rig;
+        rig.start_tracking_goto();
+        rig.restart_killed_service();
+        const int stops = rig.mount.stop_count(2);
+        REQUIRE(rig.mount.axis_in_goto(2));
+        write_all(rig);
+        CHECK(rig.mount.axis_in_goto(2));
+        // Another controller turns Dec at a speed before a poll reads it at rest: not what the connect left either.
+        rig.mount.set_axis_running(2, true);
+        write_all(rig);
+        CHECK(rig.mount.axis_running(2));
+        CHECK(rig.mount.stop_count(2) == stops);
+        rig.driver->set_connected(false);
+    }
+    SECTION("started by another controller over the old offset") {
+        LeftoverRig rig;
+        const int stops = rig.mount.stop_count(2);
+        rig.mount.set_axis_running(2, true, /*speed_mode=*/false);
+        write_all(rig);
+        CHECK(rig.mount.axis_running(2));
+        CHECK(rig.mount.stop_count(2) == stops);
+        rig.driver->set_connected(false);
+    }
+}
+
 // #3921: the board starts the axis and nothing it answers arrives, the stop's answer included. That counts as a start.
 TEST_CASE("SkyWatcher state - a MoveAxis whose start and stop go unanswered keeps Slewing and a time limit (#3921)",
           "[skywatcher][async][moveaxis][goto-safety]") {
@@ -4281,5 +4566,220 @@ TEST_CASE("SkyWatcher state - a Sync while a Tracking=false waits for RA leaves 
     rig.call([&] { rig.driver->set_tracking(true); });
     CHECK(rig.ra_tracks());
     CHECK(rig.offset_runs());
+    rig.driver->set_connected(false);
+}
+
+// As above, but the Dec MoveAxis ends while the write waits for RA. Its end leaves RA to the write, so nobody starts RA
+// after the refusal.
+TEST_CASE("SkyWatcher state - a refused rate write after the end of a Dec MoveAxis turns Tracking off (#4388)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const auto write = GENERATE(RateWrite::RightAscensionRate, RateWrite::TrackingRate, RateWrite::SiteLatitude);
+    const bool offset = GENERATE(false, true);
+    CAPTURE(static_cast<int>(write), offset);
+    Rig rig;
+    rig.mount.jump_axis_degrees(2, 20.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    if (offset) rig.call([&] { rig.driver->set_declination_rate(10.0); });
+    rig.start_goto();
+    rig.call([&] { rig.driver->move_axis(1, 0.5); });
+    rig.run_for(1s);
+    REQUIRE(rig.mount.axis_in_goto(1));
+    rig.mount.set_stop_ramp_ms(1500);
+    rig.driver->move_axis(1, 0.0);
+    const int stops = rig.mount.stop_count(1);
+    auto call = async_on_clock(rig.clock, [&] { return error_code_of([&] { turn_ra(rig, write); }); });
+    REQUIRE(rig.mount.stop_count(1) > stops);  // the write waits for RA
+    rig.mount.reject_start_motion(1, 1);
+    rig.mount.set_axis_running(2, false);  // Dec rests before RA
+    REQUIRE(rig.until([&] { return call.wait_for(0s) == std::future_status::ready; }, 10s));
+    CHECK(call.get() != 0);
+    rig.run_for(2s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.call([&] { rig.driver->set_tracking(true); });
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+// The board refuses the stop of RA, which comes to rest later, and stops Dec. The flag of the DeclinationRate offset
+// stayed set, so no poll turned Tracking false over a mount at rest.
+TEST_CASE("SkyWatcher state - Tracking reads false after a failed AbortSlew has stopped the Dec offset (#4388)",
+          "[skywatcher][async][abort][goto-safety]") {
+    OffsetRig rig;
+    rig.mount.reject_instant_stop(1, 1);
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.run_for(1s);
+    CHECK(rig.ra_tracks());
+    CHECK(rig.driver->get_tracking());
+    const double dec = rig.driver->get_declination();
+    SECTION("RA comes to rest") {
+        rig.mount.set_axis_running(1, false);
+        rig.run_for(1s);
+        CHECK_FALSE(rig.driver->get_tracking());
+        rig.call([&] { rig.driver->set_tracking(true); });
+        CHECK(rig.driver->get_tracking());
+        CHECK(rig.ra_tracks());
+    }
+    SECTION("RA tracks on: the same DeclinationRate starts the offset again") {
+        rig.call([&] { rig.driver->set_declination_rate(10.0); });
+        CHECK(rig.ra_tracks());
+    }
+    CHECK(rig.offset_runs());
+    CHECK(std::abs(rig.driver->get_declination() - dec) < 0.01);
+    rig.call([&] { rig.driver->set_tracking(false); });
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// The same after a goto that could not stop RA, and whose stop after the failure reaches Dec alone.
+TEST_CASE("SkyWatcher state - Tracking reads false after a failed goto has stopped the Dec offset (#4388)",
+          "[skywatcher][async][goto-safety]") {
+    const bool sync = GENERATE(false, true);
+    CAPTURE(sync);
+    OffsetRig rig;
+    rig.mount.hold_running(1, true);
+    rig.mount.reject_instant_stop(1, 1);
+    const double ra = std::fmod(rig.driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
+    const int code = error_code_of([&] {
+        rig.call([&] {
+            sync ? rig.driver->slew_to_coordinates(ra, 40.0) : rig.driver->slew_to_coordinates_async(ra, 40.0);
+        });
+    });
+    CHECK((code != 0) == sync);
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(2); }, 10s));
+    rig.run_for(1s);
+    CHECK(rig.driver->get_tracking());  // RA still reads running
+    rig.mount.hold_running(1, false);
+    rig.run_for(1s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    rig.call([&] { rig.driver->set_tracking(true); });
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK(rig.offset_runs());
+    rig.driver->set_connected(false);
+}
+
+// An offset under the slow-mode floor runs in bursts, which go on after that AbortSlew. So it still runs, and
+// Tracking=false in a burst has to stop Dec.
+TEST_CASE("SkyWatcher state - Tracking=false stops a Dec burst after a failed AbortSlew (#4388)",
+          "[skywatcher][async][abort][goto-safety]") {
+    Rig rig;
+    rig.mount.jump_axis_degrees(2, 20.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    rig.call([&] { rig.driver->set_declination_rate(0.1); });
+    REQUIRE(rig.until([&] { return rig.mount.axis_running(2); }, 8s));
+    rig.mount.reject_instant_stop(1, 1);
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
+    CHECK_FALSE(rig.mount.axis_running(2));
+    REQUIRE(rig.until([&] { return rig.mount.axis_running(2); }, 8s));
+    CHECK(rig.driver->get_tracking());
+    rig.call([&] { rig.driver->set_tracking(false); });
+    rig.run_for(8s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// RightAscensionRate leaves RA a drive rate under the slow-mode floor, so the duty worker drives it. Tracking=true
+// raised the refused start of the DeclinationRate offset and started no worker: Tracking read true over RA at rest.
+TEST_CASE("SkyWatcher state - RA runs in bursts after a Tracking=true whose Dec offset is refused (#4048)",
+          "[skywatcher][async][goto-safety]") {
+    const int refused = GENERATE(1, 2);
+    CAPTURE(refused);
+    Rig rig;
+    rig.mount.jump_axis_degrees(2, 20.0);
+    rig.call([&] { rig.driver->set_right_ascension_rate(0.99); });
+    rig.call([&] { rig.driver->set_declination_rate(30.0); });
+    rig.mount.reject_start_motion(2, refused);
+    for (int i = 0; i < refused; ++i) {
+        CHECK(error_code_of([&] { rig.call([&] { rig.driver->set_tracking(true); }); }) != 0);
+        CHECK(rig.driver->get_tracking());
+        const int starts = rig.mount.start_count(1);
+        rig.run_for(12s);
+        CHECK(rig.mount.start_count(1) >= starts + 3);
+    }
+    rig.call([&] { rig.driver->set_tracking(true); });
+    CHECK(rig.mount.axis_running(2));
+    rig.call([&] { rig.driver->set_tracking(false); });
+    rig.run_for(4s);
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// Dec answers the stop of a failed AbortSlew or goto and runs on (#2407). The next stop that a client can send must
+// reach it, whatever Tracking reads.
+TEST_CASE("SkyWatcher state - Dec takes a stop after one that it answered and ran on from (#4388)",
+          "[skywatcher][async][abort][goto-safety]") {
+    const bool aborted = GENERATE(false, true);
+    const bool rate_write = GENERATE(false, true);
+    CAPTURE(aborted, rate_write);
+    OffsetRig rig;
+    rig.mount.reject_instant_stop(1, 1);
+    rig.mount.ignore_instant_stops(2, 1);
+    if (aborted) {
+        CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
+        rig.mount.set_axis_running(1, false);
+    } else {
+        rig.mount.hold_running(1, true);
+        const double ra = std::fmod(rig.driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
+        rig.driver->slew_to_coordinates_async(ra, 40.0);
+        REQUIRE(rig.until([&] { return !rig.slewing_error().empty(); }));
+        rig.mount.hold_running(1, false);
+    }
+    rig.run_for(1s);
+    CHECK_FALSE(rig.driver->get_tracking());  // RA rests
+    REQUIRE(rig.mount.axis_running(2));
+    rig.call([&] { rate_write ? rig.driver->set_declination_rate(0.0) : rig.driver->set_tracking(false); });
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    rig.driver->set_connected(false);
+}
+
+// A MoveAxis keeps Dec after an AbortSlew that failed on RA: its flag and its time limit stay until the client ends it.
+// So a guide pulse on Dec is refused as before, although Dec took the stop.
+TEST_CASE("SkyWatcher state - a Dec MoveAxis keeps its axis after a failed AbortSlew has stopped it (#4388)",
+          "[skywatcher][async][abort][moveaxis][pulse][goto-safety]") {
+    OffsetRig rig;
+    rig.call([&] { rig.driver->move_axis(1, 0.5); });
+    rig.run_for(1s);
+    rig.mount.reject_instant_stop(1, 1);
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(rig.driver->get_slewing());
+    CHECK(error_code_of([&] { rig.driver->pulse_guide(0, 300); }) == AlpacaError::InvalidOperation);
+    rig.call([&] { rig.driver->move_axis(1, 0.0); });
+    REQUIRE(rig.until([&] { return rig.idle(); }, 5s));
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK(rig.until([&] { return rig.offset_runs(); }, 5s));  // Slewing goes off just before Dec starts again
+    rig.driver->set_connected(false);
+}
+
+// The board restarted, so the driver refuses each start. RA runs in bursts, and clients send Tracking=true as a
+// keep-alive. A new duty worker for each refusal would send the board a stop each time.
+TEST_CASE("SkyWatcher state - a Tracking=true that the driver refuses sends a restarted board nothing (#4048)",
+          "[skywatcher][async][goto-safety]") {
+    Rig rig;
+    rig.call([&] { rig.driver->set_right_ascension_rate(0.99); });
+    rig.call([&] { rig.driver->set_tracking(true); });
+    REQUIRE(rig.until([&] { return rig.mount.axis_running(1); }, 8s));
+    rig.mount.set_init_done(false);
+    REQUIRE(rig.until([&] { return !rig.driver->get_link_fault().empty(); }, 10s));
+    rig.run_for(4s);
+    REQUIRE_FALSE(rig.mount.axis_running(1));
+    const int stops = rig.mount.frames_seen('K');
+    const int starts = rig.mount.frames_seen('J');
+    for (int i = 0; i < 3; ++i) {
+        CHECK(error_code_of([&] { rig.call([&] { rig.driver->set_tracking(true); }); }) != 0);
+        rig.run_for(1s);
+    }
+    CHECK(rig.mount.frames_seen('K') == stops);
+    CHECK(rig.mount.frames_seen('J') == starts);
     rig.driver->set_connected(false);
 }

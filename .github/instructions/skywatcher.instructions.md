@@ -250,7 +250,8 @@ datagrams before each send so replies cannot get off-by-one.
   held, and `dec_offset_running_` in the same way for Dec, never later. A `Tracking=false` is no no-op while a
   `Tracking=true` or a restore waits for RA or Dec (`tracking_on_pending_`), nor a `Tracking=true` while a `Tracking=false` waits
   (`tracking_off_pending_`): it takes RA, and the older wait ends as superseded. An older restore that lost Dec only
-  leaves Dec to the newer command. Consequences:
+  leaves Dec to the newer command. Open gap: the older wait sleeps on for up to 50 ms after it lost RA and still counts
+  in `tracking_off_pending_`, so a Sync in that time turns a newer `Tracking=true` off. Consequences:
   - A `RightAscensionRate`, `TrackingRate`, `DeclinationRate` or `SiteLatitude` write while a `Tracking=false` waits for
     RA is stored and sends nothing (`tracking_effectively_on_locked()`): its start would take RA from that wait. When
     that `Tracking=false` fails, Tracking stays on, and it applies the DeclinationRate offset of the write to Dec
@@ -282,8 +283,18 @@ datagrams before each send so replies cannot get off-by-one.
     RA again. When the stop itself fails, RA may still turn: Tracking stays true until a poll shows RA at rest
     (`ra_stop_`), and the offset of the write still goes to Dec. Not over an armed duty rate, because the duty worker
     drives RA on and RA rests between its bursts. A Dec MoveAxis that ended a goto owes the start of RA, so a refused
-    write under it leaves Tracking on. A goto, Park or FindHome that failed, and whose stop after that failed too, sets
-    `ra_stop_` as well.
+    write under it leaves Tracking on, but not when that MoveAxis has ended before the refusal.
+  - A goto that failed, and whose stop after that failed too, sets `ra_stop_` as well: Tracking reads false once a poll
+    shows RA at rest. A Park or FindHome sets it too, but Tracking does not follow it, because the mount still counts as
+    slewing (`slewing_cached_` stays true). `Slewing` keeps raising the error, and Tracking keeps the value
+    it had before, also over RA at rest. `Tracking=true` still starts RA and `Tracking=false` stops it. A
+    `RightAscensionRate` or `DeclinationRate` write is stored and sends nothing until an AbortSlew or a new motion.
+  - An AbortSlew or a goto that fails and has stopped Dec ends the DeclinationRate offset
+    (`end_stopped_dec_offset_locked()`), so the offset does not hold Tracking true over RA at rest. The stop stays owed
+    (`dec_stop_`), because Dec may answer it and run on (#2407): `Tracking=false` and `DeclinationRate=0` stop Dec
+    again. An offset under the slow-mode floor goes on in its bursts.
+  - Open gap: while Tracking reads false over a stop of RA that is owed (`ra_stop_`), a `DeclinationRate` write other
+    than zero starts Dec, also at the same rate, and Tracking then reads true over RA at rest. `Tracking=true` starts RA.
   - No poll turns Tracking false while a DeclinationRate offset runs, because the offset ends with `Tracking=false`. An
     offset whose own stop is owed (`dec_stop_`) does not hold Tracking true.
   - When RA tracks and the start of the DeclinationRate offset fails, the call throws, `tracking_` stays true and
@@ -474,6 +485,19 @@ datagrams before each send so replies cannot get off-by-one.
   without a fault. An EQM-35 Pro that had restarted answered `:J1` with `!4` (not initialized) and still turned RA, so
   `start_speed_motion_locked()` sends `:K` after a `:J` that failed, and `Tracking=false` with tracking already off
   sends `:K1` when the last poll read RA turning at a speed with no command that owns it.
+- **A DeclinationRate offset can outlive its session** (#4394, fakes only). After a link loss shorter than the #521
+  window, or a killed service, a new session finds both axes turning, sends no stop and reads `Tracking` false and
+  `DeclinationRate` 0. The connect notes a Dec that it left turning at a speed (`dec_survived_connect_`), until a
+  stop-wait or a poll reads Dec at rest. Until then every `Tracking` write (also one of the state that already holds)
+  and `DeclinationRate = 0` go through `stop_surviving_dec_locked()`: it asks the board with one `:f2`, not the polled
+  frame, and sends `:K2` when Dec still turns at a speed and no goto, Park, FindHome, MoveAxis or pulse has it. A
+  `Tracking=true` does so before it starts RA, so a stop that fails leaves Tracking as it was and RA alone. A refused
+  `:K2` fails the call, and so does a `:f2` that fails, after which no stop is sent; the next call tries again. A Dec in
+  GOTO mode is left alone. `TrackingRate` and `RightAscensionRate` writes and `MoveAxis(1, 0)` do not stop that Dec. A
+  deliberate Disconnect stops both axes. The owed stop of this session's own offset (`dec_stop_`) is another record: it
+  goes out with no look at the board, so it would also stop a Dec at rest or in GOTO mode. `stop_surviving_dec_locked()`
+  does not invalidate the last frame: a `Tracking=false` before the next poll looks for RA in it (#4009), and with a
+  frame that is not current it left RA running.
 - **Locks: getters never wait on the wire** ([decision 0016](../../docs/decisions/0016-getters-never-wait-on-device-io.md),
   #1530). Order: `transition_mutex_` (`set_connected()` against `set_connected()`; no getter takes it) -> `duty_transition_mutex_` (`start_duty_worker()` against `stop_duty_worker()`, held across the duty join; no slot body takes it) -> `io_mutex_`
   (the operation lock) -> `mutex_` (the state lock, a leaf) -> the protocol wrapper's own lock. Every member that
