@@ -403,16 +403,21 @@ static void require_camera_repair(std::span<const FieldRef> fields, const nlohma
             if (get_int(config, field.key, -1) >= 0) selected = true;
         }
     }
-    if (!selected) throw AlpacaException("Choose a valid camera selector", alpacacore::AlpacaError::InvalidValue);
+    if (!selected)
+        throw AlpacaException("Enter a camera serial, ID or index. To use the displayed index, re-enter it.",
+                              alpacacore::AlpacaError::InvalidValue);
 }
 
 void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohmann::json& expected,
                   const nlohmann::json* saved, nlohmann::json& config) {
-    if (get_string(expected, "deviceType") != "camera") return;
+    if (to_lower_copy(get_string(expected, "deviceType")) != "camera") return;
     const bool snapshot = has_value(expected, "serialNumber");
     // A minimal replaces object names only the slot. Its stored selectors
     // still need validation, even without a browser snapshot to compare.
-    const bool repairing_serial = expected.value("damagedSerial", nlohmann::json(false)) == true;
+    const bool has_marker = has_value(expected, "damagedSerial");
+    if (has_marker && !expected.at("damagedSerial").is_boolean())
+        throw_wrong_type("damagedSerial", expected.at("damagedSerial"));
+    const bool repairing_serial = has_marker && expected.at("damagedSerial").get<bool>();
     if (!snapshot && !repairing_serial && !saved) return;
     const bool damaged_serial = saved && has_value(*saved, "serialNumber") && !saved->at("serialNumber").is_string();
     const auto serial = saved && !damaged_serial ? get_string(*saved, "serialNumber") : std::string{};
@@ -421,6 +426,9 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
     const auto stored_vendor = saved ? get_string(*saved, "vendor") : std::string{};
     const alpacacore::catalog::DeviceKey key{stored_vendor, alpacacore::DeviceType::Camera};
     const auto view = catalog.describe(key);
+    const bool camera = get_string(config, "deviceType") == "camera";
+    const auto vendor_now = get_string(config, "vendor");
+    const bool same_camera_vendor = camera && vendor_now == stored_vendor;
     // Before the first connection the SDK ID or index selects the camera. Their
     // defaults differ by vendor, and a slot keeps its UniqueID across edits.
     const auto stale = [] {
@@ -431,14 +439,14 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
         (snapshot && (damaged_serial || get_string(expected, "serialNumber") != serial)) ||
         (!id.empty() && get_string(*saved, "uniqueId") != id) || (!vendor.empty() && stored_vendor != vendor))
         stale();
+    bool needs_selection = damaged_serial || !serial.empty();
     if (serial.empty() && view) {
-        bool needs_repair = damaged_serial;
         for (const auto& field : view->fields) {
             if (!camera_selector(field)) continue;
             const auto original = value_or_default(*saved, field);
             if (field.kind == FieldRef::Kind::Int && original != value_to_json(field.default_value) &&
                 whole_json_int(original).value_or(-1) < 0)
-                needs_repair = true;
+                needs_selection = true;
             if (!has_value(expected, field.key)) continue;
             const auto& seen = expected.at(field.key);
             // Compare oversized numbers as JavaScript saw them. Any repaired
@@ -449,14 +457,17 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
                 stale();
             }
         }
-        if (needs_repair && get_string(config, "deviceType") == "camera" &&
-            get_string(config, "vendor") == stored_vendor)
-            require_camera_repair(view->fields, config);
+    }
+    // Changing brands can still use the same SDK slots (Player One and iCAM).
+    // Check the target's selectors before dropping the previous serial.
+    if (camera && needs_selection) {
+        const auto target = catalog.describe({vendor_now, alpacacore::DeviceType::Camera});
+        if (target && std::ranges::any_of(target->fields, camera_selector))
+            require_camera_repair(target->fields, config);
     }
     const auto name = saved->find("cameraName");
     if (!serial.empty() && name != saved->end() && name->is_string() && !has_value(config, "cameraName") &&
-        get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == stored_vendor &&
-        get_string(config, "serialNumber") == serial) {
+        same_camera_vendor && get_string(config, "serialNumber") == serial) {
         // The raw file may still contain a model the schema dropped at startup.
         alpacacore::catalog::DeviceConfig learned;
         learned.set("cameraName", name->get<std::string>());

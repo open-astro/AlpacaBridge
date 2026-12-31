@@ -798,6 +798,11 @@ int main() {
         EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
         const auto original = alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712);
         EXPECT(original.get() == camera);
+        // A disconnect in progress can still report Connected until close completes.
+        camera->set_connected(true);
+        EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
+        EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712) == original);
+        camera->set_connected(false);
         camera->connecting = false;
         edit["replaces"]["vendor"] = "uuu";
         edit["replaces"]["unitIndex"] = 1;
@@ -813,6 +818,7 @@ int main() {
         EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712) == original);
         EXPECT(EditRig::stored("camera", 9712).value("serialNumber", "") == "SV-17");
         edit["replaces"]["serialNumber"] = "SV-17";
+        edit["unitIndex"] = 0;
         EXPECT(rig.post("configuredevice", edit.dump()) == 0);
     }
 

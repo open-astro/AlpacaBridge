@@ -380,18 +380,13 @@ function checkCameraSerialEdit(vendor) {
         [], (id, value) => cleared.push([id, value]));
     const id = vendor + '-camera-index';
     const [, clearsSerial] = html.match(new RegExp('id="' + id + '"[^>]*data-clears-serial="([^"]+)"'));
-    const currentTarget = { cameraEdit: { original: { vendor } } };
-    const closest = () => ({ dataset: { vendor, deviceType: 'camera' } });
-    listener({ currentTarget, target: { id, closest, dataset: { clearsSerial } } });
-    assert.equal(currentTarget.cameraEdit.changed, true);
-    delete currentTarget.cameraEdit.changed;
-    const target = { id: serial.id, closest, dataset: { configKey: 'serialNumber' } };
-    listener({ currentTarget, target: { ...target, closest: () => ({ dataset: { vendor: 'other', deviceType: 'camera' } }) } });
-    assert.equal(currentTarget.cameraEdit.changed, undefined);
-    listener({ currentTarget, target });
-    assert.equal(currentTarget.cameraEdit.changed, true);
-    listener({ target: { id: serial.id, dataset: {} } });
-    listener({ target: { id: 'touptek-focuser-index', dataset: {} } });
+    const currentTarget = { cameraEdit: { modified: new Set() } };
+    listener({ currentTarget, target: { id, dataset: { clearsSerial } } });
+    listener({ currentTarget, target: { id: serial.id, dataset: { configKey: 'serialNumber' } } });
+    const other = vendor === 'ioptron' ? 'playerone' : 'ioptron';
+    const otherId = other + '-camera-index';
+    listener({ currentTarget, target: { id: otherId, dataset: { configKey: 'cameraIndex' } } });
+    assert.deepEqual([...currentTarget.cameraEdit.modified], [id, serial.id, otherId]);
     assert.deepEqual(cleared, [[serial.id, '']]);
 }
 

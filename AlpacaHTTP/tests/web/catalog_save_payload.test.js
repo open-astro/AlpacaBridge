@@ -57,6 +57,13 @@ test('catalog save assignments reproduce the hand-written payload for every gene
 });
 
 test('Player One and iCAM edits keep the saved camera serial', async () => {
+    const zwoCamera = descriptors.find(d => d.vendor === 'zwo' && d.deviceType === 'camera');
+    const qhyCamera = descriptors.find(d => d.vendor === 'qhy' && d.deviceType === 'camera');
+    const qhy = inputs(qhyCamera, 'defaults', { cameraIndex: '0' });
+    const byCameraId = captureCameraEdit('camera', 'zwo', { cameraId: 17 }, zwoCamera);
+    const moved = await submit(qhy.fields, qhy.elements, {}, { editing: 'true', originalDeviceType: 'camera',
+        originalDeviceNumber: '3', cameraEdit: byCameraId });
+    assert.equal(moved.cameraIndex, 0);
     for (const vendor of ['touptek', 'altair']) {
         const camera = descriptors.find(d => d.vendor === vendor && d.deviceType === 'camera');
         const cameraEdit = captureCameraEdit('camera', vendor, { serialNumber: [] }, camera);
@@ -67,7 +74,7 @@ test('Player One and iCAM edits keep the saved camera serial', async () => {
             assert.equal(unchanged.replaces.damagedSerial, true);
             assert.equal(unchanged.serialNumber, undefined);
             assert.equal(unchanged.cameraIndex, undefined);
-            const repaired = await submit(fields, elements, {}, { ...edit, cameraEdit: { ...cameraEdit, indexEdited: true } });
+            const repaired = await submit(fields, elements, {}, { ...edit, cameraEdit: { ...cameraEdit, modified: new Set([vendor + '-camera-index']) } });
             assert.equal(repaired.cameraIndex, cameraIndex === '' ? undefined : 0);
         }
     }
@@ -100,6 +107,26 @@ test('Player One and iCAM edits keep the saved camera serial', async () => {
             originalUniqueId: 'slot-id' };
         const submitEdit = cameraEdit => submit(fields, elements, {}, { ...editing, cameraEdit });
         const capture = config => captureCameraEdit('camera', vendor, config, camera);
+        const other = vendor === 'playerone' ? 'ioptron' : 'playerone';
+        const switched = captureCameraEdit('camera', other, saved, camera);
+        const alias = inputs(camera, 'defaults', { cameraIndex: '0' });
+        const change = cameraEdit => submit(alias.fields, alias.elements, {}, { ...editing, cameraEdit });
+        assert.equal((await change(switched)).cameraIndex, undefined);
+        assert.equal((await change({ ...switched, modified: new Set([vendor + '-camera-index', other + '-camera-index']) })).cameraIndex, 0);
+        const damaged = captureCameraEdit('camera', other, { cameraIndex: -1 }, camera);
+        assert.equal((await change(damaged)).cameraIndex, undefined);
+        assert.equal((await change({ ...damaged, modified: new Set([vendor + '-camera-index']) })).cameraIndex, 0);
+        const zwo = descriptors.find(d => d.vendor === 'zwo' && d.deviceType === 'camera');
+        const target = inputs(zwo, 'defaults', { cameraIndex: '0', cameraId: '7' });
+        const manual = { zwoCameraPicker: { read: () => ({ manual: true }) }, zwoCameraIdentityFields: () => ({}) };
+        const switchToZwo = cameraEdit => submit(target.fields, target.elements, manual, { ...editing, cameraEdit });
+        assert.equal((await switchToZwo(capture(saved))).cameraIndex, undefined);
+        const byIndex = await switchToZwo({ ...capture(saved), modified: new Set(['camera-index']) });
+        assert.equal(byIndex.cameraIndex, 0);
+        assert.equal(byIndex.cameraId, undefined);
+        const byId = await switchToZwo({ ...capture(saved), modified: new Set(['camera-id']) });
+        assert.equal(byId.cameraId, 7);
+        assert.equal(byId.cameraIndex, undefined);
         const body = await submitEdit(capture(saved));
         const unpinned = await submitEdit(capture({}));
         assert.equal(unpinned.replaces.vendor, vendor);
@@ -114,9 +141,18 @@ test('Player One and iCAM edits keep the saved camera serial', async () => {
         assert.equal(repair.replaces.cameraIndex, 2 ** 53);
         assert.equal(repair.replaces.vendor, vendor);
         const stale = capture({ serialNumber: 'bad\nserial' });
+        for (const cameraIndex of ['', '0']) {
+            const choice = inputs(camera, 'defaults', { cameraIndex, serialNumber: '' });
+            const cleared = { ...stale, modified: new Set([serial.id]) };
+            const implicit = await submit(choice.fields, choice.elements, {}, { ...editing, cameraEdit: cleared });
+            assert.equal(implicit.cameraIndex, undefined, vendor);
+            const repairEdit = { ...cleared, modified: new Set([vendor + '-camera-index']) };
+            const result = await submit(choice.fields, choice.elements, {}, { ...editing, cameraEdit: repairEdit });
+            assert.equal(result.cameraIndex, cameraIndex === '' ? undefined : 0, vendor);
+        }
         const untouched = await submitEdit(stale);
         assert.equal(untouched.serialNumber, stale.original.serialNumber);
-        const repaired = await submitEdit({ ...stale, changed: true });
+        const repaired = await submitEdit({ ...stale, modified: new Set([serial.id]) });
         assert.equal(repaired.serialNumber, saved.serialNumber);
         assert.equal(body.replaces.serialNumber, saved.serialNumber);
         assert.equal(body.replaces.uniqueId, 'slot-id');

@@ -390,17 +390,22 @@ function showTab(tabName, options) {
 function captureCameraEdit(deviceType, vendor, config, descriptor) {
     if (deviceType !== 'camera') return undefined;
     if (config.serialNumber != null && typeof config.serialNumber !== 'string') {
-        return { original: { vendor, damagedSerial: true } };
+        return { original: { vendor, damagedSerial: true }, modified: new Set() };
     }
     const original = { vendor, serialNumber: config.serialNumber || '' };
+    let invalidSelector = false;
     if (!original.serialNumber) {
         for (const field of descriptor?.fields ?? []) {
             if (field.role === 'EnumerationIndex' || field.role === 'DeviceId') {
-                original[field.key] = config[field.key] ?? field.default;
+                const value = config[field.key] ?? field.default;
+                original[field.key] = value;
+                // Some SDKs use -1 for an unused selector (ZWO index or ID).
+                if (field.type === 'int' && value !== field.default &&
+                    (!Number.isInteger(value) || value < 0 || value > 2147483647)) invalidSelector = true;
             }
         }
     }
-    return { original, changed: false };
+    return { original, invalidSelector, modified: new Set() };
 }
 
 // Do not prefill a manual selector or model from a damaged identity.
@@ -410,27 +415,29 @@ function cameraEditValues(edit, config) {
         : config;
 }
 
-function applyCameraEdit(edit, device, uniqueId, fields, values) {
+function applyCameraEdit(edit, device, uniqueId, fields, values, pickedCamera) {
     Object.assign(device.replaces, edit.original, { uniqueId });
     // Text inputs strip CR/LF. Preserve the original for validation until an
     // explicit edit. ZWO's picker supplies its own selection.
-    const { vendor, serialNumber, cameraIndex } = edit.original;
-    if (edit.original.damagedSerial && device.vendor === vendor && device.deviceType === 'camera' && vendor !== 'zwo') {
-        // A malformed serial can render as an empty string or a stringified
-        // object. Neither it nor a prefilled index is an operator selection.
-        if (!edit.serialEdited) delete device.serialNumber;
-        if (!edit.indexEdited) delete device.cameraIndex;
+    const { vendor, serialNumber } = edit.original;
+    if (device.deviceType !== 'camera' || pickedCamera) return;
+    const sameVendor = device.vendor === vendor;
+    // fields contains only controls for the target vendor and device type.
+    const edited = key => fields.some(field => field.configKey === key && edit.modified.has(field.id));
+    if (sameVendor && vendor !== 'zwo' && serialNumber && !edited('serialNumber') &&
+        !edited('cameraIndex') && !edited('cameraId')) device.serialNumber = serialNumber;
+    if (sameVendor && edit.original.damagedSerial && !edited('serialNumber')) delete device.serialNumber;
+    // Changing brands can still use the same SDK listing. An untouched index
+    // in the new section is not a choice made in that section.
+    const unpinning = (serialNumber || edit.original.damagedSerial) && !device.serialNumber;
+    if (unpinning || (!sameVendor && edit.invalidSelector)) {
+        if (!edited('cameraIndex')) delete device.cameraIndex;
+        if (!edited('cameraId')) delete device.cameraId;
     }
     // Both manual and catalog controls can supply a zero default for a blank.
-    // During repair only an explicit index may select the first camera.
-    if (device.deviceType === 'camera' && device.vendor === vendor && vendor !== 'zwo' &&
-        (edit.original.damagedSerial || (cameraIndex !== undefined &&
-            (!Number.isInteger(cameraIndex) || cameraIndex < 0 || cameraIndex > 2147483647)))) {
+    if (unpinning || edit.invalidSelector) {
         const control = fields.find(field => field.configKey === 'cameraIndex');
         if (control && !String(values[control.id] ?? '').trim()) delete device.cameraIndex;
-    }
-    if (!edit.changed && serialNumber && vendor !== 'zwo' && device.deviceType === 'camera' && vendor === device.vendor) {
-        device.serialNumber = serialNumber;
     }
 }
 
@@ -1860,6 +1867,12 @@ async function startEditDevice(device) {
     const formFields = readFormFields();
     const descriptor = catalog.find(d => d.vendor === vendor && d.deviceType === deviceType);
     const cameraEdit = captureCameraEdit(deviceType, vendor, config, descriptor);
+    // Another edit may have populated an inactive brand's controls. A later
+    // vendor change must not import those selectors into this camera.
+    if (cameraEdit) {
+        fillAssignments(formFields.filter(field => field.deviceType === 'camera' && field.vendor !== vendor)
+            .map(field => ({ id: field.id, value: null })));
+    }
     const values = cameraEditValues(cameraEdit, config);
     const discriminators = fillAssignments(editAssignments(descriptor, values, formFields));
 
@@ -1951,7 +1964,7 @@ async function startEditDevice(device) {
     // #914: the picker and hidden fields use the same trusted snapshot.
     const zwo = cameraEdit?.original.vendor === 'zwo';
     const saved = zwo && !cameraEdit.original.damagedSerial ? config : null;
-    if (zwo) zwoCameraPicker.reset(saved);
+    if (cameraEdit) zwoCameraPicker.reset(saved);
     setFormValue('zwo-camera-serial', saved?.serialNumber ?? '');
     setFormValue('zwo-camera-name', saved?.cameraName ?? '');
     setFormValue('zwo-camera-loaded-index', saved?.cameraIndex ?? '');
@@ -4359,15 +4372,7 @@ document.getElementById('device-form').addEventListener('input', event => {
     if (indexFields.some(field => field.fieldId === event.target.id)) {
         event.target.dataset.userModified = 'true';
     }
-    if (event.target.dataset.clearsSerial || ['serialNumber', 'cameraIndex'].includes(event.target.dataset.configKey)) {
-        const edit = event.currentTarget.cameraEdit;
-        if (edit && event.target.closest('[data-vendor]')?.dataset.vendor === edit.original.vendor &&
-            event.target.closest('[data-device-type]')?.dataset.deviceType === 'camera') {
-            edit.changed = true;
-            if (event.target.dataset.configKey !== 'serialNumber') edit.indexEdited = true;
-            else edit.serialEdited = true;
-        }
-    }
+    event.currentTarget?.cameraEdit?.modified.add(event.target.id);
     if (event.target.dataset.clearsSerial) setFormValue(event.target.dataset.clearsSerial, '');
 });
 document.getElementById('device-form').addEventListener('change', updateFieldApplicability);
@@ -4991,6 +4996,7 @@ document.getElementById('device-form').addEventListener('submit', async function
         connectionType: formData.get('connectionType'),
     };
 
+    let pickedCamera = false;
     const normalizedType = normalizeDeviceType(deviceData.deviceType);
     const descriptor = catalogData?.find(entry =>
         entry.vendor === deviceData.vendor && entry.deviceType === normalizedType);
@@ -5223,6 +5229,7 @@ document.getElementById('device-form').addEventListener('submit', async function
                 if (zwoCamera.manual) {
                     Object.assign(deviceData, zwoCameraIdentityFields(formData));
                 } else {
+                    pickedCamera = true;
                     // The picked (or kept) binding replaces the index and ID boxes.
                     delete deviceData.cameraIndex;
                     delete deviceData.cameraId;
@@ -5483,7 +5490,7 @@ document.getElementById('device-form').addEventListener('submit', async function
                     deviceType: this.dataset.originalDeviceType || deviceData.deviceType,
                     deviceNumber: originalDeviceNumber
                 };
-                if (this.cameraEdit) applyCameraEdit(this.cameraEdit, deviceData, this.dataset.originalUniqueId, fields, valuesById);
+                if (this.cameraEdit) applyCameraEdit(this.cameraEdit, deviceData, this.dataset.originalUniqueId, fields, valuesById, pickedCamera);
             }
         }
 
