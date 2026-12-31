@@ -5436,6 +5436,7 @@ document.getElementById('device-form').addEventListener('submit', async function
                 };
                 if (this.dataset.originalCameraSerial !== undefined) {
                     deviceData.replaces.serialNumber = this.dataset.originalCameraSerial;
+                    deviceData.replaces.uniqueId = this.dataset.originalUniqueId;
                 }
             }
         }

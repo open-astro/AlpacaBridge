@@ -41,7 +41,8 @@ inline const Field<std::int64_t> kSvbonyCameraIndex{.key = "cameraIndex",
                                                     .default_value = 0,
                                                     .role = Role::EnumerationIndex,
                                                     .min = 0,
-                                                    .max = std::numeric_limits<int>::max()};
+                                                    .max = std::numeric_limits<int>::max(),
+                                                    .invalid_saved_index = -1};
 
 inline const Field<std::string> kSvbonySerial{.key = "serialNumber", .default_value = ""};
 inline const Field<std::string> kSvbonyName{.key = "cameraName", .default_value = ""};

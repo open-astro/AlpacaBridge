@@ -44,7 +44,6 @@ void register_svbony_schema(DeviceCatalog& catalog) {
     schema.display_name = "SVBONY Camera";
     schema.build_option = "ALPACACORE_ENABLE_SVBONY";
     schema.fields = svbony_camera_fields();
-    schema.invalid_saved_index = -1;
     schema.normalize = [](const DeviceConfig& config, Source source) {
         return check_identity(NormalizeResult{config, {}, {}}, source);
     };

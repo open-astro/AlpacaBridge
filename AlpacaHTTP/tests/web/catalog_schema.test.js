@@ -596,9 +596,11 @@ test('editing a SVBONY camera keeps its serial until the index changes', async (
     const { fields, elements } = inputs(descriptor, 'defaults', {});
     for (const originalCameraSerial of ['', 'SV-17']) {
         const body = await submit(fields, elements, {}, {
-            editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3', originalCameraSerial
+            editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3', originalCameraSerial,
+            originalUniqueId: 'original-slot-id'
         });
         assert.equal(body.replaces.serialNumber, originalCameraSerial);
+        assert.equal(body.replaces.uniqueId, 'original-slot-id');
         assert.equal(body.serialNumber, undefined);
     }
 });

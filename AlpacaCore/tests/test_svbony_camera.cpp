@@ -443,14 +443,11 @@ TEST_CASE("FakeSVBSDK behind LockedSVBSDK - forwards every entry point", "[svbon
     using namespace alpacacore::vendor::svbony;
     alpacacore::test::FakeSVBSDK fake;
     alpacacore::test::LockedSVBSDK sdk(fake);
-    SVBCameraInfo info;
     long value = 0;
     bool is_auto = true;
     std::vector<std::uint8_t> buf(16 * 8, 0);
 
     CHECK(sdk.enumerate_cameras().size() == 1);
-    CHECK(sdk.get_camera_info_by_index(0, info));
-    CHECK_FALSE(sdk.get_camera_info_by_index(3, info));
     sdk.open_camera(17);
     CHECK(sdk.get_control_caps(17).size() == 5);
     sdk.set_control_value(17, SVBControlType::Gain, 42, false);
@@ -474,12 +471,12 @@ TEST_CASE("FakeSVBSDK behind LockedSVBSDK - forwards every entry point", "[svbon
     sdk.close_camera(17);
 
     for (const char* name :
-         {"enumerate_cameras",   "get_camera_info_by_index", "open_camera",           "close_camera",
-          "get_control_caps",    "get_control_value",        "set_control_value",     "get_roi_format",
-          "set_roi_format",      "get_output_image_type",    "set_output_image_type", "start_video_capture",
-          "stop_video_capture",  "get_video_data",           "pulse_guide",           "get_sensor_pixel_size",
-          "get_serial_number",   "get_sdk_version",          "get_firmware_version",  "set_camera_mode_normal",
-          "set_auto_save_param", "restore_default_param"}) {
+         {"enumerate_cameras",     "open_camera",           "close_camera",           "get_control_caps",
+          "get_control_value",     "set_control_value",     "get_roi_format",         "set_roi_format",
+          "get_output_image_type", "set_output_image_type", "start_video_capture",    "stop_video_capture",
+          "get_video_data",        "pulse_guide",           "get_sensor_pixel_size",  "get_serial_number",
+          "get_sdk_version",       "get_firmware_version",  "set_camera_mode_normal", "set_auto_save_param",
+          "restore_default_param"}) {
         INFO(name);
         CHECK(fake.call_count(name) >= 1);
     }

@@ -106,6 +106,7 @@ struct FieldRef {
     std::optional<double> min;
     std::optional<double> max;
     ConfigValue default_value;
+    std::optional<std::int64_t> invalid_saved_index{};
 };
 
 // An Int field's bound as the int64 it was declared as. Field::ref() widens
@@ -128,6 +129,9 @@ struct Field {
     std::span<const char* const> allowed_values;  // string enums
     std::optional<T> min;
     std::optional<T> max;
+    // Some drivers learn an identity on first connect. A rejected saved index must then
+    // stay unusable instead of learning whichever device happens to be at the default.
+    std::optional<std::int64_t> invalid_saved_index{};
 
     FieldRef ref() const { return fill(FieldRef{}); }
 
@@ -146,6 +150,7 @@ private:
             r.kind = FieldRef::Kind::Bool;
         } else if constexpr (std::is_same_v<T, std::int64_t>) {
             r.kind = FieldRef::Kind::Int;
+            r.invalid_saved_index = invalid_saved_index;
         } else if constexpr (std::is_same_v<T, double>) {
             r.kind = FieldRef::Kind::Double;
         } else if constexpr (std::is_same_v<T, std::string>) {
@@ -209,9 +214,6 @@ struct Schema {
     // the entry still registers and the next start does not warn about it again.
     // Off by default: another vendor's stored entry keeps the key it has.
     bool forget_dropped_selectors = false;
-    // Some drivers learn an identity on first connect. A rejected saved index must then
-    // stay unusable instead of learning whichever device happens to be at the default.
-    std::optional<std::int64_t> invalid_saved_index{};
 };
 
 // Another persisted entry with the same DeviceKey, as the router holds it.

@@ -416,6 +416,15 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
         remove_device(router, "svbony", "camera", 9709);
         stale["replaces"]["deviceNumber"] = 9709;
         EXPECT(roundtrip_config(router, stale, "Camera", 9609).is_null());  // original was removed
+        entry.erase("replaces");
+        for (const auto* serial : {"SV-17", ""}) {
+            entry["serialNumber"] = serial;
+            EXPECT(roundtrip_config(router, entry, "Camera", 9709).is_object());
+            stale["replaces"]["serialNumber"] = serial;
+            stale["replaces"]["uniqueId"] = "a-different-camera-id";
+            EXPECT(roundtrip_config(router, stale, "Camera", 9609).is_null());  // slot reused with matching serial
+            remove_device(router, "svbony", "camera", 9709);
+        }
     }
 #endif
 

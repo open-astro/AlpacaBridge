@@ -82,9 +82,15 @@ DeviceConfig normalize_fields(std::span<const FieldRef> fields, const DeviceConf
             if (f.required) messages.push_back(name + " is required");
             continue;  // Persisted: stays absent
         }
+        const auto discard_invalid = [&] {
+            if (f.invalid_saved_index)
+                out.set(f.key, *f.invalid_saved_index);
+            else
+                out.erase(f.key);
+        };
         if (!matches_kind(f.kind, *v)) {
             messages.push_back(name + " has the wrong type");
-            out.erase(f.key);
+            discard_invalid();
             continue;
         }
         if (f.kind == FieldRef::Kind::String && !f.allowed_values.empty()) {
@@ -114,7 +120,7 @@ DeviceConfig normalize_fields(std::span<const FieldRef> fields, const DeviceConf
                 message += " is ";
                 message += range;
                 messages.push_back(std::move(message));
-                out.erase(f.key);  // Persisted: dropped to unset
+                discard_invalid();
             }
         } else if (f.kind == FieldRef::Kind::String && (f.role == Role::Host || f.role == Role::PortPath)) {
             // open-astro#2292 (ADR 0007 rule 4): a host name or device path has a byte bound.
@@ -248,13 +254,6 @@ NormalizeResult DeviceCatalog::normalize(const DeviceKey& key, const DeviceConfi
         }
         result.config = std::move(normalized);
     } else {
-        if (schema->invalid_saved_index && !messages.empty()) {
-            for (const auto& field : schema->fields) {
-                if (field.role == Role::EnumerationIndex && folded.has(field.key) && !normalized.has(field.key)) {
-                    normalized.set(field.key, *schema->invalid_saved_index);
-                }
-            }
-        }
         result.warnings = std::move(messages);
         result.config = std::move(normalized);
     }

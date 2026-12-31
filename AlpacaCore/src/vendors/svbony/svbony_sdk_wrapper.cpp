@@ -366,33 +366,6 @@ std::vector<SVBCameraInfo> SVBSDKWrapper::enumerate_cameras() {
     return result;
 }
 
-bool SVBSDKWrapper::get_camera_info_by_index(int camera_index, SVBCameraInfo& info) {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex_);
-    SVB_CAMERA_INFO sdk_info{};
-    SVB_ERROR_CODE code = SVBGetCameraInfo(&sdk_info, camera_index);
-    if (code != SVB_SUCCESS) {
-        return false;
-    }
-
-    SVB_CAMERA_PROPERTY prop{};
-    code = SVBGetCameraProperty(sdk_info.CameraID, &prop);
-    if (code != SVB_SUCCESS) {
-        return false;
-    }
-
-    SVB_CAMERA_PROPERTY_EX prop_ex{};
-    SVBGetCameraPropertyEx(sdk_info.CameraID, &prop_ex); // tolerate failure
-
-    info = convert_camera_info(sdk_info, prop, prop_ex);
-
-    float pixel_size = 0.0f;
-    if (SVBGetSensorPixelSize(sdk_info.CameraID, &pixel_size) == SVB_SUCCESS) {
-        info.pixel_size_um = static_cast<double>(pixel_size);
-    }
-
-    return true;
-}
-
 void SVBSDKWrapper::open_camera(int camera_id) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
     auto& usage = pimpl_->usage_[camera_id];

@@ -238,30 +238,6 @@ TEST_CASE("SVBONY C API - enumeration converts every field of each readable slot
     }
 }
 
-TEST_CASE("SVBONY C API - a lookup by slot reads the camera, and fails on an unreadable slot or property",
-          "[svbony][svbony-c-api]") {
-    fs::reset();
-    add_camera(3, "SVBONY SV605MC", "SN3").pixel_size = 3.2F;
-    SVBCameraInfo info;
-    {
-        Open open(3);
-        REQUIRE(sdk().get_camera_info_by_index(0, info));
-    }
-    CHECK(info.camera_id == 3);
-    CHECK(info.name == "SVBONY SV605MC");
-    CHECK(info.supports_pulse_guide);
-    CHECK(info.pixel_size_um == Approx(3.2));
-
-    REQUIRE(sdk().get_camera_info_by_index(0, info));  // closed: PropertyEx and the pixel size are tolerated
-    CHECK(info.camera_id == 3);
-    CHECK_FALSE(info.supports_pulse_guide);
-    CHECK(info.pixel_size_um == 0.0);
-
-    CHECK_FALSE(sdk().get_camera_info_by_index(1, info));
-    fs::svb().script("SVBGetCameraProperty", {SVB_ERROR_INVALID_ID});
-    CHECK_FALSE(sdk().get_camera_info_by_index(0, info));
-}
-
 TEST_CASE("SVBONY C API - one SDK open serves every holder, and the last close closes it", "[svbony][svbony-c-api]") {
     fs::reset();
     add_camera(6, "SVBONY SV405CC", "SN6");
@@ -604,9 +580,9 @@ TEST_CASE("SVBONY C API - each named bayer pattern maps, and one the SDK header 
     for (const auto& [raw, expected] : patterns) {
         INFO("SDK bayer pattern " << raw);
         fs::put_raw(camera.property.BayerPattern, raw);
-        SVBCameraInfo info;
-        REQUIRE(sdk().get_camera_info_by_index(0, info));
-        CHECK(info.bayer_pattern == expected);
+        const auto cameras = sdk().enumerate_cameras();
+        REQUIRE(cameras.size() == 1);
+        CHECK(cameras.front().bayer_pattern == expected);
     }
 }
 
@@ -620,9 +596,9 @@ TEST_CASE("SVBONY C API - sixteen bins with no end marker stop at the array end"
     for (int i = 0; i < 16; ++i) camera.property.SupportedBins[i] = i + 1;
     camera.property.SupportedVideoFormat[0] = SVB_IMG_RAW16;  // not 0, the value an over-read would stop at
     camera.property.SupportedVideoFormat[1] = SVB_IMG_END;
-    SVBCameraInfo info;
-    REQUIRE(sdk().get_camera_info_by_index(0, info));
-    CHECK(info.supported_bins == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+    const auto cameras = sdk().enumerate_cameras();
+    REQUIRE(cameras.size() == 1);
+    CHECK(cameras.front().supported_bins == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
 }
 
 // Falsified by: svbony_sdk_wrapper.cpp:390 `open_count <= 0` becomes `< 0` (a close after a failed open drives the

@@ -114,15 +114,6 @@ public:
         maybe_fail_locked("enumerate_cameras");
         return listing_locked();
     }
-    bool get_camera_info_by_index(int index, CameraInfo& info) override {
-        std::lock_guard lock(mutex_);
-        record_locked("get_camera_info_by_index");
-        maybe_fail_locked("get_camera_info_by_index");
-        const auto list = listing_locked();
-        if (index < 0 || index >= static_cast<int>(list.size())) return false;
-        info = list[static_cast<std::size_t>(index)];
-        return true;
-    }
     void open_camera(int camera_id) override {
         // Outside the mutex, so the delay holds only the caller (the driver's connect), not other fake calls.
         if (before_call) before_call("open_camera");
@@ -460,7 +451,7 @@ public:
         std::lock_guard lock(mutex_);
         camera_present_ = present;
     }
-    // Edits the camera enumerate_cameras() and get_camera_info_by_index() report (bayer pattern, bit depth, bins,
+    // Edits the camera enumerate_cameras() reports (bayer pattern, bit depth, bins,
     // pulse-guide support). Call it before the driver is built or connects.
     void edit_camera(const std::function<void(CameraInfo&)>& edit) {
         std::lock_guard lock(mutex_);
