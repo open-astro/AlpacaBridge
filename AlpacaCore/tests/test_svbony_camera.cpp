@@ -3061,6 +3061,16 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
         by_index->set_connected(true);
         CHECK(by_index->get_connected());
     }
+    SECTION("a duplicate loaded from disk keeps its place after the original is removed") {
+        auto first = catalog.bind(key, entry, 7, context).driver;
+        auto next = catalog.bind(key, entry, 8, {Source::Persisted, {}}).driver;
+        auto unbound = catalog.bind(key, {}, 9, context).driver;
+        first.reset();
+        require_alpaca_error([&] { unbound->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+        CHECK(sdk.call_count("open_camera") == 0);
+        next->set_connected(true);
+        CHECK(next->get_unique_id() == "SVBONY_SN_fake-17");
+    }
     SECTION("a stored duplicate stays editable and an edit retries after the previous driver goes away") {
         const std::vector<PeerEntry> peers{{7, entry}, {8, entry}};
         auto owner = catalog.bind(key, entry, 7, context).driver;

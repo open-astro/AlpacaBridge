@@ -41,12 +41,14 @@ void register_svbony_camera_factory(DeviceCatalog& catalog, vendor::svbony::SVBS
             });
             // A peer snapshot can predate another concurrent save. Reserve atomically too. During an
             // edit the replaced driver retains its own ticket until the router commits or rolls back.
-            binding.reservation = claims->reserve(number, binding.serial, context.replaces_device_number);
-            if (duplicate || !binding.reservation) {
-                if (context.source == Source::Api) {
-                    result.rejection = "Invalid value for serialNumber: another SVBONY camera already uses it";
-                    return result;
-                }
+            using Mode = util::CameraClaims::Mode;
+            const auto mode = context.source == Source::Persisted ? Mode::FromDisk : Mode::Exclusive;
+            binding.reservation = claims->reserve(number, binding.serial, context.replaces_device_number, mode);
+            if (!binding.reservation || (duplicate && context.source == Source::Api)) {
+                result.rejection = "Invalid value for serialNumber: another SVBONY camera already uses it";
+                return result;
+            }
+            if (context.source == Source::Persisted && binding.reservation->blocked()) {
                 result.warnings.emplace_back("Duplicate SVBONY serialNumber. Edit one entry before connecting both.");
                 ALPACA_LOG_WARN("SVBONY", result.warnings.back());
             }

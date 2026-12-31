@@ -1711,7 +1711,7 @@ private:
         if (!binding_.claims || serial.empty()) return {};
         auto ticket = binding_.reservation;
         if (!ticket) ticket = binding_.claims->reserve(device_number_, serial);
-        if (!ticket || !ticket->predecessor.expired()) {
+        if (!ticket || ticket->blocked()) {
             throw AlpacaException("Another SVBONY entry holds camera " + printable(serial), AlpacaError::NotConnected);
         }
         return ticket;

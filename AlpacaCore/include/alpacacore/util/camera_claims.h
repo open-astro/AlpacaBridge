@@ -27,21 +27,29 @@ namespace alpacacore::util {
 struct CameraClaim {
     int number;
     std::string serial;
-    std::weak_ptr<const CameraClaim> predecessor;
+    std::vector<std::weak_ptr<const CameraClaim>> predecessors{};
+
+    bool blocked() const {
+        return std::any_of(predecessors.begin(), predecessors.end(), [](const auto& p) { return !p.expired(); });
+    }
 };
 
 class CameraClaims {
 public:
+    // A duplicate from disk stays registered and holds its place if earlier owners are removed.
+    enum class Mode { Exclusive, FromDisk };
+
     std::shared_ptr<const CameraClaim> reserve(int number, const std::string& serial,
-                                               std::optional<int> replaces = std::nullopt) {
+                                               std::optional<int> replaces = std::nullopt,
+                                               Mode mode = Mode::Exclusive) {
         std::lock_guard lock(mutex_);
         std::erase_if(owners_, [](const auto& owner) { return owner.expired(); });
-        auto ticket = std::make_shared<CameraClaim>(number, serial, std::weak_ptr<const CameraClaim>{});
+        auto ticket = std::make_shared<CameraClaim>(number, serial);
         for (const auto& owner : owners_) {
             auto active = owner.lock();
             if (!active || active->serial != serial) continue;
-            if (active->number != replaces || !active->predecessor.expired()) return {};
-            ticket->predecessor = active;
+            if (mode == Mode::Exclusive && (active->number != replaces || active->blocked())) return {};
+            ticket->predecessors.push_back(active);
         }
         owners_.push_back(ticket);
         return ticket;
