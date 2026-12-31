@@ -386,6 +386,18 @@ datagrams before each send so replies cannot get off-by-one.
   without a fault. An EQM-35 Pro that had restarted answered `:J1` with `!4` (not initialized) and still turned RA, so
   `start_speed_motion_locked()` sends `:K` after a `:J` that failed, and `Tracking=false` with tracking already off
   sends `:K1` when the last poll read RA turning at a speed with no command that owns it.
+- **A DeclinationRate offset can outlive its session** (#4394, fakes only). After a link loss shorter than the #521
+  window, or a killed service, a new session finds both axes turning, sends no stop and reads `Tracking` false and
+  `DeclinationRate` 0. The connect notes a Dec that it left turning at a speed (`dec_survived_connect_`), until a
+  stop-wait or a poll reads Dec at rest. Until then every `Tracking` write (also one of the state that already holds)
+  and `DeclinationRate = 0` go through `stop_surviving_dec_locked()`: it asks the board with one `:f2`, not the polled
+  frame, and sends `:K2` when Dec still turns at a speed and no goto, Park, FindHome, MoveAxis or pulse has it. A
+  `Tracking=true` does so before it starts RA, so a stop that fails leaves Tracking as it was and RA alone. A refused
+  `:K2` fails the call, and so does a `:f2` that fails, after which no stop is sent; the next call tries again. A Dec in
+  GOTO mode is left alone. `TrackingRate` and `RightAscensionRate` writes and `MoveAxis(1, 0)` do not stop that Dec. A
+  deliberate Disconnect stops both axes. `stop_surviving_dec_locked()` does not invalidate the last frame: a
+  `Tracking=false` before the next poll looks for RA in it (#4009), and with a frame that is not current it left RA
+  running.
 - **Locks: getters never wait on the wire** ([decision 0016](../../docs/decisions/0016-getters-never-wait-on-device-io.md),
   #1530). Order: `transition_mutex_` (`set_connected()` against `set_connected()`; no getter takes it) -> `duty_transition_mutex_` (`start_duty_worker()` against `stop_duty_worker()`, held across the duty join; no slot body takes it) -> `io_mutex_`
   (the operation lock) -> `mutex_` (the state lock, a leaf) -> the protocol wrapper's own lock. Every member that

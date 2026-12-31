@@ -1068,6 +1068,9 @@ public:
                 throw AlpacaException("DeclinationRate can only be set at the Sidereal drive rate",
                                       AlpacaError::InvalidOperation);
             }
+            if (rate == 0.0) {
+                stop_surviving_dec_locked("DeclinationRate=0");
+            }
             if (rate == dec_rate_arcsec_per_sec_) {
                 return;  // idempotent rewrite: leave the running motion alone
             }
@@ -1139,11 +1142,16 @@ public:
                 // A MoveAxis that ends the home sensor search leaves Tracking off (#3903).
                 tracking_before_home_ = false;
             }
-            // Tracking=false with tracking already off sends nothing, faulted or not (a no-op stop), unless the last
-            // poll read RA turning with no command that owns it: then it is the client's only stop short of
-            // AbortSlew (open-astro#4009). Nor is it a no-op while a Tracking=true or a restore still waits for RA: it
-            // takes RA from that one below. The same for a Tracking=true while a Tracking=false waits for RA
-            // (open-astro#4048).
+            // #4394: a Dec that turns on from before the connect must not turn on under Tracking=true either. Before
+            // RA starts, so a stop that fails ends the call with Tracking as it was. A Tracking=false stops RA first.
+            if (tracking) {
+                stop_surviving_dec_locked("Tracking=true");
+            }
+            // A Tracking write of the state that already holds sends nothing more, faulted or not, with two exceptions
+            // for Tracking=false: it stops RA when the last poll read RA turning with no command that owns it
+            // (open-astro#4009), and a Dec that turns on from before the connect (#4394). Neither write is a no-op
+            // while the opposite one still waits for RA: Tracking=false takes RA from a Tracking=true or a restore
+            // below, and Tracking=true from a Tracking=false (open-astro#4048).
             if (tracking == tracking_ && (tracking ? tracking_off_pending_ : tracking_on_pending_) == 0) {
                 if (!tracking && ra_running_unowned_locked()) {
                     ALPACA_LOG_WARN("SkyWatcher", "Tracking=false: RA is turning with tracking off; stopping it");
@@ -1151,6 +1159,9 @@ public:
                     cancel_rate_verify_locked();
                     faulted_stop_locked([&] { wire().stop_motion(kAxisRa); });
                     invalidate_position_cache_locked();
+                }
+                if (!tracking) {
+                    stop_surviving_dec_locked("Tracking=false");
                 }
                 // Keep-alive reassertion (many clients poll-set Tracking):
                 // the requested state already holds — do not stop/restart
@@ -1182,6 +1193,9 @@ public:
                 if (tracking && goto_awaits_landing_locked()) {
                     restore_tracking_after_slew_ = true;
                 }
+            }
+            if (!tracking) {
+                stop_surviving_dec_locked("Tracking=false");
             }
             need_duty = tracking_ && (ra_duty_rate_deg_s_ != 0.0 || dec_duty_rate_deg_s_ != 0.0);
             started = tracking_;
@@ -3784,6 +3798,9 @@ private:
             const bool goto_after_loss = lost_at.has_value() && !status.speed_mode;
             if (!long_unmonitored_outage && !driver_motion_owed_stop && !goto_after_loss) {
                 motion_preserved = true;
+                if (channel == kAxisDec) {
+                    dec_survived_connect_ = status.speed_mode;  // for stop_surviving_dec_locked()
+                }
                 // Preserve the motion and leave every session flag clear.
                 //
                 // manual_axis_slewing_ means "a MoveAxis THIS driver issued
@@ -3827,9 +3844,11 @@ private:
                 message += gap;
                 message += " with ";
                 message += where;
-                message +=
-                    " still running; motion preserved and left under client control"
-                    " (AbortSlew stops it; MoveAxis(axis, 0) cannot, the session flag is clear)";
+                message += " still running; motion preserved and left under client control (";
+                message += !status.speed_mode    ? "AbortSlew stops it"
+                           : channel == kAxisDec ? "a Tracking write, DeclinationRate=0 or AbortSlew stops it"
+                                                 : "Tracking=false or AbortSlew stops it";
+                message += "; MoveAxis(axis, 0) cannot, the session flag is clear)";
                 ALPACA_LOG_WARN("SkyWatcher", message);
             } else {
                 std::string message = "Link restored after ";
@@ -3958,6 +3977,7 @@ private:
         ra_duty_rate_deg_s_ = 0.0;
         dec_duty_rate_deg_s_ = 0.0;
         dec_offset_running_ = false;
+        dec_survived_connect_ = false;
         cmd_axis_rate_deg_s_[0] = 0.0;
         cmd_axis_rate_deg_s_[1] = 0.0;
         position_cache_valid_ = false;
@@ -4473,6 +4493,28 @@ private:
         return reading && reading->value.status_current && reading->value.ra_running && reading->value.ra_speed_mode;
     }
 
+    // #4394: a DeclinationRate offset runs on over a short link loss or a killed service. The new session reads
+    // DeclinationRate 0 and Tracking false, so `command` has to stop that Dec. Nothing is sent unless the connect left
+    // Dec running, it has not been read at rest since and no command has it. The board is asked first: a polled frame
+    // may be old. When it gives no answer, no stop is sent: the call fails, and the next one asks again. No claim on
+    // Dec, which would take the axis from the stop check of an AbortSlew. The last frame stays current, because
+    // Tracking=false looks for RA in it (ra_running_unowned_locked()).
+    void stop_surviving_dec_locked(const char* command) {
+        const auto unowned = [this] { return dec_survived_connect_ && !axis_busy_locked(kAxisDec); };
+        if (!unowned()) {
+            return;
+        }
+        faulted_stop_locked([&] {
+            const AxisStatus status = wire().inquire_status(kAxisDec);
+            if (status.running && status.speed_mode && unowned()) {
+                ALPACA_LOG_WARN("SkyWatcher", std::string(command) +
+                                                  ": Dec still turns from before the connect with no command that "
+                                                  "owns it; stopping it");
+                wire().stop_motion(kAxisDec);
+            }
+        });
+    }
+
     // True while a goto/park/home/pulse/manual motion owns EITHER axis: rate
     // setters must not issue motion then (they would hijack the axis and
     // make get_hardware_slewing_locked read "not slewing" mid-goto); the
@@ -4863,6 +4905,7 @@ private:
             if (!frame.ra_running) note_axis_at_rest_locked(kAxisRa);
             if (!frame.dec_running) note_axis_at_rest_locked(kAxisDec);
         }
+        if (!frame.dec_running) dec_survived_connect_ = false;
         if (snapshot_.publish(token, frame)) {  // false: a write landed since the sample
             adopt_frame_locked(frame, sampled_at, /*force=*/false);
         }
@@ -5267,8 +5310,12 @@ private:
         ended_motion_since_ = clock_.now();
     }
 
-    // The board read the axis at rest: it no longer runs what a MoveAxis ended (#3903). Under mutex_.
+    // The board read the axis at rest: it no longer runs what a MoveAxis ended (#3903), nor what the connect found.
+    // Under mutex_.
     void note_axis_at_rest_locked(int channel) {
+        if (channel == kAxisDec) {
+            dec_survived_connect_ = false;
+        }
         ended_motion_axes_ &=
             static_cast<std::uint8_t>(~util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, channel - 1));
     }
@@ -8722,6 +8769,8 @@ private:
     double ra_duty_rate_deg_s_ = 0.0;            // sub-floor effective RA rate (duty-cycled)
     double dec_duty_rate_deg_s_ = 0.0;           // sub-floor Dec rate (duty-cycled)
     bool dec_offset_running_ = false;
+    // The connect left Dec turning at a speed (adopt_surviving_motion_locked()) and no read since found it at rest.
+    bool dec_survived_connect_ = false;
     mutable double cmd_axis_rate_deg_s_[2] = {0.0, 0.0};  // dead-reckoning rates
     // #2263: who owns each axis. Every motion command claims the axes it moves (claim_axis_locked(),
     // claim_both_axes_locked()) and every unlocked stop-wait checks its claim (claim_lost_locked()).
