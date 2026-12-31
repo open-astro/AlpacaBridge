@@ -403,6 +403,7 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
     const auto view = catalog.describe(key);
     // Before the first connection the SDK ID or index selects the camera. Their
     // defaults differ by vendor, and a slot keeps its UniqueID across edits.
+    bool needs_repair = false;
     const auto changed = [&](const alpacacore::catalog::FieldRef& field) {
         using alpacacore::catalog::Role;
         if ((field.role != Role::EnumerationIndex && field.role != Role::DeviceId) || !has_value(expected, field.key))
@@ -411,8 +412,10 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
         const auto& seen = expected.at(field.key);
         // Compare corrupt numbers outside JavaScript's safe integer range as
         // the browser saw them. Every valid repair is a distinct, exact index.
-        if (original.is_number() && seen.is_number() && std::abs(seen.get<double>()) >= 0x1p53)
+        if (original.is_number() && seen.is_number() && std::abs(seen.get<double>()) >= 0x1p53) {
+            needs_repair = true;
             return original.get<double>() != seen.get<double>();
+        }
         return original != seen;
     };
     if (!saved || get_string(*saved, "serialNumber") != serial ||
@@ -421,16 +424,8 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
         throw alpacacore::AlpacaException("The camera entry changed. Reopen the edit form.",
                                           alpacacore::AlpacaError::InvalidOperation);
     }
-    if (serial.empty() && view && get_string(config, "deviceType") == "camera" &&
-        get_string(config, "vendor") == stored_vendor) {
-        const auto oversized = [&](const FieldRef& field) {
-            using alpacacore::catalog::Role;
-            const auto value = expected.find(field.key);
-            return (field.role == Role::EnumerationIndex || field.role == Role::DeviceId) && value != expected.end() &&
-                   value->is_number() && std::abs(value->get<double>()) >= 0x1p53;
-        };
-        if (std::ranges::any_of(view->fields, oversized)) require_camera_repair(view->fields, config);
-    }
+    if (needs_repair && get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == stored_vendor)
+        require_camera_repair(view->fields, config);
     const auto name = saved->find("cameraName");
     if (!serial.empty() && name != saved->end() && name->is_string() && !has_value(config, "cameraName") &&
         get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == stored_vendor &&
