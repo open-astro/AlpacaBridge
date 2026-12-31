@@ -400,6 +400,7 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
                 {"vendor", "svbony"}, {"deviceType", "camera"}, {"deviceNumber", 9609}, {"cameraIndex", index}};
             const auto saved = persisted_attempt(entry, "Camera");
             EXPECT(saved.listed);
+            EXPECT(saved.config.is_object() && saved.config.at("cameraIndex") == -1);
             EXPECT(any_warning_contains(saved.warnings, "cameraIndex"));
             EXPECT(roundtrip_config(router, entry, "Camera", 9609).is_null());
         }

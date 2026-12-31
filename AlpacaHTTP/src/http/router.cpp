@@ -3592,9 +3592,11 @@ public:
                                                  alpacacore::DeviceType::Camera};
         const auto view = router_.catalog_.describe(key);
         if (!view) return;
-        const auto label = catalog_json::config_from_json({{"cameraName", *name}}, view->fields);
-        if (label.has("cameraName") &&
-            !router_.catalog_.normalize(key, label, alpacacore::catalog::Source::Api).rejection)
+        auto proposed = config;
+        proposed["cameraName"] = *name;
+        const auto typed = catalog_json::config_from_json(proposed, view->fields);
+        if (typed.has("cameraName") &&
+            !router_.catalog_.normalize(key, typed, alpacacore::catalog::Source::Api).rejection)
             config["cameraName"] = *name;
     }
 
@@ -4676,6 +4678,8 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                     const auto value = prepared.find(field.key);
                     if (value != prepared.end() && !value->is_null() && !is_readable_integer(*value)) {
                         *value = *field.invalid_saved_index;
+                        // Discovery, the edit form and subsequent learned writes must see the same selector.
+                        if (learned_config) (*learned_config)[field.key] = *value;
                     }
                 }
             }
