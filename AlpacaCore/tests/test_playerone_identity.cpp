@@ -149,11 +149,14 @@ TEST_CASE("Player One refuses malformed identities and a serial that changes dur
     CHECK_FALSE(rig.catalog.normalize(kIcam, pin("fake-17"), Source::Api).rejection.has_value());
     auto camera = rig.catalog.bind(kPlayer, pin("fake-17"), 0, rig.context).driver;
     const bool failed_read = GENERATE(true, false);
+    bool initialized = false;
     rig.sdk.before_call = [&](const std::string& call) {
+        if (call == "init_camera") initialized = true;
         if (failed_read && call == "get_camera_properties_by_id") throw std::runtime_error("read failed");
         if (call == "open_camera") rig.sdk.set_serial("replacement");
     };
     test::require_alpaca_error([&] { camera->set_connected(true); }, AlpacaError::NotConnected);
+    CHECK_FALSE(initialized);
     CHECK(rig.sdk.open_refs(17) == 0);
     CHECK(rig.stored.empty());
 }
@@ -175,6 +178,10 @@ TEST_CASE("A Player One edit can renumber its own camera without releasing it to
     CHECK_FALSE(duplicate.warnings.empty());
     test::require_alpaca_error([&] { duplicate.driver->set_connected(true); }, AlpacaError::NotConnected);
     CHECK(rig.sdk.open_count() == 0);
+    replacement.reset();
+    CHECK(rig.catalog.bind(kIcam, config, 3, rig.context).rejection.has_value());
+    duplicate.driver->set_connected(true);
+    CHECK(rig.sdk.open_refs(17) == 1);
 }
 
 TEST_CASE("Player One keeps an invalid saved serial from selecting by index", "[playerone][catalog][4329]") {

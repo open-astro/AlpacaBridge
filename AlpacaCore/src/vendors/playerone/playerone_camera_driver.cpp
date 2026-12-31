@@ -351,6 +351,28 @@ public:
 
             // Guard the whole post-open init: one close here balances the ref-counted open on every failure.
             try {
+                // Check before init: it can reset cooler and temperature settings.
+                const auto refresh_identity = [&] {
+                    try {
+                        auto fresh = sdk.get_camera_properties_by_id(camera_id);
+                        // Keep our enumeration index but take the fresh identity fields.
+                        int idx = info.index;
+                        info = fresh;
+                        info.index = idx;
+                    } catch (const std::exception& e) {
+                        if (!serial.empty()) {
+                            throw AlpacaException("Cannot verify Player One camera " + serial + " after open",
+                                                  AlpacaError::NotConnected);
+                        }
+                        ALPACA_LOG_DEBUG("PlayerOne", "get_camera_properties_by_id failed: " + std::string(e.what()));
+                    }
+
+                    if (info.serial_number != serial) {
+                        throw AlpacaException("Player One camera identity changed during connect",
+                                              AlpacaError::NotConnected);
+                    }
+                };
+                refresh_identity();
                 try {
                     sdk.init_camera(camera_id);
                 } catch (const std::exception& e) {
@@ -367,26 +389,8 @@ public:
                     ALPACA_LOG_WARN("PlayerOne", "probe_config_caps failed: " + std::string(e.what()));
                 }
 
-                // Refresh properties post-init (Player One fills in some fields
-                // only after init — most notably localPath).
-                try {
-                    auto fresh = sdk.get_camera_properties_by_id(camera_id);
-                    // Keep our enumeration index but take the fresh identity fields.
-                    int idx = info.index;
-                    info = fresh;
-                    info.index = idx;
-                } catch (const std::exception& e) {
-                    if (!serial.empty()) {
-                        throw AlpacaException("Cannot verify Player One camera " + serial + " after open",
-                                              AlpacaError::NotConnected);
-                    }
-                    ALPACA_LOG_DEBUG("PlayerOne", "get_camera_properties_by_id failed: " + std::string(e.what()));
-                }
-
-                if (info.serial_number != serial) {
-                    throw AlpacaException("Player One camera identity changed during connect",
-                                          AlpacaError::NotConnected);
-                }
+                // Initialization fills in localPath and other properties. Check the serial again.
+                refresh_identity();
 
                 // Select default image format (prefer RAW16 on ≥10-bit sensors).
                 const PlayerOneImageFormat format = choose_default_format(info);

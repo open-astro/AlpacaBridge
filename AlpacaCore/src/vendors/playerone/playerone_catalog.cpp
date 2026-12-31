@@ -74,7 +74,9 @@ void register_playerone_camera_factories(DeviceCatalog& catalog, vendor::playero
             binding.name = config.get(kPlayerOneCameraName);
             binding.claims = claims;
             if (!binding.serial.empty()) {
-                binding.claim = claims->reserve(number, binding.serial, context.replaces_device_number);
+                using Mode = util::CameraClaims::Mode;
+                const auto mode = context.source == Source::Persisted ? Mode::FromDisk : Mode::Exclusive;
+                binding.claim = claims->reserve(number, binding.serial, context.replaces_device_number, mode);
                 const auto duplicate = [&](const PeerEntry& peer) {
                     return peer.device_number != number && peer.config.get(kPlayerOneSerial) == binding.serial;
                 };
@@ -84,7 +86,7 @@ void register_playerone_camera_factories(DeviceCatalog& catalog, vendor::playero
                         "Invalid value for serialNumber: another Player One or iCAM camera already uses it";
                     return result;
                 }
-                if (!binding.claim) {
+                if (mode == Mode::FromDisk && binding.claim->blocked()) {
                     result.warnings.emplace_back(
                         "Duplicate camera serialNumber. This camera cannot connect while another entry holds it.");
                     ALPACA_LOG_WARN("PlayerOne", result.warnings.front());

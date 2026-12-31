@@ -27,7 +27,7 @@ std::shared_ptr<const util::CameraClaim> CameraBinding::reserve(int number, cons
         throw AlpacaException("Invalid serial number from Player One camera", AlpacaError::NotConnected);
     if (!claims || selected.empty()) return {};
     auto held = claim ? claim : claims->reserve(number, selected);
-    if (!held || !held->predecessor.expired())
+    if (!held || held->blocked())
         throw AlpacaException("Player One camera " + selected + " is already in use", AlpacaError::NotConnected);
     return held;
 }
