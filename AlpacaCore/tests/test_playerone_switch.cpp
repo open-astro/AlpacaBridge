@@ -566,6 +566,25 @@ TEST_CASE("Player One Switch Driver - a dead link is not served from the cache",
     CHECK(driver->get_link_fault().empty());
 }
 
+TEST_CASE("Player One thermal switch refuses both writes during a link fault",
+          "[playerone][switch][unit][link][4168]") {
+    using alpacacore::test::latch_status_fault;
+    using alpacacore::test::thrown_by;
+    FakeThermalSdk sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk);
+    driver->set_connected(true);
+    sdk.fail_reads = true;
+    const auto fault = latch_status_fault(*driver, [&] { driver->get_switch_value(0); });
+    sdk.fail_reads = false;
+
+    CHECK(thrown_by([&] { driver->set_switch(0, false); }) == fault);
+    CHECK(thrown_by([&] { driver->set_switch_value(0, 25); }) == fault);
+    CHECK_FALSE(sdk.write_started.load());
+    CHECK(driver->get_switch_value(0) == 40);
+    driver->set_switch_value(0, 25);
+    CHECK(sdk.heater == 25);
+}
+
 // Decision 0009 rule 2(b), issue #3253: a latched status fault that has stood for util::kLinkStalenessBound on the
 // task clock is a lost link, found by the next failed read (the driver has no poll).
 // Falsified by: playerone_switch_driver.cpp get_switch_value() without lose_link_if_fault_stale_locked() in its catch
