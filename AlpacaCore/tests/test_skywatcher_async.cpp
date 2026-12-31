@@ -29,16 +29,19 @@
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
+#include <netinet/in.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <future>
 #include <memory>
@@ -305,12 +308,12 @@ bool call_on_clock(FakeTaskClock& clock, const std::function<void()>& call, std:
 // std::async() for a driver call that blocks on the clock and that the case then steps to its end: returns once the
 // call waits on the clock or has returned, and fails the case when neither happens.
 template <typename Fn>
-std::future<void> async_on_clock(FakeTaskClock& clock, Fn fn) {
+auto async_on_clock(FakeTaskClock& clock, Fn fn) {
     std::promise<std::thread::id> id;
     auto started = id.get_future();
     auto call = std::async(std::launch::async, [&id, fn = std::move(fn)]() mutable {
         id.set_value(std::this_thread::get_id());
-        fn();
+        return fn();
     });
     const auto caller = started.get();
     CHECK(wait_until(
@@ -10976,8 +10979,8 @@ TEST_CASE("SkyWatcher async - after a jog, a pulse is accepted once the goto on 
 }
 
 // #3306: the same for FindHome. A pulse on Dec after a jog took RA is refused and sends Dec nothing. On the fake this
-// holds on main too: the AutoHome body keeps running after the jog (its re-dispatch claims both axes again), so
-// slew_running() refuses it; the jog's leftover record refuses it in the gap before that claim.
+// holds on main too. The jog ends the home sensor search and stops Dec (#3903), and its leftover record refuses the
+// pulse until a poll reads Dec at rest.
 TEST_CASE("SkyWatcher async - after a jog takes RA from FindHome, a pulse on Dec is refused (#3306)",
           "[skywatcher][async][pulseguide][motion-owner][goto-safety]") {
     FakeTaskClock clock;
@@ -11001,4 +11004,1633 @@ TEST_CASE("SkyWatcher async - after a jog takes RA from FindHome, a pulse on Dec
     CHECK_FALSE(driver->get_is_pulse_guiding());
     driver->abort_slew();
     driver->set_connected(false);
+}
+
+namespace {
+
+// A tracking mount with a goto under way on both axes, two hours west of the meridian, on the fake clock (#3903).
+struct GotoRig {
+    explicit GotoRig(const FakeMountProfile& profile = FakeMountProfile::wave_100i(),
+                     const alpacacore::util::MotionLimits& limits = {})
+        : mount(profile, clock) {
+        REQUIRE(mount.ok());
+        driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, limits, clock);
+        driver->set_connected(true);
+        // The status poll waits on the clock before anything else does. step() accepts any waiter, so a first poll that
+        // was still on the wire let a goto body stand in for it, and the clock ran on with no poll.
+        REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
+        mount.jump_axis_degrees(2, 20.0);
+        call([&] { driver->set_tracking(true); });
+    }
+    // A failed REQUIRE leaves the driver in motion. Its destructor joins bodies that may sleep on this clock, so the
+    // clock runs on until the driver is gone, or the test process hangs.
+    ~GotoRig() {
+        try {
+            const auto gone = std::async(std::launch::async, [this] { driver.reset(); });
+            clock.drain_until([&] { return gone.wait_for(0s) == std::future_status::ready; }, kClockStep, 20s);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "~GotoRig: %s\n", e.what());
+        }
+    }
+    GotoRig(const GotoRig&) = delete;
+    GotoRig& operator=(const GotoRig&) = delete;
+    void start_goto() {
+        target_ra = std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
+        driver->slew_to_coordinates_async(target_ra, kTargetDec);
+    }
+    void start_goto_under_way() {
+        start_goto();
+        REQUIRE(until([&] { return mount.axis_in_goto(1) && mount.axis_in_goto(2); }));
+        run_for(500ms);
+    }
+    // One step of 50 ms of virtual time, once every woken thread has parked again.
+    void step() {
+        REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
+        clock.advance(kClockStep);
+        clock.wait_for_woken_settled(kRendezvous);
+    }
+    // Steps until `done`, for at most `limit` of virtual time. The body of an operation starts on its own thread, and
+    // on a loaded machine the clock can spend the limit before that thread first waits on it. A limit that ran out
+    // therefore counts once more, after a second of real time in which the clock stands still.
+    bool until(const std::function<bool()>& done, std::chrono::milliseconds limit = 60s) {
+        for (int round = 0; round < 2; ++round) {
+            for (auto spent = 0ms; spent < limit; spent += kClockStep) {
+                if (done()) return true;
+                step();
+            }
+            if (round == 0 && wait_until(done, 1s)) return true;
+        }
+        return done();
+    }
+    void run_for(std::chrono::milliseconds total) {
+        for (auto spent = 0ms; spent < total; spent += kClockStep) step();
+    }
+    // Steps the clock until `result` is ready, also when a failed REQUIRE unwinds the case: the destructor of the
+    // future joins a driver call that waits on this clock, and hung the test process. Declare it after the future.
+    struct Drain {
+        FakeTaskClock& clock;
+        const std::future<int>& result;
+        ~Drain() {
+            try {
+                clock.drain_until([&] { return !result.valid() || result.wait_for(0s) == std::future_status::ready; },
+                                  kClockStep, 20s);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "GotoRig::Drain: %s\n", e.what());
+            }
+        }
+    };
+    // Runs a driver call that may wait on the clock, and returns its Alpaca error code (0 for none).
+    int call(const std::function<void()>& fn) {
+        auto done = async_on_clock(clock, [&] { return alpacacore::test::worker_code_of(fn); });
+        const Drain drain{clock, done};
+        REQUIRE(until([&] { return done.wait_for(0s) == std::future_status::ready; }));
+        return done.get();
+    }
+    int jog(int axis, double rate) {
+        return call([&, axis, rate] { driver->move_axis(axis, rate); });
+    }
+    bool slewing_raises() {
+        return alpacacore::test::error_code_of([&] { static_cast<void>(driver->get_slewing()); }) != 0;
+    }
+    bool on_target() {
+        return std::abs(driver->get_declination() - kTargetDec) < 0.01 &&
+               std::abs(driver->get_right_ascension() - target_ra) < 0.01;
+    }
+    bool ra_tracks() { return mount.axis_running(1) && !mount.axis_in_goto(1); }
+    // The rate of an axis over `window`, in degrees per second.
+    double axis_rate(int channel, std::chrono::milliseconds window) {
+        const double before = mount.physical_degrees(channel);
+        run_for(window);
+        return (mount.physical_degrees(channel) - before) / std::chrono::duration<double>(window).count();
+    }
+    // RA turns forward at about the sidereal rate (0.00418 deg/s; the lunar rate is 3.5 % less).
+    bool ra_turns_at_the_drive_rate() { return std::abs(axis_rate(1, 10s) - 0.00418) < 0.0004; }
+
+    static constexpr double kTargetDec = 40.0;
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;  // last: destroyed before the board it talks to
+    double target_ra = 0.0;
+};
+
+// A motion limit that no case here reaches: it only makes the driver run its guard.
+alpacacore::util::MotionLimits far_floor() {
+    alpacacore::util::MotionLimits limits;
+    limits.min_altitude_deg = -80.0;
+    return limits;
+}
+
+FakeMountProfile goto_profile(int index) {
+    if (index == 0) return FakeMountProfile::wave_100i();
+    return index == 1 ? FakeMountProfile::eqm35_pro() : FakeMountProfile::eq_al55i();
+}
+
+}  // namespace
+
+// #3903: the end of the jog read as the landing, and the driver slewed on to the target the client had left. A Dec jog
+// also took the restart of the RA drive away with the goto, so its end puts the drive back.
+TEST_CASE("SkyWatcher async - a GoTo that a MoveAxis ended does not resume after the stop (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    GotoRig rig;
+    rig.start_goto_under_way();
+    const int targets = rig.mount.frames_seen('S');
+    rig.mount.set_stop_ramp_ms(1000);  // the goto's body wakes while the jog waits for its axis
+    REQUIRE(rig.jog(axis, 1.0) == 0);
+    CHECK(rig.mount.axis_in_goto(2 - axis));  // the jog takes its own axis alone (#3306)
+    rig.run_for(2s);
+    REQUIRE(rig.mount.axis_running(axis + 1));
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    rig.run_for(15s);
+    CHECK(rig.mount.frames_seen('S') == targets);
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK_FALSE(rig.driver->get_slewing());
+    // The next goto is a new one: it runs to its target.
+    rig.start_goto_under_way();
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }));
+    CHECK(rig.on_target());
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+// #3903: a short goto lands ahead of the sky and is held at rest until the sky is there. A jog in that hold ends the
+// goto too, and no tracking restart follows it into the jog.
+TEST_CASE("SkyWatcher async - a MoveAxis in the hold after a landing keeps its axis (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    GotoRig rig{FakeMountProfile::eqm35_pro()};
+    rig.driver->slew_to_coordinates_async(rig.driver->get_right_ascension(), rig.driver->get_declination() - 1.0);
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(2); }));
+    REQUIRE(rig.until([&] { return !rig.mount.axis_in_goto(1) && !rig.mount.axis_in_goto(2); }));
+    rig.run_for(500ms);  // past the landing settle
+    REQUIRE(rig.driver->get_slewing());
+    REQUIRE_FALSE(rig.mount.axis_running(1));  // in the hold: tracking not restarted yet
+    const int starts = rig.mount.start_count(1);
+    REQUIRE(rig.jog(0, 1.0) == 0);
+    rig.run_for(3s);
+    CHECK(rig.mount.start_count(1) == starts + 1);  // the jog's own start
+    REQUIRE(rig.jog(0, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing() && rig.ra_tracks(); }, 5s));
+    rig.driver->set_connected(false);
+}
+
+// #3903: the same when the MoveAxis time limit ends the jog. It restores no tracking, and RA stands still.
+TEST_CASE("SkyWatcher async - a GoTo that a MoveAxis ended does not resume after the time limit (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    GotoRig rig;
+    rig.driver->set_move_axis_time_limit(5s);
+    rig.start_goto_under_way();
+    const int targets = rig.mount.frames_seen('S');
+    REQUIRE(rig.jog(axis, 1.0) == 0);
+    REQUIRE(rig.until([&] { return rig.slewing_raises(); }, 15s));
+    rig.run_for(15s);
+    CHECK(rig.mount.frames_seen('S') == targets);
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// #3903: the jog arrives between the goto's start and its body, which then has nothing to send. In the second section
+// the operation slot is full of held bodies, so the goto has no body yet for the jog to cancel. RA still tracks then,
+// and the end of a Dec jog stops it as the other axis of the goto, so it has to start again.
+TEST_CASE("SkyWatcher async - a GoTo that a MoveAxis ended before its body ran is never sent (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    alpacacore::test::Latch bodies;  // before the driver, which joins the held bodies
+    GotoRig rig;
+    sw::set_slew_spawn_for_testing(*rig.driver, [&](std::function<void()> run) {
+        return std::thread([&bodies, run = std::move(run)] {
+            bodies.block();
+            run();
+        });
+    });
+    const int targets = rig.mount.frames_seen('S');
+    std::future<int> waiting;
+    const GotoRig::Drain drain{rig.clock, waiting};
+    SECTION("the body is held") { rig.start_goto(); }
+    SECTION("the goto waits for a place in the slot") {
+        for (std::size_t i = 0; i <= alpacacore::util::AsyncOperation::kMaxStaleBodies; ++i) rig.start_goto();
+        waiting =
+            std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { rig.start_goto(); }); });
+        REQUIRE(rig.clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));
+    }
+    rig.mount.set_stop_ramp_ms(0);
+    rig.driver->move_axis(axis, 1.0);
+    bodies.release();
+    if (waiting.valid()) REQUIRE(waiting.get() == 0);
+    rig.run_for(3s);
+    CHECK(rig.mount.frames_seen('S') == targets);
+    CHECK(rig.mount.axis_running(axis + 1));  // the jog runs on
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 5s));
+    rig.driver->set_connected(false);
+}
+
+// #3903: the goto is over once the jog took its axis. When the board then refuses the jog, no jog's end is left to
+// stop the axis the goto still drives.
+TEST_CASE("SkyWatcher async - a MoveAxis the board refuses during a GoTo stops both axes (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    GotoRig rig;
+    rig.start_goto_under_way();
+    const int targets = rig.mount.frames_seen('S');
+    rig.mount.reject_start_motion(1, 1);
+    CHECK(rig.jog(0, 1.0) != 0);
+    rig.run_for(15s);
+    CHECK(rig.mount.frames_seen('S') == targets);
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.driver->get_slewing());
+    rig.driver->set_connected(false);
+}
+
+// #3903: under a Dec jog the RA leg of the ended goto lands and RA stands still. A rate write then has no running drive
+// to change in place, so it starts one.
+TEST_CASE("SkyWatcher async - a rate write starts the RA drive that an ended GoTo left stopped (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    REQUIRE(rig.call([&] { rig.driver->set_right_ascension_rate(0.2); }) == 0);
+    CHECK(rig.mount.axis_in_goto(1));  // not over the leg that still runs
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(1); }, 40s));
+    rig.run_for(1s);  // a poll sampled after the landing
+    REQUIRE(rig.mount.axis_running(2));
+    const int stops = rig.mount.stop_count(1);
+    REQUIRE(rig.call([&] { rig.driver->set_right_ascension_rate(0.5); }) == 0);
+    CHECK(rig.ra_tracks());
+    CHECK(rig.mount.stop_count(1) > stops);  // a full start, not a step period written to a stopped axis
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    rig.driver->set_connected(false);
+}
+
+// #3903: only a MoveAxis ends a goto. A Tracking write takes the RA claim too, and the goto still reaches its target.
+TEST_CASE("SkyWatcher async - a Tracking write during a GoTo does not end it (#3903)",
+          "[skywatcher][async][goto-safety]") {
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }));
+    CHECK(rig.on_target());
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+// #3903: the landing put back the tracking that the goto found at its start, over the client's Tracking=false, and
+// the motion-limit guard had ended with that write.
+TEST_CASE("SkyWatcher async - Tracking=false during a GoTo holds after the landing (#3903)",
+          "[skywatcher][async][goto-safety]") {
+    GotoRig rig{FakeMountProfile::wave_100i(), far_floor()};
+    rig.start_goto_under_way();
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }));
+    CHECK(rig.on_target());  // the goto still reaches its target
+    rig.run_for(3s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(wait_until([] { return sw::detail::limit_guard_bodies_running() == 0; }));  // nothing left to watch
+    rig.driver->set_connected(false);
+}
+
+// #3903: a Tracking=false whose Dec stop fails reads Tracking true again (#4048), so the landing owes the restart
+// again too. Without it the goto landed with Tracking true and RA at rest. The motion-limit guard read Tracking false
+// in the wait for Dec, and the landing starts none, so it must not end before the landing.
+TEST_CASE("SkyWatcher async - a Tracking=false that fails on Dec during a GoTo leaves the landing its restart (#3903)",
+          "[skywatcher][async][goto-safety]") {
+    GotoRig rig{FakeMountProfile::wave_100i(), far_floor()};
+    rig.driver->set_declination_rate(10.0);  // a Dec offset, which a Tracking=false stops after RA
+    rig.start_goto_under_way();
+    rig.mount.hold_running(2, true);  // Dec never reports at rest: the stop-wait of the write times out
+    CHECK(rig.call([&] { rig.driver->set_tracking(false); }) != 0);
+    rig.mount.hold_running(2, false);
+    CHECK(rig.driver->get_tracking());
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }));
+    CHECK(rig.on_target());
+    rig.run_for(3s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK(sw::detail::limit_guard_bodies_running() == 1);
+    rig.driver->set_connected(false);
+}
+
+// The guard decides to stop a jog, and a newer jog takes the axis before the stop goes out. The stop belongs to the
+// current guard body then, so the old one sends nothing.
+TEST_CASE("SkyWatcher async - a limit guard that a newer MoveAxis superseded does not stop it",
+          "[skywatcher][async][moveaxis][limits][guard]") {
+    alpacacore::util::MotionLimits limits;
+    limits.min_altitude_deg = 45.0;   // the rig starts at 47.3 degrees
+    alpacacore::test::Latch decided;  // before the driver, which joins the held guard
+    GotoRig rig{FakeMountProfile::wave_100i(), limits};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.find(": stopping") != std::string_view::npos) {
+                                                     decided.block();
+                                                 }
+                                             });
+    REQUIRE(rig.jog(1, 0.1) == 0);
+    rig.run_for(1s);
+    rig.mount.jump_axis_degrees(2, 30.0);  // 42.6 degrees: below the limit
+    REQUIRE(rig.clock.drain_until(
+        [&] {
+            const std::lock_guard<std::mutex> lock(decided.mutex);
+            return decided.entered;
+        },
+        kClockStep, 20s));
+    rig.mount.jump_axis_degrees(2, 20.0);
+    // Until the status poll has published it: the newer guard samples that frame.
+    REQUIRE(rig.clock.drain_until([&] { return rig.driver->get_altitude() > 46.0; }, kClockStep, 20s));
+    rig.driver->move_axis(1, -0.1);
+    const int stops = rig.mount.stop_count(2);
+    decided.release();
+    REQUIRE(wait_until([] { return sw::detail::limit_guard_bodies_running() == 1; }));
+    rig.run_for(2s);
+    CHECK(rig.mount.stop_count(2) == stops);
+    CHECK(rig.mount.axis_running(2));
+    CHECK(rig.driver->get_slewing());
+    CHECK(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// #3903: under a Dec jog that ended a goto, and in the stop after it, RA has no drive that a guide pulse can change in
+// place. The ":J" of the pulse drove RA on to the target of the goto that the client had stopped.
+TEST_CASE("SkyWatcher async - a PulseGuide after a MoveAxis ended a GoTo does not drive RA to the old target (#3903)",
+          "[skywatcher][async][moveaxis][pulseguide][goto-safety]") {
+    const int profile = GENERATE(0, 1, 2);
+    const int direction = GENERATE(2, 3);
+    CAPTURE(profile, direction);
+    GotoRig rig{goto_profile(profile)};
+    rig.start_goto_under_way();
+    const int targets = rig.mount.frames_seen('S');
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    rig.run_for(1s);
+    rig.mount.set_stop_ramp_ms(1000);
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    REQUIRE(rig.mount.axis_in_goto(1));  // still ramps down
+    CHECK(rig.call([&] { rig.driver->pulse_guide(direction, 300); }) == 0);
+    REQUIRE(rig.until([&] { return !rig.mount.axis_in_goto(1); }, 2s));
+    const double stopped_at = rig.mount.physical_degrees(1);
+    REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 5s));
+    rig.run_for(20s);
+    CHECK(std::abs(rig.mount.physical_degrees(1) - stopped_at) < 0.5);
+    CHECK(rig.mount.frames_seen('S') == targets);
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_turns_at_the_drive_rate());
+    rig.driver->set_connected(false);
+}
+
+// #3903: the same pulse once the RA leg has landed under the Dec jog. RA stood still for good with Tracking true, or
+// turned the way of the last goto leg.
+TEST_CASE("SkyWatcher async - a PulseGuide under a MoveAxis that ended a GoTo leaves RA tracking (#3903)",
+          "[skywatcher][async][moveaxis][pulseguide][goto-safety]") {
+    const int profile = GENERATE(0, 1, 2);
+    const int direction = GENERATE(2, 3);
+    CAPTURE(profile, direction);
+    GotoRig rig{goto_profile(profile)};
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(1, 0.1) == 0);
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(1); }));
+    rig.run_for(1s);  // a poll sampled after the landing
+    REQUIRE(rig.mount.axis_running(2));
+    CHECK(rig.call([&] { rig.driver->pulse_guide(direction, 300); }) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 5s));
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_turns_at_the_drive_rate());
+    rig.driver->set_connected(false);
+}
+
+// #3903: a TrackingRate write set the commanded RA rate while the goto had RA. The end of the Dec jog, or its time
+// limit, then read RA as driven, and Tracking stayed true over RA at rest.
+TEST_CASE("SkyWatcher async - a TrackingRate write during a GoTo that a MoveAxis ends keeps RA honest (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const bool under_the_jog = GENERATE(false, true);
+    const bool time_limit = GENERATE(false, true);
+    CAPTURE(under_the_jog, time_limit);
+    GotoRig rig;
+    if (time_limit) rig.driver->set_move_axis_time_limit(30s);
+    rig.start_goto_under_way();
+    const auto write = [&] { return rig.call([&] { rig.driver->set_tracking_rate(1); }); };
+    if (!under_the_jog) REQUIRE(write() == 0);
+    REQUIRE(rig.jog(1, 0.1) == 0);
+    if (under_the_jog) REQUIRE(write() == 0);
+    CHECK(rig.mount.axis_in_goto(1));  // the write leaves the leg alone
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(1); }, 25s));
+    rig.run_for(1s);
+    if (time_limit) {
+        REQUIRE(rig.until([&] { return rig.slewing_raises(); }, 40s));
+        CHECK_FALSE(rig.driver->get_tracking());
+        CHECK_FALSE(rig.mount.axis_running(1));
+    } else {
+        REQUIRE(rig.jog(1, 0.0) == 0);
+        REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+        CHECK(rig.driver->get_tracking());
+        CHECK(rig.ra_turns_at_the_drive_rate());
+    }
+    CHECK(rig.driver->get_tracking_rate() == 1);
+    rig.driver->set_connected(false);
+}
+
+// #3903: with no goto, the write took the axis from the jog: an RA jog fell to the tracking rate, and a Dec jog over a
+// DeclinationRate offset stopped, both with Slewing true.
+TEST_CASE("SkyWatcher async - a TrackingRate write leaves a MoveAxis at its rate (#3903)",
+          "[skywatcher][async][moveaxis]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    GotoRig rig;
+    REQUIRE(rig.call([&] { rig.driver->set_declination_rate(10.0); }) == 0);
+    REQUIRE(rig.jog(axis, 1.0) == 0);
+    rig.run_for(1s);
+    REQUIRE(rig.call([&] { rig.driver->set_tracking_rate(1); }) == 0);
+    CHECK(std::abs(std::abs(rig.axis_rate(axis + 1, 2s)) - 1.0) < 0.05);
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    rig.run_for(1s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_turns_at_the_drive_rate());
+    CHECK_FALSE(rig.mount.axis_running(2));  // the write set DeclinationRate to zero
+    rig.driver->set_connected(false);
+}
+
+// #3903: a Tracking write between the goto's start and its body took RA from the goto's claim, so the jog did not see a
+// goto to end. The body then sent the goto over the jog, and again after its end.
+TEST_CASE("SkyWatcher async - a MoveAxis ends a GoTo that a Tracking write met before its body ran (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const bool tracking = GENERATE(false, true);
+    CAPTURE(tracking);
+    alpacacore::test::Latch bodies;  // before the driver, which joins the held bodies
+    GotoRig rig;
+    sw::set_slew_spawn_for_testing(*rig.driver, [&](std::function<void()> run) {
+        return std::thread([&bodies, run = std::move(run)] {
+            bodies.block();
+            run();
+        });
+    });
+    const int targets = rig.mount.frames_seen('S');
+    rig.start_goto();
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    if (tracking) REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    bodies.release();
+    rig.run_for(3s);
+    CHECK(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.mount.axis_in_goto(2));  // the jog runs on
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    rig.run_for(10s);
+    CHECK(rig.mount.frames_seen('S') == targets);
+    CHECK(rig.driver->get_tracking() == tracking);
+    CHECK(rig.ra_tracks() == tracking);
+    rig.driver->set_connected(false);
+}
+
+// #3903: the board refuses the restart of the drive at the end of the jog. Tracking read true over RA at rest, so the
+// client's next Tracking=true was a no-op and RA never started.
+TEST_CASE("SkyWatcher async - Tracking reads false when the restart after a MoveAxis is refused (#3903)",
+          "[skywatcher][async][moveaxis]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(axis, 0.5) == 0);
+    rig.run_for(1s);
+    rig.mount.reject_start_motion(1, 1);
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));  // and raises nothing
+    rig.run_for(1s);
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.driver->get_tracking());
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+// #3903: the same for the restart at the landing of a goto. The refusal is set in the hold before that restart.
+TEST_CASE("SkyWatcher async - Tracking reads false when the restart after a GoTo is refused (#3903)",
+          "[skywatcher][async][goto-safety]") {
+    GotoRig rig{FakeMountProfile::eqm35_pro()};
+    rig.driver->slew_to_coordinates_async(rig.driver->get_right_ascension(), rig.driver->get_declination() - 1.0);
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(2); }));
+    REQUIRE(rig.until([&] { return !rig.mount.axis_in_goto(1) && !rig.mount.axis_in_goto(2); }));
+    rig.run_for(500ms);  // past the landing settle
+    REQUIRE_FALSE(rig.mount.axis_running(1));
+    rig.mount.reject_start_motion(1, 1);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }));
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.driver->get_tracking());
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+namespace {
+
+// A FindHome that searches for the home index sensors, on the rig of the goto cases: RA starts below its sensor and Dec
+// above, so the search runs every phase but the second.
+struct HomeRig : GotoRig {
+    enum class Moment : std::uint8_t { StepOff, Detect, RaLatched, BackOff, BetweenPhases };
+    HomeRig() {
+        mount.set_home_index_degrees(1, 8.0);
+        mount.set_home_index_degrees(2, 8.0);
+    }
+    void search_until(Moment moment) {
+        driver->find_home();
+        const auto gotos = [&] { return mount.axis_in_goto(1) && mount.axis_in_goto(2); };
+        REQUIRE(until(gotos));
+        if (moment == Moment::StepOff) return;
+        REQUIRE(until([&] { return ra_tracks() && mount.axis_running(2) && !mount.axis_in_goto(2); }));
+        if (moment == Moment::Detect) return;
+        REQUIRE(until([&] { return !mount.axis_running(1); }));
+        if (moment == Moment::RaLatched) return;
+        REQUIRE(until(gotos));
+        if (moment == Moment::BackOff) return;
+        REQUIRE(until([&] { return !mount.axis_running(1) && !mount.axis_running(2); }));
+    }
+    // The jog on this thread with the clock at rest, so that the search cannot send its next phase first. The axes stop
+    // at once.
+    int jog_now(int axis, double rate) {
+        mount.set_stop_ramp_ms(0);
+        return alpacacore::test::error_code_of([&] { driver->move_axis(axis, rate); });
+    }
+    int starts() { return mount.start_count(1) + mount.start_count(2); }
+    // The search is over: nothing drives Dec, and RA only tracks, when `tracking` says so.
+    void check_search_is_over(bool tracking) {
+        const int targets = mount.frames_seen('S');
+        REQUIRE(until([&] { return !driver->get_slewing(); }, 5s));  // and it raises nothing
+        run_for(1s);
+        const int before = starts();
+        run_for(15s);
+        CHECK(starts() == before);
+        CHECK(mount.frames_seen('S') == targets);
+        CHECK_FALSE(mount.axis_running(2));
+        CHECK(driver->get_tracking() == tracking);
+        CHECK(ra_tracks() == tracking);
+        CHECK_FALSE(driver->get_at_home());
+    }
+    void check_next_search_homes() {
+        driver->find_home();
+        CHECK(until([&] { return driver->get_at_home(); }, 200s));
+        CHECK_FALSE(driver->get_slewing());
+        CHECK(std::abs(mount.physical_degrees(1) - 8.0) < 0.2);
+        CHECK(std::abs(mount.physical_degrees(2) - 8.0) < 0.2);
+    }
+};
+
+}  // namespace
+
+// #3903: a jog took its axis from the home sensor search, and the next phase of the search drove both axes again, also
+// after the client had stopped the jog. The jog ends the search now, as it ends a goto, and stops its other axis.
+TEST_CASE("SkyWatcher async - a FindHome sensor search that a MoveAxis ended does not go on (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    using Moment = HomeRig::Moment;
+    const auto moment =
+        GENERATE(Moment::StepOff, Moment::Detect, Moment::RaLatched, Moment::BackOff, Moment::BetweenPhases);
+    const int axis = GENERATE(0, 1);
+    const bool tracking = GENERATE(true, false);
+    CAPTURE(static_cast<int>(moment), axis, tracking);
+    HomeRig rig;
+    if (!tracking) REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    rig.search_until(moment);
+    if (moment == Moment::BetweenPhases) {
+        REQUIRE(rig.jog_now(axis, 0.5) == 0);
+    } else {
+        rig.mount.set_stop_ramp_ms(1000);  // the search's body wakes while the jog waits for its axis
+        REQUIRE(rig.jog(axis, 0.5) == 0);
+    }
+    rig.run_for(1s);
+    const int starts = rig.starts();
+    rig.run_for(3s);
+    CHECK(rig.starts() == starts);
+    CHECK(rig.mount.axis_running(axis + 1));
+    CHECK_FALSE(rig.mount.axis_running(2 - axis));  // no search is left to stop it at its sensor
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    rig.check_search_is_over(tracking);
+    rig.check_next_search_homes();
+    rig.driver->set_connected(false);
+}
+
+// #3903: the jog arrives between the start of the search and its body.
+TEST_CASE("SkyWatcher async - a FindHome sensor search that a MoveAxis ended before its body ran is never sent (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    alpacacore::test::Latch bodies;  // before the driver, which joins the held bodies
+    HomeRig rig;
+    sw::set_slew_spawn_for_testing(*rig.driver, [&](std::function<void()> run) {
+        return std::thread([&bodies, run = std::move(run)] {
+            bodies.block();
+            run();
+        });
+    });
+    std::future<int> waiting;
+    const GotoRig::Drain drain{rig.clock, waiting};
+    SECTION("the body is held") { rig.driver->find_home(); }
+    SECTION("the search waits for a place in the slot") {
+        for (std::size_t i = 0; i <= alpacacore::util::AsyncOperation::kMaxStaleBodies; ++i) rig.start_goto();
+        waiting = std::async(std::launch::async,
+                             [&] { return alpacacore::test::worker_code_of([&] { rig.driver->find_home(); }); });
+        REQUIRE(rig.clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));
+    }
+    const int targets = rig.mount.frames_seen('S');
+    rig.mount.set_stop_ramp_ms(0);
+    rig.driver->move_axis(axis, 0.5);
+    bodies.release();
+    if (waiting.valid()) REQUIRE(waiting.get() == 0);
+    rig.run_for(3s);
+    CHECK(rig.mount.frames_seen('S') == targets);
+    CHECK(rig.mount.axis_running(axis + 1));
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    rig.check_search_is_over(true);
+    rig.check_next_search_homes();
+    rig.driver->set_connected(false);
+}
+
+// #3903: the board refuses the jog. The search is over, and no jog's end is left to stop an axis.
+TEST_CASE("SkyWatcher async - a MoveAxis the board refuses during a FindHome sensor search stops both axes (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    using Moment = HomeRig::Moment;
+    const auto moment = GENERATE(Moment::StepOff, Moment::Detect, Moment::BetweenPhases);
+    const int axis = GENERATE(0, 1);
+    CAPTURE(static_cast<int>(moment), axis);
+    HomeRig rig;
+    rig.search_until(moment);
+    rig.mount.reject_start_motion(axis + 1, 1);
+    CHECK(rig.jog_now(axis, 0.5) != 0);
+    rig.check_search_is_over(false);
+    rig.check_next_search_homes();
+    rig.driver->set_connected(false);
+}
+
+// #3903: the time limit ends the jog and restores no tracking.
+TEST_CASE("SkyWatcher async - a FindHome sensor search does not go on after the time limit of a MoveAxis (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    HomeRig rig;
+    rig.driver->set_move_axis_time_limit(5s);
+    rig.search_until(HomeRig::Moment::Detect);
+    REQUIRE(rig.jog(axis, 0.5) == 0);
+    REQUIRE(rig.until([&] { return rig.slewing_raises(); }, 15s));  // the error of the time limit, as for any jog
+    REQUIRE(rig.jog(axis, 0.0) == 0);                               // clears it
+    rig.check_search_is_over(false);
+    rig.check_next_search_homes();
+    rig.driver->set_connected(false);
+}
+
+// #3903: Tracking reads false during the search already, and the client's Tracking=false there still counts.
+TEST_CASE("SkyWatcher async - Tracking=false during a FindHome sensor search holds after a MoveAxis (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    HomeRig rig;
+    rig.search_until(HomeRig::Moment::Detect);
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    REQUIRE(rig.jog(axis, 0.5) == 0);
+    rig.run_for(1s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    rig.check_search_is_over(false);
+    rig.driver->set_connected(false);
+}
+
+// #3903: with no goto, tracking on and the RA rate at zero mean only that a command waits for RA to stop. The end of a
+// Dec jog must not read that as the lost drive of an ended goto: its tracking restart took RA from the jog that waited.
+TEST_CASE("SkyWatcher async - the end of a Dec MoveAxis leaves an RA MoveAxis start alone (#3903)",
+          "[skywatcher][async][moveaxis]") {
+    GotoRig rig;
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    rig.run_for(1s);
+    rig.mount.set_stop_ramp_ms(800);
+    const int starts = rig.mount.start_count(1);
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    rig.run_for(300ms);  // the Dec stop body ends while the RA jog below waits for the tracking drive to stop
+    CHECK(rig.jog(0, 1.0) == 0);
+    rig.run_for(2s);
+    CHECK(rig.mount.start_count(1) == starts + 1);  // the jog's own start, and no tracking restart under it
+    CHECK(rig.mount.axis_running(1));
+    CHECK(rig.driver->get_tracking());
+    rig.mount.set_stop_ramp_ms(0);
+    REQUIRE(rig.jog(0, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing() && rig.ra_tracks(); }, 5s));
+    rig.driver->set_connected(false);
+}
+
+// #3903: the same for the time limit of a Dec jog. It reaches the driver while an RA jog waits for the tracking drive
+// to stop, and Tracking stays on: the end of the RA jog restores the drive.
+TEST_CASE("SkyWatcher async - the time limit of a Dec MoveAxis leaves Tracking on under an RA MoveAxis start (#3903)",
+          "[skywatcher][async][moveaxis]") {
+    GotoRig rig;
+    rig.driver->set_move_axis_time_limit(5s);
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    rig.run_for(4500ms);
+    rig.mount.set_stop_ramp_ms(2000);
+    const int ra_stops = rig.mount.stop_count(1);
+    auto ra_jog = async_on_clock(
+        rig.clock, [&] { return alpacacore::test::worker_code_of([&] { rig.driver->move_axis(0, 1.0); }); });
+    const GotoRig::Drain drain{rig.clock, ra_jog};
+    REQUIRE(rig.mount.stop_count(1) > ra_stops);  // sent in no virtual time; RA ramps down for 2 s from here
+    rig.mount.set_stop_ramp_ms(0);                // the Dec stop of the time limit lands at once
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(2); }, 1s));
+    REQUIRE(ra_jog.wait_for(0s) != std::future_status::ready);  // the limit ended Dec inside the wait for RA
+    REQUIRE(rig.until([&] { return ra_jog.wait_for(0s) == std::future_status::ready; }, 5s));
+    CHECK(ra_jog.get() == 0);
+    CHECK(rig.driver->get_tracking());
+    REQUIRE(rig.jog(0, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 5s));
+    rig.driver->set_connected(false);
+}
+
+namespace {
+
+// A driver call that waits on the clock, in flight. Drains when a failed REQUIRE unwinds the case.
+struct InFlight {
+    InFlight(GotoRig& on, const std::function<void()>& fn)
+        : rig(on),
+          result(async_on_clock(on.clock, [fn] { return alpacacore::test::worker_code_of(fn); })),
+          drain{on.clock, result} {}
+    bool ready() const { return result.wait_for(0s) == std::future_status::ready; }
+    int code() {
+        REQUIRE(rig.until([&] { return ready(); }));
+        return result.get();
+    }
+    GotoRig& rig;
+    std::future<int> result;
+    const GotoRig::Drain drain;
+};
+
+// Counts the steps of 50 ms, until `done`, at which Slewing reads false.
+int steps_not_slewing(GotoRig& rig, const std::function<bool()>& done, std::chrono::milliseconds limit = 10s) {
+    int count = 0;
+    for (auto spent = 0ms; spent < limit && !done(); spent += kClockStep) {
+        if (!rig.driver->get_slewing()) ++count;
+        rig.step();
+    }
+    CHECK(done());
+    return count;
+}
+
+}  // namespace
+
+// #3903: with no goto, a commanded RA rate of zero also means that a Tracking=false waits for RA to stop. The full
+// start of a guide pulse took RA from that write there: it failed, and the mount tracked on.
+TEST_CASE("SkyWatcher async - Tracking=false holds when a PulseGuide meets it while RA stops (#3903)",
+          "[skywatcher][async][pulseguide][goto-safety]") {
+    const int profile = GENERATE(0, 1, 2);
+    const int direction = GENERATE(2, 3);
+    CAPTURE(profile, direction);
+    GotoRig rig{goto_profile(profile)};
+    rig.run_for(2s);
+    rig.mount.set_stop_ramp_ms(400);
+    InFlight off(rig, [&] { rig.driver->set_tracking(false); });
+    REQUIRE_FALSE(off.ready());
+    rig.driver->pulse_guide(direction, 300);
+    CHECK(off.code() == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 10s));
+    rig.run_for(5s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    rig.driver->set_connected(false);
+}
+
+// #3903: a client starts both axes at once, as a joystick does. The second MoveAxis took the first one's axis for the
+// other axis of the goto, so its own stop stopped the first one too, with Slewing true over it.
+TEST_CASE("SkyWatcher async - the stop of one MoveAxis leaves the other that began with it in a GoTo (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int first = GENERATE(0, 1);
+    CAPTURE(first);
+    GotoRig rig;
+    rig.start_goto_under_way();
+    rig.mount.set_stop_ramp_ms(1000);
+    InFlight one(rig, [&] { rig.driver->move_axis(first, 1.0); });
+    REQUIRE_FALSE(one.ready());
+    rig.mount.set_stop_ramp_ms(1500);  // the second one waits longer: the first has started by then
+    InFlight two(rig, [&] { rig.driver->move_axis(1 - first, 1.0); });
+    REQUIRE_FALSE(two.ready());
+    CHECK(two.code() == 0);
+    CHECK(one.code() == 0);
+    rig.run_for(1s);
+    REQUIRE(rig.mount.axis_running(2 - first));
+    REQUIRE(rig.jog(1 - first, 0.0) == 0);
+    rig.run_for(3s);
+    CHECK(std::abs(rig.axis_rate(2 - first, 1s)) < 0.01);  // at rest, or RA at the tracking rate
+    CHECK(std::abs(std::abs(rig.axis_rate(first + 1, 2s)) - 1.0) < 0.05);
+    REQUIRE(rig.jog(first, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 5s));
+    rig.driver->set_connected(false);
+}
+
+// #3903: one of two such MoveAxis calls fails, because its axis does not take the stop. The other one runs on, and its
+// end stops both axes: a search phase has no target that would end it.
+TEST_CASE("SkyWatcher async - a MoveAxis that fails in a FindHome sensor search leaves the other one (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int failing = GENERATE(0, 1);
+    CAPTURE(failing);
+    HomeRig rig;
+    rig.search_until(HomeRig::Moment::Detect);
+    rig.mount.set_stop_ramp_ms(0);
+    InFlight one(rig, [&] {
+        rig.mount.ignore_ramped_stops(failing + 1, 1);
+        rig.driver->move_axis(failing, 0.5);
+    });
+    REQUIRE_FALSE(one.ready());
+    REQUIRE(rig.jog(1 - failing, 0.5) == 0);
+    CHECK(one.code() != 0);
+    rig.run_for(1s);
+    CHECK(rig.mount.axis_running(failing + 1));  // it never stopped
+    CHECK(std::abs(std::abs(rig.axis_rate(2 - failing, 2s)) - 0.5) < 0.05);
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.jog(1 - failing, 0.0) == 0);
+    rig.check_search_is_over(true);
+    rig.driver->set_connected(false);
+}
+
+// #3903: the search ended before the axes had stopped, and Slewing read false until the jog had started. A client that
+// waits for FindHome took that for its end. The second jog takes the axis from the first, which must not end the wait.
+TEST_CASE("SkyWatcher async - Slewing stays true while a MoveAxis takes over a FindHome sensor search (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    const bool renewed = GENERATE(false, true);
+    CAPTURE(axis, renewed);
+    HomeRig rig;
+    rig.search_until(HomeRig::Moment::Detect);
+    rig.run_for(300ms);
+    rig.mount.set_stop_ramp_ms(1000);
+    InFlight jog(rig, [&] { rig.driver->move_axis(axis, 0.5); });
+    REQUIRE_FALSE(jog.ready());
+    if (renewed) {
+        CHECK(steps_not_slewing(rig, [n = 0]() mutable { return ++n > 4; }) == 0);
+        InFlight newer(rig, [&] { rig.driver->move_axis(axis, 0.3); });
+        CHECK(steps_not_slewing(rig, [&] { return newer.ready(); }) == 0);
+        CHECK(newer.code() == 0);
+        CHECK(jog.code() != 0);
+    } else {
+        CHECK(steps_not_slewing(rig, [&] { return jog.ready(); }) == 0);
+        CHECK(jog.code() == 0);
+    }
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    rig.check_search_is_over(true);
+    rig.driver->set_connected(false);
+}
+
+// #3903: the link is silent while the jog ends the search, so no stop reaches the board. A search phase has no target
+// that ends it: RA ran on at the search speed, with Slewing false and nothing left to stop it.
+TEST_CASE("SkyWatcher async - a MoveAxis on a silent link in a FindHome sensor search leaves no axis running (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    HomeRig rig;
+    rig.search_until(HomeRig::Moment::Detect);
+    rig.run_for(300ms);
+    rig.mount.set_silent(true);
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->move_axis(axis, 0.5); }) != 0);
+    REQUIRE((rig.mount.axis_running(1) || rig.mount.axis_running(2)));
+    rig.mount.set_silent(false);
+    // Slewing is true or raises until both axes are at rest.
+    const auto at_rest = [&] { return !rig.mount.axis_running(1) && !rig.mount.axis_running(2); };
+    int unseen = 0;
+    for (auto spent = 0ms; spent < 10s && !at_rest(); spent += kClockStep) {
+        bool slewing = true;
+        static_cast<void>(alpacacore::test::error_code_of([&] { slewing = rig.driver->get_slewing(); }));
+        if (!slewing) ++unseen;
+        rig.step();
+    }
+    CHECK(unseen == 0);
+    CHECK(at_rest());
+    rig.check_search_is_over(false);
+    rig.driver->set_connected(false);
+}
+
+// #3903: the new goto had ended the MoveAxis and its time limit when its body could not start. The body of the goto
+// that the MoveAxis had ended was gone, so no stop went out: the axis ran on, with Slewing false.
+TEST_CASE("SkyWatcher async - a GoTo that cannot start stops the MoveAxis it replaced (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    std::atomic<bool> refuse{false};
+    GotoRig rig;
+    sw::set_slew_spawn_for_testing(*rig.driver, [&](std::function<void()> run) {
+        if (refuse) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        return std::thread(std::move(run));
+    });
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(axis, 1.0) == 0);
+    rig.run_for(1s);
+    refuse = true;
+    CHECK(alpacacore::test::error_code_of([&] { rig.start_goto(); }) != 0);
+    rig.run_for(3s);
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// #3903: the jog turns Tracking on again as it ends the search, whose start had ended the motion limit guard. A goto
+// that then takes the axes from the jog lands with tracking on, so the guard has to run.
+TEST_CASE("SkyWatcher async - a GoTo over the MoveAxis that ended a FindHome search keeps the limit guard (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety][motion-limits]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    GotoRig rig{FakeMountProfile::wave_100i(), far_floor()};
+    rig.mount.set_home_index_degrees(1, 8.0);
+    rig.mount.set_home_index_degrees(2, 8.0);
+    rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.ra_tracks() && rig.mount.axis_running(2) && !rig.mount.axis_in_goto(2); }));
+    REQUIRE(rig.until([&] { return sw::detail::limit_guard_bodies_running() == 0; }));
+    rig.mount.set_stop_ramp_ms(1000);
+    InFlight jog(rig, [&] { rig.driver->move_axis(axis, 0.5); });
+    REQUIRE_FALSE(jog.ready());
+    rig.start_goto();
+    CHECK(jog.code() != 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }));
+    rig.run_for(2s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK(sw::detail::limit_guard_bodies_running() == 1);
+    rig.driver->set_connected(false);
+}
+
+// #3903: MoveAxis(1, 0) stops RA too, the other axis of the ended goto. The slow Dec jog is at rest at once, and
+// Slewing read false while RA still ramped down from the slew speed.
+TEST_CASE("SkyWatcher async - Slewing stays true until the other axis of an ended GoTo has stopped (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(axis, 0.05) == 0);
+    rig.run_for(1s);
+    REQUIRE(rig.mount.axis_in_goto(2 - axis));
+    rig.mount.set_axis_running(axis + 1, false);  // the jogged axis is at rest at once
+    rig.mount.set_stop_ramp_ms(1500);
+    rig.driver->move_axis(axis, 0.0);
+    CHECK(steps_not_slewing(rig, [&] { return !rig.mount.axis_in_goto(2 - axis); }) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 5s));
+    CHECK(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// #3903: the end of that MoveAxis restarts RA, and a newer MoveAxis on RA takes it. The DeclinationRate must come back.
+TEST_CASE("SkyWatcher async - the stop of a MoveAxis does not wait for a newer one on the other axis (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    GotoRig rig;
+    REQUIRE(rig.call([&] { rig.driver->set_declination_rate(10.0); }) == 0);
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(1, 0.05) == 0);
+    rig.run_for(1s);
+    REQUIRE(rig.mount.axis_in_goto(1));
+    rig.mount.set_axis_running(2, false);
+    rig.mount.set_stop_ramp_ms(2000);
+    const int dec_starts = rig.mount.start_count(2);
+    const int ra_stops = rig.mount.stop_count(1);
+    rig.driver->move_axis(1, 0.0);
+    // The stop of the leftover RA, then the one of the restart, with the clock at rest: the restart waits for RA now.
+    REQUIRE(wait_until([&] { return rig.mount.stop_count(1) >= ra_stops + 2; }, 5s));
+    InFlight newer(rig, [&] { rig.driver->move_axis(0, 1.0); });
+    rig.run_for(500ms);
+    REQUIRE_FALSE(newer.ready());                       // RA still ramps down
+    CHECK(rig.mount.start_count(2) == dec_starts + 1);  // the DeclinationRate offset is back
+    CHECK(newer.code() == 0);
+    rig.driver->abort_slew();
+    rig.driver->set_connected(false);
+}
+
+// #3903: a Tracking=false takes RA from the jog that ended the goto, so no jog runs. The goto still drives Dec to the
+// target, and Slewing read false until the next poll.
+TEST_CASE("SkyWatcher async - Slewing stays true when Tracking=false takes RA from a MoveAxis in a GoTo (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    GotoRig rig;
+    rig.start_goto_under_way();
+    rig.mount.set_stop_ramp_ms(1000);
+    InFlight jog(rig, [&] { rig.driver->move_axis(0, 1.0); });
+    REQUIRE_FALSE(jog.ready());
+    InFlight off(rig, [&] { rig.driver->set_tracking(false); });
+    CHECK(steps_not_slewing(rig, [&] { return !rig.mount.axis_in_goto(2); }, 60s) == 0);
+    CHECK(jog.code() != 0);
+    CHECK(off.code() == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 1s));  // and ends with the landing
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    rig.driver->set_connected(false);
+}
+
+// #3903: a rate write that reverses RA waits for RA to stop, with the commanded rate at zero. The time limit of a Dec
+// jog in that wait read RA as the lost drive of an earlier goto: Tracking read false, and the write then started RA.
+TEST_CASE("SkyWatcher async - the time limit of a Dec MoveAxis leaves Tracking on under a rate write (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const bool same_jog = GENERATE(false, true);
+    CAPTURE(same_jog);
+    GotoRig rig;
+    rig.driver->set_move_axis_time_limit(30s);
+    rig.start_goto_under_way();
+    const auto jog_until_the_last_half_second = [&] {
+        rig.driver->set_move_axis_time_limit(5s);
+        REQUIRE(rig.jog(1, 0.1) == 0);  // a renewal of the same jog, or a new one with no goto
+        rig.run_for(4500ms);
+    };
+    REQUIRE(rig.jog(1, 0.1) == 0);
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(1); }, 25s));
+    rig.run_for(1s);
+    REQUIRE(rig.call([&] { rig.driver->pulse_guide(2, 300); }) == 0);  // starts RA again
+    REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 5s));
+    if (!same_jog) {
+        REQUIRE(rig.jog(1, 0.0) == 0);
+        REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+        rig.run_for(20s);
+    }
+    jog_until_the_last_half_second();
+    rig.mount.set_stop_ramp_ms(2500);
+    InFlight write(rig, [&] { rig.driver->set_right_ascension_rate(2.0); });
+    REQUIRE_FALSE(write.ready());
+    rig.mount.set_stop_ramp_ms(0);
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(2); }, 1s));
+    REQUIRE_FALSE(write.ready());  // the limit ended Dec inside the wait for RA
+    CHECK(write.code() == 0);
+    rig.run_for(1s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    CHECK_FALSE(rig.mount.axis_running(1));
+    rig.driver->set_connected(false);
+}
+
+// #3903: MoveAxis on RA, then on Dec, in a goto. RA ramps down longer, and the client stops the Dec jog meanwhile. Its
+// end read the waiting RA as the drive that the goto had stopped, and its tracking restart took RA from the jog.
+TEST_CASE("SkyWatcher async - the end of a Dec MoveAxis in a GoTo leaves an RA MoveAxis that waits alone (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    GotoRig rig;
+    rig.start_goto_under_way();
+    rig.mount.set_stop_ramp_ms(2000);
+    InFlight ra(rig, [&] { rig.driver->move_axis(0, 1.0); });
+    REQUIRE_FALSE(ra.ready());
+    rig.mount.set_stop_ramp_ms(0);
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    rig.run_for(300ms);
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    rig.run_for(300ms);
+    REQUIRE_FALSE(ra.ready());
+    CHECK(ra.code() == 0);
+    CHECK(std::abs(std::abs(rig.axis_rate(1, 2s)) - 1.0) < 0.05);
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.jog(0, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing() && rig.ra_tracks(); }, 5s));
+    rig.driver->set_connected(false);
+}
+
+// #3903: a joystick changes speed while the jog that ended the goto still waits for its axis, and the board refuses the
+// new one. The 8 s window of the goto is over by then. The new jog has to end what the first one left to it: the flag
+// of the goto stayed set, which exempts the axes from the motion limits, and Tracking read true over RA at rest.
+TEST_CASE("SkyWatcher async - a renewed MoveAxis that the board refuses late in a GoTo stops both axes (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety][motion-limits]") {
+    const bool third = GENERATE(false, true);  // a MoveAxis between the two, which the board takes
+    CAPTURE(third);
+    alpacacore::util::MotionLimits limits;
+    limits.min_altitude_deg = 20.0;
+    GotoRig rig{FakeMountProfile::wave_100i(), limits};
+    rig.mount.jump_axis_degrees(2, 5.0);  // far from the target, so Dec is still on its way below
+    rig.start_goto_under_way();
+    rig.run_for(8s);
+    REQUIRE((rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2)));
+    rig.mount.set_stop_ramp_ms(1000);
+    InFlight one(rig, [&] { rig.driver->move_axis(0, 1.0); });
+    REQUIRE_FALSE(one.ready());
+    rig.run_for(100ms);
+    std::optional<InFlight> between;
+    if (third) {
+        between.emplace(rig, [&] { rig.driver->move_axis(0, 0.7); });
+        CHECK(one.code() != 0);
+        REQUIRE_FALSE(between->ready());
+    }
+    rig.mount.reject_start_motion(1, 1);
+    REQUIRE(rig.mount.axis_in_goto(2));
+    InFlight two(rig, [&] { rig.driver->move_axis(0, 0.5); });
+    CHECK(two.code() != 0);
+    CHECK_FALSE(rig.mount.axis_running(2));  // at once, and not at the target
+    CHECK((third ? *between : one).code() != 0);
+    rig.run_for(3s);
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->set_site_longitude(0.0); }) == 0);
+    // The motion limits watch the tracking that the client starts next.
+    rig.mount.jump_axis_degrees(2, 50.0);
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
+    rig.run_for(5s);
+    rig.mount.jump_axis_degrees(1, rig.mount.physical_degrees(1) + 95.0);
+    CHECK(rig.until([&] { return !rig.driver->get_tracking(); }, 10s));
+    rig.driver->set_connected(false);
+}
+
+// #3903: an RA jog beside the Dec jog that ended the goto fails. RA stands still, so the end of the Dec jog still owes
+// the drive that the goto had stopped. The RA jog had taken that over before it ran.
+TEST_CASE("SkyWatcher async - the end of a Dec MoveAxis starts RA after a refused RA MoveAxis in a GoTo (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const bool overlap = GENERATE(true, false);
+    CAPTURE(overlap);
+    GotoRig rig;
+    rig.start_goto_under_way();
+    rig.mount.set_stop_ramp_ms(1000);
+    InFlight dec(rig, [&] { rig.driver->move_axis(1, 0.5); });
+    REQUIRE_FALSE(dec.ready());
+    if (!overlap) CHECK(dec.code() == 0);
+    rig.mount.reject_start_motion(1, 1);
+    CHECK(rig.jog(0, 0.5) != 0);
+    if (overlap) CHECK(dec.code() == 0);
+    rig.run_for(1s);
+    CHECK(rig.mount.axis_running(2));
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 5s));
+    CHECK(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// #3903: the Dec jog that ended the goto is over when the board refuses the RA jog, so no end of a jog is left to start
+// the drive. Tracking reads false, and Dec does not run on at the DeclinationRate, which its jog had restored.
+TEST_CASE("SkyWatcher async - Tracking reads false when an RA MoveAxis fails after a Dec one ended a GoTo (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    GotoRig rig;
+    REQUIRE(rig.call([&] { rig.driver->set_declination_rate(30.0); }) == 0);
+    rig.start_goto_under_way();
+    rig.mount.set_stop_ramp_ms(0);
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    rig.run_for(500ms);
+    rig.mount.set_stop_ramp_ms(2000);
+    InFlight ra(rig, [&] { rig.driver->move_axis(0, 0.5); });
+    REQUIRE_FALSE(ra.ready());
+    rig.mount.set_stop_ramp_ms(0);
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    REQUIRE(rig.until([&] { return rig.mount.axis_running(2) && std::abs(rig.axis_rate(2, 100ms)) < 0.1; }, 1s));
+    REQUIRE_FALSE(ra.ready());
+    rig.mount.reject_start_motion(1, 1);
+    CHECK(ra.code() != 0);
+    rig.run_for(2s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);  // not a no-op: it starts both axes
+    CHECK(rig.ra_tracks());
+    CHECK(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// #3903: the restart after an RA jog is refused, and Tracking reads false. Dec ran on at the DeclinationRate then, and
+// a Tracking=false was a no-op over it. When Dec does not take its stop either, Tracking stays true, so that one stops
+// it.
+TEST_CASE("SkyWatcher async - a refused tracking restart after a MoveAxis stops the Dec offset (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const bool dec_refuses = GENERATE(false, true);
+    CAPTURE(dec_refuses);
+    GotoRig rig;
+    REQUIRE(rig.call([&] { rig.driver->set_declination_rate(30.0); }) == 0);
+    REQUIRE(rig.jog(0, 0.5) == 0);
+    rig.run_for(1s);
+    REQUIRE(rig.mount.axis_running(2));
+    rig.mount.reject_start_motion(1, 1);
+    if (dec_refuses) rig.mount.reject_ramped_stops(2, 1);
+    REQUIRE(rig.jog(0, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    rig.run_for(2s);
+    CHECK(rig.driver->get_tracking() == dec_refuses);
+    CHECK(rig.mount.axis_running(2) == dec_refuses);
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// #3903: the stop of the Dec jog went out, but nothing can wait for its end and start the RA drive of the ended goto.
+TEST_CASE("SkyWatcher async - Tracking reads false when the stop of a Dec MoveAxis cannot restore RA (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    rig.run_for(1s);
+    sw::set_move_axis_stop_spawn_for_testing(*rig.driver, [](const std::function<void()>&) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK(rig.jog(1, 0.0) != 0);
+    sw::set_move_axis_stop_spawn_for_testing(*rig.driver, nullptr);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_tracking());
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+// #3903: Tracking=false takes RA from the jog that ended the search. No jog runs then, and both axes still ramp down
+// from the search speed: Slewing read false, because a search phase runs in speed mode as tracking does.
+TEST_CASE("SkyWatcher async - Slewing stays true when Tracking=false takes RA from a MoveAxis in a search (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    HomeRig rig;
+    rig.search_until(HomeRig::Moment::Detect);
+    rig.run_for(300ms);
+    rig.mount.set_stop_ramp_ms(2000);
+    InFlight jog(rig, [&] { rig.driver->move_axis(0, 0.5); });
+    REQUIRE_FALSE(jog.ready());
+    rig.run_for(200ms);
+    InFlight off(rig, [&] { rig.driver->set_tracking(false); });
+    const auto at_rest = [&] { return !rig.mount.axis_running(1) && !rig.mount.axis_running(2); };
+    CHECK(steps_not_slewing(rig, at_rest) == 0);
+    CHECK(jog.code() != 0);
+    CHECK(off.code() == 0);
+    rig.check_search_is_over(false);
+    rig.driver->set_connected(false);
+}
+
+// #3903: a client repeats MoveAxis(axis, 0), as on a key release. The second stop replaced the first one's wait for the
+// other axis of the ended goto, and Slewing read false while that axis still ramped down.
+TEST_CASE("SkyWatcher async - Slewing stays true over a second stop of the MoveAxis that ended a GoTo (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(axis, 0.05) == 0);
+    rig.run_for(1s);
+    REQUIRE(rig.mount.axis_in_goto(2 - axis));
+    rig.mount.set_axis_running(axis + 1, false);
+    rig.mount.set_stop_ramp_ms(1500);
+    rig.driver->move_axis(axis, 0.0);
+    rig.run_for(200ms);
+    rig.driver->move_axis(axis, 0.0);
+    CHECK(steps_not_slewing(rig, [&] { return !rig.mount.axis_in_goto(2 - axis); }) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing() && rig.ra_tracks(); }, 5s));
+    CHECK(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// #3903: the jog ended the search on a silent link, and the link is back. The client sends its next command before a
+// repeated stop has taken effect. It took one axis and ended the repeated stop for both: the other one ran on at the
+// search speed, with Slewing false. In the last form the command fails too, so it has not stopped its own axis either.
+TEST_CASE("SkyWatcher async - a command after a MoveAxis failed in a silent search leaves no axis unseen (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    enum class Next : std::uint8_t { OtherAxis, SameAxis, Tracking, Pulse, RefusedStop };
+    const auto next = GENERATE(Next::OtherAxis, Next::SameAxis, Next::Tracking, Next::Pulse, Next::RefusedStop);
+    const int axis = GENERATE(0, 1);
+    CAPTURE(static_cast<int>(next), axis);
+    HomeRig rig;
+    rig.search_until(HomeRig::Moment::Detect);
+    rig.run_for(300ms);
+    // No stop takes effect until the command below has been sent.
+    const auto ignore_stops = [&](int ramped, int instant) {
+        for (const int channel : {1, 2}) {
+            rig.mount.ignore_ramped_stops(channel, ramped);
+            rig.mount.ignore_instant_stops(channel, instant);
+        }
+    };
+    ignore_stops(1000, 1000);
+    rig.mount.set_silent(true);
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->move_axis(axis, 0.5); }) != 0);
+    ignore_stops(0, 1000);
+    rig.mount.set_silent(false);
+    int jogged = -1;
+    const auto send = [&] {
+        if (next == Next::Tracking) return rig.driver->set_tracking(true);
+        // On the axis of the failed MoveAxis: a pulse on the other one is refused until that has stopped.
+        if (next == Next::Pulse) return rig.driver->pulse_guide(axis == 0 ? 2 : 0, 500);
+        jogged = next == Next::OtherAxis ? 1 - axis : axis;
+        rig.driver->move_axis(jogged, 0.5);
+    };
+    // Refused until a good reply ends the fault.
+    const auto fault_ends = [&] {
+        return alpacacore::test::error_code_of([&] { static_cast<void>(rig.driver->get_slewing()); }) == 0;
+    };
+    REQUIRE(rig.until(fault_ends, 1s));
+    if (next == Next::RefusedStop) rig.mount.reject_ramped_stops(axis + 1, 1);
+    REQUIRE((rig.mount.axis_running(1) && rig.mount.axis_running(2)));
+    if (next == Next::RefusedStop) {
+        CHECK(rig.call(send) != 0);
+        jogged = -1;
+    } else {
+        CHECK(rig.call(send) == 0);
+    }
+    ignore_stops(0, 0);
+    if (jogged >= 0) {
+        rig.run_for(1s);
+        CHECK(rig.driver->get_slewing());
+        REQUIRE(rig.jog(jogged, 0.0) == 0);
+    }
+    // Neither axis turns faster than the drive once Slewing reads false.
+    REQUIRE(rig.until(
+        [&] {
+            bool slewing = true;
+            static_cast<void>(alpacacore::test::error_code_of([&] { slewing = rig.driver->get_slewing(); }));
+            return !slewing;
+        },
+        10s));
+    rig.run_for(1s);
+    CHECK(std::abs(rig.axis_rate(1, 2s)) < 0.01);
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(rig.ra_tracks() == rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// #3903: the two jogs in a search again. The stop of the RA jog went out before the Dec jog failed, so no end of a jog
+// is left that would stop Dec, which had taken none of the stops.
+TEST_CASE("SkyWatcher async - a MoveAxis that fails while the other one stops leaves no axis running (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    HomeRig rig;
+    rig.search_until(HomeRig::Moment::Detect);
+    rig.run_for(300ms);
+    rig.mount.set_stop_ramp_ms(1000);
+    rig.mount.ignore_ramped_stops(2, 2);
+    InFlight ra(rig, [&] { rig.driver->move_axis(0, 0.5); });
+    REQUIRE_FALSE(ra.ready());
+    InFlight dec(rig, [&] { rig.driver->move_axis(1, 0.5); });
+    CHECK(ra.code() == 0);
+    rig.run_for(2s);
+    rig.mount.set_stop_ramp_ms(4000);
+    REQUIRE_FALSE(dec.ready());
+    REQUIRE(rig.jog(0, 0.0) == 0);
+    CHECK(dec.code() != 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 10s));
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// #3903: a rate write that turns RA back from a retrograde rate waits for RA to stop. A guide pulse there made a full
+// start of its own, which took RA from the write: it failed with "superseded". On a board that takes a rate with no new
+// start (the EQ-AL55i), the pulse leaves the start to the write.
+TEST_CASE("SkyWatcher async - a rate write that turns RA round holds when a PulseGuide meets it (#3903)",
+          "[skywatcher][async][pulseguide][goto-safety]") {
+    const int direction = GENERATE(2, 3);
+    CAPTURE(direction);
+    GotoRig rig{FakeMountProfile::eq_al55i()};
+    REQUIRE(rig.call([&] { rig.driver->set_right_ascension_rate(3.0); }) == 0);
+    rig.run_for(2s);
+    REQUIRE(rig.axis_rate(1, 2s) < 0.0);
+    rig.mount.set_stop_ramp_ms(400);
+    InFlight write(rig, [&] { rig.driver->set_right_ascension_rate(0.0); });
+    REQUIRE_FALSE(write.ready());
+    rig.driver->pulse_guide(direction, 300);
+    CHECK(write.code() == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 10s));
+    rig.run_for(2s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_turns_at_the_drive_rate());
+    rig.driver->set_connected(false);
+}
+
+// #3903: a MoveAxis that waits for its axis has it. After a jog had ended a goto, a rate write in the wait of the other
+// jog took Dec from it, or changed the RA rate in place: the ":J" sent RA on to the target of the ended goto.
+TEST_CASE("SkyWatcher async - a rate write leaves a MoveAxis that waits after an ended GoTo its axis (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    enum class Write : std::uint8_t { RightAscensionRate, TrackingRate, DeclinationRate };
+    const auto kind = GENERATE(Write::RightAscensionRate, Write::TrackingRate, Write::DeclinationRate);
+    CAPTURE(static_cast<int>(kind));
+    const int axis = kind == Write::DeclinationRate ? 1 : 0;  // the axis that the write moves
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(1 - axis, 0.5) == 0);
+    rig.run_for(1s);
+    REQUIRE(rig.mount.axis_in_goto(axis + 1));
+    rig.mount.set_stop_ramp_ms(1500);
+    InFlight jog(rig, [&] { rig.driver->move_axis(axis, 1.0); });
+    REQUIRE_FALSE(jog.ready());
+    rig.run_for(200ms);
+    const int starts = rig.mount.start_count(axis + 1);
+    CHECK(rig.call([&] {
+        if (kind == Write::RightAscensionRate) rig.driver->set_right_ascension_rate(0.5);
+        if (kind == Write::TrackingRate) rig.driver->set_tracking_rate(1);
+        if (kind == Write::DeclinationRate) rig.driver->set_declination_rate(-15.0);
+    }) == 0);
+    REQUIRE_FALSE(jog.ready());
+    CHECK(rig.mount.start_count(axis + 1) == starts);
+    CHECK(jog.code() == 0);
+    rig.run_for(500ms);
+    CHECK(std::abs(std::abs(rig.axis_rate(axis + 1, 2s)) - 1.0) < 0.05);
+    // The ends of the jogs apply the rate.
+    rig.mount.set_stop_ramp_ms(0);
+    REQUIRE(rig.jog(axis, 0.0) == 0);
+    REQUIRE(rig.jog(1 - axis, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing() && rig.ra_tracks(); }, 5s));
+    rig.run_for(1s);
+    if (kind == Write::RightAscensionRate) CHECK(std::abs(rig.axis_rate(1, 10s) - 0.00209) < 0.0002);
+    if (kind == Write::TrackingRate) CHECK(rig.ra_turns_at_the_drive_rate());
+    if (kind == Write::DeclinationRate) CHECK(std::abs(std::abs(rig.axis_rate(2, 10s)) - 0.00417) < 0.0004);
+    rig.driver->set_connected(false);
+}
+
+// #3903: the end of a Dec jog stops RA too, which ramps down from the slew speed for longer than Dec. A rate write in
+// that time changed the RA rate in place: the ":J" sent RA on to the target of the ended goto, at full speed, and the
+// restart of the drive timed out, with Tracking true over an RA at rest.
+TEST_CASE("SkyWatcher async - a rate write while RA stops after an ended GoTo does not send it on (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const bool drive_rate = GENERATE(false, true);
+    CAPTURE(drive_rate);
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(1, 0.05) == 0);
+    rig.run_for(1s);
+    REQUIRE(rig.mount.axis_in_goto(1));
+    rig.mount.set_axis_running(2, false);  // Dec is at rest at once
+    rig.mount.set_stop_ramp_ms(1500);
+    rig.driver->move_axis(1, 0.0);
+    rig.run_for(300ms);
+    REQUIRE(rig.mount.axis_in_goto(1));
+    InFlight write(rig,
+                   [&] { drive_rate ? rig.driver->set_tracking_rate(1) : rig.driver->set_right_ascension_rate(0.5); });
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 3s));  // the ramp that runs, or one more
+    CHECK(write.code() == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 3s));
+    CHECK(rig.driver->get_tracking());
+    CHECK(std::abs(rig.axis_rate(1, 10s) - (drive_rate ? 0.00403 : 0.00209)) < 0.0002);
+    rig.driver->set_connected(false);
+}
+
+// #3903: Tracking=false takes RA from the ended goto and waits for it to stop. A rate write or a guide pulse in that
+// wait sent the ":J" that drives RA on to the target of that goto.
+TEST_CASE("SkyWatcher async - nothing sends RA on while Tracking=false stops it after an ended GoTo (#3903)",
+          "[skywatcher][async][moveaxis][pulseguide][goto-safety]") {
+    const bool pulse = GENERATE(false, true);
+    CAPTURE(pulse);
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    rig.run_for(1s);
+    REQUIRE(rig.mount.axis_in_goto(1));
+    rig.mount.set_stop_ramp_ms(1500);
+    InFlight off(rig, [&] { rig.driver->set_tracking(false); });
+    REQUIRE_FALSE(off.ready());
+    rig.run_for(200ms);
+    const int starts = rig.mount.start_count(1);
+    CHECK(rig.call([&] { pulse ? rig.driver->pulse_guide(2, 3000) : rig.driver->set_right_ascension_rate(0.5); }) == 0);
+    CHECK(rig.until([&] { return !rig.mount.axis_running(1); }, 2s));
+    CHECK(off.code() == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 10s));
+    rig.run_for(1s);
+    CHECK(rig.mount.start_count(1) == starts);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    rig.driver->set_connected(false);
+}
+
+// #3903: a rate write starts the RA drive that the ended goto left stopped, and the board refuses it. The write had
+// taken the restart from the end of the Dec jog all the same: Tracking read true over an RA at rest for good.
+TEST_CASE("SkyWatcher async - the end of a Dec MoveAxis starts RA after a refused rate write (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(1, 0.1) == 0);
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(1); }, 40s));
+    rig.run_for(1s);  // a poll sampled after the landing
+    rig.mount.reject_start_motion(1, 1);
+    CHECK(rig.call([&] { rig.driver->set_right_ascension_rate(0.5); }) != 0);
+    REQUIRE_FALSE(rig.mount.axis_running(1));
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 5s));
+    rig.driver->set_connected(false);
+}
+
+// #3903: the repeated stop after a failed MoveAxis stopped both axes at once. Within its 3 s the client starts the next
+// search and ends it with a MoveAxis. The old stop took that one's ramp-down for its own: Slewing raised "still reports
+// motion" on a mount that had obeyed every stop, and the next connect owed it one.
+TEST_CASE("SkyWatcher async - a repeated stop that is over leaves the next ended search alone (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    HomeRig rig;
+    rig.search_until(HomeRig::Moment::Detect);
+    rig.run_for(300ms);
+    rig.mount.reject_start_motion(1, 1);
+    rig.mount.reject_instant_stop(1, 1);
+    rig.mount.reject_instant_stop(2, 1);
+    rig.mount.set_stop_ramp_ms(1000);  // past every answer of the failed MoveAxis
+    CHECK(rig.call([&] { rig.driver->move_axis(0, 0.5); }) != 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 1s));
+    rig.driver->find_home();
+    // The step-off lands, and the hunt for the sensors runs: no target ends the ramp-down early.
+    const auto hunts = [&](int channel) { return rig.mount.axis_running(channel) && !rig.mount.axis_in_goto(channel); };
+    REQUIRE(rig.until([&] { return hunts(1) && hunts(2); }, 2500ms));
+    rig.mount.set_stop_ramp_ms(3000);
+    InFlight jog(rig, [&] { rig.driver->move_axis(1, 0.5); });
+    rig.run_for(2500ms);  // past the 3 s
+    CHECK_FALSE(jog.ready());
+    CHECK_FALSE(rig.slewing_raises());
+    CHECK(jog.code() == 0);
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    rig.driver->set_connected(false);
+}
+
+// #3903: the route goes, every send fails, and the rebuild leaves no socket. The route comes back: the next stop is
+// sent on a new socket, with no Connect in between.
+TEST_CASE("SkyWatcher async - AbortSlew reaches the mount when the network route is back (#3903)",
+          "[skywatcher][async][udp][abort][goto-safety]") {
+    std::atomic<bool> route{true};
+    auto send = [&](int fd, const char* data, std::size_t n) -> std::ptrdiff_t {
+        if (!route.load()) {
+            errno = ENETUNREACH;
+            return -1;
+        }
+        return ::send(fd, data, n, MSG_NOSIGNAL);
+    };
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(
+        0, endpoint(mount), 51.477833, -0.0015, 42.0,
+        std::make_unique<sw::SkyWatcherProtocolWrapper>(sw::SkyWatcherProtocolWrapper::SerialRead{},
+                                                        sw::SkyWatcherProtocolWrapper::SerialWrite{}, send),
+        {}, clock);
+    driver->set_connected(true);
+    sw::set_status_poll_paused_for_testing(*driver, true);  // one exchange at a time, on this thread
+    mount.set_stop_ramp_ms(0);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    bool limited = false;
+    int refused = 0;
+    {
+        const NoFreeDescriptors none;
+        limited = none.ok();
+        route = false;
+        refused = alpacacore::test::error_code_of([&] { driver->abort_slew(); });
+    }
+    REQUIRE(limited);
+    CHECK(refused == alpacacore::AlpacaError::DriverException);
+    REQUIRE(mount.axis_running(2));
+    route = true;
+    finish_on_clock(clock, [&] { driver->abort_slew(); });
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+namespace {
+
+// The local port of a socket: the rebuilt one may get the old descriptor number.
+int local_port(int fd) {
+    sockaddr_in addr{};
+    socklen_t len = sizeof(addr);
+    return ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0 ? ntohs(addr.sin_port) : -1;
+}
+
+}  // namespace
+
+// #3903: the interface got a new address while the link was dirty, so the resync probe is the first frame to meet the
+// socket that no longer sends. Without the rebuild every attempt ends at its probe and the command never goes out.
+TEST_CASE("SkyWatcher async - a UDP resync probe on a stale socket rebuilds the socket (#3903)",
+          "[skywatcher][async][udp]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    int stale_port = 0;
+    int last_port = 0;
+    auto send = [&](int fd, const char* data, std::size_t n) -> std::ptrdiff_t {
+        last_port = local_port(fd);
+        if (last_port == stale_port) {
+            errno = ENETUNREACH;
+            return -1;
+        }
+        return ::send(fd, data, n, MSG_NOSIGNAL);
+    };
+    sw::SkyWatcherProtocolWrapper proto{{}, {}, send};
+    sw::ConnectionInfo info = endpoint(mount);
+    info.response_timeout_ms = 400;  // real time: a loaded machine can hold a reply back
+    REQUIRE(proto.connect(info));
+    mount.set_silent(true);
+    REQUIRE(alpacacore::test::error_code_of([&] { static_cast<void>(proto.inquire_position(1)); }) ==
+            alpacacore::AlpacaError::DriverException);
+    mount.set_silent(false);
+    mount.set_counts(1, 0x812345);
+    const int probes = mount.frames_seen('e');
+    stale_port = last_port;
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { CHECK(proto.inquire_position(1) == 0x812345); }, &message) == 0);
+    CAPTURE(message);
+    CHECK(last_port != stale_port);
+    CHECK(mount.frames_seen('e') > probes);  // the probe, on the new socket
+    proto.disconnect();
 }
