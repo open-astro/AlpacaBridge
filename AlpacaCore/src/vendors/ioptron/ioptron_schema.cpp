@@ -114,7 +114,8 @@ void register_ioptron_schema(DeviceCatalog& catalog) {
     add_schema(catalog, DeviceType::Focuser, "iOptron iEAF Focuser", kIoptronBuildOption, ioptron_focuser_fields());
     add_schema(catalog, DeviceType::FilterWheel, "iOptron iEFW Filter Wheel", kIoptronBuildOption,
                ioptron_filterwheel_fields(), normalize_ioptron_filterwheel);
-    add_schema(catalog, DeviceType::Camera, "iOptron iCAM Camera", kIoptronCameraBuildOption, ioptron_camera_fields());
+    add_schema(catalog, DeviceType::Camera, "iOptron iCAM Camera", kIoptronCameraBuildOption, ioptron_camera_fields(),
+               normalize_playerone_camera);
 
     // The iGuider guide camera is its own vendor entry ("iOptron iGuider" in the
     // web UI) so it is never confused with the iCAM imaging cameras above. It is

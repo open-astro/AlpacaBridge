@@ -64,3 +64,17 @@ test('a ToupTek thermal switch sends the serial number its picker kept', async (
     assert.equal(body.cameraIndex, 1);
     assert.equal(body.serialNumber, 'TP2305');
 });
+
+test('Player One and iCAM edits keep the saved camera serial', async () => {
+    for (const vendor of ['playerone', 'ioptron']) {
+        const camera = descriptors.find(d => d.vendor === vendor && d.deviceType === 'camera');
+        const saved = { cameraIndex: 1, serialNumber: 'POA-321' };
+        const changes = schema.editAssignments(camera, saved, controls);
+        const serial = changes.find(a => a.id === vendor + '-camera-serial');
+        assert.equal(serial.value, saved.serialNumber);
+        const { fields, elements } = inputs(camera, 'defaults', saved);
+        const body = await submit(fields, elements);
+        assert.equal(body.serialNumber, saved.serialNumber);
+        assert.equal(body.cameraIndex, 1);
+    }
+});

@@ -842,7 +842,9 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the Player One d
     }
 
     const DescriptorView* camera = find_view(views, kPlayerOneCameraKey);
-    REQUIRE(camera->fields.size() == 1);
+    REQUIRE(camera->fields.size() == 3);
+    CHECK(std::string_view(camera->fields[1].key) == "serialNumber");
+    CHECK(std::string_view(camera->fields[2].key) == "cameraName");
     check_index_field(camera->fields[0], "cameraIndex");
     // The thermal switch binds to a camera by its index (-1 is Auto) or its serial.
     const DescriptorView* sw = find_view(views, kPlayerOneSwitchKey);
@@ -5312,7 +5314,7 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the iOptron devi
     REQUIRE(camera != nullptr);
     CHECK(camera->build_option == "ALPACACORE_ENABLE_PLAYERONE");
     CHECK_FALSE(camera->available);
-    CHECK(keys_of(camera) == std::vector<std::string>{"cameraIndex"});
+    CHECK(keys_of(camera) == std::vector<std::string>{"cameraIndex", "serialNumber", "cameraName"});
     // No range: the arm this replaces never validated the index.
     CHECK_FALSE(find_field(camera->fields, "cameraIndex")->min.has_value());
 

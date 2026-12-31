@@ -360,6 +360,7 @@ struct EditRig {
         // Of the last registration: what its driver calls at a connect that learns config, and its site.
         std::function<void(const catalog::DeviceConfig&)> learned_at_connect;
         std::optional<double> built_latitude;
+        std::optional<int> replaces_device_number;
     };
     class Focuser final : public ProbeDriver {
     public:
@@ -385,6 +386,7 @@ struct EditRig {
                       if (auto hook = std::exchange(hooks->on_bind, nullptr)) hook();
                       hooks->learned_at_connect = context.learned_at_connect;
                       hooks->built_latitude = config.find(kLatitude);
+                      hooks->replaces_device_number = context.replaces_device_number;
                       catalog::BindResult result;
                       if (type == DeviceType::Focuser) {
                           result.driver = std::make_unique<Focuser>(n, hooks);
@@ -1767,6 +1769,24 @@ int main() {
     }
 
     {
+        // case: a failed save of learned identity reaches the driver so it can retry
+        EditRig rig("learned_write_failure");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        const auto learn = [&] { rig.hooks->learned_at_connect(EditRig::learned_port("retry")); };
+        fs::permissions("config", fs::perms::owner_read | fs::perms::owner_exec);
+        bool failed = false;
+        try {
+            learn();
+        } catch (const alpacacore::AlpacaException&) {
+            failed = true;
+        }
+        fs::permissions("config", fs::perms::owner_all);
+        EXPECT(failed);
+        learn();
+        EXPECT(EditRig::stored("focuser", 9750).value("portPath", "") == "retry");
+    }
+
+    {
         // case: an identity that a Connect learns while its device is registered is in the stored entry (#4033)
         EditRig rig("learned_during_edit");
         const auto port = [] { return EditRig::stored("focuser", 9750).value("portPath", std::string()); };
@@ -1839,6 +1859,7 @@ int main() {
         release.set_value();
         EXPECT(write.answer() == 0);
         EXPECT(EditRig::agreed_id("telescope", 9751) == first_id);
+        EXPECT(rig.hooks->replaces_device_number == 9750);
         EXPECT(EditRig::stored("telescope", 9751).value("siteLatitude", 0.0) == 14.0);
     }
 

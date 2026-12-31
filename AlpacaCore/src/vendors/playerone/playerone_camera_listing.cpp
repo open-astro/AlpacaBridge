@@ -30,7 +30,7 @@ void register_playerone_camera_lister(DeviceCatalog& catalog, vendor::playerone:
         const auto found = sdk.enumerate_cameras();
         std::vector<AttachedCamera> cameras;
         for (std::size_t i = 0; i < found.size(); ++i) {
-            cameras.push_back({static_cast<int>(i), found[i].name, found[i].serial_number});
+            cameras.push_back({static_cast<int>(i), found[i].name, found[i].serial_number, false, "ioptron", true});
         }
         return cameras;
     });

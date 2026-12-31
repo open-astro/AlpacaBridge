@@ -47,6 +47,10 @@ struct AttachedCamera {
     // Only an open camera answers its serial and the lister opens none (ToupTek), so `serial` is set for a camera
     // this server has open and empty for every other one, whatever serial that one has (#4138).
     bool serial_needs_open = false;
+    // An OEM camera entry can share this same enumeration without a second scan.
+    std::string_view alternate_vendor{};
+    // A vendor that can resolve by model or SDK id alone cannot infer the device from an unbound index.
+    bool binds_unpinned_by_index = false;
 };
 
 // A USB-serial adapter a catalog entry can appear as (#2312), for the

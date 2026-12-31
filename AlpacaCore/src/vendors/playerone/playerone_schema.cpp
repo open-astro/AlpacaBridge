@@ -30,23 +30,27 @@ namespace {
 constexpr std::string_view kPlayerOneLabel = "Player One";
 constexpr std::string_view kPlayerOneBuildOption = "ALPACACORE_ENABLE_PLAYERONE";
 
+bool valid_camera_text(const std::string& serial, std::size_t limit = 64) {
+    const bool control_bytes = std::any_of(serial.begin(), serial.end(), [](char ch) {
+        const auto byte = static_cast<unsigned char>(ch);
+        return byte < 0x20 || byte == 0x7f;
+    });
+    return !control_bytes && serial.size() <= limit;
+}
+
 // The serial reaches log lines and the connect refusal a client reads, so it
 // carries no control bytes; a stored entry with one loses it and binds by index.
 NormalizeResult normalize_playerone_switch(const DeviceConfig& in, Source source) {
     NormalizeResult result;
     result.config = in;
-    const std::string serial = in.get(kPlayerOneSwitchSerial);
-    const bool control_bytes = std::any_of(serial.begin(), serial.end(), [](char ch) {
-        const auto byte = static_cast<unsigned char>(ch);
-        return byte < 0x20 || byte == 0x7f;
-    });
-    if (control_bytes || serial.size() > 64) {
+    const std::string serial = in.get(kPlayerOneSerial);
+    if (!valid_camera_text(serial)) {
         if (source == Source::Api) {
             result.rejection = "Invalid value for serialNumber";
             return result;
         }
         result.warnings.emplace_back("Ignoring invalid serialNumber in the stored entry");
-        result.config.erase(kPlayerOneSwitchSerial.key);
+        result.config.erase(kPlayerOneSerial.key);
     }
     return result;
 }
@@ -66,8 +70,24 @@ void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view displa
 
 }  // namespace
 
+// Invalid camera identities must not silently select another unit by index.
+NormalizeResult normalize_playerone_camera(const DeviceConfig& in, Source source) {
+    NormalizeResult result{in, {}, {}};
+    if (!valid_camera_text(in.get(kPlayerOneSerial))) result.rejection = "Invalid value for serialNumber";
+    // POACameraProperties has 256 bytes for the model and 16 for the optional " [custom ID]" suffix.
+    if (!valid_camera_text(in.get(kPlayerOneCameraName), 256 + 16 + 3))
+        result.rejection = "Invalid value for cameraName";
+    if (source == Source::Persisted && result.rejection) {
+        result.warnings.push_back(*result.rejection);
+        result.rejection.reset();
+        result.config.erase(kPlayerOneCameraName.key);
+        // Keep a malformed serial pinned. No camera can match it.
+    }
+    return result;
+}
+
 void register_playerone_schema(DeviceCatalog& catalog) {
-    add_schema(catalog, DeviceType::Camera, "Player One Camera", playerone_camera_fields());
+    add_schema(catalog, DeviceType::Camera, "Player One Camera", playerone_camera_fields(), normalize_playerone_camera);
     add_schema(catalog, DeviceType::FilterWheel, "Player One Phoenix Filter Wheel", playerone_filterwheel_fields());
     add_schema(catalog, DeviceType::Switch, "Player One Thermal Switch (dew heater/fan)", playerone_switch_fields(),
                normalize_playerone_switch);

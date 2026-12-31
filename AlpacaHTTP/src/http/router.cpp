@@ -1249,7 +1249,11 @@ void Router::store_learned_config(const std::weak_ptr<const alpacacore::AlpacaDr
         merge_learned(saved, learned);
         return true;
     };
-    persisted_store_->edit_entry_of(driver, device_type, merge);
+    const auto result = persisted_store_->edit_entry_of(driver, device_type, merge);
+    if (result.changed && !result.saved) {
+        // The driver keeps the learned identity and retries the write at the next connection.
+        throw alpacacore::AlpacaException(persisted_store_->not_saved_text(), alpacacore::AlpacaError::DriverException);
+    }
 }
 
 void Router::run_motion_watchdogs(std::chrono::steady_clock::time_point now) {
@@ -4680,11 +4684,17 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
             // enumerate the SDK) and may hand learned config back. Any other factory
             // gets no peers and learns nothing.
             std::vector<alpacacore::catalog::PeerEntry> peers;
+            std::optional<int> replaces_device_number;
             if (catalog_.has_bind(key)) {
                 const std::string wanted_type = to_lower_copy(device_type_str);
                 for (const auto& other : persisted_store_->snapshot()) {
-                    if (replaces != nullptr && other == *replaces) continue;
                     const auto other_key = persisted_key(other);
+                    if (replaces != nullptr && other == *replaces) {
+                        if (other_key && other_key->device_type == wanted_type) {
+                            replaces_device_number = other_key->device_number;
+                        }
+                        continue;
+                    }
                     if (!other_key || other_key->vendor != vendor || other_key->device_type != wanted_type) {
                         continue;
                     }
@@ -4746,7 +4756,8 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                      const int listening = port->load(std::memory_order_acquire);
                      if (listening == 0) return {};
                      return {{"0.0.0.0", listening}, {"::", listening}};
-                 }});
+                 },
+                 replaces_device_number});
             if (bound.rejection) {
                 error_message = *bound.rejection;
                 return false;

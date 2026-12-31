@@ -54,8 +54,14 @@ inline const Field<std::int64_t> kPlayerOneFilterwheelIndex{.key = "filterwheelI
 // Slot names. Absent leaves the driver's own defaults ("Filter 1..N").
 inline const Field<std::vector<std::string>> kPlayerOneFilterNames{.key = "filterNames", .default_value = {}};
 
+inline const Field<std::string> kPlayerOneSerial{.key = "serialNumber", .default_value = ""};
+inline const Field<std::string> kPlayerOneCameraName{.key = "cameraName", .default_value = ""};
+
+NormalizeResult normalize_playerone_camera(const DeviceConfig& in, Source source);
+
 inline const std::vector<FieldRef>& playerone_camera_fields() {
-    static const std::vector<FieldRef> fields{kPlayerOneCameraIndex.ref()};
+    static const std::vector<FieldRef> fields{kPlayerOneCameraIndex.ref(), kPlayerOneSerial.ref(),
+                                              kPlayerOneCameraName.ref()};
     return fields;
 }
 
@@ -73,13 +79,8 @@ inline const Field<std::int64_t> kPlayerOneSwitchCameraIndex{.key = "cameraIndex
                                                              .min = -1,
                                                              .max = std::numeric_limits<int>::max()};
 
-// Serial (POACameraProperties::SN) of the camera the switch binds; when set it
-// wins over cameraIndex, so a USB reorder cannot move the heater to another
-// camera. Absent or empty binds by cameraIndex.
-inline const Field<std::string> kPlayerOneSwitchSerial{.key = "serialNumber", .default_value = ""};
-
 inline const std::vector<FieldRef>& playerone_switch_fields() {
-    static const std::vector<FieldRef> fields{kPlayerOneSwitchCameraIndex.ref(), kPlayerOneSwitchSerial.ref()};
+    static const std::vector<FieldRef> fields{kPlayerOneSwitchCameraIndex.ref(), kPlayerOneSerial.ref()};
     return fields;
 }
 

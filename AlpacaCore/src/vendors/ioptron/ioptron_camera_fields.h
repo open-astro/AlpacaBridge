@@ -12,15 +12,11 @@
 
 #pragma once
 
-// The iOptron iCAM camera's field declaration, in a header of its own: it is built
-// by the Player One factory (playerone_catalog.cpp), which must not see the rest of
-// ioptron_fields.h (that file's inline refusals read ALPACACORE_IOPTRON_POWERBOX,
-// which differs between the translation units that include it). No vendor header.
-
-#include <alpacacore/catalog/device_catalog.h>
-
+// The iCAM uses the Player One identity fields but keeps its original index range.
 #include <cstdint>
 #include <vector>
+
+#include "../playerone/playerone_fields.h"
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -37,7 +33,8 @@ inline const Field<std::int64_t> kIoptronCameraIndex{
     .key = "cameraIndex", .default_value = 0, .role = Role::EnumerationIndex};
 
 inline const std::vector<FieldRef>& ioptron_camera_fields() {
-    static const std::vector<FieldRef> fields{kIoptronCameraIndex.ref()};
+    static const std::vector<FieldRef> fields{kIoptronCameraIndex.ref(), kPlayerOneSerial.ref(),
+                                              kPlayerOneCameraName.ref()};
     return fields;
 }
 

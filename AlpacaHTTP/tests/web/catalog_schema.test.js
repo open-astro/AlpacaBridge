@@ -363,18 +363,31 @@ test('the delegated input listener marks only index fields as user-modified', ()
 });
 
 // #4124: the serial number wins over the index, so a changed index must not keep the last camera's serial.
-test('typing a ToupTek or Altair camera index clears the saved serial number', () => {
+function checkCameraSerialEdit(vendor) {
+    const descriptor = catalog.find(d => d.vendor === vendor && d.deviceType === 'camera');
+    const values = schema().editAssignments(descriptor, { serialNumber: 'SN-17' }, formFields(html));
+    const serial = values.find(field => field.id === vendor + '-camera-serial');
+    assert.equal(serial?.value, 'SN-17');
     const marker = "document.getElementById('device-form').addEventListener('input', ";
     const start = app.indexOf(marker) + marker.length;
     const source = app.slice(start, app.indexOf('\n});', start) + 2);
     const cleared = [];
     const listener = new Function('indexFields', 'setFormValue', `return (${source});`)(
         [], (id, value) => cleared.push([id, value]));
-    for (const id of ['touptek-camera-index', 'altair-camera-index', 'touptek-focuser-index', 'touptek-camera-serial']) {
-        listener({ target: { id, dataset: {} } });
-    }
-    assert.deepEqual(cleared, [['touptek-camera-serial', ''], ['altair-camera-serial', '']]);
-    for (const [id] of cleared) assert.ok(formFields(html).some((f) => f.id === id), `${id} is not in the form`);
+    const id = vendor + '-camera-index';
+    const [, clearsSerial] = html.match(new RegExp('id="' + id + '"[^>]*data-clears-serial="([^"]+)"'));
+    listener({ target: { id, dataset: { clearsSerial } } });
+    listener({ target: { id: serial.id, dataset: {} } });
+    listener({ target: { id: 'touptek-focuser-index', dataset: {} } });
+    assert.deepEqual(cleared, [[serial.id, '']]);
+}
+
+test('typing a ToupTek or Altair camera index clears the saved serial number', () => {
+    for (const vendor of ['touptek', 'altair']) checkCameraSerialEdit(vendor);
+});
+
+test('editing the Player One or iCAM index clears its serial', () => {
+    for (const vendor of ['playerone', 'ioptron']) checkCameraSerialEdit(vendor);
 });
 
 // A read-only mapped control holds a value the server fixes (the ASIAIR GPIO

@@ -52,6 +52,8 @@
     "touptek/switch/serialNumber": "Set by the thermal camera picker (touptekThermalPicker), not a named input.",
     "touptek/camera/cameraName": "Learned with the serial number; a connect after an edit learns it again.",
     "altair/camera/cameraName": "Learned with the serial number; a connect after an edit learns it again.",
+    "playerone/camera/cameraName": "The camera learns the model with the serial on connect.",
+    "ioptron/camera/cameraName": "The camera learns the model with the serial on connect.",
     "playerone/switch/cameraIndex": "Set by the thermal camera picker (playerOneThermalPicker), not a named input.",
     "playerone/switch/serialNumber": "Set by the thermal camera picker (playerOneThermalPicker), not a named input.",
     "gemini/switch/switchType": "One model; the server reads the catalog default.",

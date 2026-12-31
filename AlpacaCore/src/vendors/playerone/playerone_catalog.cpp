@@ -15,6 +15,7 @@
 // This file (unlike playerone_schema.cpp) is compiled only under
 // ALPACACORE_ENABLE_PLAYERONE, so the vendor headers here are fine.
 
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/playerone/playerone_camera_driver.h>
 #include <alpacacore/vendor/playerone/playerone_filterwheel_driver.h>
 #include <alpacacore/vendor/playerone/playerone_sdk_wrapper.h>
@@ -23,19 +24,13 @@
 #include <algorithm>
 
 #include "../../catalog/builtin_descriptors.h"
-#include "../ioptron/ioptron_camera_fields.h"
+#include "playerone_camera_binding.h"
 #include "playerone_fields.h"
 
 namespace alpacacore::catalog {
 
 void register_playerone_factory(DeviceCatalog& catalog) {
-    Factory camera;
-    camera.key = DeviceKey{"playerone", DeviceType::Camera};
-    camera.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
-        return vendor::playerone::create_playerone_camera(device_number,
-                                                          static_cast<int>(config.get(kPlayerOneCameraIndex)));
-    };
-    catalog.add(std::move(camera));
+    register_playerone_camera_factories(catalog, vendor::playerone::PlayerOneSDKWrapper::instance());
 
     Factory wheel;
     wheel.key = DeviceKey{"playerone", DeviceType::FilterWheel};
@@ -54,7 +49,7 @@ void register_playerone_factory(DeviceCatalog& catalog) {
         return vendor::playerone::create_playerone_switch(
             device_number,
             std::max(static_cast<int>(config.get(kPlayerOneSwitchCameraIndex)), util::kAutoThermalCamera),
-            config.get(kPlayerOneSwitchSerial));
+            config.get(kPlayerOneSerial));
     };
     catalog.add(std::move(sw));
 
@@ -66,14 +61,49 @@ void register_playerone_factory(DeviceCatalog& catalog) {
 // VID a0a0; the Player One SDK enumerates them by name), so the ioptron/camera
 // descriptor builds the Player One driver. It sits here, not in ioptron_catalog.cpp,
 // because it needs only the Player One build, as the router arm it replaces did.
-void register_ioptron_icam_factory(DeviceCatalog& catalog) {
-    Factory camera;
-    camera.key = DeviceKey{"ioptron", DeviceType::Camera};
-    camera.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
-        return vendor::playerone::create_playerone_camera(device_number,
-                                                          static_cast<int>(config.get(kIoptronCameraIndex)));
-    };
-    catalog.add(std::move(camera));
+void register_playerone_camera_factories(DeviceCatalog& catalog, vendor::playerone::PlayerOneSDK& sdk) {
+    auto claims = std::make_shared<util::CameraClaims>();
+    for (const auto* vendor_name : {"playerone", "ioptron"}) {
+        Factory camera;
+        camera.key = DeviceKey{vendor_name, DeviceType::Camera};
+        camera.bind = [&sdk, claims](const DeviceConfig& config, int number, const BindContext& context) {
+            BindResult result;
+            vendor::playerone::CameraBinding binding;
+            binding.index = static_cast<int>(config.get(kPlayerOneCameraIndex));
+            binding.serial = config.get(kPlayerOneSerial);
+            binding.name = config.get(kPlayerOneCameraName);
+            binding.claims = claims;
+            if (!binding.serial.empty()) {
+                binding.claim = claims->reserve(number, binding.serial, context.replaces_device_number);
+                const auto duplicate = [&](const PeerEntry& peer) {
+                    return peer.device_number != number && peer.config.get(kPlayerOneSerial) == binding.serial;
+                };
+                if (context.source == Source::Api &&
+                    (!binding.claim || std::any_of(context.peers.begin(), context.peers.end(), duplicate))) {
+                    result.rejection =
+                        "Invalid value for serialNumber: another Player One or iCAM camera already uses it";
+                    return result;
+                }
+                if (!binding.claim) {
+                    result.warnings.emplace_back(
+                        "Duplicate camera serialNumber. This camera cannot connect while another entry holds it.");
+                    ALPACA_LOG_WARN("PlayerOne", result.warnings.front());
+                }
+            }
+            if (context.learned_at_connect) {
+                binding.store = [store = context.learned_at_connect](const std::string& serial,
+                                                                     const std::string& name) {
+                    DeviceConfig learned;
+                    learned.set(kPlayerOneSerial.key, serial);
+                    learned.set(kPlayerOneCameraName.key, name);
+                    store(learned);
+                };
+            }
+            result.driver = vendor::playerone::create_playerone_camera(number, std::move(binding), sdk);
+            return result;
+        };
+        catalog.add(std::move(camera));
+    }
 }
 
 }  // namespace alpacacore::catalog

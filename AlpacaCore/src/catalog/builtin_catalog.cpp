@@ -94,7 +94,6 @@ void register_builtin_factories([[maybe_unused]] DeviceCatalog& catalog) {
 #endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
     register_playerone_factory(catalog);
-    register_ioptron_icam_factory(catalog);
 #endif
 #ifdef ALPACACORE_ENABLE_BISQUE
     register_bisque_factory(catalog);

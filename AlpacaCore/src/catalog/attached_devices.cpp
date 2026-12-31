@@ -235,19 +235,17 @@ bool serial_entry_names_camera(const DeviceConfig& config, const std::string& se
     });
 }
 
-// Whether a configured camera entry selects `camera` (#3868). A descriptor
-// with a `serialNumber` field (ZWO, #914) binds by serial, so only a matching
-// serial names it; one without (Player One) selects its camera by the
-// enumeration index alone, so a matching index names it. In a listing that
-// reads the serials of open cameras only (ToupTek) an entry with no stored
-// serial is still bound by its index (#4124).
+// Until the first successful connect learns a serial, match the configured index.
 bool configured_entry_names_camera(const DeviceConfig& config, std::span<const ConfiguredDevice> configured,
                                    const DescriptorView& view, std::span<const AttachedCamera> cameras,
                                    const AttachedCamera& camera) {
     if (field_named(view.fields, "serialNumber").has_value()) {
         const std::string serial = string_value(config, view.fields, "serialNumber");
-        if (!camera.serial_needs_open) return !camera.serial.empty() && serial == camera.serial;
-        if (!serial.empty()) return serial_entry_names_camera(config, serial, configured, view, cameras, camera);
+        if (!serial.empty()) {
+            if (!camera.serial_needs_open) return serial == camera.serial;
+            return serial_entry_names_camera(config, serial, configured, view, cameras, camera);
+        }
+        if (!camera.serial_needs_open && !camera.binds_unpinned_by_index) return false;
     }
     const auto index_field = first_field(view.fields, Role::EnumerationIndex);
     if (!index_field) return false;
@@ -303,8 +301,9 @@ void list_cameras(const DeviceCatalog& catalog, const std::vector<ConfiguredDevi
             device.name = camera.name;
             device.candidates.push_back(camera_candidate(view, camera));
             for (const ConfiguredDevice& entry : configured) {
-                if (entry.key == key &&
-                    configured_entry_names_camera(entry.config, configured, view, cameras, camera)) {
+                const bool same_listing = entry.key == key || (entry.key.type == DeviceType::Camera &&
+                                                               entry.key.vendor == camera.alternate_vendor);
+                if (same_listing && configured_entry_names_camera(entry.config, configured, view, cameras, camera)) {
                     device.configured_as.push_back({entry.key.type, entry.device_number});
                 }
             }
