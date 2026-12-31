@@ -2653,6 +2653,7 @@ TEST_CASE("OnStep Telescope Driver - Park during a GOTO stops the GOTO and parks
 
 // The mount comes to rest between two status reads of the Park body and would take a :hQ#: it would then park where it
 // stopped, and the stored park position would be lost.
+// Falsified by: onstep_telescope_driver.cpp set_park() without "park_home_request_ ||".
 TEST_CASE("OnStep Telescope Driver - SetPark while a Park still stops the mount is refused (#3921)",
           "[onstep][telescope][unit]") {
     auto mount = std::make_shared<ParkHomeFake>();
@@ -2664,14 +2665,17 @@ TEST_CASE("OnStep Telescope Driver - SetPark while a Park still stops the mount 
         std::lock_guard<std::mutex> lock(mount->mutex);
         mount->goto_active = true;
     }
+    track_bodies(*driver, *mount);
     const auto waits_before = mount->clock.wait_count();
     REQUIRE_NOTHROW(driver->park());
+    // The body itself waits for the stop: a wait count can be the status poll's, with the body yet to read :GU#.
     REQUIRE(
-        mount->clock.wait_for_wait_count(waits_before + 1, std::chrono::seconds(5)));  // the body waits for the stop
+        alpacacore::test::wait_until([&] { return mount->bodies->one_waits(mount->clock); }, std::chrono::seconds(10)));
     {
         std::lock_guard<std::mutex> lock(mount->mutex);
         mount->goto_active = false;
     }
+    REQUIRE(alpacacore::vendor::onstep::poll_status_now_for_testing(*driver));  // the frame shows no motion any more
     CHECK(alpacacore::test::error_code_of([&] { driver->set_park(); }) == alpacacore::AlpacaError::InvalidOperation);
     CHECK(mount->count(":hQ#") == 0);
     CHECK_NOTHROW(settle(*mount, *driver, waits_before));

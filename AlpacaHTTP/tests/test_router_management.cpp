@@ -769,6 +769,55 @@ int main() {
     }
 
     {
+        // case: an edit cannot replace a camera while its first connection can still learn a serial
+        EditRig rig("connecting-camera");
+        struct ConnectingCamera final : route_table_stubs::CameraStub {
+            using CameraStub::CameraStub;
+            bool get_connecting() const override {
+                if (auto complete = std::exchange(finish, nullptr)) complete();
+                return connecting;
+            }
+            mutable std::function<void()> finish;
+            bool connecting = true;
+        };
+        ConnectingCamera* camera = nullptr;
+        catalog::Factory factory;
+        factory.key = {"uuu", DeviceType::Camera};
+        factory.bind = [&](const catalog::DeviceConfig&, int n, const catalog::BindContext& context) {
+            rig.hooks->learned_at_connect = context.learned_at_connect;
+            catalog::BindResult result;
+            auto device = std::make_unique<ConnectingCamera>(n);
+            camera = device.get();
+            result.driver = std::move(device);
+            return result;
+        };
+        rig.router.catalog().add(std::move(factory));
+        EXPECT(rig.post("configuredevice", EditRig::config("camera", 9712)) == 0);
+        auto edit = nlohmann::json::parse(EditRig::config("camera", 9712, 9712));
+        edit["replaces"]["serialNumber"] = "";
+        EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
+        const auto original = alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712);
+        EXPECT(original.get() == camera);
+        camera->connecting = false;
+        edit["replaces"]["vendor"] = "uuu";
+        edit["replaces"]["unitIndex"] = 1;
+        EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
+        edit["replaces"]["unitIndex"] = 0;
+        camera->finish = [&] {
+            catalog::DeviceConfig learned;
+            learned.set("serialNumber", std::string("SV-17"));
+            rig.hooks->learned_at_connect(learned);
+            camera->connecting = false;
+        };
+        EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
+        EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712) == original);
+        EXPECT(EditRig::stored("camera", 9712).value("serialNumber", "") == "SV-17");
+        edit["replaces"]["serialNumber"] = "SV-17";
+        edit["unitIndex"] = 0;
+        EXPECT(rig.post("configuredevice", edit.dump()) == 0);
+    }
+
+    {
         // case: replacing a camera ends its stalled image download and releases the old driver (#4170)
         EditRig rig("replace-camera");
         expect_download_ended(rig.router, "configuredevice", EditRig::config("camera", 9712, 9712));
@@ -1766,6 +1815,26 @@ int main() {
         EXPECT(write.answer() == 0);
         EXPECT(!EditRig::agreed_id("focuser", 9750).empty() && EditRig::agreed_id("telescope", 9750).empty());
         EXPECT(!EditRig::stored("focuser", 9750).contains("siteLatitude"));
+    }
+
+    {
+        // case: a failed save of learned identity reaches the driver so it can retry
+        EditRig rig("learned_write_failure");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        const auto learn = [&] { rig.hooks->learned_at_connect(EditRig::learned_port("retry")); };
+        fs::permissions("config", fs::perms::owner_read | fs::perms::owner_exec);
+        bool failed = false;
+        try {
+            learn();
+        } catch (const alpacacore::AlpacaException&) {
+            failed = true;
+        }
+        fs::permissions("config", fs::perms::owner_all);
+        EXPECT(failed);
+        rig.hooks->learned_at_connect(EditRig::learned_port("renamed"));
+        EXPECT(EditRig::stored("focuser", 9750).value("portPath", "") == "renamed");
+        learn();
+        EXPECT(EditRig::stored("focuser", 9750).value("portPath", "") == "retry");
     }
 
     {

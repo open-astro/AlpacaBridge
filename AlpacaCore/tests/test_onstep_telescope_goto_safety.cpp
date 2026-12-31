@@ -687,6 +687,35 @@ TEST_CASE("OnStep goto-safety - a stop the driver sends that fails is logged at 
     }
 }
 
+// #3371: a poll tick can see the GOTO end, and start the settle time, just before the synchronous slew's own wait
+// looks. The slew still lands: its settle time runs in full from the end that the call itself sees.
+// Falsified by: onstep_telescope_driver.cpp wait_for_slew_complete_locked() "lands" without the settle_.active() half.
+TEST_CASE("OnStep goto safety - a synchronous slew whose end a poll tick saw first still settles in full",
+          "[onstep][telescope][goto-safety][settle]") {
+    Rig rig;
+    connect_paused(rig);
+    show(rig, "NpEW180#");
+    rig.driver->set_slew_settle_time(1);
+    auto* mount = rig.mount.get();
+    rig.mount->set_on_command([mount](const std::string& c) {
+        if (c.rfind(":MS", 0) == 0) mount->set_status(kGotoStatus);
+    });
+    auto slew = alpacacore::test::async_on_clock(
+        rig.clock, [&] { return worker_code_of([&] { rig.driver->slew_to_coordinates(2.0, 20.0); }); });
+    CHECK(rig.tick());  // the frame shows the GOTO running
+    rig.mount->set_position(2.0, 20.0);
+    rig.mount->set_status("NpEW180#");
+    const auto landed = rig.clock.now();
+    CHECK(rig.tick());  // this tick judges the landing; the slew's wait looks 250 ms later
+    CHECK(alpacacore::test::step_until(rig.clock,
+                                       [&] { return slew.wait_for(seconds(0)) == std::future_status::ready; },
+                                       {.step = milliseconds(250), .limit = seconds(10)}));
+    CHECK(slew.get() == 0);
+    CHECK(rig.clock.now() - landed == milliseconds(1250));
+    CHECK_FALSE(rig.driver->get_slewing());
+    rig.mount->set_on_command({});
+}
+
 // A synchronous slew waits with the state lock released, so a client can disconnect and reconnect meanwhile. Its wait
 // ends with the session it started in: it neither reports that slew done nor judges the new session's state (#3921).
 TEST_CASE("OnStep goto safety - a synchronous slew's wait ends with its session", "[onstep][telescope][goto-safety]") {

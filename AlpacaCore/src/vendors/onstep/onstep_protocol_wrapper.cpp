@@ -452,6 +452,19 @@ std::map<std::string, LinkSlot>& link_registry() {
     return *registry;
 }
 
+// Builds the never-destroyed objects above before main(), so two first uses at once never meet in a lazy static's
+// guard, a branch no test can reach on purpose (#3371). The accessors stay lazy, so an earlier static initializer may
+// use them.
+[[maybe_unused]] const bool kStaticsBuilt = [] {
+    static_cast<void>(link_loss_hook_mutex());
+    static_cast<void>(link_loss_hook());
+    static_cast<void>(send_fault_hook());
+    static_cast<void>(link_registry_mutex());
+    static_cast<void>(link_registry_cv());
+    static_cast<void>(link_registry());
+    return true;
+}();
+
 // Caller holds link_registry_mutex().
 void drop_idle_slot_locked(std::map<std::string, LinkSlot>::iterator slot) {
     if (!slot->second.opening && slot->second.open_id == 0) {

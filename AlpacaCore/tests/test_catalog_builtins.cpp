@@ -563,7 +563,9 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SVBONY camer
     CHECK(v->display_name.substr(0, 7) == "SVBONY ");
     CHECK(v->build_option == "ALPACACORE_ENABLE_SVBONY");
     CHECK_FALSE(v->available);
-    REQUIRE(v->fields.size() == 1);
+    REQUIRE(v->fields.size() == 3);
+    CHECK(find_field(v->fields, "serialNumber") != nullptr);
+    CHECK(find_field(v->fields, "cameraName") != nullptr);
     const FieldRef& index = v->fields[0];
     CHECK(std::string_view(index.key) == "cameraIndex");
     CHECK(index.kind == FieldRef::Kind::Int);
@@ -587,6 +589,19 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SVBONY camer
     DeviceConfig edge;
     edge.set("cameraIndex", std::int64_t{std::numeric_limits<int>::max()});
     CHECK_FALSE(catalog.normalize(kSvbonyKey, edge, Source::Api).rejection.has_value());
+
+    for (const auto* field : {"serialNumber", "cameraName"}) {
+        DeviceConfig invalid;
+        invalid.set(field, std::string(32, 'A'));
+        CHECK_FALSE(catalog.normalize(kSvbonyKey, invalid, Source::Api).rejection);
+        for (const auto& value : {std::string(33, 'A'), std::string("control\n")}) {
+            invalid.set(field, value);
+            CHECK(catalog.normalize(kSvbonyKey, invalid, Source::Api).rejection);
+            const auto stored = catalog.normalize(kSvbonyKey, invalid, Source::Persisted);
+            CHECK_FALSE(stored.warnings.empty());
+            CHECK(stored.config.has(field) == (std::string_view(field) == "serialNumber"));
+        }
+    }
 
     // Sanitize keeps cameraIndex and drops undeclared keys (cameraId).
     DeviceConfig all;
