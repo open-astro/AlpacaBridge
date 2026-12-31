@@ -13,6 +13,7 @@
 #include "catalog_json.h"
 
 #include <alpacacore/alpaca_defs.h>
+#include <alpacacore/catalog/saved_entry.h>
 #include <alpacacore/util/error_handling.h>
 
 #include <algorithm>
@@ -74,9 +75,8 @@ bool exceeds_int64(const nlohmann::json& v) {
 }
 
 DeviceConfig config_from_json_fields(const nlohmann::json& object, std::span<const FieldRef> fields,
-                                     const std::string& prefix, alpacacore::catalog::Source source) {
+                                     const std::string& prefix, std::vector<const FieldRef*>* unreadable = nullptr) {
     DeviceConfig out;
-    std::vector<const FieldRef*> repairs;
     for (const FieldRef& f : fields) {
         const std::string name = prefix + f.key;
         const auto it = object.find(f.key);
@@ -92,8 +92,8 @@ DeviceConfig config_from_json_fields(const nlohmann::json& object, std::span<con
                     out.set(f.key, v.get<std::int64_t>());
                 } else if (const auto whole = whole_number(v)) {
                     out.set(f.key, *whole);
-                } else if (source == alpacacore::catalog::Source::Persisted && f.repair_saved) {
-                    repairs.push_back(&f);
+                } else if (unreadable && f.repair_saved) {
+                    unreadable->push_back(&f);
                 } else if (v.is_boolean() || (v.is_number_float() && std::isfinite(v.get<double>()) &&
                                               v.get<double>() != std::trunc(v.get<double>()))) {
                     throw_not_whole_number(name, v);
@@ -109,8 +109,8 @@ DeviceConfig config_from_json_fields(const nlohmann::json& object, std::span<con
                     out.set(f.key, v.get<double>());
                 break;
             case FieldRef::Kind::String:
-                if (!v.is_string() && source == alpacacore::catalog::Source::Persisted && f.repair_saved) {
-                    repairs.push_back(&f);
+                if (!v.is_string() && unreadable && f.repair_saved) {
+                    unreadable->push_back(&f);
                     break;
                 }
                 if (!v.is_string()) throw_wrong_type(name, v);
@@ -135,15 +135,13 @@ DeviceConfig config_from_json_fields(const nlohmann::json& object, std::span<con
                     const nlohmann::json& elem = v[i];
                     if (!elem.is_object()) throw_wrong_type(name, elem);
                     records.push_back(
-                        config_from_json_fields(elem, f.record_fields, name + "[" + std::to_string(i) + "].", source));
+                        config_from_json_fields(elem, f.record_fields, name + "[" + std::to_string(i) + "]."));
                 }
                 out.set(f.key, std::move(records));
                 break;
             }
         }
     }
-    // A failed selector can disable a sibling selector. Do this only after decoding every field.
-    for (const auto* field : repairs) field->repair_saved(out);
     return out;
 }
 
@@ -251,9 +249,8 @@ nlohmann::json field_to_json(const FieldRef& f) {
 }  // namespace
 
 alpacacore::catalog::DeviceConfig config_from_json(const nlohmann::json& json,
-                                                   std::span<const alpacacore::catalog::FieldRef> fields,
-                                                   alpacacore::catalog::Source source) {
-    return config_from_json_fields(json, fields, "", source);
+                                                   std::span<const alpacacore::catalog::FieldRef> fields) {
+    return config_from_json_fields(json, fields, "");
 }
 
 alpacacore::catalog::DeviceConfig config_from_json(const nlohmann::json& json,
@@ -362,29 +359,20 @@ nlohmann::json describe_json(const alpacacore::catalog::DeviceCatalog& catalog) 
     return out;
 }
 
-// Compare only after decoding and normalizing the entire entry. A damaged
-// serial can invalidate a sibling index even if that index was absent on disk.
-static NormalizedEntry collect_corrections(NormalizedEntry out, const nlohmann::json& entry,
-                                           std::span<const FieldRef> fields) {
-    for (const auto& field : fields) {
-        if (!field.repair_saved) continue;
-        const auto* value = out.result.config.find_value(field.key);
-        const auto corrected = value ? value_to_json(*value) : nlohmann::json(nullptr);
-        const auto original = entry.find(field.key);
-        if (original == entry.end() ? corrected.is_null() : *original == corrected) continue;
-        out.corrections[field.key] = corrected;
-        out.result.warnings.emplace_back(std::string("repaired invalid field ") + field.key);
-    }
-    return out;
-}
-
 NormalizedEntry normalize_entry(const alpacacore::catalog::DeviceCatalog& catalog,
                                 const alpacacore::catalog::DescriptorView& view, const nlohmann::json& entry,
                                 alpacacore::catalog::Source source) {
-    const auto typed = config_from_json(entry, view.fields, source);
-    if (source == alpacacore::catalog::Source::Persisted)
-        return collect_corrections({catalog.normalize(view.key, typed, source)}, entry, view.fields);
-    return {catalog.normalize(view.key, typed, source)};
+    if (source == alpacacore::catalog::Source::Api)
+        return {catalog.normalize(view.key, config_from_json(entry, view.fields), source)};
+    std::vector<const FieldRef*> unreadable;
+    const auto decoded = config_from_json_fields(entry, view.fields, "", &unreadable);
+    alpacacore::catalog::SavedEntry saved(catalog, view, decoded, unreadable);
+    auto corrections = nlohmann::json::object();
+    for (const auto& key : saved.corrections) {
+        const auto* value = saved.result.config.find_value(key);
+        corrections[key] = value ? value_to_json(*value) : nlohmann::json(nullptr);
+    }
+    return {std::move(saved.result), std::move(corrections)};
 }
 
 void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohmann::json& expected,

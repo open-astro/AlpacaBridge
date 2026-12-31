@@ -376,16 +376,16 @@ function checkCameraSerialEdit(vendor) {
         [], (id, value) => cleared.push([id, value]));
     const id = vendor + '-camera-index';
     const [, clearsSerial] = html.match(new RegExp('id="' + id + '"[^>]*data-clears-serial="([^"]+)"'));
-    const currentTarget = { dataset: { originalCameraVendor: vendor } };
+    const currentTarget = { cameraEdit: { original: { vendor } } };
     const closest = () => ({ dataset: { vendor, deviceType: 'camera' } });
     listener({ currentTarget, target: { id, closest, dataset: { clearsSerial } } });
-    assert.equal(currentTarget.dataset.cameraSelectionEdited, 'true');
-    delete currentTarget.dataset.cameraSelectionEdited;
+    assert.equal(currentTarget.cameraEdit.changed, true);
+    delete currentTarget.cameraEdit.changed;
     const target = { id: serial.id, closest, dataset: { configKey: 'serialNumber' } };
     listener({ currentTarget, target: { ...target, closest: () => ({ dataset: { vendor: 'other', deviceType: 'camera' } }) } });
-    assert.equal(currentTarget.dataset.cameraSelectionEdited, undefined);
+    assert.equal(currentTarget.cameraEdit.changed, undefined);
     listener({ currentTarget, target });
-    assert.equal(currentTarget.dataset.cameraSelectionEdited, 'true');
+    assert.equal(currentTarget.cameraEdit.changed, true);
     listener({ target: { id: serial.id, dataset: {} } });
     listener({ target: { id: 'touptek-focuser-index', dataset: {} } });
     assert.deepEqual(cleared, [[serial.id, '']]);
@@ -610,14 +610,15 @@ test('editing a SVBONY camera keeps its serial until the index changes', async (
         update({ getElementById: id => nodes[id] }, type => type, (group, enabled) => { group.enabled = enabled; });
         assert.equal(nodes['svbony-camera-config'].enabled, vendor === 'svbony');
     }
-    const { inputs, submit } = require('./catalog_submit_form.js');
+    const { inputs, submit, captureCameraEdit } = require('./catalog_submit_form.js');
     const descriptor = catalog.find(d => d.vendor === 'svbony' && d.deviceType === 'camera');
     const { fields, elements } = inputs(descriptor, 'defaults', {});
     for (const originalCameraSerial of ['', 'SV-17']) {
+        const cameraEdit = captureCameraEdit('camera', 'svbony', { serialNumber: originalCameraSerial }, descriptor);
+        cameraEdit.changed = true;
         const body = await submit(fields, elements, {}, {
-            editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3', originalCameraSerial,
-            originalUniqueId: 'original-slot-id', originalCameraVendor: 'svbony',
-            originalCameraSelectors: originalCameraSerial ? undefined : JSON.stringify({ cameraIndex: 0 }), cameraSelectionEdited: 'true'
+            editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3', cameraEdit,
+            originalUniqueId: 'original-slot-id'
         });
         assert.equal(body.replaces.serialNumber, originalCameraSerial);
         assert.equal(body.replaces.uniqueId, 'original-slot-id');
@@ -630,11 +631,11 @@ test('editing a SVBONY camera keeps its serial until the index changes', async (
     const normalized = inputs(descriptor, 'defaults', { serialNumber: 'SV17' });
     const edit = {
         editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3',
-        originalCameraSerial: 'SV\n17', originalCameraVendor: 'svbony'
+        cameraEdit: captureCameraEdit('camera', 'svbony', { serialNumber: 'SV\n17' }, descriptor)
     };
     const unchanged = await submit(normalized.fields, normalized.elements, {}, edit);
     assert.equal(unchanged.serialNumber, 'SV\n17'); // let the server reject the malformed serial
-    edit.cameraSelectionEdited = 'true';
+    edit.cameraEdit.changed = true;
     const corrected = await submit(normalized.fields, normalized.elements, {}, edit);
     assert.equal(corrected.serialNumber, 'SV17');
 });

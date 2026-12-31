@@ -30,7 +30,7 @@ async function submit(fields, elements, extraScope = {}, dataset = {}) {
     const start = app.indexOf(marker);
     assert.ok(start >= 0, 'app.js has no device-form submit handler');
     const handlerSource = app.slice(start + marker.length, app.indexOf('\n});\n', start) + 2);
-    const helpers = ['normalizeDeviceType', 'readOptionalNumber', 'applyOpticsMm', 'parseFilterNamesInput']
+    const helpers = ['applyCameraEdit', 'normalizeDeviceType', 'readOptionalNumber', 'applyOpticsMm', 'parseFilterNamesInput']
         .map(wholeFunction).join('');
     class FormData {
         get(name) { return fields[name] ?? null; }
@@ -56,7 +56,7 @@ async function submit(fields, elements, extraScope = {}, dataset = {}) {
         resetDeviceForm: () => {}, setTimeout: () => {}, loadDevices: () => {}, showTab: () => {},
     };
     const handler = new Function('scope', `with (scope) { ${helpers} return (${handlerSource}); }`)(scope);
-    await handler.call({ dataset }, { preventDefault: () => {} });
+    await handler.call({ dataset, cameraEdit: dataset.cameraEdit }, { preventDefault: () => {} });
     assert.deepEqual(posts.map((p) => p.url), ['/management/v1/configuredevice']);
     return posts[0].body;
 }
@@ -112,4 +112,5 @@ function samples(descriptor) {
     return cases;
 }
 
-module.exports = { controls, inputs, samples, submit };
+const captureCameraEdit = new Function(wholeFunction('captureCameraEdit') + 'return captureCameraEdit;')();
+module.exports = { controls, inputs, samples, submit, captureCameraEdit };
