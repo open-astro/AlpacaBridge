@@ -131,7 +131,9 @@ struct Field {
     std::optional<T> max;
     // Some drivers learn an identity on first connect. A rejected saved index must then
     // stay unusable instead of learning whichever device happens to be at the default.
-    void (*repair_saved)(DeviceConfig&) = nullptr;
+    using SavedRepair = std::conditional_t<std::is_same_v<T, std::int64_t> || std::is_same_v<T, std::string>,
+                                           void (*)(DeviceConfig&), std::nullptr_t>;
+    SavedRepair repair_saved = nullptr;
 
     FieldRef ref() const { return fill(FieldRef{}); }
 

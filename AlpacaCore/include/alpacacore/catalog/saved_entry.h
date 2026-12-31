@@ -46,8 +46,13 @@ struct SavedEntry {
 private:
     static bool unchanged(const ConfigValue* before, const ConfigValue* after) {
         if (!before || !after) return before == after;
-        if (const auto* text = std::get_if<std::string>(before)) return *text == std::get<std::string>(*after);
-        return std::get<std::int64_t>(*before) == std::get<std::int64_t>(*after);
+        if (const auto* text = std::get_if<std::string>(before)) {
+            const auto* saved = std::get_if<std::string>(after);
+            return saved && *text == *saved;
+        }
+        const auto* index = std::get_if<std::int64_t>(before);
+        const auto* saved = std::get_if<std::int64_t>(after);
+        return index && saved && *index == *saved;
     }
 };
 
