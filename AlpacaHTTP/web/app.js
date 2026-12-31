@@ -4307,10 +4307,7 @@ document.getElementById('device-form').addEventListener('input', event => {
     if (indexFields.some(field => field.fieldId === event.target.id)) {
         event.target.dataset.userModified = 'true';
     }
-    // The serial number wins over the index, so a new index means a new camera (#4124).
-    if (event.target.id === 'touptek-camera-index' || event.target.id === 'altair-camera-index') {
-        setFormValue(event.target.id.replace('-index', '-serial'), '');
-    }
+    if (event.target.dataset.clearsSerial) setFormValue(event.target.dataset.clearsSerial, '');
 });
 document.getElementById('device-form').addEventListener('change', updateFieldApplicability);
 

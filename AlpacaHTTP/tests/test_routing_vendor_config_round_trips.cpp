@@ -394,13 +394,20 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
 
 #ifdef ALPACACORE_ENABLE_SVBONY
     {
-        // svbony / camera
-        const auto cfg = roundtrip_config(
-            router, {{"vendor", "svbony"}, {"deviceType", "camera"}, {"deviceNumber", 9609}, {"cameraIndex", 2}},
-            "Camera", 9609);
+        // A serial stays with the camera on a renumber. A different device cannot take it.
+        nlohmann::json entry = {{"vendor", "svbony"}, {"deviceType", "camera"},  {"deviceNumber", 9609},
+                                {"cameraIndex", 2},   {"serialNumber", "SV-17"}, {"cameraName", "SV905C2"}};
+        const auto cfg = roundtrip_config(router, entry, "Camera", 9609);
         EXPECT(cfg.is_object() && !cfg.empty());
         EXPECT(cfg.value("cameraIndex", -1) == 2);
-        remove_device(router, "svbony", "camera", 9609);
+        EXPECT(cfg.value("serialNumber", "") == "SV-17");
+        EXPECT(cfg.value("cameraName", "") == "SV905C2");
+        entry["deviceNumber"] = 9709;
+        EXPECT(roundtrip_config(router, entry, "Camera", 9709).is_null());
+        entry["replaces"] = {{"deviceType", "camera"}, {"deviceNumber", 9609}};
+        const auto edited = roundtrip_config(router, entry, "Camera", 9709);
+        EXPECT(edited.is_object() && edited.value("serialNumber", "") == "SV-17");
+        remove_device(router, "svbony", "camera", 9709);
     }
 #endif
 

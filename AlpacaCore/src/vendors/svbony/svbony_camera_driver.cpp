@@ -41,6 +41,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include "svbony_camera_binding.h"
+
 namespace alpacacore::vendor::svbony {
 
 namespace {
@@ -84,13 +86,14 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    SVBONYCameraDriver(int device_number, int camera_index, SVBSDK& sdk,
-                       util::TaskClock& clock = util::default_task_clock())
+    SVBONYCameraDriver(int device_number, int camera_index, SVBSDK& sdk, util::TaskClock& clock,
+                       CameraBinding binding = {})
         : AsyncConnectable("SVBONY"),
           sdk_(sdk),
           clock_(clock),
           device_number_(device_number),
           camera_index_(camera_index),
+          binding_(std::move(binding)),
           camera_id_(-1),
           serial_number_(),
           camera_info_(),
@@ -108,7 +111,8 @@ public:
           start_x_(0),
           start_y_(0) {
         seams_.pulse_spawn.bind(pulse_slot_);
-        preload_camera_info_locked();
+        // Catalog registration must not touch hardware. Standalone drivers preload capabilities.
+        if (!binding_.claims) refresh_cached_camera_info_if_needed();
     }
 
     ~SVBONYCameraDriver() override {
@@ -141,7 +145,7 @@ public:
         if (camera_info_valid_ && !camera_info_.name.empty()) {
             return util::branded_name("SVBONY", camera_info_.name);
         }
-        return "SVBONY Camera";
+        return binding_.name.empty() ? "SVBONY Camera" : util::branded_name("SVBONY", binding_.name);
     }
 
     DeviceType get_device_type() const override {
@@ -281,7 +285,8 @@ public:
             close_pulses();  // the pulse drain a lost link left (#2735)
             release_open(/*swallow_all=*/true);
             opened_.store(false);
-            SVBCameraInfo info = resolve_camera();
+            SVBCameraInfo info = select_camera(sdk.enumerate_cameras(), binding_.serial);
+            const auto reservation = reserve_camera(info.serial_number);
             const int resolved_id = info.camera_id;
             ALPACA_LOG_INFO("SVBONY", "SDK version: " + sdk.get_sdk_version());
             sdk.open_camera(resolved_id);
@@ -300,6 +305,14 @@ public:
             int roi_height = 0;
             std::string serial;
             try {
+                // Some models report properties only after open. The order can change even during open,
+                // and enumerate_cameras skips unreadable rows. Match the open ID and CameraSN before any write.
+                auto fresh = select_camera(sdk.enumerate_cameras(), info.serial_number);
+                if (fresh.camera_id != resolved_id || fresh.serial_number != info.serial_number) {
+                    throw AlpacaException("SVBONY camera " + printable(info.serial_number) + " changed during open",
+                                          AlpacaError::NotConnected);
+                }
+                info = std::move(fresh);
                 // Reset any leftover state from a previous session before
                 // touching mode/controls. Some models (notably SV905C2) start in
                 // an inconsistent state where SVBSetControlValue returns
@@ -314,12 +327,6 @@ public:
                 sdk.set_camera_mode_normal(resolved_id);
                 sdk.set_auto_save_param(resolved_id, false);
 
-                // Re-read properties now that the camera is open, keeping the id from the open.
-                SVBCameraInfo fresh;
-                if (sdk.get_camera_info_by_index(camera_index_, fresh)) {
-                    fresh.camera_id = resolved_id;
-                    info = std::move(fresh);
-                }
                 for (const auto& cap : sdk.get_control_caps(resolved_id)) {
                     caps[cap.type] = cap;
                 }
@@ -395,6 +402,9 @@ public:
             // Before the publish: until it, a PulseGuide still meets the link check under mutex_.
             open_pulses();
             lock.lock();
+            binding_.reservation = reservation;
+            binding_.serial = info.serial_number;
+            if (!info.name.empty()) binding_.name = info.name;
             camera_id_ = resolved_id;
             camera_info_ = std::move(info);
             camera_info_valid_ = true;
@@ -417,6 +427,14 @@ public:
             session_.open();
             opened_.store(true);
             link_.publish_open();
+            lock.unlock();
+            if (!binding_.serial.empty() && binding_.store) {
+                try {
+                    binding_.store(binding_.serial, binding_.name);
+                } catch (const std::exception& e) {
+                    ALPACA_LOG_WARN("SVBONY", "Cannot save camera identity: " + std::string(e.what()));
+                }
+            }
             return;
         }
 
@@ -1322,6 +1340,7 @@ private:
     int device_number_;
     SvbonyCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
+    CameraBinding binding_;  // CameraSN from enumeration, independent of the post-open hex UniqueID
     int camera_id_;
     std::string serial_number_;
     // firmware_ has its OWN narrow mutex, not the class mutex_, so a poll-time
@@ -1676,38 +1695,47 @@ private:
         roi_start_y_effective_ = sdk_sy;
     }
 
-    // Touches no driver state, so the connect runs it with mutex_ released.
-    SVBCameraInfo resolve_camera() {
-        auto cameras = sdk_.enumerate_cameras();
-        if (cameras.empty()) {
-            ALPACA_LOG_WARN("SVBONY", "No SVBONY cameras detected by SDK");
-            throw AlpacaException("No SVBONY cameras detected", AlpacaError::NotConnected);
+    // Called under transition_mutex_. An edit can reserve the number before the old driver closes its handle.
+    std::shared_ptr<const CameraClaim> reserve_camera(const std::string& serial) const {
+        if (!binding_.claims || serial.empty()) return {};
+        auto ticket = binding_.reservation;
+        if (!ticket) ticket = binding_.claims->reserve(device_number_, serial);
+        if (!ticket || !ticket->predecessor.expired()) {
+            throw AlpacaException("Another SVBONY entry holds camera " + printable(serial), AlpacaError::NotConnected);
         }
-        if (camera_index_ < 0 || camera_index_ >= static_cast<int>(cameras.size())) {
-            ALPACA_LOG_WARN("SVBONY", "Camera index out of range: " + std::to_string(camera_index_) +
-                           " (count=" + std::to_string(cameras.size()) + ")");
-            throw AlpacaException("Camera index not found", AlpacaError::InvalidValue);
-        }
-
-        const auto& info = cameras[static_cast<std::size_t>(camera_index_)];
-        ALPACA_LOG_INFO("SVBONY", "Using camera index " + std::to_string(camera_index_) +
-                       ": " + info.name + " (ID " + std::to_string(info.camera_id) + ")");
-        return info;
+        return ticket;
     }
 
-    void preload_camera_info_locked() {
-        // Constructor only: camera_info_ is still empty.
-        std::lock_guard<std::mutex> lock(mutex_);
-        try {
-            auto cameras = sdk_.enumerate_cameras();
-            if (camera_index_ >= 0 && camera_index_ < static_cast<int>(cameras.size())) {
-                camera_info_ = cameras[static_cast<std::size_t>(camera_index_)];
-                camera_info_valid_ = true;
-                camera_id_ = camera_info_.camera_id;
+    // Caller holds transition_mutex_ (Connect) or mutex_ (a disconnected Name refresh).
+    SVBCameraInfo select_camera(const std::vector<SVBCameraInfo>& cameras, const std::string& serial) const {
+        if (serial.empty()) {
+            if (cameras.empty()) throw AlpacaException("No SVBONY cameras detected", AlpacaError::NotConnected);
+            if (camera_index_ < 0 || camera_index_ >= static_cast<int>(cameras.size())) {
+                throw AlpacaException("Camera index not found", AlpacaError::InvalidValue);
             }
-        } catch (const std::exception& e) {
-            ALPACA_LOG_DEBUG("SVBONY", "Unable to preload camera info: " + std::string(e.what()));
+            const auto& row = cameras[static_cast<std::size_t>(camera_index_)];
+            if (row.serial_number.empty()) return row;
+            return by_serial(cameras, row.serial_number);
         }
+        return by_serial(cameras, serial);
+    }
+
+    SVBCameraInfo by_serial(const std::vector<SVBCameraInfo>& cameras, const std::string& serial) const {
+        const SVBCameraInfo* selected = nullptr;
+        for (const auto& row : cameras) {
+            if (row.serial_number != serial) continue;
+            if (selected) {
+                throw AlpacaException("Multiple SVBONY cameras report serial " + printable(serial),
+                                      AlpacaError::NotConnected);
+            }
+            selected = &row;
+        }
+        if (!selected) {
+            throw AlpacaException(
+                "SVBONY camera " + printable(binding_.name) + " (" + printable(serial) + ") is not attached",
+                AlpacaError::NotConnected);
+        }
+        return *selected;
     }
 
     void refresh_cached_camera_info_if_needed() {
@@ -1719,20 +1747,13 @@ private:
         }
 
         try {
-            auto cameras = sdk_.enumerate_cameras();
-            if (camera_index_ >= 0 && camera_index_ < static_cast<int>(cameras.size())) {
-                const auto& info = cameras[static_cast<std::size_t>(camera_index_)];
-                std::lock_guard<std::mutex> lock(mutex_);
-                // A connect ran while the enumerate was out: it owns camera_info_ now (decision 0016
-                // rule 6), and this read may be older than what it published.
-                if (link_.is_open() || opened_.load() || transition_in_flight_.load()) {
-                    return;
-                }
-                // serial_number_ is empty here: only a Connect sets it, and its Disconnect clears it.
-                camera_info_ = info;
-                camera_info_valid_ = true;
-                camera_id_ = info.camera_id;
-            }
+            const auto cameras = sdk_.enumerate_cameras();
+            std::lock_guard<std::mutex> lock(mutex_);
+            // A connect that ran during enumeration owns the cached information (decision 0016 rule 6).
+            if (link_.is_open() || opened_.load() || transition_in_flight_.load()) return;
+            camera_info_ = select_camera(cameras, binding_.serial);
+            camera_info_valid_ = true;
+            camera_id_ = camera_info_.camera_id;
         } catch (const std::exception& e) {
             ALPACA_LOG_DEBUG("SVBONY", "Unable to refresh camera info: " + std::string(e.what()));
         }
@@ -2018,6 +2039,10 @@ std::unique_ptr<CameraDriver> create_svbony_camera(int device_number, int camera
 std::unique_ptr<CameraDriver> create_svbony_camera(int device_number, int camera_index, SVBSDK& sdk,
                                                    util::TaskClock& clock) {
     return std::make_unique<SVBONYCameraDriver>(device_number, camera_index, sdk, clock);
+}
+
+std::unique_ptr<CameraDriver> create_bound_camera(int number, int index, SVBSDK& sdk, CameraBinding binding) {
+    return std::make_unique<SVBONYCameraDriver>(number, index, sdk, util::default_task_clock(), std::move(binding));
 }
 
 SvbonyCameraSeams& seams_for_testing(CameraDriver& driver) { return dynamic_cast<SVBONYCameraDriver&>(driver).seams(); }

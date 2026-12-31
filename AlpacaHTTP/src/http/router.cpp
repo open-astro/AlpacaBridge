@@ -4680,11 +4680,17 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
             // enumerate the SDK) and may hand learned config back. Any other factory
             // gets no peers and learns nothing.
             std::vector<alpacacore::catalog::PeerEntry> peers;
+            std::optional<int> replaces_device_number;
             if (catalog_.has_bind(key)) {
                 const std::string wanted_type = to_lower_copy(device_type_str);
                 for (const auto& other : persisted_store_->snapshot()) {
-                    if (replaces != nullptr && other == *replaces) continue;
                     const auto other_key = persisted_key(other);
+                    if (replaces != nullptr && other == *replaces) {
+                        if (other_key && other_key->device_type == wanted_type) {
+                            replaces_device_number = other_key->device_number;
+                        }
+                        continue;
+                    }
                     if (!other_key || other_key->vendor != vendor || other_key->device_type != wanted_type) {
                         continue;
                     }
@@ -4746,7 +4752,8 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                      const int listening = port->load(std::memory_order_acquire);
                      if (listening == 0) return {};
                      return {{"0.0.0.0", listening}, {"::", listening}};
-                 }});
+                 },
+                 replaces_device_number});
             if (bound.rejection) {
                 error_message = *bound.rejection;
                 return false;

@@ -563,7 +563,9 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SVBONY camer
     CHECK(v->display_name.substr(0, 7) == "SVBONY ");
     CHECK(v->build_option == "ALPACACORE_ENABLE_SVBONY");
     CHECK_FALSE(v->available);
-    REQUIRE(v->fields.size() == 1);
+    REQUIRE(v->fields.size() == 3);
+    CHECK(find_field(v->fields, "serialNumber") != nullptr);
+    CHECK(find_field(v->fields, "cameraName") != nullptr);
     const FieldRef& index = v->fields[0];
     CHECK(std::string_view(index.key) == "cameraIndex");
     CHECK(index.kind == FieldRef::Kind::Int);

@@ -43,8 +43,11 @@ inline const Field<std::int64_t> kSvbonyCameraIndex{.key = "cameraIndex",
                                                     .min = 0,
                                                     .max = std::numeric_limits<int>::max()};
 
+inline const Field<std::string> kSvbonySerial{.key = "serialNumber", .default_value = ""};
+inline const Field<std::string> kSvbonyName{.key = "cameraName", .default_value = ""};
+
 inline const std::vector<FieldRef>& svbony_camera_fields() {
-    static const std::vector<FieldRef> fields{kSvbonyCameraIndex.ref()};
+    static const std::vector<FieldRef> fields{kSvbonyCameraIndex.ref(), kSvbonySerial.ref(), kSvbonyName.ref()};
     return fields;
 }
 

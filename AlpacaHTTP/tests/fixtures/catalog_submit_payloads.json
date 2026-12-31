@@ -247,7 +247,7 @@
   },
   "svbony/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "svbony", "connectionType": null, "cameraIndex": 0},
-    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "svbony", "connectionType": null, "cameraIndex": 27.5}
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "svbony", "connectionType": null, "cameraIndex": 27.5, "serialNumber": "  Example  "}
   },
   "svbony/focuser": {
     "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "svbony", "connectionType": "auto", "sv242Index": 0},

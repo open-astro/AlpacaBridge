@@ -50,6 +50,7 @@
     "zwo/switch/serialNumber": "Set by the dew heater camera picker (zwoDewHeaterPicker), not a named input.",
     "touptek/switch/cameraIndex": "Set by the thermal camera picker (touptekThermalPicker), not a named input.",
     "touptek/switch/serialNumber": "Set by the thermal camera picker (touptekThermalPicker), not a named input.",
+    "svbony/camera/cameraName": "The driver learns the model with the serial and refreshes it after an edit.",
     "touptek/camera/cameraName": "Learned with the serial number; a connect after an edit learns it again.",
     "altair/camera/cameraName": "Learned with the serial number; a connect after an edit learns it again.",
     "playerone/switch/cameraIndex": "Set by the thermal camera picker (playerOneThermalPicker), not a named input.",

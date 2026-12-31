@@ -178,6 +178,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 <details>
 <summary><strong>SVBONY Driver Notes</strong></summary>
 
+- **Camera selection**. The first successful connection by index saves the serial number and model if the SDK lists a serial number. After that, the device follows the serial number across USB order changes. A missing or ambiguous serial stops the connection. Change the index in the web form to select another camera. A camera that reports no serial stays on its index. Tests used simulated cameras only.
 - **SDK**: SVBONY Camera SDK v1.13.5 (build target) 
 - **Connection**: USB (requires udev rules `90-ckusb.rules`)
 - **SV242 focuser: not yet tested on hardware**. The driver is in the build but not in the table above: it has run only against a simulated focuser. Reports from a real SV242 are welcome
