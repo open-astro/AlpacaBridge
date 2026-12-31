@@ -3590,11 +3590,11 @@ private:
     void capture_entry(const std::optional<std::string>& expected_serial) {
         for (const auto& entry : router_.persisted_store_->snapshot()) {
             if (!PersistedConfigStore::matches(entry, key_.device_type, key_.device_number)) continue;
-            if (expected_serial && catalog_json::get_string(entry, "serialNumber") != *expected_serial) {
-                throw alpacacore::AlpacaException("The camera serial changed. Reopen the edit form.",
-                                                  alpacacore::AlpacaError::InvalidOperation);
-            }
             entry_ = entry;
+        }
+        if (expected_serial && (!entry_ || catalog_json::get_string(*entry_, "serialNumber") != *expected_serial)) {
+            throw alpacacore::AlpacaException("The camera entry changed. Reopen the edit form.",
+                                              alpacacore::AlpacaError::InvalidOperation);
         }
     }
 

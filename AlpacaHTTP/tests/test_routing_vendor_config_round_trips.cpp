@@ -411,7 +411,11 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
         entry["replaces"]["serialNumber"] = "SV-17";
         const auto edited = roundtrip_config(router, entry, "Camera", 9709);
         EXPECT(edited.is_object() && edited.value("serialNumber", "") == "SV-17");
+        stale["deviceNumber"] = 9609;
+        EXPECT(roundtrip_config(router, stale, "Camera", 9609).is_null());  // original was renumbered
         remove_device(router, "svbony", "camera", 9709);
+        stale["replaces"]["deviceNumber"] = 9709;
+        EXPECT(roundtrip_config(router, stale, "Camera", 9609).is_null());  // original was removed
     }
 #endif
 
