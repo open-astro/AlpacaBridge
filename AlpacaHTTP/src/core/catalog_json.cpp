@@ -403,7 +403,9 @@ static void require_camera_repair(std::span<const FieldRef> fields, const nlohma
             if (get_int(config, field.key, -1) >= 0) selected = true;
         }
     }
-    if (!selected) throw AlpacaException("Choose a valid camera selector", alpacacore::AlpacaError::InvalidValue);
+    if (!selected)
+        throw AlpacaException("Enter a camera serial, ID or index. To use the displayed index, re-enter it.",
+                              alpacacore::AlpacaError::InvalidValue);
 }
 
 void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohmann::json& expected,
