@@ -486,7 +486,7 @@ void run_config_file_comments_and_refusals() {
 #else
         EXPECT(!saved.listed);
         EXPECT(saved.failed_listed);
-        EXPECT(any_warning_contains(saved.errors, "SVBONY support not enabled"));
+        EXPECT(any_warning_contains(saved.warnings, "SVBONY support not enabled"));
 #endif
     }
 
