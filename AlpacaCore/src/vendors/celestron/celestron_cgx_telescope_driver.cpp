@@ -1700,16 +1700,24 @@ bool CelestronCgxTelescopeDriver::finish_slew_operation(util::OperationContext& 
                     " DecErrorArcsec=" + std::to_string(dec_error_degrees * 3600.0) +
                     " corrections=" + std::to_string(corrections);
                 ALPACA_LOG_DEBUG("Celestron CGX", arrival_diagnostic);
-                if (ra_error_degrees <= kSlewArrivalToleranceDegrees &&
-                    dec_error_degrees <= kSlewArrivalToleranceDegrees) {
+                const bool no_more_corrections = ra_error_degrees > kMaxSlewCorrectionDegrees ||
+                                                 dec_error_degrees > kMaxSlewCorrectionDegrees ||
+                                                 corrections >= kMaxSlewCorrections;
+                // #4147: where the slew would fail, the distance on the sky counts too. Near the pole a large RA angle
+                // is a short distance, and at the pole itself RA reads 12 h off once the encoders show the other side.
+                const util::MountPosition landed{actual.right_ascension_hours, actual.declination_degrees};
+                const util::MountPosition wanted{right_ascension_hours, declination_degrees};
+                const double miss_arcsec = util::landing_miss_arcsec(landed, wanted);
+                if ((ra_error_degrees <= kSlewArrivalToleranceDegrees &&
+                     dec_error_degrees <= kSlewArrivalToleranceDegrees) ||
+                    (no_more_corrections && miss_arcsec <= kSlewArrivalToleranceDegrees * 3600.0)) {
                     arrived = true;
                     return;
                 }
                 // Off before a further GOTO_SLOW or the failure stop. TODO: whether MC_GOTO_SLOW while the axis tracks
                 // ends or adds to the tracking is not established on the controller.
                 set_tracking_locked(false, lock);
-                if (ra_error_degrees > kMaxSlewCorrectionDegrees || dec_error_degrees > kMaxSlewCorrectionDegrees ||
-                    corrections >= kMaxSlewCorrections) {
+                if (no_more_corrections) {
                     ALPACA_LOG_ERROR("Celestron CGX", arrival_diagnostic + " bounded refinement failed");
                     throw AlpacaException(
                         "Celestron CGX reported slew completion outside the bounded 3-arcsecond target tolerance: " +

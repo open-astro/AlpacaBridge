@@ -782,16 +782,65 @@ TEST_CASE("LandingGate - a still mount more than 600 arcsec off in RA or Dec is 
         CHECK(gate.feed(read_at(0ms, 6.0, 20.0 - 599.9 * kArcsecToDegrees)) == Landing::Settling);
         CHECK(gate.feed(read_at(500ms, 6.0, 20.0 - 599.9 * kArcsecToDegrees)) == Landing::Landed);
     }
-    SECTION("RA 600.1 arcsec off across 0 h, unprojected even at Dec 80") {
-        LandingGate gate(MountPosition{0.0, 80.0}, at(0ms));
+    SECTION("RA 600.1 arcsec off across 0 h") {
+        LandingGate gate(MountPosition{0.0, 0.0}, at(0ms));
         const double ra = 24.0 - 600.1 * ra_arcsec_hours;
-        CHECK(gate.feed(read_at(0ms, ra, 80.0)) == Landing::Settling);
-        CHECK(gate.feed(read_at(500ms, ra, 80.0)) == Landing::FarMiss);
+        CHECK(gate.feed(read_at(0ms, ra, 0.0)) == Landing::Settling);
+        CHECK(gate.feed(read_at(500ms, ra, 0.0)) == Landing::FarMiss);
     }
     SECTION("RA 599.9 arcsec off lands") {
         LandingGate gate(MountPosition{0.0, 80.0}, at(0ms));
         CHECK(gate.feed(read_at(0ms, 599.9 * ra_arcsec_hours, 80.0)) == Landing::Settling);
         CHECK(gate.feed(read_at(500ms, 599.9 * ra_arcsec_hours, 80.0)) == Landing::Landed);
+    }
+}
+
+// #4147: near the pole a large RA angle is a short distance on the sky. A landing is a miss only when the axes and the
+// sky are both past the limit, so nothing that landed by the axes alone fails.
+// Falsified by: LandingGate::feed() comparing axis_miss_arcsec(), or landing_miss_arcsec() returning only the distance
+// on the sky (the last section).
+TEST_CASE("LandingGate - a miss is above 600 arcsec both on an axis and on the sky (#4147)", "[motion-guards]") {
+    const double ra_arcsec_hours = 1.0 / 15.0 / 3600.0;
+    const double cos_dec_89 = 0.01745240643728;
+    const auto judge = [](MountPosition target, double ra_hours, double dec_degrees) {
+        LandingGate gate(target, at(0ms));
+        CHECK(gate.feed(read_at(0ms, ra_hours, dec_degrees)) == Landing::Settling);
+        return gate.feed(read_at(500ms, ra_hours, dec_degrees));
+    };
+    SECTION("60 arcsec on the sky at Dec 89 and -89 is 3438 arcsec of RA angle, and lands") {
+        for (const double dec : {89.0, -89.0}) {
+            CAPTURE(dec);
+            const double ra = 24.0 - 60.0 / cos_dec_89 * ra_arcsec_hours;
+            CHECK(axis_miss_arcsec({ra, dec}, {0.0, dec}) > 3400.0);
+            CHECK(landing_miss_arcsec({ra, dec}, {0.0, dec}) == Catch::Approx(60.0).epsilon(0.01));
+            CHECK(judge(MountPosition{0.0, dec}, ra, dec) == Landing::Landed);
+        }
+    }
+    SECTION("a mount just past the pole lands, although its RA is 12 h off") {
+        CHECK(judge(MountPosition{0.0, 89.99}, 12.0, 89.99) == Landing::Landed);
+    }
+    SECTION("700 arcsec on the sky at Dec 89 is a far miss") {
+        CHECK(judge(MountPosition{0.0, 89.0}, 700.0 / cos_dec_89 * ra_arcsec_hours, 89.0) == Landing::FarMiss);
+    }
+    SECTION("500 arcsec in RA and in Dec is 707 on the sky, and still lands") {
+        CHECK(judge(MountPosition{6.0, 0.0}, 6.0 + 500.0 * ra_arcsec_hours, 500.0 * kArcsecToDegrees) ==
+              Landing::Landed);
+    }
+}
+
+// #4147: "still" is about the angle of the axis. At Dec 89.9 an RA axis at 4 deg/s moves the pointing about 13 arcsec
+// in 500 ms, inside the still tolerance.
+// Falsified by: StillnessCheck::feed() comparing the reads with landing_miss_arcsec().
+TEST_CASE("StillnessCheck - an RA axis that turns near the pole is never still (#4147)", "[motion-guards]") {
+    const double step_hours = 2.0 / 15.0;  // 2 degrees each 500 ms
+    REQUIRE(landing_miss_arcsec({step_hours, 89.9}, {0.0, 89.9}) < kStillToleranceArcsec);
+    StillnessCheck still(at(0ms));
+    LandingGate gate(MountPosition{0.0, 89.9}, at(0ms));
+    for (int i = 0; i < 20; ++i) {
+        CAPTURE(i);
+        const auto reading = read_at(std::chrono::milliseconds(500 * i), step_hours * i, 89.9);
+        CHECK_FALSE(still.feed(reading));
+        CHECK(gate.feed(reading) == Landing::Settling);
     }
 }
 
@@ -804,6 +853,10 @@ TEST_CASE("LandingGate - a non-finite position is never still and never lands", 
         CHECK(std::isinf(axis_miss_arcsec(MountPosition{nan, 20.0}, MountPosition{6.0, 20.0})));
         CHECK(std::isinf(axis_miss_arcsec(MountPosition{6.0, nan}, MountPosition{6.0, 20.0})));
         CHECK(std::isinf(axis_miss_arcsec(MountPosition{6.0, 20.0}, MountPosition{inf, 20.0})));
+    }
+    SECTION("landing_miss_arcsec is past every limit") {
+        CHECK(landing_miss_arcsec(MountPosition{nan, 20.0}, MountPosition{6.0, 20.0}) == 648000.0);
+        CHECK(landing_miss_arcsec(MountPosition{6.0, 20.0}, MountPosition{6.0, inf}) == 648000.0);
     }
     SECTION("NaN Dec") {
         LandingGate gate(MountPosition{6.0, 20.0}, at(0ms));

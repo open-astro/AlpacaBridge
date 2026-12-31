@@ -38,6 +38,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -4217,6 +4218,59 @@ TEST_CASE("Bisque async slew - a short async slew reports landed before the 8 s 
     CHECK(slewing_failure(*rig.driver).empty());
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK(alpacacore::vendor::bisque::slew_hold_cleared_for_testing(*rig.driver));  // rule 2: cleared on landing
+}
+
+// #4147: near the pole a large RA angle is a short distance on the sky: 60 arcsec at Dec 89 is 3438 arcsec of RA angle.
+// Falsified by: util::LandingGate comparing axis_miss_arcsec() (the landing), or far_miss_text() naming it (the miss).
+TEST_CASE("Bisque async slew - a landing 60 arcsec off on the sky is a landing near the pole too (#4147)",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    const double dec = GENERATE(45.0, 89.0);
+    const double miss_arcsec = GENERATE(60.0, 700.0);
+    CAPTURE(dec, miss_arcsec);
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, dec));
+    rig.mount.ra_hours = 6.0 + miss_arcsec / 3600.0 / 15.0 / std::cos(dec * std::numbers::pi / 180.0);
+    rig.mount.dec_degrees = dec;
+    for (int i = 0; i < 12; ++i) {  // past the 8 s in which a "complete" away from the target proves nothing
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    const std::string failure = slewing_failure(*rig.driver);
+    CAPTURE(failure);
+    if (miss_arcsec > alpacacore::util::kLandingFarMissArcsec) {
+        const auto text = failure.find("came to rest ");
+        REQUIRE(text != std::string::npos);
+        CHECK(std::stod(failure.substr(text + 13)) == Catch::Approx(miss_arcsec).epsilon(0.01));
+    } else {
+        CHECK(failure.empty());
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+}
+
+// #4147, #2719: at Dec 89.995 a target 6 h away in RA is 25 arcsec away on the sky. A "complete" that TheSkyX sends
+// before the RA axis has turned those 90 degrees is not a landing.
+// Falsified by: bisque_telescope_driver.cpp complete_predates_motion_locked() taking the distance from the target with
+// util::landing_miss_arcsec().
+TEST_CASE("Bisque async slew - a complete read before the RA axis turns near the pole is not a landing (#4147)",
+          "[bisque][telescope][hold-window][goto-safety][taskclock]") {
+    ClockedBisque rig;  // the fake reports every slew complete at once
+    rig.mount.dec_degrees = 89.995;
+    poll_now(*rig.driver);
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(11.5, 89.995));  // from RA 5.5 h
+    for (int i = 0; i < 3; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(rig.mount.slew_complete_queries.load() >= 1);
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK(rig.driver->get_slewing());
+    rig.mount.ra_hours = 11.5;  // the mount arrives on its target
+    for (int i = 0; i < 2; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_slewing());
 }
 
 // #2719: nobody has recorded what IsSlewComplete reads right after an asynchronous SlewToRaDec. A "complete" while
