@@ -28,6 +28,7 @@
 #include <memory>
 #include <numbers>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include "catch2_compat.h"
@@ -422,7 +423,9 @@ TEST_CASE("iOptron Alt/Az correction - a poll at the deadline leaves a synchrono
     rig.clock.set_before_sleep([&wait] { wait.block(); });
     std::string error;
     std::atomic<bool> done{false};
+    std::thread::id slewer;  // written before the hold, read after wait_entered()
     auto slew = std::async(std::launch::async, [&] {
+        slewer = std::this_thread::get_id();
         try {
             rig.driver->slew_to_alt_az(kAltitude, kAzimuth);
         } catch (const std::exception& e) {
@@ -443,7 +446,8 @@ TEST_CASE("iOptron Alt/Az correction - a poll at the deadline leaves a synchrono
     CHECK(rig.mount.count(":MS1#") == 1);
     CHECK(rig.mount.count(":Q#") == 0);
     wait.release();
-    REQUIRE(step_until(rig.clock, [&] { return done.load(); }, {.limit = 10s}));
+    // By name: the clock does not know the released thread until it parks, and would step past the limit without it.
+    REQUIRE(step_until(rig.clock, [&] { return done.load(); }, {.limit = 10s, .rendezvous = 20s, .on_thread = slewer}));
     slew.get();
     rig.clock.set_before_sleep(nullptr);
     CHECK(contains(error, "SlewToAltAz timed out"));
