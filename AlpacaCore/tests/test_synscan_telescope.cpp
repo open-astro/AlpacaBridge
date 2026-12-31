@@ -193,6 +193,56 @@ struct HandsetRig {
     HandsetRig& operator=(const HandsetRig&) = delete;
 };
 
+// The text IsPulseGuiding raises as a DriverException, empty when it answers.
+std::string pulse_error(alpacacore::TelescopeDriver& driver) {
+    try {
+        static_cast<void>(driver.get_is_pulse_guiding());
+        return {};
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::DriverException);
+        return e.what();
+    }
+}
+
+// A tracking rig whose guide pulses can end with a stop that fails (#4328). On an equatorial mount RA ends with its
+// `T` alone, Dec with rate 0.
+struct FailedPulseRig {
+    HandsetRig rig;
+    std::atomic<int> failing_stops{0};
+    alpacacore::test::MotionWorker pulse;
+    alpacacore::test::MotionWorker cap;
+    SendFault fault{[this](const std::string& c) {
+        int left = failing_stops.load();
+        const bool stop = c == variable_rate(16, 6, 0) || c == variable_rate(17, 6, 0);
+        return stop && left > 0 && failing_stops.compare_exchange_strong(left, left - 1);
+    }};
+
+    explicit FailedPulseRig(HandsetRigOptions options = {}) : rig(std::move(options)) {
+        rig.driver->set_tracking(true);
+        alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, pulse.spawn());
+        alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(*rig.driver, cap.spawn());
+        alpacacore::test::wait_for_a_parked_waiter(rig.clock);  // the status poll
+    }
+
+    bool step_until(const std::function<bool()>& done) {
+        return alpacacore::test::advance_verify_until(rig.clock, done, std::chrono::seconds(70));
+    }
+
+    // Runs a pulse whose three stops fail, up to the point where its time limit waits.
+    void fail_pulse(int direction) {
+        rig.driver->pulse_guide(direction, 100);
+        REQUIRE(pulse.parked(rig.clock));
+        REQUIRE(step_until([&] { return rig.driver->get_slewing(); }));
+        REQUIRE(cap.parked(rig.clock));
+    }
+
+    // Rate 0 commands that reached the handset for `axis`.
+    std::ptrdiff_t stops(int axis) {
+        const auto wire = rig.handset.command_snapshot();
+        return std::count(wire.begin(), wire.end(), variable_rate(16 + axis, 6, 0));
+    }
+};
+
 }  // namespace
 
 TEST_CASE("SynScan Telescope Driver - Defaults", "[synscan][telescope][unit]") {
@@ -1954,11 +2004,14 @@ TEST_CASE("SynScan Telescope Driver - a Dec pulse whose end stop fails is tried 
     d.set_tracking(true);
     REQUIRE(d.get_tracking());
     std::atomic<int> stops{0};
+    std::atomic<bool> failing{true};
     SendFault fault([&](const std::string& c) {
         if (c != variable_rate(17, 6, 0)) return false;  // the Dec stop
         ++stops;
-        return true;
+        return failing.load();
     });
+    const alpacacore::test::MotionWorker cap;
+    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(d, cap.spawn());
     d.pulse_guide(0, 2000);  // North: Dec
     // Small steps: the stop gives up well inside the pulse's 1 s completion window, which the failure must end.
     for (int i = 0; i < 4000 && !d.get_slewing(); ++i) {
@@ -1969,6 +2022,160 @@ TEST_CASE("SynScan Telescope Driver - a Dec pulse whose end stop fails is tried 
     REQUIRE(d.get_slewing());
     CHECK(stops.load() == 3);
     CHECK(d.get_tracking());  // no RA restore is owed for a Dec pulse
+    CHECK(pulse_error(d).starts_with("PulseGuide on axis 1 could not be stopped after 3 attempts"));  // #4328
+    failing = false;
+    REQUIRE(cap.parked(rig.clock));
+    CHECK(
+        alpacacore::test::advance_verify_until(rig.clock, [&] { return !d.get_slewing(); }, std::chrono::seconds(70)));
+    CHECK(stops.load() > 3);  // the time limit sent its own stop, which landed
+    CHECK(d.get_tracking());
+}
+
+// #4328: a pulse whose stop failed keeps its error for IsPulseGuiding, and its axis has the time limit of a MoveAxis.
+TEST_CASE("SynScan Telescope Driver - an RA pulse whose end gets no answer raises its error and leaves Tracking honest",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    auto& handset = f.rig.handset;
+    bool answers_again = true;
+    SECTION("the handset never took the tracking command") {
+        handset.reject_tracking = true;
+        f.fail_pulse(2);                           // East
+        CHECK(handset.tracking_mode.load() == 0);  // RA still runs at the pulse rate
+    }
+    SECTION("only the answers were lost, and RA tracks") {
+        handset.lose_tracking_answer = true;
+        f.fail_pulse(2);
+        CHECK(handset.tracking_mode.load() == 2);
+    }
+    SECTION("the handset does not answer the time limit either") {
+        handset.reject_tracking = true;
+        f.fail_pulse(2);
+        answers_again = false;
+    }
+    CHECK(pulse_error(d).starts_with("PulseGuide on axis 0 could not be stopped after 3 attempts"));
+    CHECK_FALSE(d.get_tracking());  // no answer says that RA tracks
+    if (answers_again) {
+        handset.reject_tracking = false;
+        handset.lose_tracking_answer = false;
+    }
+    CHECK(f.step_until([&] { return !d.get_slewing(); }));
+    CHECK(f.stops(0) == 1);  // the time limit stops RA, then restores the drive
+    CHECK(d.get_tracking() == answers_again);
+    CHECK(handset.tracking_mode.load() == (answers_again ? 2 : 0));
+    CHECK_FALSE(pulse_error(d).empty());  // why the axis ran on is still there for a client that polls late
+}
+
+TEST_CASE("SynScan Telescope Driver - a Tracking write after a failed RA pulse", "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.rig.handset.reject_tracking = true;
+    f.fail_pulse(3);  // West
+    f.rig.handset.reject_tracking = false;
+    SECTION("Tracking on ends the pulse's motion, and the time limit does not stop RA") {
+        d.set_tracking(true);
+        CHECK_FALSE(d.get_slewing());
+        CHECK(d.get_tracking());
+        alpacacore::test::advance_verify_for(f.rig.clock, std::chrono::seconds(70));
+        CHECK(f.stops(0) == 0);
+        CHECK(d.get_tracking());
+    }
+    SECTION("Tracking off leaves RA to the time limit") {
+        d.set_tracking(false);
+        CHECK(d.get_slewing());
+        CHECK(f.step_until([&] { return !d.get_slewing(); }));
+        CHECK(f.stops(0) == 1);
+        CHECK_FALSE(d.get_tracking());
+    }
+    CHECK_FALSE(pulse_error(d).empty());
+}
+
+// An Alt-Az mount ends the pulse with rate 0 and then its `T`: the `T` alone does not end the motion.
+TEST_CASE("SynScan Telescope Driver - Tracking on leaves a failed azimuth pulse to the time limit on an Alt-Az mount",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f(rig_options([](HandsetRigOptions& o) {
+        o.model = 5;  // AZ-EQ6
+        o.alignment = alpacacore::vendor::synscan::SynScanAlignmentSetting::AltAz;
+    }));
+    auto& d = *f.rig.driver;
+    f.failing_stops = 3;
+    f.fail_pulse(2);  // East
+    d.set_tracking(true);
+    CHECK(d.get_slewing());
+    CHECK(f.step_until([&] { return !d.get_slewing(); }));
+    CHECK(f.stops(0) == 1);
+    CHECK(d.get_tracking());
+}
+
+TEST_CASE("SynScan Telescope Driver - the next PulseGuide on the axis ends the error of a failed pulse",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.failing_stops = 3;
+    f.fail_pulse(0);  // North: Dec
+    // Refused while the axis may still move, which leaves the error.
+    CHECK(alpacacore::test::error_code_of([&] { d.pulse_guide(0, 100); }) == alpacacore::AlpacaError::InvalidOperation);
+    // Neither stop is a pulse command, so the error stays for the client that polls after it.
+    SECTION("after MoveAxis(axis, 0)") { d.move_axis(1, 0.0); }
+    SECTION("after the time limit") {}
+    CHECK(f.step_until([&] { return !d.get_slewing(); }));
+    CHECK_FALSE(pulse_error(d).empty());
+    d.pulse_guide(0, 100);
+    CHECK(pulse_error(d).empty());
+    CHECK(d.get_is_pulse_guiding());
+    CHECK(f.step_until([&] { return !d.get_is_pulse_guiding(); }));
+}
+
+TEST_CASE("SynScan Telescope Driver - a pulse on the other axis runs and keeps the error of a failed pulse",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.failing_stops = 3;
+    f.fail_pulse(0);        // North: Dec
+    d.pulse_guide(2, 100);  // East: RA
+    CHECK(pulse_error(d).starts_with("PulseGuide on axis 1 could not be stopped"));
+    CHECK(f.step_until([&] { return f.rig.handset.command_count('T') == 2; }));  // its own end restored the drive
+    CHECK(pulse_error(d).starts_with("PulseGuide on axis 1 could not be stopped"));
+}
+
+TEST_CASE("SynScan Telescope Driver - an AbortSlew ends the error of a failed pulse once its stops went out",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.failing_stops = 3;
+    f.fail_pulse(0);  // North: Dec
+    {
+        SendFault refused([](const std::string& c) { return c == "M" || c == variable_rate(17, 6, 0); });
+        CHECK_THROWS(d.abort_slew());
+    }
+    CHECK_FALSE(pulse_error(d).empty());
+    d.abort_slew();
+    CHECK(pulse_error(d).empty());
+    CHECK_FALSE(d.get_is_pulse_guiding());
+}
+
+TEST_CASE("SynScan Telescope Driver - a reconnect ends the error of a failed pulse", "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.failing_stops = 3;
+    f.fail_pulse(0);  // North: Dec
+    d.set_connected(false);
+    d.set_connected(true);
+    CHECK(pulse_error(d).empty());
+    CHECK_FALSE(d.get_is_pulse_guiding());
+}
+
+TEST_CASE("SynScan Telescope Driver - a pulse that the client ends between two tries of its stop keeps no error",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.failing_stops = 1;
+    d.pulse_guide(0, 100);  // North: Dec
+    REQUIRE(f.pulse.parked(f.rig.clock));
+    f.rig.clock.advance(std::chrono::milliseconds(100));
+    REQUIRE(alpacacore::test::wait_until([&] { return f.failing_stops.load() == 0; }));
+    d.move_axis(1, 0.0);  // its own stop lands and answers the client
+    CHECK(pulse_error(d).empty());
     CHECK_FALSE(d.get_is_pulse_guiding());
 }
 

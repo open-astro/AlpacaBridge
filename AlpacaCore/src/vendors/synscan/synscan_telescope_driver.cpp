@@ -664,6 +664,9 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected();
         throw_if_link_faulted();
+        for (const std::string& error : pulse_errors_) {
+            if (!error.empty()) throw AlpacaException(error, AlpacaError::DriverException);
+        }
         const auto now = clock_.now();
         return pulse_hold_[0].active(now) || pulse_hold_[1].active(now);
     }
@@ -804,6 +807,7 @@ public:
         // The `T` write ends a running RA pulse's variable-rate move (the tracking command alone ends it), so the
         // estimate keeps only what that pulse drove up to now (#2595).
         trim_pulse_estimate_locked(0);
+        end_failed_ra_pulse_locked(mode);
         set_tracking_mode_cached_locked(mode);
         tracking_mode_valid_ = true;
         ra_stop_unconfirmed_ = false;  // the write landed, so the mode is known again
@@ -1546,6 +1550,7 @@ public:
             // queued behind this turn for its end, has sent nothing since this call began. From here on it sends this
             // axis nothing and touches no state; this pulse owns the axis and its tracking restore.
             supersede_pulse_locked(axis, /*trim_estimate=*/false);
+            pulse_errors_[axis_index].clear();
             // The older pulse on this axis drove only up to now: take back the rest of it from the estimate this
             // pulse builds on, not from the stored one the publish below replaces (#2595).
             trim_pulse_estimate_locked(axis_index, estimate_ra_hours, estimate_dec_degrees);
@@ -1795,6 +1800,13 @@ public:
                 // Surface the error state: report the axis as slewing until an AbortSlew/MoveAxis(0), its time limit
                 // or a disconnect clears it. The turn is passed on first: the stop of a refused cap takes its own.
                 if (connected_) {
+                    // #4328: kept for IsPulseGuiding, unless the client ended this pulse itself (AbortSlew or
+                    // MoveAxis(axis, 0), which send their own stop and report it).
+                    if (ctx.stop_reason() == util::StopReason::None) {
+                        pulse_errors_[axis_index] = "PulseGuide on axis " + std::to_string(axis) +
+                                                    " could not be stopped after " + std::to_string(kStopAttempts) +
+                                                    " attempts; the axis may still be moving: " + last_error;
+                    }
                     turn.release();
                     bound_failed_pulse_stop(lock, axis);
                 }
@@ -2373,6 +2385,7 @@ public:
                 // The mount may still be moving: leave Slewing and the rest of the slew state as they were.
                 throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
             }
+            pulse_errors_ = {};
             hold_tracking_reads_locked();  // the stops went out: the handset reads a moving mode while the axes settle
             if (was_moving) {
                 quiet_polls_after_stop_locked();
@@ -2782,6 +2795,7 @@ private:
         parking_ = false;
         at_home_ = false;
         clear_pulse_guiding_locked();
+        pulse_errors_ = {};
         set_slewing_locked(false);
         refining_claim_.reset();
         abort_verify_claim_.reset();
@@ -3123,8 +3137,20 @@ private:
     void bound_failed_pulse_stop(std::unique_lock<std::mutex>& lock, int axis) {
         manual_axis_slewing_[axis] = true;
         const std::optional<CapStart> bound = bound_unstopped_axis_locked(axis);
+        if (bound) failed_pulse_move_id_[axis] = bound->move_id;
         lock.unlock();
         if (bound) start_cap_after_failed_rate(*bound);
+    }
+
+    // #4328: an answered tracking command ends the variable-rate move that a guide pulse left on RA, as it ends the
+    // pulse itself (ra_motor_rate_locked()). RA then has a newer owner, so the time limit must not stop it. Tracking
+    // off keeps the time limit: that such a command ends the move is not measured. mutex_ held.
+    void end_failed_ra_pulse_locked(int mode) {
+        if (mode > 0 && manual_axis_slewing_[0] && failed_pulse_move_id_[0] == manual_axis_move_id_[0] &&
+            equatorial_geometry_locked()) {
+            manual_axis_slewing_[0] = false;
+            move_axis_cap_.cancel(0);
+        }
     }
 
     // With no driver mutex. A cap that cannot start adds its own failure to nothing: the caller's exception is the one
@@ -5944,6 +5970,9 @@ private:
     // #3921: per axis, the move whose cap needs no text of its own when it stops the axis: a landing move, whose slew
     // has failed with the reason, a guide pulse, or a move that an AbortSlew was to stop.
     std::uint64_t cap_explained_move_id_[2] = {0, 0};
+    // #4328: per axis, the move id that a guide pulse left when its stop failed. The axis still runs from that pulse
+    // while this is its latest move and its manual_axis_slewing_ is set.
+    std::uint64_t failed_pulse_move_id_[2] = {0, 0};
     // #2412 (#2396 AB-9): a GOTO, Park, MoveAxis or pulse guide was running when the link dropped. Taken by the
     // exchange that met the loss (#3709) or by a Connect or a Disconnect over the lost link, before the motion flags
     // are cleared, and kept until the stops are sent as the first commands after the next Connect's echo test. A stop
@@ -5993,6 +6022,10 @@ private:
     GuideRate guide_rate_{};
     // IsPulseGuiding per axis (0 RA, 1 Dec): the pulse plus the completion delay (decision 0022).
     std::array<util::HoldWindow, 2> pulse_hold_{};
+    // #4328: per axis (0 RA, 1 Dec), why the end of its last pulse did not stop it, else empty. IsPulseGuiding raises
+    // it until the next PulseGuide on that axis has started, an AbortSlew has sent its stops, or a disconnect or
+    // connect. Nothing else ends it, a stop that MoveAxis(axis, 0) or the time limit has verified included. mutex_.
+    std::array<std::string, 2> pulse_errors_{};
     // Set by a pulse body that a canceller cut short (its blind stop ran, no tracking restore): that axis's window is
     // still armed, for the canceller only (see CutShortPulseRelease). Cleared with the window by every clear and by a
     // MoveAxis whose rate command went out. A superseded body never sets it (#2263).
