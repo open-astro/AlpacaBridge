@@ -156,6 +156,13 @@ struct Latch {
     }
 };
 
+// Declare the latch before the rig and the guard after it. On assertion unwind, the held worker
+// can then return before the rig joins it, with the latch alive for the whole join.
+struct ReleaseLatchOnExit {
+    Latch& latch;
+    ~ReleaseLatchOnExit() { latch.release(); }
+};
+
 // Fails the test case unless fn throws an AlpacaException with expected_code.
 // A bare CHECK_THROWS_AS(..., AlpacaException) passes for any code.
 inline void require_alpaca_error(const std::function<void()>& fn, int expected_code) {
