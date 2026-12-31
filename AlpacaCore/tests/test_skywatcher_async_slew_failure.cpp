@@ -1474,8 +1474,60 @@ TEST_CASE("SkyWatcher async - a Park whose AbortSlew stop failed is still stoppe
     CHECK(mount.stop_count(2) >= dec_stops + 2);  // AbortSlew and the cancelled body both sent Dec its stop
     CHECK_FALSE(mount.axis_running(1));
     CHECK_FALSE(mount.axis_running(2));
-    CHECK(read_slewing(*driver) == SlewingRead::False);
+    // The stop check holds Slewing until it has seen both axes at rest (#3921).
+    CHECK(run_clock_until(
+        clock, [&] { return read_slewing(*driver) == SlewingRead::False; }, std::chrono::milliseconds(3000)));
     CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
+// #4057: the body of a goto past its deadline starts its stop check with no driver lock held, so a client's whole
+// AbortSlew, with the start of its own check, can run first. The older check must not take the place of the newer one:
+// it ends at once, and then nobody stops Dec, which ignored both stops, or ends the watch that holds Slewing true.
+TEST_CASE("SkyWatcher async - an AbortSlew before the stop check of a timed-out goto keeps its own check (#4057)",
+          "[skywatcher][async][abort][slewfailure][goto-safety]") {
+    std::atomic<int> live{0};  // the slew bodies that have not ended; both outlive the driver
+    alpacacore::test::Latch older_held;
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    sw::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        live.fetch_add(1);
+        return std::thread([&live, body = std::move(body)] {
+            body();
+            live.fetch_sub(1);
+        });
+    });
+    std::atomic<int> starts{0};
+    std::atomic<bool> in_gap{false};
+    sw::set_stop_check_before_start_hook_for_testing(*driver, [&] {
+        if (starts.fetch_add(1) != 0) return;  // only the goto body's start, the older one, waits here
+        in_gap.store(true);
+        older_held.block();
+    });
+    driver->set_tracking(true);  // equatorial slews need Tracking (open-astro#1274)
+    const double lst = driver->get_sidereal_time();
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(std::fmod(lst - 5.0 + 24.0, 24.0), 20.0));
+    REQUIRE(run_clock_until(clock, [&] { return mount.frames_seen('J') >= 2; }, std::chrono::milliseconds(10000)));
+    // Dec stalls in goto mode, and the board ignores the deadline's ":L" and the one of the AbortSlew below.
+    mount.set_axis_running(2, true, /*speed_mode=*/false);
+    mount.ignore_instant_stops(2, 2);
+    const int stops_before = mount.stop_count(2);
+    const bool reached = run_clock_until(clock, [&] { return in_gap.load(); }, std::chrono::milliseconds(200000));
+    CHECK(reached);
+    CHECK_NOTHROW(driver->abort_slew());
+    CHECK(starts.load() == 2);  // the AbortSlew started its own check inside the gap
+    CHECK(mount.stop_count(2) - stops_before == 2);
+    CHECK(read_slewing(*driver) == SlewingRead::True);  // Dec runs on
+    older_held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return live.load() == 0; }, std::chrono::seconds(10)));
+
+    CHECK(run_clock_until(
+        clock, [&] { return read_slewing(*driver) == SlewingRead::False; }, std::chrono::milliseconds(10000)));
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(mount.stop_count(2) - stops_before == 3);  // the AbortSlew's check sent the stop again
+    sw::set_stop_check_before_start_hook_for_testing(*driver, {});
     driver->set_connected(false);
 }
 

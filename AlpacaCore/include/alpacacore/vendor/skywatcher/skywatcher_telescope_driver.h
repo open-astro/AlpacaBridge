@@ -270,6 +270,10 @@ void set_stopped_body_wake_hook_for_testing(TelescopeDriver& driver, std::functi
 /// (#2889). Pass an empty function to clear it.
 void set_slots_cancelled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
+/// Test seam: `hook` runs on the thread that starts the AbortSlew stop check, before it takes a lock, so a case can
+/// run a whole newer AbortSlew there (#4057). Pass an empty function to clear it.
+void set_stop_check_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
 /// Endpoint resolved at connect time by `connection_resolver` (#659); the
 /// auto-detect factory below wraps it, tests inject a fake's endpoint.
 std::unique_ptr<TelescopeDriver> create_skywatcher_telescope_deferred(
