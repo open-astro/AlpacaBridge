@@ -197,7 +197,8 @@ struct SiteInfo {
  *
  * There is one link per process. Each driver has a wrapper object of its own on it, which knows the session that its
  * connect() opened (util::SharedLink, #3906): once another object has connected, its exchanges fail with NotConnected,
- * its disconnect() and lose_link() do nothing, link_alive() is false and link_fault() keeps its own reason.
+ * its disconnect() and lose_link() do nothing, link_alive() is false and link_fault() keeps its own reason
+ * until the link of a second object is lost too (one fault text per link), then it is empty.
  */
 class iOptronProtocolWrapper {
 public:
