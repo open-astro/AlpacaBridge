@@ -178,10 +178,10 @@ std::vector<DeviceKey> creatable_keys(const Factories& factories, std::vector<De
 }
 
 // The vendors with a callable lister, in registration order. By value as creatable_keys() is.
-template <typename Listers>
-std::vector<std::string> vendors_with_lister(const Listers& listers, std::vector<std::string> vendors = {}) {
+std::vector<std::string> vendors_with_lister(std::span<const DeviceCatalog::CameraRegistration> listers,
+                                             std::vector<std::string> vendors = {}) {
     for (const auto& entry : listers) {
-        if (entry.second) vendors.push_back(entry.first);
+        if (entry.list) vendors.push_back(entry.vendor);
     }
     return vendors;
 }
@@ -349,19 +349,20 @@ std::optional<std::vector<util::ThermalCameraCandidate>> DeviceCatalog::list_the
     return std::nullopt;
 }
 
-void DeviceCatalog::add_camera_lister(std::string vendor, CameraLister lister) {
+void DeviceCatalog::add_camera_lister(std::string vendor, CameraLister lister, CameraListingPolicy policy) {
     for (auto& entry : camera_listers_) {
-        if (entry.first == vendor) {
-            entry.second = std::move(lister);
+        if (entry.vendor == vendor) {
+            entry.list = std::move(lister);
+            entry.policy = std::move(policy);
             return;
         }
     }
-    camera_listers_.emplace_back(std::move(vendor), std::move(lister));
+    camera_listers_.push_back({std::move(vendor), std::move(lister), std::move(policy)});
 }
 
 std::optional<std::vector<AttachedCamera>> DeviceCatalog::list_cameras(std::string_view vendor) const {
     for (const auto& entry : camera_listers_) {
-        if (entry.first == vendor && entry.second) return entry.second();
+        if (entry.vendor == vendor && entry.list) return entry.list();
     }
     return std::nullopt;
 }

@@ -24,16 +24,18 @@
 namespace alpacacore::catalog {
 
 void register_playerone_camera_lister(DeviceCatalog& catalog, vendor::playerone::PlayerOneSDK& sdk) {
-    catalog.add_camera_lister("playerone", [&sdk] {
-        // Index is the position cameraIndex selects (the driver's cameras[cameraIndex]), not the SDK slot: the
-        // wrapper skips a slot it cannot read.
-        const auto found = sdk.enumerate_cameras();
-        std::vector<AttachedCamera> cameras;
-        for (std::size_t i = 0; i < found.size(); ++i) {
-            cameras.push_back({static_cast<int>(i), found[i].name, found[i].serial_number, false, "ioptron", true});
-        }
-        return cameras;
-    });
+    catalog.add_camera_lister("playerone",
+                              [&sdk] {
+                                  // Index is the position cameraIndex selects (the driver's cameras[cameraIndex]), not
+                                  // the SDK slot: the wrapper skips a slot it cannot read.
+                                  const auto found = sdk.enumerate_cameras();
+                                  std::vector<AttachedCamera> cameras;
+                                  for (std::size_t i = 0; i < found.size(); ++i) {
+                                      cameras.push_back({static_cast<int>(i), found[i].name, found[i].serial_number});
+                                  }
+                                  return cameras;
+                              },
+                              {.unpinned = UnpinnedCamera::ByIndex, .alternate_vendor = "ioptron"});
 }
 
 }  // namespace alpacacore::catalog

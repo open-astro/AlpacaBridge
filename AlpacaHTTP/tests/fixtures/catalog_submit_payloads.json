@@ -75,7 +75,7 @@
   },
   "ioptron/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "ioptron", "connectionType": null, "cameraIndex": 0},
-    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "ioptron", "connectionType": null, "cameraIndex": 27, "serialNumber": "Example"}
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "ioptron", "connectionType": null, "cameraIndex": 27, "serialNumber": "  Example  "}
   },
   "ioptron/filterwheel": {
     "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "auto", "model": "iefw15", "filterwheelIndex": 0},
@@ -144,7 +144,7 @@
   },
   "playerone/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "cameraIndex": 0},
-    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "cameraIndex": 27.5, "serialNumber": "Example"}
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "cameraIndex": 27.5, "serialNumber": "  Example  "}
   },
   "playerone/filterwheel": {
     "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "filterwheelIndex": 0},

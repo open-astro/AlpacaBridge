@@ -47,10 +47,13 @@ struct AttachedCamera {
     // Only an open camera answers its serial and the lister opens none (ToupTek), so `serial` is set for a camera
     // this server has open and empty for every other one, whatever serial that one has (#4138).
     bool serial_needs_open = false;
-    // An OEM camera entry can share this same enumeration without a second scan.
-    std::string_view alternate_vendor{};
-    // A vendor that can resolve by model or SDK id alone cannot infer the device from an unbound index.
-    bool binds_unpinned_by_index = false;
+};
+
+enum class UnpinnedCamera { DescriptorDefault, ByIndex };
+
+struct CameraListingPolicy {
+    UnpinnedCamera unpinned = UnpinnedCamera::DescriptorDefault;
+    std::string alternate_vendor{};  // OEM entries sharing this SDK listing
 };
 
 // A USB-serial adapter a catalog entry can appear as (#2312), for the
@@ -146,7 +149,13 @@ public:
     // camera picker (#1970). Same contract as a thermal lister: talks to the SDK,
     // may open cameras, may throw, registered only when the vendor is built.
     using CameraLister = std::function<std::vector<AttachedCamera>()>;
-    void add_camera_lister(std::string vendor, CameraLister lister);  // replaces the vendor's
+    struct CameraRegistration {
+        std::string vendor;
+        CameraLister list;
+        CameraListingPolicy policy;
+    };
+    void add_camera_lister(std::string vendor, CameraLister lister, CameraListingPolicy policy = {});
+    std::span<const CameraRegistration> camera_listers() const { return camera_listers_; }
     // nullopt when no lister is registered for the vendor; otherwise the lister's result.
     std::optional<std::vector<AttachedCamera>> list_cameras(std::string_view vendor) const;
     // The vendors with a camera lister, in registration order (attacheddevices, #2312).
@@ -178,7 +187,7 @@ private:
     std::vector<Schema> schemas_;
     std::vector<Factory> factories_;
     std::vector<std::pair<std::string, ThermalCameraLister>> thermal_camera_listers_;
-    std::vector<std::pair<std::string, CameraLister>> camera_listers_;
+    std::vector<CameraRegistration> camera_listers_;
     std::vector<UsbSerialIdentity> usb_serial_identities_;
     std::vector<std::pair<DeviceKey, HidLister>> hid_listers_;
     std::vector<std::pair<std::string, NetworkAdapterFinder>> network_adapter_finders_;
