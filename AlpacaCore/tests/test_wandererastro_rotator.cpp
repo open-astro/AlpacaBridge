@@ -2722,6 +2722,7 @@ TEST_CASE("WandererAstro Rotator Driver - Reverse mirrors the angle and cannot a
     // Laps with a Reverse between them: the unit's own flag is never sent, so its count stays the twist.
     for (const bool reverse : {false, true, false, true}) {
         driver->set_reverse(reverse);
+        CHECK(driver->get_reverse() == reverse);
         for (const double target : {120.0, 240.0, 0.0}) {
             driver->move_mechanical(target);
             wait_rotator_idle(*driver);

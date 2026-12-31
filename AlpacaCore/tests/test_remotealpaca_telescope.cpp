@@ -2419,21 +2419,23 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - the emergency stop of a cap that c
 // refused may still run, so it is this server's in the new session too.
 TEST_CASE("Remote Alpaca Telescope link loss - an axis whose relink stops are refused stays this server's",
           "[remotealpaca][telescope][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
     StopFaults stops;
     Rig rig;
     stops.install(rig);
     rig.connect();
-    rig.driver->move_axis(1, 2.0);
+    rig.driver->move_axis(axis, 2.0);
     rig.lose();
     stops.mode = StopFaults::Mode::Refused;
     SECTION("AbortSlew and MoveAxis(axis, 0) refused: the removal stops that axis") {
         stops.aborts = true;
         rig.connect();
-        REQUIRE(rig.upstream.axis_moving(1));
+        REQUIRE(rig.upstream.axis_moving(axis));
         stops.mode = StopFaults::Mode::Taken;
         const std::size_t from = rig.upstream.puts().size();
         rig.driver.reset();
-        CHECK(rig.puts_from(from) == std::vector<std::string>{"moveaxis 1 0"});
+        CHECK(rig.puts_from(from) == std::vector<std::string>{"moveaxis " + std::to_string(axis) + " 0"});
     }
     SECTION("AbortSlew taken: it stopped every axis") {
         rig.connect();
@@ -2442,12 +2444,14 @@ TEST_CASE("Remote Alpaca Telescope link loss - an axis whose relink stops are re
         rig.driver.reset();
         CHECK(rig.puts_from(from).empty());
     }
-    CHECK_FALSE(rig.upstream.axis_moving(1));
+    CHECK_FALSE(rig.upstream.axis_moving(axis));
 }
 
 // #4022: the axis of the test above has the normal MoveAxis limit in the new session.
 TEST_CASE("Remote Alpaca Telescope link loss - an axis whose relink stops are refused is stopped at the MoveAxis limit",
           "[remotealpaca][telescope][goto-safety][move-axis-lease]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
     StopFaults stops;
     Rig rig;
     stops.install(rig);
@@ -2455,8 +2459,8 @@ TEST_CASE("Remote Alpaca Telescope link loss - an axis whose relink stops are re
     rig.connect();
     auto& t = *rig.driver;
     auto& book = t.move_axis_leases();
-    t.move_axis(1, 2.0);
-    book.note_move_axis("client-1", 1, 2.0, std::chrono::steady_clock::now(), book.generation());
+    t.move_axis(axis, 2.0);
+    book.note_move_axis("client-1", axis, 2.0, std::chrono::steady_clock::now(), book.generation());
     rig.lose();
     stops.mode = StopFaults::Mode::Refused;
     stops.aborts = true;
@@ -2471,7 +2475,7 @@ TEST_CASE("Remote Alpaca Telescope link loss - an axis whose relink stops are re
         const std::size_t from = rig.upstream.puts().size();
         run_to_cap(rig);
         CHECK(stop_steps_until_raised(rig, 40) >= 0);
-        CHECK(rig.puts_from(from) == Puts{"moveaxis 1 0"});
+        CHECK(rig.puts_from(from) == Puts{"moveaxis " + std::to_string(axis) + " 0"});
         CHECK_FALSE(book.move_axis_running());
     }
     SECTION("a limit that cannot start fails the Connect, and the next one sends the stops again") {
@@ -2498,7 +2502,7 @@ TEST_CASE("Remote Alpaca Telescope link loss - an axis whose relink stops are re
         CHECK(rig.puts_from(from) == relink);
         CHECK_FALSE(book.move_axis_running());
     }
-    CHECK_FALSE(rig.upstream.axis_moving(1));
+    CHECK_FALSE(rig.upstream.axis_moving(axis));
 }
 
 // Another client of the upstream stops the mount and parks it. A parked upstream refuses every stop (0x408).
@@ -2643,6 +2647,29 @@ TEST_CASE("Remote Alpaca Telescope link loss - an axis a relink stop ended is no
     REQUIRE_FALSE(rig.upstream.axis_moving(0));
     stops.mode = StopFaults::Mode::Refused;
     stops.aborts = true;
+    rig.connect();
+    stops.mode = StopFaults::Mode::Taken;
+    const std::size_t from = rig.upstream.puts().size();
+    rig.driver.reset();
+    CHECK(rig.puts_from(from).empty());
+}
+
+// A stop refused at a Disconnect owes no relink stop, so that jog is over with its session. A GoTo lost in the next
+// session owes its own stop, and must not bring the old axis back when that stop is refused.
+TEST_CASE("Remote Alpaca Telescope link loss - a jog of an earlier session is no jog after the next refused stops",
+          "[remotealpaca][telescope][goto-safety]") {
+    StopFaults stops;
+    Rig rig;
+    stops.install(rig);
+    rig.upstream.hold_motion(true);
+    rig.connect();
+    rig.driver->move_axis(1, 2.0);
+    stops.mode = StopFaults::Mode::Refused;
+    stops.aborts = true;
+    rig.driver->set_connected(false);
+    rig.connect();
+    rig.driver->slew_to_coordinates_async(10.0, 10.0);
+    rig.lose();
     rig.connect();
     stops.mode = StopFaults::Mode::Taken;
     const std::size_t from = rig.upstream.puts().size();

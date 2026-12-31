@@ -3617,6 +3617,45 @@ TEST_CASE("QHY Camera Driver - a stop between the last exposure poll and the rea
     CHECK(fake.call_count("get_single_frame") == 0);
 }
 
+// Falsified by: qhy_camera_driver.cpp run_exposure() asking only the session's stop reason before the read, not the
+// stop the abort has recorded: the abort's cancel finds no read, and the read then blocks with no frame coming.
+TEST_CASE("QHY Camera Driver - an AbortExposure still inside its SDK cancel keeps the readout from starting",
+          "[qhy][camera][unit][taskclock][issue3910]") {
+    // Holds the abort's cancel before the decorator's cancel lock, so the body's own cancel can pass it.
+    struct HeldCancelSDK : LockedQHYSDK {
+        using LockedQHYSDK::LockedQHYSDK;
+        SdkGate gate;
+        std::atomic<bool> first{true};
+        void cancel_exposure(const std::string& id) override {
+            if (first.exchange(false)) gate.hold();
+            LockedQHYSDK::cancel_exposure(id);
+        }
+    };
+    FakeTaskClock clock;
+    SdkGate read;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    read.arm(fake, "wait for get_single_frame");
+    HeldCancelSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &read};
+    driver->set_connected(true);
+    driver->start_exposure(0.05, true);
+    REQUIRE(wait_until([&] { return read.entered.load(); }));
+
+    std::thread aborter([&] { driver->abort_exposure(); });
+    JoinPumped joiner{clock, aborter, &sdk.gate};
+    REQUIRE(wait_until([&] { return sdk.gate.entered.load(); }));
+    read.release = true;
+    // The body gives the read up and sends its own cancel while the abort's is still in the SDK.
+    CHECK(wait_until([&] { return fake.call_count("cancel_exposure") == 1; }));
+    CHECK(fake.call_count("get_single_frame") == 0);
+    sdk.gate.release = true;
+    aborter.join();
+    CHECK_FALSE(driver->get_image_ready());
+    disconnect_stepping(clock, *driver);
+}
+
 // Falsified by: qhy_camera_driver.cpp start_exposure() not calling set_single_frame_timeout(), or
 // single_frame_timeout_ms() leaving the exposure, the watchdog margin or the slow-mode allowance out.
 TEST_CASE("QHY Camera Driver - StartExposure bounds the SDK's frame read past the driver's own deadline",
@@ -5110,6 +5149,40 @@ TEST_CASE("QHY Camera Driver - CoolerOn raises a CoolerOn=false the camera refus
         driver->set_connected(true);
         CHECK_FALSE(driver->get_cooler_on());
     }
+    disconnect_stepping(clock, *driver);
+}
+
+// Falsified by: qhy_camera_driver.cpp start_cooler_off_worker() retire() not taking the request lock: the next
+// CoolerOn=false joins the worker that has given up, and the cooler stays on.
+TEST_CASE("QHY Camera Driver - a CoolerOn=false while a failed one is still ending gets its own worker",
+          "[qhy][camera][unit][cooler-exception][issue3911]") {
+    FakeTaskClock clock;
+    SdkGate ending;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    CoolerReviewSDK sdk(fake);
+    sdk.throw_pwm = 3;
+    sdk.pwm_error = AlpacaError::DriverException;
+    sdk.off_release_gate = &ending;
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver, &ending};
+    driver->set_connected(true);
+    driver->set_cooler_on(false);
+    pump_until(clock, [&] { return ending.entered.load(); });
+    REQUIRE(ending.entered.load());
+
+    std::atomic<bool> accepted{false};
+    std::thread caller([&] {
+        driver->set_cooler_on(false);
+        accepted = true;
+    });
+    JoinPumped joiner{clock, caller, &ending};
+    // The write waits for the old worker to end; one that does not wait returns well within this time.
+    CHECK_FALSE(wait_until([&] { return accepted.load(); }, milliseconds(200)));
+    ending.release = true;
+    pump_until(clock, [&] { return sdk.pwm_off_writes.load() == 1; });
+    CHECK(sdk.pwm_off_writes.load() == 1);
+    CHECK_FALSE(driver->get_cooler_on());
+    caller.join();
     disconnect_stepping(clock, *driver);
 }
 

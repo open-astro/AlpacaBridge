@@ -2819,7 +2819,7 @@ void fail_stop_by_send_fault(HandsetRig& rig, const std::string& site) {
     rig.clock.set_track_task_starts(true);  // no step runs ahead of a body on its first exchanges
     auto& d = *rig.driver;
     SynScanLogLines log;
-    if (site == "Unpark") {
+    if (site == "Unpark" || site == "a Park past its deadline") {
         start_endless(rig, [&] { d.park(); });
     } else if (site == "a GOTO past its deadline" || site == "a refused slew start" ||
                site == "an AbortSlew whose stop check did not start") {
@@ -2846,6 +2846,8 @@ void fail_stop_by_send_fault(HandsetRig& rig, const std::string& site) {
             step_until(rig, [&] { return log.count("GOTO not confirmed") > 0; });
         } else if (site == "a GOTO past its deadline") {
             step_until(rig, [&] { return log.count("stop after slew timeout failed") > 0; }, std::chrono::seconds(1));
+        } else if (site == "a Park past its deadline") {
+            step_until(rig, [&] { return log.count("stop after park failure failed") > 0; }, std::chrono::seconds(1));
         } else {
             ss::seams_for_testing(d).slew_spawn.set([](std::function<void()>) -> std::thread {
                 throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
@@ -2998,7 +3000,7 @@ TEST_CASE("SynScan Link - polls that read the mount still do not clear a stop th
     auto& d = *rig.driver;
     d.set_tracking(true);
     const std::string site = GENERATE(as<std::string>{}, "Unpark", "AbortSlew send", "an unstarted GOTO",
-                                      "a GOTO past its deadline", "a refused slew start");
+                                      "a GOTO past its deadline", "a Park past its deadline", "a refused slew start");
     const bool sent_later = GENERATE(false, true);
     INFO(site << (sent_later ? ", then an AbortSlew that goes out" : ""));
     fail_stop_by_send_fault(rig, site);
@@ -3011,6 +3013,88 @@ TEST_CASE("SynScan Link - polls that read the mount still do not clear a stop th
     }
     REQUIRE(d.get_connected());
     check_stop_owed_after_loss(rig, !sent_later);
+}
+
+// The other half of #3905: the stop went out and the mount ran on, so the check failed. Polls that read it at rest
+// clear it.
+TEST_CASE("SynScan Link - polls that read the mount still clear a stop that went out and was not verified",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    const std::string site = GENERATE(as<std::string>{}, "Unpark", "a GOTO past its deadline", "a refused slew start");
+    INFO(site);
+    {
+        SynScanLogLines log;
+        start_endless(rig, [&] { site == "Unpark" ? d.park() : d.slew_to_coordinates_async(2.0, 46.0); });
+        ss::set_status_poll_paused_for_testing(d, true);
+        rig.handset.ignore_cancels.store(100);
+        if (site == "Unpark") {
+            alpacacore::test::call_stepping(rig.clock, [&] { CHECK_THROWS(d.unpark()); });
+        } else if (site == "a refused slew start") {
+            ss::seams_for_testing(d).slew_spawn.set([](std::function<void()>) -> std::thread {
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            });
+            alpacacore::test::call_stepping(rig.clock, [&] { CHECK_THROWS(d.slew_to_coordinates_async(6.5, 25.0)); });
+            ss::seams_for_testing(d).slew_spawn.set(kRealSpawn);
+        } else {
+            step_until(rig, [&] { return log.count("stop after slew timeout failed") > 0; }, std::chrono::seconds(1));
+        }
+        rig.handset.ignore_cancels.store(0);
+    }
+    rig.handset.goto_seen.store(false);  // L reads 0: the mount has stopped by now
+    poll_twice(rig);
+    REQUIRE(d.get_connected());
+    check_stop_owed_after_loss(rig, false);
+}
+
+TEST_CASE("SynScan AbortSlew - a stop at rest that cannot be sent sends no tracking restore",
+          "[synscan][telescope][unit][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    ss::set_status_poll_paused_for_testing(d, true);
+    const int modes = rig.handset.command_count('T');
+    {
+        const SendFault fault(is_stop);
+        CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) == alpacacore::AlpacaError::DriverException);
+    }
+    CHECK(rig.handset.command_count('T') == modes);
+}
+
+TEST_CASE("SynScan disconnect - the MoveAxis stop with tracking off writes no tracking mode",
+          "[synscan][telescope][unit][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(false);
+    d.move_axis(0, 1.0);
+    const int modes = rig.handset.command_count('T');
+    const int stops = rig.handset.command_count('P');
+    d.set_connected(false);
+    CHECK(rig.handset.command_count('P') > stops);
+    CHECK(rig.handset.command_count('T') == modes);
+}
+
+TEST_CASE("SynScan disconnect - an RA stop that is not answered does not keep the Dec stop back",
+          "[synscan][telescope][unit][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.move_axis(0, 1.0);
+    d.move_axis(1, 1.0);
+    ss::set_status_poll_paused_for_testing(d, true);
+    std::atomic<int> dec_stops{0};
+    {
+        const std::lock_guard<std::mutex> lock(rig.handset.before_reply_mutex);
+        rig.handset.before_reply = [&](const std::string& c) {  // called for a silent handset too
+            // A chunk can hold more than one command: a silent handset paces nothing.
+            if (c.find(std::string("\x03\x11\x06\0\0", 5)) != std::string::npos) ++dec_stops;
+        };
+    }
+    rig.handset.silent.store(true);
+    d.set_connected(false);
+    CHECK(alpacacore::test::wait_until([&] { return dec_stops.load() > 0; }));
+    const std::lock_guard<std::mutex> lock(rig.handset.before_reply_mutex);
+    rig.handset.before_reply = {};
 }
 
 // #4029: the next AbortSlew finds nothing moving, but the failed stop before it was for a motion, and no check ran.

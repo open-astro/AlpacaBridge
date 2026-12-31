@@ -2242,6 +2242,29 @@ TEST_CASE("Gemini PDH Protocol Wrapper - a status request that fails to send lea
     wrapper.disconnect();
 }
 
+TEST_CASE("Gemini PDH Protocol Wrapper - a frame that lands is no longer due and one not answered stays due",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    const auto landed = [&](std::uint64_t frame) {
+        return wait_until([&] { return wrapper.get_state().frame_number >= frame; }, std::chrono::seconds(15));
+    };
+    const auto first = wrapper.get_state().frame_number;
+    REQUIRE(wrapper.get_state().frames_due == 0);
+    wrapper.request_status();
+    REQUIRE(landed(first + 1));
+    CHECK(wrapper.get_state().frames_due == 0);
+    REQUIRE(landed(first + 2));  // the answer to the wrapper's own poll
+    CHECK(wrapper.get_state().frames_due == 0);
+
+    hub.set_muted(true);
+    REQUIRE(wait_until([&] { return wrapper.get_state().frames_due == 1; }, std::chrono::seconds(15)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(wrapper.get_state().frames_due == 1);  // the poll went out, so its answer is still due
+    wrapper.disconnect();
+}
+
 TEST_CASE("Gemini PDH Protocol Wrapper - a port the reader released before the version request fails the connect",
           "[gemini][switch][unit][fake][link-lost]") {
     FakeGeminiPdh hub;

@@ -1218,6 +1218,7 @@ TEST_CASE("ZWO telescope clock - a sync refused twice falls back to :CM after a 
     REQUIRE(ready(sync, kReal));
     sync.get();
     CHECK(rig.mount.count(":CM") == 1);
+    CHECK(rig.mount.count(":Q") == 2);  // one stop before each new try
 }
 
 TEST_CASE("ZWO last-resort Sync fences an older GOTO and serializes its target writes",
@@ -3894,4 +3895,139 @@ TEST_CASE(
     const auto sent = rig.mount.commands();
     const auto first = sent.begin() + static_cast<std::ptrdiff_t>(before);
     CHECK(std::find(first, sent.end(), ":Q") != sent.end());
+}
+
+// Falsified by: zwo_telescope_driver.cpp end_caps() cancelling the time limit of both axes.
+TEST_CASE("ZWO telescope clock - a MoveAxis stop on one axis leaves the other axis its time limit (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    const int stopped = GENERATE(0, 1);
+    CAPTURE(stopped);
+    Rig rig;
+    rig.connect();
+    rig.driver->move_axis(stopped, 1.0);
+    rig.driver->move_axis(1 - stopped, 1.0);
+    rig.driver->move_axis(stopped, 0.0);
+    REQUIRE(rig.mount.jogging());
+    for (int n = 0; n < 62 && rig.mount.jogging(); ++n) rig.advance(1s);
+    CHECK_FALSE(rig.mount.jogging());
+}
+
+// Falsified by: zwo_telescope_driver.cpp slew_to_target() without its wait_for_slew().
+TEST_CASE("ZWO telescope clock - SlewToTarget returns only once the mount is there", "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(10s);
+    rig.driver->set_target_right_ascension(6.0);
+    rig.driver->set_target_declination(30.0);
+    auto& slew = rig.call([&] { rig.driver->slew_to_target(); });
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    CHECK_FALSE(ready(slew));
+    REQUIRE(rig.mount.slewing());
+    rig.advance_until([&] { return ready(slew, 0ms); }, 250ms, 30s);
+    REQUIRE(ready(slew, kReal));
+    CHECK_NOTHROW(slew.get());
+    CHECK_FALSE(rig.mount.slewing());
+}
+
+// Falsified by: zwo_telescope_driver.cpp stop_motion_before_close() counting only the jogs whose MoveAxis has returned.
+TEST_CASE("ZWO telescope clock - a Disconnect stops a MoveAxis that was sent and has not returned (#3904)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    Rig rig;
+    alpacacore::test::Latch sent;
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view step) {
+        if (step == "MoveAxis sent") sent.block();
+    });
+    rig.connect();
+    auto& jog = rig.call([&] { rig.driver->move_axis(axis, 1.0); });
+    REQUIRE(sent.wait_entered());
+    REQUIRE(rig.mount.jogging());
+    auto& disconnect = rig.call([&] { rig.driver->set_connected(false); });
+    CHECK(rig.mount.wait_for_count(axis == 0 ? ":Qe" : ":Qn", 1, kReal));
+    CHECK(alpacacore::test::wait_until([&] { return !rig.mount.jogging(); }, kReal));
+    sent.release();
+    REQUIRE(ready(jog, kReal));
+    REQUIRE(ready(disconnect, kReal));
+}
+
+// Falsified by: zwo_telescope_driver.cpp stop_motion_before_close() without its owe(): the mount ignored the limit's
+// stops and can ignore the last one too.
+TEST_CASE(
+    "ZWO telescope clock - a Disconnect after a MoveAxis limit whose stop the mount ignored owes the stop (#4029)",
+    "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_tracking(false);
+    rig.driver->move_axis(0, 1.0);
+    rig.mount.set_ignore_axis_stops(true);
+    rig.mount.ignore_stops(100);
+    for (int n = 0; n < 62 && rig.mount.count(":Qe") == 0; ++n) rig.advance(1s);
+    REQUIRE(rig.mount.wait_for_count(":Qe", 1, kReal));
+    REQUIRE(rig.mount.jogging());
+    auto& disconnect = rig.call([&] { rig.driver->set_connected(false); });
+    rig.advance_until([&] { return ready(disconnect, 0ms); }, 250ms, 30s);
+    REQUIRE(ready(disconnect, kReal));
+    REQUIRE(rig.mount.jogging());
+    rig.mount.set_ignore_axis_stops(false);
+    rig.mount.ignore_stops(0);
+    rig.connect();
+    CHECK(alpacacore::test::wait_until([&] { return !rig.mount.jogging(); }, kReal));
+}
+
+// Falsified by: zwo_telescope_driver.cpp abort_slew() without its owe(): neither the AbortSlew nor the Disconnect
+// reached the mount, and the GOTO runs on after the next Connect.
+TEST_CASE("ZWO telescope clock - an AbortSlew and a Disconnect that cannot be sent leave the stop to the next Connect",
+          "[zwo][telescope][unit][clock][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(60s);
+    rig.driver->slew_to_coordinates_async(6.0, 30.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    REQUIRE(rig.mount.slewing());
+    {
+        const alpacacore::test::FailedZwoSend fail(":Q#");
+        CHECK(alpacacore::test::error_code_of([&] { rig.driver->abort_slew(); }) != 0);
+        rig.driver->set_connected(false);
+    }
+    REQUIRE(rig.mount.slewing());
+    rig.connect();
+    CHECK(rig.mount.wait_for_count(":Q", 1, kReal));
+    CHECK_FALSE(rig.mount.slewing());
+}
+
+// Falsified by: zwo_telescope_driver.cpp sync last resort without its end_jogs_sync_stopped(): the second stop ended
+// the jog, and Slewing stays true.
+TEST_CASE("ZWO telescope clock - the second stop of a Sync ends a MoveAxis that its first stop did not (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.mount.set_position(12.0, 45.0);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.mount.override_reply(":SMMC", "e4", 2);  // the mount refuses a Sync while it moves
+    rig.mount.ignore_stops(1);
+    auto& sync = rig.call_on_clock([&] { rig.driver->sync_to_coordinates(12.0, 46.0); });
+    rig.advance_until([&] { return ready(sync, 0ms); }, 200ms, 5s);
+    REQUIRE(ready(sync, kReal));
+    sync.get();
+    REQUIRE(rig.mount.count(":Q") == 2);
+    REQUIRE_FALSE(rig.mount.jogging());
+    rig.advance(250ms);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// Falsified by: zwo_telescope_driver.cpp start_slew_to_coordinates() without its gate: the slew is refused later, after
+// it has replaced the target.
+TEST_CASE("ZWO telescope clock - a slew refused with Tracking off keeps the target", "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_target_right_ascension(5.0);
+    rig.driver->set_target_declination(10.0);
+    rig.driver->set_tracking(false);
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->slew_to_coordinates_async(6.0, 30.0); }) ==
+          AlpacaError::InvalidOperation);
+    CHECK(rig.driver->get_target_right_ascension() == 5.0);
+    CHECK(rig.driver->get_target_declination() == 10.0);
 }

@@ -470,6 +470,7 @@ jobs:
             scope: 'vendors/gemini/gemini_pdh_switch_driver[.]cpp$'
             option: GEMINI
             packages: ""
+            libstdcxx_assertions: true
             mutant_timeout_ms: 1200000
             minutes: 360
           # Run 47633472569: 174 of 295 mutants in 341 minutes, 0.51 per minute; two shards of about 148, estimated at 4.8 hours.

@@ -1076,6 +1076,17 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a wheel that turns after the open d
     CHECK(wheel.driver->get_position() == 0);
 }
 
+// Only a wheel that turns on its own after the open holds a move: one that replaces the driver's own move goes out at
+// once.
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a move that replaces one in flight is sent at once",
+          "[touptek][filterwheel][unit][taskclock]") {
+    ConnectedAfw wheel;
+    wheel.driver->set_position(2);
+    REQUIRE(wheel.fake.call_count("set_filter_wheel_position") == 1);
+    wheel.driver->set_position(3);
+    CHECK(wheel.fake.call_count("set_filter_wheel_position") == 2);
+}
+
 TEST_CASE("ToupTek AFW Filter Wheel Driver - a move sent while the wheel turns after the open is held until it settles",
           "[touptek][filterwheel][unit][taskclock][open-turn]") {
     // The turn outlasts the 6 s open settle, so only the turn itself can hold the move.

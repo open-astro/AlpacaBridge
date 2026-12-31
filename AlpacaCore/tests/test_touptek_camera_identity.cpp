@@ -305,9 +305,23 @@ TEST_CASE("ToupTek thermal switch - Auto or a camera with no serial number store
         index = 1;
         rig.fake.serials["id-main"] = "";
     }
+    SECTION("a serial number that names no camera") {
+        index = 1;
+        rig.fake.serials["id-main"] = "0000";
+    }
     auto heater = rig.bind(kSwitch, thermal_config(index));
     heater->set_connected(true);
     CHECK(rig.stored.empty());
+}
+
+TEST_CASE("ToupTek thermal switch - an entry for camera index 0 stores its serial number",
+          "[touptek][switch][unit][fakesdk]") {
+    Rig rig;
+    rig.swap_order();  // the camera with a heater is the first one
+    auto heater = rig.bind(kSwitch, thermal_config(0));
+    heater->set_connected(true);
+    REQUIRE(rig.stored.size() == 1);
+    CHECK(text(rig.stored.front(), "serialNumber") == "TPMAIN22");
 }
 
 TEST_CASE("ToupTek thermal switch - a serial number that could not be saved is saved by the next connect",
