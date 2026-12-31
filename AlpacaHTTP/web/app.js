@@ -424,7 +424,7 @@ function applyCameraEdit(edit, device, uniqueId, fields, values) {
     // Both manual and catalog controls can supply a zero default for a blank.
     // During repair only an explicit index may select the first camera.
     if (device.deviceType === 'camera' && device.vendor === vendor && vendor !== 'zwo' &&
-        (edit.original.damagedSerial || (cameraIndex !== undefined &&
+        (serialNumber || edit.original.damagedSerial || (cameraIndex !== undefined &&
             (!Number.isInteger(cameraIndex) || cameraIndex < 0 || cameraIndex > 2147483647)))) {
         const control = fields.find(field => field.configKey === 'cameraIndex');
         if (control && !String(values[control.id] ?? '').trim()) delete device.cameraIndex;
