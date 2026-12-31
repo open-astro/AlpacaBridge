@@ -362,26 +362,38 @@ nlohmann::json describe_json(const alpacacore::catalog::DeviceCatalog& catalog) 
     return out;
 }
 
-void prepare_edit(const nlohmann::json& expected, const nlohmann::json* saved, nlohmann::json& config) {
+void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohmann::json& expected,
+                  const nlohmann::json* saved, nlohmann::json& config) {
     if (get_string(expected, "deviceType") != "camera" || !has_value(expected, "serialNumber")) return;
     const auto serial = get_string(expected, "serialNumber");
     const auto id = get_string(expected, "uniqueId");
     const auto vendor = get_string(expected, "vendor");
-    // Before the first connection, the index is the only selector. Two tabs
-    // can select different cameras without changing the slot's UniqueID.
+    const auto stored_vendor = saved ? get_string(*saved, "vendor") : std::string{};
+    const alpacacore::catalog::DeviceKey key{stored_vendor, alpacacore::DeviceType::Camera};
+    const auto view = catalog.describe(key);
+    // Before the first connection the SDK ID or index selects the camera. Their
+    // defaults differ by vendor, and a slot keeps its UniqueID across edits.
+    const auto changed = [&](const alpacacore::catalog::FieldRef& field) {
+        using alpacacore::catalog::Role;
+        return (field.role == Role::EnumerationIndex || field.role == Role::DeviceId) &&
+               has_value(expected, field.key) && value_or_default(*saved, field) != expected.at(field.key);
+    };
     if (!saved || get_string(*saved, "serialNumber") != serial ||
-        (!id.empty() && get_string(*saved, "uniqueId") != id) ||
-        (!vendor.empty() && get_string(*saved, "vendor") != vendor) ||
-        (serial.empty() && has_value(expected, "cameraIndex") &&
-         get_int(*saved, "cameraIndex", 0) != get_int(expected, "cameraIndex", 0))) {
+        (!id.empty() && get_string(*saved, "uniqueId") != id) || (!vendor.empty() && stored_vendor != vendor) ||
+        (serial.empty() && view && std::ranges::any_of(view->fields, changed))) {
         throw alpacacore::AlpacaException("The camera entry changed. Reopen the edit form.",
                                           alpacacore::AlpacaError::InvalidOperation);
     }
     const auto name = saved->find("cameraName");
     if (!serial.empty() && name != saved->end() && name->is_string() && !has_value(config, "cameraName") &&
-        get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == get_string(*saved, "vendor") &&
+        get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == stored_vendor &&
         get_string(config, "serialNumber") == serial) {
-        config["cameraName"] = *name;
+        // The raw file may still contain a model the schema dropped at startup.
+        alpacacore::catalog::DeviceConfig learned;
+        learned.set("cameraName", name->get<std::string>());
+        const auto normalized = catalog.normalize(key, learned, alpacacore::catalog::Source::Persisted);
+        if (const auto* model = normalized.config.find_value("cameraName"))
+            config["cameraName"] = std::get<std::string>(*model);
     }
 }
 

@@ -1672,7 +1672,7 @@ function setEditMode(isEditing, name = '') {
             delete form.dataset.originalUniqueId;
             delete form.dataset.originalCameraSerial;
             delete form.dataset.originalCameraVendor;
-            delete form.dataset.originalCameraIndex;
+            delete form.dataset.originalCameraSelectors;
             delete form.dataset.cameraSelectionEdited;
             const deviceNumberInput = document.getElementById('device-number');
             if (deviceNumberInput) {
@@ -1988,15 +1988,17 @@ async function startEditDevice(device) {
         // An edit opened before a camera first connects must not overwrite the serial it learns meanwhile.
         delete form.dataset.originalCameraSerial;
         delete form.dataset.originalCameraVendor;
-        delete form.dataset.originalCameraIndex;
+        delete form.dataset.originalCameraSelectors;
         delete form.dataset.cameraSelectionEdited;
         // A slot can be reused by a different camera vendor, including one with a serial selector.
         if (deviceType === 'camera' && (config.serialNumber == null || typeof config.serialNumber === 'string')) {
             form.dataset.originalCameraSerial = config.serialNumber || '';
             form.dataset.originalCameraVendor = vendor;
-            if (!config.serialNumber && descriptor?.fields?.some(field => field.key === 'cameraIndex') &&
-                Number.isInteger(config.cameraIndex ?? 0)) {
-                form.dataset.originalCameraIndex = String(config.cameraIndex ?? 0);
+            if (!config.serialNumber && descriptor?.fields) {
+                const selectors = descriptor.fields.filter(field =>
+                    field.role === 'EnumerationIndex' || field.role === 'DeviceId');
+                form.dataset.originalCameraSelectors = JSON.stringify(Object.fromEntries(
+                    selectors.map(field => [field.key, config[field.key] ?? field.default])));
             }
         }
         // Decision 0018: an edit removes the entry and adds it again, so it sends
@@ -3638,7 +3640,6 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('pegasusastro-config').style.display = 'block';
     } else if (vendor === 'ioptron') {
         document.getElementById('ioptron-config').style.display = 'block';
-        updateIoptronConfigFields();
     } else if (vendor === 'synscan') {
         document.getElementById('synscan-config').style.display = 'block';
     } else if (vendor === 'skywatcher') {
@@ -3704,6 +3705,7 @@ document.getElementById('vendor').addEventListener('change', function() {
     updateZwoConfigFields();
     updateTouptekConfigFields();
     updatePlayerOneConfigFields();
+    updateIoptronConfigFields();
     updateQhyConfigFields();
     updateAutoNumbering();
     syncAddPage();
@@ -3825,6 +3827,7 @@ function updateIoptronConfigFields() {
     focuserSection.style.display = isFocuser ? 'block' : 'none';
     filterwheelSection.style.display = isFilterWheel ? 'block' : 'none';
     cameraSection.style.display = isCamera ? 'block' : 'none';
+    setFieldGroupEnabled(cameraSection, isCamera && document.getElementById('vendor')?.value === 'ioptron');
 }
 
 // The iFR offers a Focuser and a Rotator from one vendor block: show the one the Device Type names, and disable
@@ -4854,7 +4857,7 @@ function updatePlayerOneConfigFields() {
     const isSwitch = deviceType === 'switch';
     if (cameraFields) {
         cameraFields.style.display = isCamera ? 'block' : 'none';
-        setFieldGroupEnabled(cameraFields, isCamera);
+        setFieldGroupEnabled(cameraFields, isCamera && document.getElementById('vendor')?.value === 'playerone');
     }
     if (filterwheelFields) {
         filterwheelFields.style.display = isFilterWheel ? 'block' : 'none';
@@ -5457,8 +5460,8 @@ document.getElementById('device-form').addEventListener('submit', async function
                     deviceData.replaces.serialNumber = this.dataset.originalCameraSerial;
                     deviceData.replaces.uniqueId = this.dataset.originalUniqueId;
                     deviceData.replaces.vendor = this.dataset.originalCameraVendor;
-                    if (this.dataset.originalCameraIndex !== undefined) {
-                        deviceData.replaces.cameraIndex = Number(this.dataset.originalCameraIndex);
+                    if (this.dataset.originalCameraSelectors !== undefined) {
+                        Object.assign(deviceData.replaces, JSON.parse(this.dataset.originalCameraSelectors));
                     }
                     // Text controls strip CR/LF and submission trims spaces. Send the actual stored
                     // serial for validation until the operator explicitly edits the serial or index.

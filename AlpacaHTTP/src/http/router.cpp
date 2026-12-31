@@ -3592,7 +3592,7 @@ private:
             if (!PersistedConfigStore::matches(entry, key_.device_type, key_.device_number)) continue;
             entry_ = entry;
         }
-        catalog_json::prepare_edit(expected, entry(), config);
+        catalog_json::prepare_edit(router_.catalog_, expected, entry(), config);
     }
 
     Router& router_;
