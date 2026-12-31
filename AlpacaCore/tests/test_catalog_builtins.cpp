@@ -907,6 +907,12 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the Player One dev
 #endif
     }
 #ifdef ALPACACORE_ENABLE_PLAYERONE
+    DeviceConfig thermal;
+    thermal.set("serialNumber", std::string("POA-17"));
+    auto sw = catalog.create(kPlayerOneSwitchKey, thermal, 3);
+    REQUIRE(sw);
+    CHECK(sw->get_device_type() == DeviceType::Switch);
+    CHECK(sw->get_device_number() == 3);
     // filterNames reaches the driver, as the deleted arm's set_names() did.
     DeviceConfig cfg;
     cfg.set("filterNames", std::vector<std::string>{"L", "R", "G"});

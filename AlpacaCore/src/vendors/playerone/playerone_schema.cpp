@@ -69,12 +69,8 @@ void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view displa
     catalog.add(std::move(schema));
 }
 
-}  // namespace
-
-// Invalid camera identities must not silently select another unit by index.
-NormalizeResult normalize_playerone_camera(const DeviceConfig& in, Source source) {
-    NormalizeResult result;
-    result.config = in;
+// Pass the result by value so the compiler does not leave exception-only NRVO cleanup on the closing brace.
+NormalizeResult validate_camera_identity(NormalizeResult result, Source source) {
     const auto report = [&](const char* message) {
         if (source == Source::Persisted)
             result.warnings.emplace_back(message);
@@ -82,12 +78,20 @@ NormalizeResult normalize_playerone_camera(const DeviceConfig& in, Source source
             result.rejection = message;
     };
     // Keep malformed serials pinned so a damaged saved entry never selects by index.
-    if (!vendor::playerone::valid_identity_text(in.get(kPlayerOneSerial))) report("Invalid value for serialNumber");
-    if (!vendor::playerone::valid_identity_text(in.get(kPlayerOneCameraName), vendor::playerone::kMaxCameraName)) {
+    if (!vendor::playerone::valid_identity_text(result.config.get(kPlayerOneSerial)))
+        report("Invalid value for serialNumber");
+    if (!vendor::playerone::valid_identity_text(result.config.get(kPlayerOneCameraName),
+                                                vendor::playerone::kMaxCameraName)) {
         report("Invalid value for cameraName");
         if (source == Source::Persisted) result.config.erase(kPlayerOneCameraName.key);
     }
     return result;
+}
+
+}  // namespace
+
+NormalizeResult normalize_playerone_camera(const DeviceConfig& in, Source source) {
+    return validate_camera_identity({in, {}, {}}, source);
 }
 
 void register_playerone_schema(DeviceCatalog& catalog) {
