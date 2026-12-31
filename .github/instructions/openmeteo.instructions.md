@@ -22,3 +22,5 @@ and the sensor list.
 - The address is a constant, not a config field. The free API is for non-commercial use and its data is CC BY 4.0: keep
   the credit and the link to Open-Meteo.com in the web form.
 - The poll is 600 s by default (144 calls a day; the free limit is 10,000).
+- The fake ConformU row (`scripts/conformu_fake_runs.tsv`) runs the driver over `FakeHttpClient` with a scripted reply of
+  all nine sensors; it is fake evidence only.
