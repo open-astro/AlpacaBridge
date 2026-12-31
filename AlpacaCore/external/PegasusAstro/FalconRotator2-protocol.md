@@ -7,7 +7,7 @@ repository; neither source is copied:
 - **INDI**: `drivers/rotator/pegasus_falconv2.cpp`, for the timeouts and the two-decimal move angle.
 - **Vendor manual**, for the cable limit.
 
-Nothing here is confirmed on hardware yet.
+"Measured on a unit" below has what a real unit showed; "Unconfirmed" has what is still open.
 
 ## Link
 

@@ -269,8 +269,9 @@ public:
                 if (exchange_locked("FH", config_.reply_timeout_ms) == "FH:1") return;
                 throw UnconfirmedCommand("Falcon Rotator v2 gave an unexpected answer to FH",
                                          AlpacaError::DriverException);
-            } catch (const UnconfirmedCommand& e) {
-                if (attempt > 0) throw;
+            } catch (const AlpacaException& e) {
+                // Not answered, or not written on a link that is still up: a stop is worth a second try.
+                if (attempt > 0 || !connected_) throw;
                 ALPACA_LOG_WARN(kLog, std::string(e.what()) + " (Halt); sent again");
             }
         }

@@ -369,9 +369,11 @@ private:
     // one step under command_mutex_, so no Sync, Reverse change or other move falls between.
     void start_move(const std::function<double()>& target_position) {
         std::uint64_t generation = 0;
+        std::uint64_t session = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             generation = motion_generation_;
+            session = session_;
         }
         (void)served();
         seams_.move_before_lock();
@@ -395,14 +397,17 @@ private:
                                       AlpacaError::InvalidOperation);
             });
         } catch (const UnconfirmedCommand&) {
-            note_move_sent(target, device_target);  // the motor may be turning: the poll finds out
+            note_move_sent(session, target, device_target);  // the motor may be turning: the poll finds out
             throw;
         }
-        note_move_sent(target, device_target);
+        seams_.move_after_send();
+        note_move_sent(session, target, device_target);
     }
 
-    void note_move_sent(double target, double device_target) {
+    // A Disconnect that ran since the send has ended @p session: the next session does not judge this move.
+    void note_move_sent(std::uint64_t session, double target, double device_target) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (session != session_) return;
         motion_ = Motion{};
         motion_.in_flight = true;
         motion_.target_device = device_target;
@@ -463,6 +468,7 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             connected_.store(false);
             ++motion_generation_;  // a move from this session is never sent in the next one
+            ++session_;
             firmware_.clear();
         }
         state_.stop_and_join();
@@ -508,6 +514,7 @@ private:
     std::mutex command_mutex_;
     mutable std::mutex mutex_;
     std::uint64_t motion_generation_ = 0;  // a Halt or a teardown cancels every move not sent yet
+    std::uint64_t session_ = 0;            // a teardown ends it; a move is recorded only in the session that sent it
     Motion motion_;
     std::string move_failure_;  // the last move ended off its target; empty when none
     double target_position_ = 0.0;
