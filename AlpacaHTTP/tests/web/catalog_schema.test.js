@@ -613,6 +613,20 @@ test('editing a SVBONY camera keeps its serial until the index changes', async (
     const { inputs, submit, captureCameraEdit } = require('./catalog_submit_form.js');
     const descriptor = catalog.find(d => d.vendor === 'svbony' && d.deviceType === 'camera');
     const { fields, elements } = inputs(descriptor, 'defaults', {});
+    for (const vendor of ['svbony', 'touptek', 'altair']) {
+        const camera = catalog.find(d => d.vendor === vendor && d.deviceType === 'camera');
+        const cameraEdit = captureCameraEdit('camera', vendor, { serialNumber: [] }, camera);
+        const edit = { editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3', cameraEdit };
+        for (const cameraIndex of ['', '0']) {
+            const { fields, elements } = inputs(camera, 'defaults', { cameraIndex, serialNumber: '[object Object]' });
+            const unchanged = await submit(fields, elements, {}, edit);
+            assert.equal(unchanged.replaces.damagedSerial, true);
+            assert.equal(unchanged.serialNumber, undefined);
+            assert.equal(unchanged.cameraIndex, undefined);
+            const repaired = await submit(fields, elements, {}, { ...edit, cameraEdit: { ...cameraEdit, indexEdited: true } });
+            assert.equal(repaired.cameraIndex, cameraIndex === '' ? undefined : 0);
+        }
+    }
     for (const vendor of ['svbony', 'ioptron', 'qhy', 'gphoto', 'touptek', 'altair', 'zwo']) {
         const camera = catalog.find(d => d.vendor === vendor && d.deviceType === 'camera');
         for (const cameraIndex of [-1, 2 ** 53]) {

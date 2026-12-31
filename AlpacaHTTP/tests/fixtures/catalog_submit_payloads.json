@@ -75,7 +75,7 @@
   },
   "ioptron/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "ioptron", "connectionType": null, "cameraIndex": 0},
-    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "ioptron", "connectionType": null, "cameraIndex": 27}
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "ioptron", "connectionType": null, "cameraIndex": 27.5}
   },
   "ioptron/filterwheel": {
     "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "auto", "model": "iefw15", "filterwheelIndex": 0},

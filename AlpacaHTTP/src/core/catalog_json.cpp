@@ -408,8 +408,14 @@ static void require_camera_repair(std::span<const FieldRef> fields, const nlohma
 
 void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohmann::json& expected,
                   const nlohmann::json* saved, nlohmann::json& config) {
-    if (get_string(expected, "deviceType") != "camera" || !has_value(expected, "serialNumber")) return;
-    const auto serial = get_string(expected, "serialNumber");
+    if (get_string(expected, "deviceType") != "camera") return;
+    const bool snapshot = has_value(expected, "serialNumber");
+    // A minimal replaces object names only the slot. Its stored selectors
+    // still need validation, even without a browser snapshot to compare.
+    const bool repairing_serial = expected.value("damagedSerial", nlohmann::json(false)) == true;
+    if (!snapshot && !repairing_serial && !saved) return;
+    const bool damaged_serial = saved && has_value(*saved, "serialNumber") && !saved->at("serialNumber").is_string();
+    const auto serial = saved && !damaged_serial ? get_string(*saved, "serialNumber") : std::string{};
     const auto id = get_string(expected, "uniqueId");
     const auto vendor = get_string(expected, "vendor");
     const auto stored_vendor = saved ? get_string(*saved, "vendor") : std::string{};
@@ -421,11 +427,12 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
         throw alpacacore::AlpacaException("The camera entry changed. Reopen the edit form.",
                                           alpacacore::AlpacaError::InvalidOperation);
     };
-    if (!saved || get_string(*saved, "serialNumber") != serial ||
+    if (!saved || (repairing_serial && !damaged_serial) ||
+        (snapshot && (damaged_serial || get_string(expected, "serialNumber") != serial)) ||
         (!id.empty() && get_string(*saved, "uniqueId") != id) || (!vendor.empty() && stored_vendor != vendor))
         stale();
     if (serial.empty() && view) {
-        bool needs_repair = false;
+        bool needs_repair = damaged_serial;
         for (const auto& field : view->fields) {
             if (!camera_selector(field)) continue;
             const auto original = value_or_default(*saved, field);

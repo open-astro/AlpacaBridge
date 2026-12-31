@@ -388,8 +388,9 @@ function showTab(tabName, options) {
 // One snapshot per edit. A later connect or a save from another tab can change
 // the slot before submission, even when the slot keeps its UniqueID.
 function captureCameraEdit(deviceType, vendor, config, descriptor) {
-    if (deviceType !== 'camera' || (config.serialNumber != null && typeof config.serialNumber !== 'string')) {
-        return undefined;
+    if (deviceType !== 'camera') return undefined;
+    if (config.serialNumber != null && typeof config.serialNumber !== 'string') {
+        return { original: { vendor, damagedSerial: true } };
     }
     const original = { vendor, serialNumber: config.serialNumber || '' };
     if (!original.serialNumber) {
@@ -402,22 +403,31 @@ function captureCameraEdit(deviceType, vendor, config, descriptor) {
     return { original, changed: false };
 }
 
+// Do not prefill a manual selector or model from a damaged identity.
+function cameraEditValues(edit, config) {
+    return edit?.original.damagedSerial
+        ? { ...config, cameraIndex: '', cameraId: '', serialNumber: '', cameraName: '' }
+        : config;
+}
+
 function applyCameraEdit(edit, device, uniqueId, fields, values) {
     Object.assign(device.replaces, edit.original, { uniqueId });
     // Text inputs strip CR/LF. Preserve the original for validation until an
     // explicit edit. ZWO's picker supplies its own selection.
     const { vendor, serialNumber, cameraIndex } = edit.original;
+    if (edit.original.damagedSerial && device.vendor === vendor && device.deviceType === 'camera' && vendor !== 'zwo') {
+        // A malformed serial can render as an empty string or a stringified
+        // object. Neither it nor a prefilled index is an operator selection.
+        if (!edit.serialEdited) delete device.serialNumber;
+        if (!edit.indexEdited) delete device.cameraIndex;
+    }
     // Both manual and catalog controls can supply a zero default for a blank.
     // During repair only an explicit index may select the first camera.
     if (device.deviceType === 'camera' && device.vendor === vendor && vendor !== 'zwo' &&
-        cameraIndex !== undefined && (!Number.isInteger(cameraIndex) || cameraIndex < 0 || cameraIndex > 2147483647)) {
+        (edit.original.damagedSerial || (cameraIndex !== undefined &&
+            (!Number.isInteger(cameraIndex) || cameraIndex < 0 || cameraIndex > 2147483647)))) {
         const control = fields.find(field => field.configKey === 'cameraIndex');
-        if (control && device.cameraIndex !== undefined) {
-            // Read the full number. parseInt on a numeric input such as 1e10 would silently select camera 1.
-            const raw = String(values[control.id] ?? '').trim();
-            if (raw) device.cameraIndex = Number(raw);
-            else delete device.cameraIndex;
-        }
+        if (control && !String(values[control.id] ?? '').trim()) delete device.cameraIndex;
     }
     if (!edit.changed && serialNumber && vendor !== 'zwo' && device.deviceType === 'camera' && vendor === device.vendor) {
         device.serialNumber = serialNumber;
@@ -1849,7 +1859,9 @@ async function startEditDevice(device) {
     // catalog default.
     const formFields = readFormFields();
     const descriptor = catalog.find(d => d.vendor === vendor && d.deviceType === deviceType);
-    const discriminators = fillAssignments(editAssignments(descriptor, config, formFields));
+    const cameraEdit = captureCameraEdit(deviceType, vendor, config, descriptor);
+    const values = cameraEditValues(cameraEdit, config);
+    const discriminators = fillAssignments(editAssignments(descriptor, values, formFields));
 
     // Issue #3195: a Secret field is never returned; its box is emptied and says whether a value is stored.
     showSecretStates(secretStates(descriptor, formFields, device.SecretsSet));
@@ -1936,16 +1948,14 @@ async function startEditDevice(device) {
     if (vendor === 'zwo' && deviceType === 'switch' && (config.switchType || 'dewheater') === 'dewheater') {
         zwoDewHeaterPicker.reset(config);
     }
-    // #914: remember the identity the server learned for a ZWO camera, and the
-    // index/id the form loaded it with, so the submit can resend it unchanged.
-    const keepZwoIdentity = vendor === 'zwo' && deviceType === 'camera';
-    if (keepZwoIdentity) {
-        zwoCameraPicker.reset(config);
-    }
-    setFormValue('zwo-camera-serial', keepZwoIdentity ? config.serialNumber : '');
-    setFormValue('zwo-camera-name', keepZwoIdentity ? config.cameraName : '');
-    setFormValue('zwo-camera-loaded-index', keepZwoIdentity ? config.cameraIndex : '');
-    setFormValue('zwo-camera-loaded-id', keepZwoIdentity ? config.cameraId : '');
+    // #914: the picker and hidden fields use the same trusted snapshot.
+    const zwo = cameraEdit?.original.vendor === 'zwo';
+    const saved = zwo && !cameraEdit.original.damagedSerial ? config : null;
+    if (zwo) zwoCameraPicker.reset(saved);
+    setFormValue('zwo-camera-serial', saved?.serialNumber ?? '');
+    setFormValue('zwo-camera-name', saved?.cameraName ?? '');
+    setFormValue('zwo-camera-loaded-index', saved?.cameraIndex ?? '');
+    setFormValue('zwo-camera-loaded-id', saved?.cameraId ?? '');
 
     // Populate the ASIAIR Pro Switch per-port table from the saved config.
     // When the saved device omits ports/gpioChip/pwmFrequencyHz (one-click
@@ -2021,7 +2031,7 @@ async function startEditDevice(device) {
     if (form) {
         form.dataset.originalDeviceType = deviceType;
         form.dataset.originalDeviceNumber = String(device.DeviceNumber);
-        form.cameraEdit = captureCameraEdit(deviceType, vendor, config, descriptor);
+        form.cameraEdit = cameraEdit;
         // Decision 0018: an edit removes the entry and adds it again, so it sends
         // the device's stored ID back to keep its UniqueID (and a rotator's offset).
         form.dataset.originalUniqueId = typeof config.uniqueId === 'string' ? config.uniqueId : '';
@@ -3661,7 +3671,6 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('pegasusastro-config').style.display = 'block';
     } else if (vendor === 'ioptron') {
         document.getElementById('ioptron-config').style.display = 'block';
-        updateIoptronConfigFields();
     } else if (vendor === 'synscan') {
         document.getElementById('synscan-config').style.display = 'block';
     } else if (vendor === 'skywatcher') {
@@ -3726,6 +3735,7 @@ document.getElementById('vendor').addEventListener('change', function() {
     updateZwoConfigFields();
     updateTouptekConfigFields();
     updatePlayerOneConfigFields();
+    updateIoptronConfigFields();
     updateQhyConfigFields();
     updateSvbonyConfigFields();
     updateAutoNumbering();
@@ -3848,6 +3858,7 @@ function updateIoptronConfigFields() {
     focuserSection.style.display = isFocuser ? 'block' : 'none';
     filterwheelSection.style.display = isFilterWheel ? 'block' : 'none';
     cameraSection.style.display = isCamera ? 'block' : 'none';
+    setFieldGroupEnabled(cameraSection, isCamera && document.getElementById('vendor')?.value === 'ioptron');
 }
 
 // The iFR offers a Focuser and a Rotator from one vendor block: show the one the Device Type names, and disable
@@ -4348,11 +4359,13 @@ document.getElementById('device-form').addEventListener('input', event => {
     if (indexFields.some(field => field.fieldId === event.target.id)) {
         event.target.dataset.userModified = 'true';
     }
-    if (event.target.dataset.clearsSerial || event.target.dataset.configKey === 'serialNumber') {
+    if (event.target.dataset.clearsSerial || ['serialNumber', 'cameraIndex'].includes(event.target.dataset.configKey)) {
         const edit = event.currentTarget.cameraEdit;
         if (edit && event.target.closest('[data-vendor]')?.dataset.vendor === edit.original.vendor &&
             event.target.closest('[data-device-type]')?.dataset.deviceType === 'camera') {
             edit.changed = true;
+            if (event.target.dataset.configKey !== 'serialNumber') edit.indexEdited = true;
+            else edit.serialEdited = true;
         }
     }
     if (event.target.dataset.clearsSerial) setFormValue(event.target.dataset.clearsSerial, '');
@@ -4876,7 +4889,7 @@ function updatePlayerOneConfigFields() {
     const isSwitch = deviceType === 'switch';
     if (cameraFields) {
         cameraFields.style.display = isCamera ? 'block' : 'none';
-        setFieldGroupEnabled(cameraFields, isCamera);
+        setFieldGroupEnabled(cameraFields, isCamera && document.getElementById('vendor')?.value === 'playerone');
     }
     if (filterwheelFields) {
         filterwheelFields.style.display = isFilterWheel ? 'block' : 'none';

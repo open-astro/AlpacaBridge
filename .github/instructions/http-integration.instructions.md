@@ -114,6 +114,9 @@ vendor that ignores either ships a silently broken form:
   new one registers and puts it back when the config is refused (`Router::DeviceBeingReplaced`). Never remove a
   device first and add it after: a refused config, a closed browser or a server that stops then loses it. Tests:
   the `replaces` case in `test_router_management.cpp` and the edit case in `sky_watcher_vendor.test.js`.
+  For camera edits the form includes the original `vendor`, `uniqueId` and `serialNumber` in `replaces`, plus
+  the original selectors when there is no serial. A malformed serial uses `damagedSerial` instead. The server
+  refuses stale camera edits and edits during a connection transition with `InvalidOperation` (#4330).
 - **A call that changes a configured device holds a `Router::DeviceEdit` for each device it names** (issue #4021):
   `configuredevice` (the new and the replaced one), `removedevice` and `updatedevice`. Calls for one device run one
   after the other, so the registry and the stored list change together; calls for other devices do not wait, because
