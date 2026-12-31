@@ -30,6 +30,7 @@
 //      device type, integer range bounds for int fields, and `default` only
 //      where the field has one (scalars always; lists only when non-empty).
 
+#include <alpacacore/catalog/builtin_catalog.h>
 #include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/error_handling.h>
 
@@ -89,6 +90,36 @@ const nlohmann::json& field_named(const nlohmann::json& descriptor, const std::s
 
 int main() {
     const auto schema = tc::make_schema();
+
+    {
+        // case: camera edits check SDK IDs and discard malformed stored models
+        DeviceCatalog catalog;
+        alpacacore::catalog::register_builtin_schemas(catalog);
+        nlohmann::json expected = {
+            {"vendor", "zwo"}, {"deviceType", "camera"}, {"serialNumber", ""}, {"cameraIndex", -1}, {"cameraId", 17}};
+        auto saved = expected;
+        saved.erase("cameraIndex");
+        auto candidate = expected;
+        cj::prepare_edit(catalog, expected, &saved, candidate);
+        saved["cameraId"] = 18;
+        try {
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            EXPECT(false);
+        } catch (const AlpacaException& error) {
+            EXPECT(error.error_code() == AlpacaError::InvalidOperation);
+        }
+        for (const auto* vendor : {"touptek", "altair"}) {
+            expected = {{"vendor", vendor}, {"deviceType", "camera"}, {"serialNumber", "SN-17"}};
+            saved = expected;
+            saved["cameraName"] = "bad\nmodel";
+            candidate = expected;
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            EXPECT(!candidate.contains("cameraName"));
+            saved["cameraName"] = "Guide";
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            EXPECT(candidate.value("cameraName", "") == "Guide");
+        }
+    }
 
     // 2. null and absent keys produce no entry, including ports[1].name.
     {
