@@ -28,9 +28,14 @@ moving motor alone. The shared TrackingDuringJog scenario checks both values on 
 fake mount, with one axis, both axes and the time limit. A disconnect stops tracking.
 Wait for a guide pulse to finish before starting a jog. The CGX refuses PulseGuide
 during a jog on either axis because a stop or tracking restore can write both motors.
-If the time limit stops a jog, Slewing reports the timeout. Send MoveAxis on
-that axis with rate zero to acknowledge it and stop any remaining motion on it.
-Wait for Slewing to return false before resuming guiding.
+
+If the time limit stops a jog, Slewing reports the timeout. When both axes have
+stopped, send MoveAxis with rate zero on the timed-out axis to clear the report.
+If the other axis is still jogging, a zero rate on the idle axis leaves that jog
+and the timeout report in place. To stop both axes and verify the stop, call
+AbortSlew. Wait for Slewing to return false and confirm Tracking is on before
+resuming guiding.
+
 On a bare northern CGX over USB, tracking resumed after each RA move at ±3 degrees
 per second and ten alternating RA moves at ±4 degrees per second.
 Tracking stayed off after both Dec moves at ±1 degree per second.
