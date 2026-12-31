@@ -4984,6 +4984,14 @@ document.getElementById('device-form').addEventListener('submit', async function
             valuesById[field.id] = field.control === 'checkbox' ? formData.has(field.name) : formData.get(field.name);
         }
     }
+    // Repairing a damaged selector requires an explicit choice. A blank
+    // control must not silently turn into the default camera at index zero.
+    const original = this.cameraEdit?.original;
+    if (normalizedType === 'camera' && original?.vendor === deviceData.vendor) {
+        for (const field of fields) {
+            if (Math.abs(original[field.configKey]) >= 2 ** 53 && field.control === 'number') field.blank = null;
+        }
+    }
     Object.assign(deviceData, saveAssignments(descriptor, fields, valuesById));
 
     if (deviceData.vendor === 'ioptron' && normalizedType === 'switch') {

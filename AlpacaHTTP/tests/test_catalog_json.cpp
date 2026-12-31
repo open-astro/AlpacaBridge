@@ -113,6 +113,7 @@ int main() {
         saved = expected;
         saved["cameraIndex"] = 9007199254740993LL;
         candidate = expected;
+        candidate.erase("cameraIndex");
         candidate["serialNumber"] = "ignored";
         try {
             cj::prepare_edit(catalog, expected, &saved, candidate);

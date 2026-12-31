@@ -614,7 +614,13 @@ test('editing a SVBONY camera keeps its serial until the index changes', async (
     const descriptor = catalog.find(d => d.vendor === 'svbony' && d.deviceType === 'camera');
     const { fields, elements } = inputs(descriptor, 'defaults', {});
     const oversized = captureCameraEdit('camera', 'svbony', { cameraIndex: 2 ** 53 }, descriptor);
-    assert.equal(oversized.original.cameraIndex, 2 ** 53);
+    const repairing = { editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3', cameraEdit: oversized };
+    const blank = inputs(descriptor, 'defaults', { cameraIndex: '' });
+    assert.equal((await submit(blank.fields, blank.elements, {}, repairing)).cameraIndex, undefined);
+    const correctedIndex = inputs(descriptor, 'defaults', { cameraIndex: 0 });
+    const replacement = await submit(correctedIndex.fields, correctedIndex.elements, {}, repairing);
+    assert.equal(replacement.cameraIndex, 0);
+    assert.equal(replacement.replaces.cameraIndex, 2 ** 53);
     for (const originalCameraSerial of ['', 'SV-17']) {
         const cameraEdit = captureCameraEdit('camera', 'svbony', { serialNumber: originalCameraSerial }, descriptor);
         cameraEdit.changed = true;
