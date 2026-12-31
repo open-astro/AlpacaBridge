@@ -2122,6 +2122,7 @@ SUPPORTED_HEADING_TO_README_BRAND = {
     "Jackery": "Jackery",
     "OnStep": "OnStep",
     "OpenWeather": "OpenWeather",
+    "Pegasus Astro": "Pegasus Astro",
     "Player One": "Player One Astronomy",
     "PrimaLuceLab": "PrimaLuceLab",
     "QHY": "QHY",

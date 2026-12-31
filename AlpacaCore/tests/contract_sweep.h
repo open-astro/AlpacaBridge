@@ -170,6 +170,9 @@
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 #include <alpacacore/vendor/astroasis/astroasis_focuser_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+#include <alpacacore/vendor/pegasusastro/pegasusastro_rotator_driver.h>
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #include <alpacacore/vendor/deepskydad/deepskydad_covercalibrator_driver.h>
 #endif
@@ -1171,6 +1174,17 @@ inline ContractEntry contract_entry_wandererastro_switch() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+inline ContractEntry contract_entry_pegasusastro_rotator() {
+    return make_entry(
+        "pegasusastro_rotator", "pegasusastro", "rotator", DeviceType::Rotator,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            return vendor::pegasusastro::create_pegasusastro_rotator(n, "/dev/ttyACM0");
+        },
+        kSrcAgents);
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 inline ContractEntry contract_entry_deepskydad_covercalibrator() {
     return make_entry(
@@ -1445,6 +1459,11 @@ inline ContractEntry contract_entry_rainbowastro_telescope() {
 #else
 #define CS_ASTROASIS(X)
 #endif
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+#define CS_PEGASUSASTRO(X) X(pegasusastro_rotator)
+#else
+#define CS_PEGASUSASTRO(X)
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #define CS_DEEPSKYDAD(X) X(deepskydad_covercalibrator)
 #else
@@ -1486,6 +1505,7 @@ inline ContractEntry contract_entry_rainbowastro_telescope() {
     CS_WANDERERASTRO(X) \
     CS_ASTROASIS(X) \
     CS_DEEPSKYDAD(X) \
+    CS_PEGASUSASTRO(X) \
     CS_PRIMALUCELAB(X) \
     CS_RAINBOWASTRO(X)
 // clang-format on
@@ -1578,6 +1598,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"openweather", "observingconditions", "fake_http_client.h"},   // a scripted OpenWeather reply
     {"allsky", "observingconditions", "fake_http_client.h"},        // a scripted camera server (HEAD, then the frame)
     {"deepskydad", "covercalibrator", "fake_deepskydad_flatpanel.h"},
+    {"pegasusastro", "rotator", "fake_pegasusastro_falcon.h"},
     {"gemini", "focuser", "fake_gemini_focuser.h"},
     {"gemini", "covercalibrator", "fake_gemini_flatpanel.h"},       // the Pro firmware: gemini_covercalibrator_pro
     {"gemini", "covercalibrator", "fake_gemini_flatpanel_rev2.h"},  // the same fake as Rev2: gemini_covercalibrator_v2
@@ -1656,6 +1677,7 @@ inline constexpr SnapshotAdopterRow kSnapshotAdopterRoster[] = {
     {"remotealpaca_dome", "remotealpaca", "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp"},
     {"remotealpaca_covercalibrator", "remotealpaca",
      "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp"},
+    {"pegasusastro_rotator", "pegasusastro", "AlpacaCore/src/vendors/pegasusastro/pegasusastro_rotator_driver.cpp"},
     {"deepskydad_covercalibrator", "deepskydad",
      "AlpacaCore/src/vendors/deepskydad/deepskydad_covercalibrator_driver.cpp"},
     {"primalucelab_covercalibrator", "primalucelab",

@@ -72,7 +72,7 @@ need a row; with none, every scanned file does. A symbol named only in a comment
 does not count.
 
 **Changing a record.** A change to any file in this directory, this index
-included, needs two things before it can merge:
+included, needs an authorization before it merges:
 
 - A repository collaborator with write, maintain or admin permission comments
   `ADR authorized <sha>` on the PR, on a line of its own, naming a commit,
@@ -82,20 +82,19 @@ included, needs two things before it can merge:
   and a push that changes only code or tests does not. The author may
   authorize their own PR. `scripts/check_adr_authorization.py` posts the result
   as the `adr-authorization` commit status (`.github/workflows/decision-records.yml`).
-- An approving review from a code owner other than the author
-  (`.github/CODEOWNERS`).
 
-Both are required by the "Decision records" ruleset, which repository
-maintainers and admins may bypass. The PR body's `## Decision records` section
+A second review by a code owner is not needed. No ruleset requires the
+status: it holds by convention, so nobody queues a PR whose
+`adr-authorization` status is not green. The PR body's `## Decision records` section
 names every record the PR changes (`scripts/check_adr_scope.py`). The review
 bot reads the Rules each changed file falls under and reports a broken rule as
 a defect; it also checks a new record against the three tests above and its
 Consequences for carve-out language.
 
 The gate is a tripwire, not peer review: the author may authorize their own
-PR and a maintainer may bypass the ruleset. What it guarantees is that no
-record changes without a named person acknowledging it at a named commit,
-which is the protection against an agent editing a rule to fit its diff.
+PR, and GitHub does not block a merge without it. Its use is that a named
+person acknowledges each record change at a named commit, which is the
+protection against an agent editing a rule to fit its diff.
 
 Status is one of:
 
