@@ -292,14 +292,18 @@ public:
             ALPACA_LOG_INFO("SVBONY", "SDK version: " + sdk.get_sdk_version());
             sdk.open_camera(resolved_id);
             open_id_.store(resolved_id);
-            // Everything from here until the link is published must close the
-            // freshly opened camera on failure: the destructor only closes a
-            // connected camera, so an unguarded throw (set_camera_mode_normal,
-            // get_control_caps, set_roi_format, get_serial_number all
-            // propagate) would leak the SDK open — the ref-counted open never
-            // balances — and leave the camera busy for the next connect. Guard
-            // the whole post-open configuration in one try (H9; same shape as
-            // the ToupTek camera driver).
+            // A failed publication must release the SDK handle too, even if allocating the
+            // cached identity throws. Never close the camera with the state mutex held.
+            struct PendingOpen {
+                SVBONYCameraDriver& driver;
+                std::unique_lock<std::mutex>& state;
+                bool published = false;
+                ~PendingOpen() {
+                    if (published) return;
+                    if (state.owns_lock()) state.unlock();
+                    driver.close_after_failed_connect();
+                }
+            } pending{*this, lock};
             std::unordered_map<SVBControlType, SVBControlCaps> caps;
             SVBImageType image_type = SVBImageType::Raw8;
             int roi_width = 0;
@@ -391,10 +395,8 @@ public:
                     firmware_ = std::move(fw);
                 }
             } catch (const AlpacaException&) {
-                close_after_failed_connect();
                 throw;
             } catch (const std::exception& e) {
-                close_after_failed_connect();
                 throw AlpacaException(std::string("Failed to configure SVBONY camera: ") + e.what(),
                                       AlpacaError::DriverException);
             }
@@ -404,16 +406,13 @@ public:
                 unit_label_ = serial.empty() ? "SVBONY camera id " + std::to_string(resolved_id)
                                              : "SVBONY camera " + printable(serial);
             }
+            // Stage both strings before committing a learned identity. A failed allocation
+            // leaves the old binding and the provisional reservation untouched.
+            auto learned_serial = info.serial_number;
+            auto learned_name = info.name.empty() ? binding_.name : info.name;
             // Before the publish: until it, a PulseGuide still meets the link check under mutex_.
             open_pulses();
             lock.lock();
-            binding_.reservation = reservation;
-            if (!info.serial_number.empty() &&
-                (binding_.serial != info.serial_number || (!info.name.empty() && binding_.name != info.name))) {
-                binding_.serial = info.serial_number;
-                if (!info.name.empty()) binding_.name = info.name;
-                identity_unsaved_ = true;
-            }
             camera_id_ = resolved_id;
             camera_info_ = std::move(info);
             camera_info_valid_ = true;
@@ -434,8 +433,15 @@ public:
             record_capture_stop_locked(/*failed=*/false);
             reset_pulse_guide_state_locked();
             session_.open();
+            binding_.reservation = reservation;
+            if (!learned_serial.empty() && (binding_.serial != learned_serial || binding_.name != learned_name)) {
+                binding_.serial = std::move(learned_serial);
+                binding_.name = std::move(learned_name);
+                identity_unsaved_ = true;
+            }
             opened_.store(true);
             link_.publish_open();
+            pending.published = true;
             lock.unlock();
             if (identity_unsaved_ && binding_.store) {
                 try {

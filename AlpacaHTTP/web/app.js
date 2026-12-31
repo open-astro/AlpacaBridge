@@ -1671,6 +1671,7 @@ function setEditMode(isEditing, name = '') {
             delete form.dataset.originalDeviceNumber;
             delete form.dataset.originalUniqueId;
             delete form.dataset.originalCameraSerial;
+            delete form.dataset.originalCameraName;
             const deviceNumberInput = document.getElementById('device-number');
             if (deviceNumberInput) {
                 delete deviceNumberInput.dataset.userModified;
@@ -1984,9 +1985,13 @@ async function startEditDevice(device) {
         form.dataset.originalDeviceNumber = String(device.DeviceNumber);
         // An edit opened before a camera first connects must not overwrite the serial it learns meanwhile.
         delete form.dataset.originalCameraSerial;
+        delete form.dataset.originalCameraName;
         if (deviceType === 'camera' && descriptor?.fields?.some(field => field.key === 'serialNumber') &&
             (config.serialNumber == null || typeof config.serialNumber === 'string')) {
             form.dataset.originalCameraSerial = config.serialNumber || '';
+            if (vendor === 'svbony' && config.serialNumber && typeof config.cameraName === 'string') {
+                form.dataset.originalCameraName = config.cameraName;
+            }
         }
         // Decision 0018: an edit removes the entry and adds it again, so it sends
         // the device's stored ID back to keep its UniqueID (and a rotator's offset).
@@ -5437,6 +5442,10 @@ document.getElementById('device-form').addEventListener('submit', async function
                 if (this.dataset.originalCameraSerial !== undefined) {
                     deviceData.replaces.serialNumber = this.dataset.originalCameraSerial;
                     deviceData.replaces.uniqueId = this.dataset.originalUniqueId;
+                    if (deviceData.vendor === 'svbony' && deviceData.deviceType === 'camera' &&
+                        deviceData.serialNumber === this.dataset.originalCameraSerial && this.dataset.originalCameraName) {
+                        deviceData.cameraName = this.dataset.originalCameraName;
+                    }
                 }
             }
         }
