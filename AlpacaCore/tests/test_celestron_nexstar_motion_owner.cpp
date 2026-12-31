@@ -2281,7 +2281,7 @@ void connect_with_unstopped_dec(NexstarRig& rig) {
 
 // #3921: the client's MoveAxis on RA ends the check that would have sent the stops again, so the time limit of that
 // MoveAxis stops Dec as well.
-// Falsified by: celestron_telescope_driver.cpp cap_stop_axes_locked() without "|| unstopped_axes_ != 0" (Dec runs on).
+// Falsified by: celestron_telescope_driver.cpp cap_stop_axes_locked() without may_run_unstopped_locked() (Dec runs on).
 TEST_CASE("Celestron motion owner - a MoveAxis limit stops the other axis that an unanswered stop left (#3921)",
           "[celestron][telescope][motion-owner][motion-limits][goto-safety]") {
     const bool resends_over = GENERATE(false, true);
