@@ -8912,6 +8912,49 @@ TEST_CASE("SkyWatcher slot - a slew, Park or FindHome stopped in its wait for ro
     driver->set_connected(false);
 }
 
+// #3921: a Tracking=true after that AbortSlew takes RA from the claim of the slew. The body must still see the stop.
+TEST_CASE("SkyWatcher slot - Tracking after an AbortSlew in the wait for room does not let the slew go on (#3921)",
+          "[skywatcher][async][slot][goto-safety]") {
+    const std::string command = GENERATE("FindHome", "slew");
+    const bool refused = GENERATE(false, true);
+    CAPTURE(command, refused);
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    int starts = 0;
+    const std::string error = start_after_wait(
+        clock, mount, *driver,
+        [&](alpacacore::TelescopeDriver& d) {
+            if (command == "FindHome") {
+                d.find_home();
+            } else {
+                d.slew_to_coordinates_async(std::fmod(d.get_sidereal_time() - 1.0 + 24.0, 24.0), 45.0);
+            }
+        },
+        [&](alpacacore::TelescopeDriver& d) {
+            if (refused) mount.reject_instant_stop(2, 1);
+            if ((alpacacore::test::error_code_of([&] { d.abort_slew(); }) != 0) != refused) {
+                throw std::runtime_error("the AbortSlew ended otherwise");
+            }
+            d.set_tracking(true);
+            starts = mount.frames_seen('J');
+        },
+        /*refused=*/false);
+    CHECK(error.empty());
+    elapse(clock, std::chrono::seconds(5));
+    CHECK(mount.frames_seen('J') == starts);
+    CHECK_FALSE(mount.axis_in_goto(1));
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK_FALSE(driver->get_slewing());
+    CHECK_FALSE(driver->get_at_home());
+    if (command == "slew") {
+        CHECK(driver->get_tracking());
+        CHECK(mount.axis_running(1));
+    }
+    driver->set_connected(false);
+}
+
 TEST_CASE(
     "SkyWatcher slot - a refused start that displaced an undispatched goto ends a pending RightAscensionRate check",
     "[skywatcher][async][slot]") {

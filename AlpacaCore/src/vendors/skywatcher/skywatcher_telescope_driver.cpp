@@ -2762,7 +2762,7 @@ public:
                 if (ended_by_jog()) {
                     return;
                 }
-                cancel_body_of_stopped_claim_locked(claim);
+                cancel_body_of_stopped_claim_locked(ctx, claim);
                 if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
                     // Stopped before it dispatched (a newer Park/FindHome/slew,
                     // AbortSlew, disconnect): drop the initiator's window with it,
@@ -7545,7 +7545,7 @@ private:
 
     // False once a newer operation has replaced this body: it then leaves every
     // flag and the axes to that operation. Caller holds mutex_.
-    static bool owns_slew_state_locked(util::OperationContext& ctx) {
+    static bool owns_slew_state_locked(const util::OperationContext& ctx) {
         return ctx.stop_reason() != util::StopReason::Superseded;
     }
 
@@ -7817,18 +7817,20 @@ private:
     }
 
     // For a slew, Park or FindHome body at its entry. A stop between the claim and the slot start meets no body to
-    // cancel, only the claim (#3921), so the body cancels itself and ends as one that a stop reached in time. Only
-    // Cancelled counts: a Tracking=false takes RA from a Park's claim and leaves the Park running.
-    void cancel_body_of_stopped_claim_locked(const SlewStart& claim) {
-        if (motion_owner_.stop_reason(claim.axes) == util::StopReason::Cancelled) {
-            slew_.cancel();  // this body: a newer one's claim would read Superseded here
+    // cancel, only the claim (#3921), so the body cancels itself and ends as one that a stop reached in time. Only a
+    // stop counts: a Tracking=false takes RA from a Park's claim and leaves the Park running. stop_reason() would hide
+    // the stop when a command after it, a Tracking=true say, took an axis: that claim reads Superseded.
+    void cancel_body_of_stopped_claim_locked(const util::OperationContext& ctx, const SlewStart& claim) {
+        if (owns_slew_state_locked(ctx) &&
+            motion_owner_.observe(util::MotionOwner::kBothAxes).cancels != claim.axes.cancels) {
+            slew_.cancel();  // this body, since no newer one has taken the slot
         }
     }
 
     // True when a Park or FindHome was ended before its body took the lock: the body sends no motion. An Unpark or an
     // answered AbortSlew has dropped the phase flag; after a failed AbortSlew the body stops the axes.
     bool ended_before_start_locked(util::OperationContext& ctx, const SlewStart& claim, bool& phase_flag) {
-        cancel_body_of_stopped_claim_locked(claim);
+        cancel_body_of_stopped_claim_locked(ctx, claim);
         if (connected_ && phase_flag && ctx.stop_reason() == util::StopReason::None) {
             return false;
         }
