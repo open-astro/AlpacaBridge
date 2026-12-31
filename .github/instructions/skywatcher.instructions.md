@@ -584,8 +584,11 @@ datagrams before each send so replies cannot get off-by-one.
     which leaves its ramp running. Until #2966 the driver had its own loop that sent no stop to a braking axis and
     took a stopped status alone as verified. AbortSlew reads
     both statuses right after its stops: an axis that should be at rest and still runs sets
-    `abort_braking_watch_` (the watch of the axes that still run), and Slewing reads true until the check ends or
-    newer motion commands or stops have reached all of them, so a client never reads a stopped mount that is still moving. A
+    `abort_braking_watch_` (the watch of the axes that still run), and Slewing reads true until the check ends or a
+    newer motion command or stop reaches either axis (`BrakingWatch::slewing_while`), so a client that only waits never
+    reads a stopped mount that is still moving. From that command on Slewing speaks for the command, as before #4018,
+    while the check goes on for the other axis and raises when it does not stop. After a stop that failed, or that a
+    connect did not see obeyed, Slewing holds for each axis until that axis rests or a newer command takes it. A
     board that stops at once reads stopped there, and Slewing is false as AbortSlew returns, as before.
   - *GoTo deadline* (#2699). A GoTo leg still running 180 s after it started (`wait_for_slew_complete()`'s
     `SlewTimedOut`; the deadline is unchanged, not `util::slew_time_budget()`'s 300 s) is stopped with the `:L` pair

@@ -13352,7 +13352,8 @@ TEST_CASE("SkyWatcher async - a command on one axis leaves the lost stop of the 
     REQUIRE(rig.call([&] { tracking ? rig.driver->set_tracking(true) : rig.driver->move_axis(moved, 0.5); }) == 0);
     const int stops = rig.mount.stop_count(moved + 1);
     if (lost != moved) {
-        CHECK(rig.driver->get_slewing());
+        // After an answered stop Slewing is that of the Tracking write: true only once a poll saw the leg.
+        if (refused || !tracking) CHECK(rig.driver->get_slewing());
         CHECK(rig.until([&] { return !rig.mount.axis_running(lost + 1); }, 3s));
     }
     rig.run_for(6s);
@@ -13507,6 +13508,52 @@ TEST_CASE("SkyWatcher async - an AbortSlew that a newer one overtook leaves the 
     CHECK(rig.driver->get_slewing());
     CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 8s));
     CHECK(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    CHECK_FALSE(rig.mount.axis_running(1));
+    rig.driver->set_connected(false);
+}
+
+// #4018: the stop check goes on for the axis that a command leaves alone, but on a board that brakes on ":L" Slewing is
+// that command's from then on: it reads as before the check worked per axis, not true until the other axis rests.
+TEST_CASE(
+    "SkyWatcher async - a command after an AbortSlew ends its hold on Slewing while the other axis brakes (#4018)",
+    "[skywatcher][async][abort][moveaxis][goto-safety]") {
+    const bool tracking = GENERATE(true, false);  // the next command is this Tracking write
+    CAPTURE(tracking);
+    GotoRig rig(FakeMountProfile::rig_mc347());  // ":L" ramps down
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(!tracking); }) == 0);
+    REQUIRE(rig.jog(1, 2.0) == 0);
+    rig.run_for(2s);
+    REQUIRE(rig.call([&] { rig.driver->abort_slew(); }) == 0);
+    REQUIRE(rig.mount.axis_running(2));
+    REQUIRE(rig.driver->get_slewing());
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(tracking); }) == 0);
+    REQUIRE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_slewing());
+    rig.run_for(6s);
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.slewing_raises());
+    CHECK_FALSE(rig.driver->get_slewing());
+    rig.driver->set_connected(false);
+}
+
+// #3921: the board ignores the stop of a Dec MoveAxis, so Dec is still with the stop check when Tracking=true comes.
+// Slewing no longer speaks for Dec then, but an AbortSlew that the board refuses must not end the check for good.
+TEST_CASE("SkyWatcher async - a failed AbortSlew keeps the axis that an earlier AbortSlew left moving (#3921)",
+          "[skywatcher][async][abort][moveaxis][goto-safety]") {
+    GotoRig rig;
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+    REQUIRE(rig.jog(1, 1.0) == 0);
+    rig.mount.ignore_instant_stops(2, 1);
+    REQUIRE(rig.call([&] { rig.driver->abort_slew(); }) == 0);
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
+    REQUIRE(rig.mount.axis_running(2));
+    REQUIRE_FALSE(rig.driver->get_slewing());
+    rig.mount.reject_instant_stop(2, 1);
+    REQUIRE(rig.call([&] { rig.driver->abort_slew(); }) != 0);
+    REQUIRE(rig.mount.axis_running(2));
+    CHECK(rig.driver->get_slewing());
+    CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 3s));
+    CHECK(rig.until([&] { return !rig.driver->get_slewing(); }, 3s));
     CHECK_FALSE(rig.mount.axis_running(1));
     rig.driver->set_connected(false);
 }

@@ -833,7 +833,8 @@ public:
             std::optional<util::MotionClaim> relink_watch;
             if (std::exchange(relink_stop_unverified_, false)) {
                 relink_watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
-                abort_braking_watch_ = relink_watch;  // Slewing reads true until the stop is verified
+                // Slewing reads true until the stop is verified
+                abort_braking_watch_ = BrakingWatch{*relink_watch, std::nullopt};
             }
             lock.unlock();
             try {
@@ -3372,12 +3373,13 @@ public:
         // sending new motor commands (the cancel flag alone only catches it
         // after the re-dispatch).
         const std::uint8_t leftover = leftover_axes_locked();
-        // A slew that no jog has interrupted, or what an earlier AbortSlew left of one. Read before the cancel, which
-        // ends that one's stop check. A read that raises (a latched fault) must not keep the stops below from going out
-        // (open-astro#2068); our own slew flags answer before it, so there is no slew of ours then.
+        // A slew that no jog has interrupted, or an axis that an earlier AbortSlew's stop check still has, also when
+        // Slewing no longer speaks for it. Read before the cancel, which ends that check. A read that raises (a latched
+        // fault) must not keep the stops below from going out (open-astro#2068); our own slew flags answer before it,
+        // so there is no slew of ours then.
         const bool was_slewing = !manual_axis_slewing_[0] && !manual_axis_slewing_[1] && [&] {
             try {
-                return get_slewing_locked();
+                return abort_braking_locked() || get_slewing_locked();
             } catch (const AlpacaException&) {
                 return false;
             }
@@ -3494,7 +3496,7 @@ public:
             }
             // With no axis left, the watch and the stop check may be those of a newer AbortSlew.
             if (abort_watch.axes != 0) {
-                abort_braking_watch_ = braking;
+                abort_braking_watch_ = BrakingWatch{braking, motion_owner_.observe(util::MotionOwner::kBothAxes)};
             }
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("SkyWatcher", std::string("AbortSlew: status read after the stop failed: ") + e.what());
@@ -6466,14 +6468,23 @@ private:
         // locked step -- ConformU polls Slewing for park completion, and a
         // fast (localhost) poller caught the gap between the slew ending and
         // parked_ being set, declaring the park failed.
-        if (parking_ || homing_ || goto_in_progress_ || restoring_tracking_ || abort_braking_locked()) {
+        if (parking_ || homing_ || goto_in_progress_ || restoring_tracking_ || abort_braking_slewing_locked()) {
             return true;
         }
         return served_hardware_slewing_locked();
     }
 
     bool abort_braking_locked() const {
-        return abort_braking_watch_.has_value() && held_axes_locked(*abort_braking_watch_) != 0;
+        return abort_braking_watch_.has_value() && held_axes_locked(abort_braking_watch_->watch) != 0;
+    }
+
+    // Whether that check keeps Slewing true.
+    bool abort_braking_slewing_locked() const {
+        if (!abort_braking_watch_.has_value() || held_axes_locked(abort_braking_watch_->watch) == 0) {
+            return false;
+        }
+        const std::optional<util::MotionClaim>& slewing_while = abort_braking_watch_->slewing_while;
+        return !slewing_while.has_value() || !claim_lost_locked(*slewing_while);
     }
 
     // The client-facing form of get_hardware_slewing_locked(): answered
@@ -7936,7 +7947,7 @@ private:
     // own axis from the check (#4018). `lock` is held on entry and on return, released around the start.
     void start_stop_check(StateLock& lock) {
         const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
-        abort_braking_watch_ = watch;
+        abort_braking_watch_ = BrakingWatch{watch, std::nullopt};
         lock.unlock();
         start_abort_verify(watch);
         lock.lock();
@@ -8480,8 +8491,16 @@ private:
     std::mutex abort_verify_start_mutex_;
     // An AbortSlew whose axes were still braking when it returned (":L" ramps down like ":K" on MC 3.47, rig
     // 2026-11-29): the watch of those axes, so Slewing reads true until the stop check sees them at rest. A newer
-    // motion command or stop ends it for its own axis, a reconnect (claim_both_axes_locked()) for both. Under mutex_.
-    std::optional<util::MotionClaim> abort_braking_watch_;
+    // motion command or stop ends it for its own axis, a reconnect (claim_both_axes_locked()) for both. The next
+    // command on either axis is the one that Slewing speaks for: after a stop that the board answered, Slewing goes on
+    // reading true only while `slewing_while` has lost no axis. The check still has the other axis, and a stop that it
+    // cannot verify raises. After a stop that failed or was not obeyed (no `slewing_while`) Slewing holds for each
+    // axis. Under mutex_.
+    struct BrakingWatch {
+        util::MotionClaim watch;
+        std::optional<util::MotionClaim> slewing_while;
+    };
+    std::optional<BrakingWatch> abort_braking_watch_;
     // open-astro#2407: a Sync of this session reached the board; later ones are bounded. Under mutex_.
     bool sync_reference_set_ = false;
     // True from goto dispatch until the landing refinement finishes: Slewing
