@@ -136,6 +136,24 @@ int main() {
             candidate["cameraIndex"] = 0;
             cj::prepare_edit(catalog, damaged, &damaged, candidate);
         }
+        for (const auto& view : catalog.describe()) {
+            if (view.key.type != alpacacore::DeviceType::Camera) continue;
+            for (const auto& field : view.fields) {
+                if (!field.repair_saved || std::string_view(field.key) != "serialNumber") continue;
+                const nlohmann::json minimal = {{"deviceType", "camera"}, {"deviceNumber", 17}};
+                const nlohmann::json damaged = {
+                    {"vendor", view.key.vendor}, {"deviceType", "camera"}, {"serialNumber", "bad\nserial"}};
+                nlohmann::json repair = {{"vendor", view.key.vendor}, {"deviceType", "camera"}};
+                try {
+                    cj::prepare_edit(catalog, minimal, &damaged, repair);
+                    EXPECT(false);
+                } catch (const AlpacaException& error) {
+                    EXPECT(error.error_code() == AlpacaError::InvalidValue);
+                }
+                repair["cameraIndex"] = 0;
+                cj::prepare_edit(catalog, minimal, &damaged, repair);
+            }
+        }
         for (const auto* vendor : {"qhy", "zwo"}) {
             expected["vendor"] = vendor;
             saved["vendor"] = vendor;
@@ -186,7 +204,6 @@ int main() {
                 EXPECT(error.error_code() == AlpacaError::InvalidOperation);
             }
             const nlohmann::json minimal = {{"deviceType", "camera"}, {"deviceNumber", 17}};
-            candidate["deviceType"] = "CAMERA";
             saved["serialNumber"] = 123;
             candidate.erase("cameraIndex");
             try {

@@ -425,7 +425,7 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
     const alpacacore::catalog::DeviceKey key{stored_vendor, alpacacore::DeviceType::Camera};
     const auto view = catalog.describe(key);
     const bool same_camera_vendor =
-        to_lower_copy(get_string(config, "deviceType")) == "camera" && get_string(config, "vendor") == stored_vendor;
+        get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == stored_vendor;
     // Before the first connection the SDK ID or index selects the camera. Their
     // defaults differ by vendor, and a slot keeps its UniqueID across edits.
     const auto stale = [] {
@@ -455,6 +455,14 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
             }
         }
         if (needs_repair && same_camera_vendor) require_camera_repair(view->fields, config);
+    }
+    // The schema keeps a malformed string on disk to prevent an index
+    // fallback. Clearing it must also require an explicit camera choice.
+    if (!serial.empty() && view && same_camera_vendor && get_string(config, "serialNumber").empty()) {
+        DeviceConfig identity;
+        identity.set("serialNumber", serial);
+        if (catalog.normalize(key, identity, alpacacore::catalog::Source::Api).rejection)
+            require_camera_repair(view->fields, config);
     }
     const auto name = saved->find("cameraName");
     if (!serial.empty() && name != saved->end() && name->is_string() && !has_value(config, "cameraName") &&
