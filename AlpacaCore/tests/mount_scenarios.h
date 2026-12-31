@@ -125,6 +125,8 @@ struct ScenarioTable {
     bool relink_stop_fails_connect = false;
     /// The bridge drives one mount of this vendor at a time: a second entry's Connect is refused (#3906).
     bool one_mount_per_bridge = false;
+    /// A synchronous guide can finish at the driver before the model's pulse ends.
+    bool guide_reply_precedes_pulse_end = false;
     /// When not empty, the only scenarios that run: for a second model of a mount that already runs them all.
     std::vector<Scenario> only{};
     /// Runs every `parts`th scenario from number `part`. A mount whose full set comes near run_all_tests.sh's per-test
@@ -158,14 +160,15 @@ public:
 
     // The common cases refuse invalid arguments. Drivers with stricter motion policies replay these
     // sequences with their own well-formed requests and refusal codes.
-    static void refused_jog_keeps_pulse(MountSequence& m, const std::function<void(int)>& refuse) {
+    static void refused_jog_keeps_pulse(MountSequence& m, const ScenarioTable& table,
+                                        const std::function<void(int)>& refuse) {
         m.connect();
         m.call([&] { m.driver().set_tracking(true); });
         m.pulse_guide(0);  // North, on Dec
         for (int axis : {0, 1}) {
             CAPTURE(axis);
             refuse(axis);
-            // A synchronous guide reply can retire the driver worker before the model's pulse ends.
+            if (!table.guide_reply_precedes_pulse_end) REQUIRE(m.driver().get_is_pulse_guiding());
             const auto after = m.state();
             REQUIRE(after.pulse_active);
             REQUIRE_FALSE(after.axis_moving[axis]);
@@ -1533,8 +1536,8 @@ private:
                  REQUIRE(slew.get() != 0);
              }},
             {Scenario::JogDuringPulse, "A refused MoveAxis leaves a guide pulse running (#4316)",
-             [](MountSequence& m, const ScenarioTable&) {
-                 refused_jog_keeps_pulse(m, [&](int axis) {
+             [](MountSequence& m, const ScenarioTable& table) {
+                 refused_jog_keeps_pulse(m, table, [&](int axis) {
                      const auto rates = m.driver().get_axis_rate_ranges(axis);
                      REQUIRE_FALSE(rates.empty());
                      require_alpaca_error([&] { m.driver().move_axis(axis, rates.back().second * 1.5); },

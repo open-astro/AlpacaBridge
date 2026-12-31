@@ -385,10 +385,9 @@ public:
     }
 
     void check_jog_during_guide() {
-        MountScenarios::refused_jog_keeps_pulse(*this, [&](int axis) {
+        MountScenarios::refused_jog_keeps_pulse(*this, {}, [&](int axis) {
             require_alpaca_error([&] { call([&] { driver().move_axis(axis, jog_rate()); }); },
                                  AlpacaError::InvalidOperation);
-            REQUIRE(driver().get_is_pulse_guiding());
         });
     }
 
