@@ -4650,13 +4650,15 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                     return false;
                 }
             } else {
+                // A descriptor may disable a damaged selector instead of falling back to a usable default.
+                const bool repairs =
+                    std::ranges::any_of(view->fields, [](const auto& field) { return field.repair_saved != nullptr; });
                 for (const auto& warning : result.warnings) {
                     util::log_warning(persisted_device_subject(vendor, device_type_str, device_number) +
                                       " config normalized: " + warning +
-                                      (!corrections.empty()
-                                           ? ". Check the saved setting before connecting."
-                                           : ". The saved value is not used: the field falls back to its default, "
-                                             "or stays unset if it has none.") +
+                                      (repairs ? ". Check the saved setting before connecting."
+                                               : ". The saved value is not used: the field falls back to its default, "
+                                                 "or stays unset if it has none.") +
                                       " Registered so it stays listed and editable in the web UI.");
                 }
                 if (learned_config != nullptr) {
