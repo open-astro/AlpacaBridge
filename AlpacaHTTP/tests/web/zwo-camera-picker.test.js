@@ -323,7 +323,16 @@ test('editing a damaged ZWO serial clears manual selectors and refuses an automa
         .map(wholeFunction).join('');
     const load = new Function('scope', 'with(scope) { let keepType, keepVendor; ' + helpers +
         'async ' + wholeFunction('startEditDevice') + 'return startEditDevice; }')(scope);
-    await load({ DeviceType: 'Camera', DeviceNumber: 1, Vendor: 'zwo', Config: config });
+    const edit = Config => load({ DeviceType: 'Camera', DeviceNumber: 1, Vendor: 'zwo', Config });
+    await edit({ ...config, serialNumber: MM432.Serial });
+    assert.equal(rig.select.value, 'sn:' + MM432.Serial);
+    assert.equal(rig.picker.read().serialNumber, MM432.Serial);
+    for (const [id, value] of Object.entries({
+        'camera-index': 7, 'camera-id': 3, 'zwo-camera-serial': MM432.Serial,
+        'zwo-camera-name': MM432.Name, 'zwo-camera-loaded-index': 7, 'zwo-camera-loaded-id': 3
+    })) assert.equal(rig.elements[id].value, value, id);
+
+    await edit(config);
     for (const id of ['camera-index', 'camera-id', 'zwo-camera-serial', 'zwo-camera-name',
         'zwo-camera-loaded-index', 'zwo-camera-loaded-id']) {
         assert.equal(rig.elements[id].value, '', id);
