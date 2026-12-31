@@ -233,6 +233,9 @@ OnStepProtocolWrapper& no_link() {
     static auto* none = new OnStepProtocolWrapper;  // NOLINT(cppcoreguidelines-owning-memory): never destroyed
     return *none;
 }
+// Built before main(), so two first exchanges at once never meet in the lazy static's guard, a branch no test can reach
+// on purpose (#3371).
+[[maybe_unused]] const bool kNoLinkBuilt = (static_cast<void>(no_link()), true);
 
 // Whether the connect asks :GVC# (the product description, decision 0024). A firmware without it sends nothing back
 // (an unknown :GV command sets CE_CMD_UNKNOWN with numericReply=false, no "0"), so the read would wait out the whole

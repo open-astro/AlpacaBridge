@@ -1509,6 +1509,36 @@ TEST_CASE("Bisque FindHome - an AbortSlew that lands on the last IsSlewComplete 
     CHECK(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, 400, std::chrono::milliseconds(250)));
 }
 
+// #3371: a FindHome that TheSkyX refuses after a disconnect has ended the session is not that home's failure to report.
+// The reply is held until the disconnect has cleared the state; its close then waits for that reply.
+// Falsified by: bisque_telescope_driver.cpp run_home_poll delete the "if (!owns()) return;" in `fail` (the retired body
+// logs and keeps a FindHome failure).
+TEST_CASE("Bisque FindHome - a refusal that comes back after a disconnect reports nothing",
+          "[bisque][telescope][findhome][taskclock]") {
+    alpacacore::test::Latch refusal;
+    const alpacacore::test::CaseLog log("Bisque");
+    ClockedBisque rig(false);
+    // A response timeout far longer than the hold, so the refusal is what ends the exchange.
+    auto info = loopback(rig.server.port());
+    info.response_timeout_ms = 30000;
+    rig.driver = alpacacore::vendor::bisque::create_bisque_telescope(0, info, rig.clock);
+    rig.connect();
+    const alpacacore::test::ReleaseLatchOnExit release{refusal};
+    rig.mount.fail_find_home = 1;
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (command.find("FindHome") != std::string::npos) refusal.block();
+        return reply;
+    });
+    REQUIRE_NOTHROW(rig.driver->find_home());
+    REQUIRE(refusal.wait_entered());
+    auto disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    CHECK(wait_real([&] { return !rig.driver->get_connected(); }, std::chrono::seconds(10)));
+    refusal.release();
+    CHECK_NOTHROW(disconnect.get());  // joins the body
+    CHECK(rig.mount.find_home_commands.load() == 1);
+    CHECK(log.count("FindHome failed") == 0);
+}
+
 // Falsified by: bisque_telescope_driver.cpp, find_home: drop last_error from the 300 s timeout message.
 TEST_CASE("Bisque FindHome - the timeout names the last IsSlewComplete error", "[bisque][telescope][findhome]") {
     ClockedBisque rig;
@@ -2250,6 +2280,26 @@ TEST_CASE("Bisque sync slew - the settle time is a task-clock sleep after comple
     REQUIRE(slewed.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
     CHECK_NOTHROW(slewed.get());
     CHECK(rig.mount.slew_polls.load() == 1);
+}
+
+// #3371: a tick that sampled a slew's end while the slew was running, and publishes after another one has applied the
+// landing, changes nothing: the settle time runs on from that landing.
+// Falsified by: bisque_telescope_driver.cpp probe() applies the slew outcome without "&& slewing_cached_" (the late
+// tick lands the slew again, and the settle time starts over).
+TEST_CASE("Bisque slew - a tick that publishes after the landing does not start the settle time again",
+          "[bisque][telescope][taskclock]") {
+    ClockedBisque rig;
+    rig.driver->set_slew_settle_time(5);
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);  // where the mount is: complete at the first poll
+    REQUIRE(poll_now(*rig.driver));                    // the landing gate's first still sample
+    rig.clock.advance(alpacacore::util::kStillSampleSpacing);
+    alpacacore::vendor::bisque::probe_before_publish_for_testing(*rig.driver, [&] {
+        CHECK(poll_now(*rig.driver));  // lands the slew
+        rig.clock.advance(std::chrono::seconds(4));
+    });
+    CHECK(rig.driver->get_slewing());  // the settle time
+    rig.clock.advance(std::chrono::seconds(1));
+    CHECK_FALSE(rig.driver->get_slewing());
 }
 
 TEST_CASE("Bisque sync slew - Slewing is held for 8 task-clock seconds while the slew waits",
