@@ -126,7 +126,7 @@ int main() {
                 {"vendor", vendor}, {"deviceType", "camera"}, {"serialNumber", ""}, {"cameraIndex", -1}};
             candidate = damaged;
             candidate.erase("cameraIndex");
-            const nlohmann::json partial = {{"deviceType", "camera"}, {"deviceNumber", 17}};
+            const nlohmann::json partial = {{"deviceType", "Camera"}, {"deviceNumber", 17}};
             try {
                 cj::prepare_edit(catalog, partial, &damaged, candidate);
                 EXPECT(false);
@@ -186,6 +186,7 @@ int main() {
                 EXPECT(error.error_code() == AlpacaError::InvalidOperation);
             }
             const nlohmann::json minimal = {{"deviceType", "camera"}, {"deviceNumber", 17}};
+            candidate["deviceType"] = "CAMERA";
             saved["serialNumber"] = 123;
             candidate.erase("cameraIndex");
             try {
@@ -197,6 +198,15 @@ int main() {
             candidate["cameraIndex"] = 0;
             cj::prepare_edit(catalog, minimal, &saved, candidate);
             auto repair_snapshot = minimal;
+            repair_snapshot["damagedSerial"] = nullptr;
+            cj::prepare_edit(catalog, repair_snapshot, &saved, candidate);
+            repair_snapshot["damagedSerial"] = "true";
+            try {
+                cj::prepare_edit(catalog, repair_snapshot, &saved, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
             repair_snapshot["damagedSerial"] = true;
             cj::prepare_edit(catalog, repair_snapshot, &saved, candidate);
             expected["cameraIndex"] = saved.at("cameraIndex");
