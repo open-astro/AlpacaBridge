@@ -80,7 +80,7 @@ public:
     FakeSVBSDK() {
         camera_.camera_id = 17;
         camera_.name = "Fake SVBONY Camera";
-        camera_.serial_number = "fake-17";
+        camera_.serial_number = "listed-17";
         camera_.max_width = 16;
         camera_.max_height = 8;
         camera_.is_color = true;
@@ -401,7 +401,8 @@ public:
         record_locked("get_serial_number");
         maybe_fail_locked("get_serial_number");
         require_open_locked(camera_id);
-        return sensor_locked(camera_id).serial_number;
+        // The real SDK's post-open serial has a different representation from CameraSN.
+        return "fake-" + std::to_string(camera_id);
     }
     std::string get_sdk_version() override {
         std::lock_guard lock(mutex_);

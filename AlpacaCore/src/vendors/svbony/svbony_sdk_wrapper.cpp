@@ -15,6 +15,7 @@
 #include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/svbony/svbony_sdk_wrapper.h>
 
+#include <algorithm>
 #include <chrono>
 #include <iomanip>
 #include <mutex>
@@ -265,6 +266,13 @@ SVBCameraInfo convert_camera_info(const SVB_CAMERA_INFO& info, const SVB_CAMERA_
     out.camera_id = info.CameraID;
     out.name = util::sdk_text(info.FriendlyName);
     out.serial_number = util::sdk_text(info.CameraSN);
+    // These two fields enter the saved config. Omit a malformed label, but never repair a serial into
+    // another camera's identity or turn it into an index selection.
+    const auto printable = [](char c) { return c >= ' ' && c <= '~'; };
+    if (!std::all_of(out.name.begin(), out.name.end(), printable)) out.name.clear();
+    if (!std::all_of(out.serial_number.begin(), out.serial_number.end(), printable)) {
+        throw AlpacaException("SVBONY camera reported an invalid serial number", AlpacaError::NotConnected);
+    }
     out.max_width = static_cast<int>(prop.MaxWidth);
     out.max_height = static_cast<int>(prop.MaxHeight);
     out.is_color = (prop.IsColorCam == SVB_TRUE);
@@ -325,7 +333,9 @@ std::vector<SVBCameraInfo> SVBSDKWrapper::enumerate_cameras() {
         SVB_CAMERA_INFO info{};
         SVB_ERROR_CODE rc = SVBGetCameraInfo(&info, i);
         if (rc != SVB_SUCCESS) {
-            continue;
+            // Skipping a row would shift every later index and hide possible duplicate serials.
+            throw AlpacaException("Incomplete SVBONY camera listing at index " + std::to_string(i),
+                                  AlpacaError::NotConnected);
         }
 
         SVB_CAMERA_PROPERTY prop{};

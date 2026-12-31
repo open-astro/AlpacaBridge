@@ -2982,7 +2982,7 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
     const BindContext context{Source::Api, {}, [&](const DeviceConfig& learned) { saved = learned; }};
     DeviceConfig entry;
     entry.set("cameraIndex", std::int64_t{0});
-    entry.set("serialNumber", std::string("fake-17"));
+    entry.set("serialNumber", std::string("listed-17"));
     entry.set("cameraName", std::string("First"));
 
     SECTION("a missing camera is named even if its old index is occupied") {
@@ -2991,7 +2991,7 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
         CHECK(camera->get_name() == "SVBONY First");
         const auto [code, text] = error_of([&] { camera->set_connected(true); });
         CHECK(code == alpacacore::AlpacaError::NotConnected);
-        CHECK(text.find("fake-17") != std::string::npos);
+        CHECK(text.find("listed-17") != std::string::npos);
         CHECK(text.find("First") != std::string::npos);
         CHECK(sdk.call_count("open_camera") == 0);
     }
@@ -3006,7 +3006,7 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
         for (int pass = 0; pass < 2; ++pass) {
             if (pass == 1) {
                 REQUIRE(saved.has("serialNumber"));
-                CHECK(std::get<std::string>(*saved.find_value("serialNumber")) == "fake-17");
+                CHECK(std::get<std::string>(*saved.find_value("serialNumber")) == "listed-17");
                 REQUIRE(saved.has("cameraName"));
                 CHECK(std::get<std::string>(*saved.find_value("cameraName")) == "Fake SVBONY Camera");
                 camera.reset();
@@ -3070,10 +3070,10 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
         auto camera = catalog.bind(key, entry, 7, context).driver;
         bool remove_first = false;
         SECTION("the first camera disappears") { remove_first = true; }
-        SECTION("both rows now report the same serial") { other.serial_number = "fake-17"; }
+        SECTION("both rows now report the same serial") { other.serial_number = "listed-17"; }
         SECTION("the same serial now has a different SDK ID") {
             remove_first = true;
-            other.serial_number = "fake-17";
+            other.serial_number = "listed-17";
         }
         sdk.before_call = [&](const std::string& call) {
             if (call == "enumerate_cameras" && sdk.open_count() != 0) {
@@ -3099,13 +3099,13 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
         sdk.set_second_camera(other, true);
         camera->set_connected(true);
         REQUIRE(saved.has("serialNumber"));
-        CHECK(std::get<std::string>(*saved.find_value("serialNumber")) == "fake-17");
+        CHECK(std::get<std::string>(*saved.find_value("serialNumber")) == "listed-17");
         camera->set_connected(false);
         sdk.set_camera_present(false);
         require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
     }
     SECTION("two identical serials do not identify one camera") {
-        other.serial_number = "fake-17";
+        other.serial_number = "listed-17";
         sdk.set_second_camera(other, true);
         auto camera = catalog.bind(key, entry, 7, context).driver;
         require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::NotConnected);

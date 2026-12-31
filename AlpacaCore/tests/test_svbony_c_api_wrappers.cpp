@@ -181,10 +181,15 @@ TEST_CASE("SVBONY C API - enumeration converts every field of each readable slot
     mono.property.SupportedBins[1] = 0;
     mono.property.SupportedVideoFormat[0] = SVB_IMG_RAW16;
     mono.property.SupportedVideoFormat[1] = SVB_IMG_END;
-    add_camera(8, "SVBONY unreadable", "SN-GONE");
     add_camera(9, "SVBONY SV705C", "SN-NOPROP");
-    // Slot 2's info read fails and is skipped; the third property read (slot 3's) fails and is zeroed.
-    fs::svb().script("SVBGetCameraInfo", {fs::kPass, fs::kPass, SVB_ERROR_INVALID_INDEX});
+    SECTION("an unreadable slot must not shift later cameras into its index") {
+        fs::svb().script("SVBGetCameraInfo", {SVB_ERROR_INVALID_INDEX});
+        CHECK(error_code_of([] { (void)sdk().enumerate_cameras(); }) == AlpacaError::NotConnected);
+        CHECK(fs::svb().count("SVBGetCameraInfo") == 1);
+        return;
+    }
+    // An unreadable property still leaves the identity intact.
+
     fs::svb().script("SVBGetCameraProperty", {fs::kPass, fs::kPass, SVB_ERROR_GENERAL_ERROR});
 
     std::vector<SVBCameraInfo> found;
@@ -231,7 +236,7 @@ TEST_CASE("SVBONY C API - enumeration converts every field of each readable slot
         fs::svb().script("SVBGetNumOfConnectedCameras", {0, -1});
         CHECK(sdk().enumerate_cameras().empty());
         CHECK(sdk().enumerate_cameras().empty());
-        CHECK(fs::svb().count("SVBGetCameraInfo") == 4);  // only the four of the first enumeration
+        CHECK(fs::svb().count("SVBGetCameraInfo") == 3);  // only the three of the first enumeration
     }
 }
 
@@ -579,6 +584,10 @@ TEST_CASE("SVBONY C API - unterminated SDK names and the firmware version are re
     REQUIRE(found.size() == 1);
     CHECK(found[0].name == name);
     CHECK(found[0].serial_number == sn);
+    fs::put_text(camera.info.FriendlyName, "bad\xff");
+    CHECK(sdk().enumerate_cameras().front().name.empty());
+    fs::put_text(camera.info.CameraSN, "bad\xff");
+    CHECK(error_code_of([] { (void)sdk().enumerate_cameras(); }) == AlpacaError::NotConnected);
     const auto caps = sdk().get_control_caps(6);
     REQUIRE(caps.size() == 1);
     CHECK(caps[0].name == std::string(64, 'G'));

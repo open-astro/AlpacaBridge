@@ -306,7 +306,7 @@ public:
             std::string serial;
             try {
                 // Some models report properties only after open. The order can change even during open,
-                // and enumerate_cameras skips unreadable rows. Match the open ID and CameraSN before any write.
+                // so verify the open ID and the unique CameraSN before any write.
                 auto fresh = select_camera(sdk.enumerate_cameras(), info.serial_number);
                 if (fresh.camera_id != resolved_id || fresh.serial_number != info.serial_number) {
                     throw AlpacaException("SVBONY camera " + printable(info.serial_number) + " changed during open",
