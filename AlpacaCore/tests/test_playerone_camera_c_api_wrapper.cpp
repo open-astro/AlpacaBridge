@@ -472,6 +472,11 @@ TEST_CASE("Player One camera wrapper - the camera lister reports name and SN and
     CHECK(fake::state().cameras[0].open);
     CHECK(fake::state().cameras[0].exposing);
 
+    // Even a pinned entry cannot trust a serial that looked unique only because a read failed.
+    std::strcpy(second.SN, "POA001");
+    fake::state().fail_next("POAGetCameraProperties", POA_ERROR_OPERATION_FAILED);
+    CHECK(wrapper.enumerate_cameras().empty());
+    std::strcpy(second.SN, "POA002");
     fake::state().fail_next("POAGetCameraProperties", POA_ERROR_OPERATION_FAILED);  // slot 0 unreadable
     cameras = catalog.list_cameras("playerone");
     REQUIRE(cameras.has_value());

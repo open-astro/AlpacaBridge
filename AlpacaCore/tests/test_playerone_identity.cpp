@@ -294,6 +294,12 @@ TEST_CASE("Player One never learns a shifted camera after a failed enumeration r
     test::require_alpaca_error([&] { camera->set_connected(true); }, AlpacaError::NotConnected);
     CHECK(rig.sdk.open_count() == 0);
     CHECK(rig.stored.empty());
+    rig.sdk.set_serial("guide-18");
+    auto pinned = rig.catalog.bind(kIcam, pin("guide-18"), 1, rig.context).driver;
+    REQUIRE(pinned);
+    test::require_alpaca_error([&] { pinned->set_connected(true); }, AlpacaError::NotConnected);
+    CHECK(rig.sdk.open_count() == 0);
+    rig.sdk.set_serial("fake-17");
     rig.sdk.skip_first_slot(false);
     camera->set_connected(true);
     CHECK(rig.sdk.open_refs(17) == 1);

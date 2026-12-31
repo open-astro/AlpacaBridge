@@ -19,6 +19,7 @@
 #include <alpacacore/catalog/schema.h>
 #include <alpacacore/util/thermal_camera_choice.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -49,7 +50,7 @@ struct AttachedCamera {
     bool serial_needs_open = false;
 };
 
-enum class UnpinnedCamera { DescriptorDefault, ByIndex };
+enum class UnpinnedCamera : std::uint8_t { DescriptorDefault, ByIndex };
 
 struct CameraListingPolicy {
     UnpinnedCamera unpinned = UnpinnedCamera::DescriptorDefault;
