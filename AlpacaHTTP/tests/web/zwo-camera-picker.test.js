@@ -301,7 +301,18 @@ test('the ZWO camera picker says it is listing until the listing lands, and an e
     assert.strictEqual(rig.select.options.find(o => o.value === 'sn:0f0e0d0c0b0a0908').disabled, true);
     assert.strictEqual(rig.hint.textContent, '');
 
-    rig.picker.reset({ cameraIndex: 7, serialNumber: [], cameraName: MM432.Name });
+    const config = { cameraIndex: 7, serialNumber: [], cameraName: MM432.Name };
+    const setFormValue = (id, value) => { rig.elements[id] = { value }; };
+    const load = new Function('zwoCameraPicker', 'setFormValue', 'config',
+        wholeFunction('captureCameraEdit') + wholeFunction('restoreZwoCamera') +
+        "restoreZwoCamera(captureCameraEdit('camera', 'zwo', config), config);");
+    load(rig.picker, setFormValue, config);
+    for (const id of ['zwo-camera-serial', 'zwo-camera-name', 'zwo-camera-loaded-index', 'zwo-camera-loaded-id']) {
+        assert.equal(rig.elements[id].value, '');
+    }
+    const identity = new Function('document', 'formData', wholeFunction('zwoCameraIdentityFields') +
+        'return zwoCameraIdentityFields(formData);');
+    assert.deepEqual(identity({ getElementById: id => rig.elements[id] }, { get: () => '7' }), {});
     assert.equal(rig.picker.read(), null);
     assert.equal(rig.elements['camera-index'].value, '');
     assert.equal(rig.elements['camera-id'].value, '');

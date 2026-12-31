@@ -403,6 +403,24 @@ function captureCameraEdit(deviceType, vendor, config, descriptor) {
     return { original, changed: false };
 }
 
+// #914: the picker and hidden form fields must agree about the loaded
+// identity. A malformed serial requires an explicit selection, never a model match.
+function restoreZwoCamera(edit, config) {
+    const zwo = edit?.original.vendor === 'zwo';
+    const saved = zwo && !edit.original.damagedSerial ? config : null;
+    if (zwo) {
+        zwoCameraPicker.reset(saved);
+        if (!saved) {
+            setFormValue('camera-index', '');
+            setFormValue('camera-id', '');
+        }
+    }
+    setFormValue('zwo-camera-serial', saved?.serialNumber ?? '');
+    setFormValue('zwo-camera-name', saved?.cameraName ?? '');
+    setFormValue('zwo-camera-loaded-index', saved?.cameraIndex ?? '');
+    setFormValue('zwo-camera-loaded-id', saved?.cameraId ?? '');
+}
+
 function applyCameraEdit(edit, device, uniqueId, fields, values) {
     Object.assign(device.replaces, edit.original, { uniqueId });
     // Text inputs strip CR/LF. Preserve the original for validation until an
@@ -1625,15 +1643,6 @@ function createZwoCameraPicker() {
         },
         // A new form (null) or the edited entry's config.
         reset(config) {
-            // A malformed serial must not silently fall back to a model match
-            // or a prefilled manual selector. Require a new choice.
-            if (config?.serialNumber != null && typeof config.serialNumber !== 'string') {
-                config = null;
-                for (const id of ['camera-index', 'camera-id']) {
-                    const input = document.getElementById(id);
-                    if (input) input.value = '';
-                }
-            }
             saved = config ? { cameraIndex: config.cameraIndex, cameraId: config.cameraId,
                                serialNumber: config.serialNumber, cameraName: config.cameraName } : null;
             if (select) {
@@ -1948,15 +1957,8 @@ async function startEditDevice(device) {
     if (vendor === 'zwo' && deviceType === 'switch' && (config.switchType || 'dewheater') === 'dewheater') {
         zwoDewHeaterPicker.reset(config);
     }
-    // #914: remember the identity the server learned for a ZWO camera, and the
-    // index/id the form loaded it with, so the submit can resend it unchanged.
-    const zwoCamera = vendor === 'zwo' && deviceType === 'camera';
-    if (zwoCamera) zwoCameraPicker.reset(config);
-    const keepZwoIdentity = zwoCamera && (config.serialNumber == null || typeof config.serialNumber === 'string');
-    setFormValue('zwo-camera-serial', keepZwoIdentity ? config.serialNumber : '');
-    setFormValue('zwo-camera-name', keepZwoIdentity ? config.cameraName : '');
-    setFormValue('zwo-camera-loaded-index', keepZwoIdentity ? config.cameraIndex : '');
-    setFormValue('zwo-camera-loaded-id', keepZwoIdentity ? config.cameraId : '');
+    const cameraEdit = captureCameraEdit(deviceType, vendor, config, descriptor);
+    restoreZwoCamera(cameraEdit, config);
 
     // Populate the ASIAIR Pro Switch per-port table from the saved config.
     // When the saved device omits ports/gpioChip/pwmFrequencyHz (one-click
@@ -2032,7 +2034,7 @@ async function startEditDevice(device) {
     if (form) {
         form.dataset.originalDeviceType = deviceType;
         form.dataset.originalDeviceNumber = String(device.DeviceNumber);
-        form.cameraEdit = captureCameraEdit(deviceType, vendor, config, descriptor);
+        form.cameraEdit = cameraEdit;
         // Decision 0018: an edit removes the entry and adds it again, so it sends
         // the device's stored ID back to keep its UniqueID (and a rotator's offset).
         form.dataset.originalUniqueId = typeof config.uniqueId === 'string' ? config.uniqueId : '';
