@@ -580,6 +580,11 @@ private:
     void run_home_operation(util::OperationContext& context, const util::MotionClaim& claim, bool park_after);
     std::string home_axes_status(std::string status = {});
     void log_home_wait(std::chrono::steady_clock::time_point& next_log);
+    struct SlewTarget {
+        CgxPointingSide side;
+        std::pair<std::uint32_t, std::uint32_t> positions;
+    };
+    SlewTarget checked_slew_target_locked(double ra, double dec, std::optional<CgxPointingSide> fixed_side = {}) const;
     void start_slew_operation(double ra, double dec);
     // `axes_may_coast`: the GOTO was sent while a slew, Park or FindHome still drove the axes (#2640).
     void run_slew_operation(util::OperationContext& context, const util::MotionClaim& claim, double ra, double dec,
@@ -2953,6 +2958,20 @@ void CelestronCgxTelescopeDriver::supervise_home_search(util::OperationContext& 
     }
 }
 
+CelestronCgxTelescopeDriver::SlewTarget CelestronCgxTelescopeDriver::checked_slew_target_locked(
+    double ra, double dec, std::optional<CgxPointingSide> fixed_side) const {
+    const double lst = cgx_local_sidereal_time_hours(
+        utc_now_locked(), configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude));
+    const auto side = fixed_side.value_or(util::wrap_hour_angle(lst - ra) >= 0.0 ? CgxPointingSide::Normal
+                                                                                 : CgxPointingSide::BeyondPole);
+    const auto hemisphere = hemisphere_locked();
+    const auto latitude = configured_site_coordinate(info_.site_latitude_degrees, kMissingLatitude);
+    const auto positions = cgx_sky_position_to_encoders(ra, dec, lst, hemisphere, side);
+    if (const auto refusal = cgx_encoder_target_refusal(positions.first, positions.second, hemisphere, side, latitude))
+        throw AlpacaException("Celestron CGX GOTO refused: " + *refusal, AlpacaError::InvalidOperation);
+    return {side, positions};
+}
+
 void CelestronCgxTelescopeDriver::start_slew_operation(double ra, double dec) {
     util::check_equatorial_slew_arguments(ra, dec, "SlewToCoordinates");
     require_connected();
@@ -2963,10 +2982,8 @@ void CelestronCgxTelescopeDriver::start_slew_operation(double ra, double dec) {
     }
     MotionTransition transition(*this, Initiator::Slew);
     bool sync_correction_active;
-    CgxPointingSide side;
-    double lst;
-    CgxHemisphere hemisphere;
-    double latitude;
+    SlewTarget target;
+    util::MotionClaim claim;
     bool needs_home_route;
     bool axes_may_coast = false;
     {
@@ -2987,26 +3004,14 @@ void CelestronCgxTelescopeDriver::start_slew_operation(double ra, double dec) {
         if (!tracking_state_valid_)
             throw AlpacaException("Celestron CGX tracking state is unknown after a partial controller update",
                                   AlpacaError::DriverException);
+        // A refused target must not stop a jog (#4316). Check again after the exchanges because UTC
+        // can change while mutex_ is free. A flip also rechecks after the home route (#2640).
+        if (jogging_locked()) static_cast<void>(checked_slew_target_locked(ra, dec));
         axes_may_coast = replace_jogs_locked(lock);
-        const CgxSkyPosition current = read_sky_position(lock);
+        const auto current = read_sky_position(lock);
+        target = checked_slew_target_locked(ra, dec);
+        needs_home_route = target.side != current.pointing_side;
         sync_correction_active = sync_correction_active_;
-        const auto utc = utc_now_locked();
-        lst = cgx_local_sidereal_time_hours(
-            utc, configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude));
-        const double hour_angle = util::wrap_hour_angle(lst - ra);
-        side = hour_angle >= 0.0 ? CgxPointingSide::Normal : CgxPointingSide::BeyondPole;
-        needs_home_route = side != current.pointing_side;
-        hemisphere = hemisphere_locked();
-        latitude = configured_site_coordinate(info_.site_latitude_degrees, kMissingLatitude);
-    }
-    const auto positions = cgx_sky_position_to_encoders(ra, dec, lst, hemisphere, side);
-    // #2640: the pose guard, before the tracking-off write and the claim, so a refusal sends nothing and leaves a slew
-    // in flight alone. The flip GOTO checks its own target again after the home route.
-    if (const auto refusal = cgx_encoder_target_refusal(positions.first, positions.second, hemisphere, side, latitude))
-        throw AlpacaException("Celestron CGX GOTO refused: " + *refusal, AlpacaError::InvalidOperation);
-    util::MotionClaim claim;
-    {
-        std::unique_lock<std::mutex> lock(mutex_);
         // Disable tracking before publishing the slew transition. If the
         // controller update fails, the prior calibrated/idle state remains,
         // and so does the owner of a slew in flight: the claim comes after it.
@@ -3023,6 +3028,7 @@ void CelestronCgxTelescopeDriver::start_slew_operation(double ra, double dec) {
         if (needs_home_route) calibrated_ = false;
     }
     try {
+        const auto& [side, positions] = target;
         const auto start_axis = [this, needs_home_route](CgxAxis axis, std::uint32_t position) {
             if (needs_home_route)
                 protocol_.start_axis_home(axis);
@@ -3145,9 +3151,6 @@ void CelestronCgxTelescopeDriver::run_flip_slew_operation(util::OperationContext
             }
             if (protocol_.is_axis_home_done(CgxAxis::RightAscension) &&
                 protocol_.is_axis_home_done(CgxAxis::Declination)) {
-                double lst;
-                CgxHemisphere hemisphere;
-                double latitude;
                 std::uint32_t ra_rehome_label;
                 std::uint32_t dec_rehome_label;
                 GotoTargets flip_leg;
@@ -3156,7 +3159,7 @@ void CelestronCgxTelescopeDriver::run_flip_slew_operation(util::OperationContext
                     ra_rehome_label = ra_rehome_label_;
                     dec_rehome_label = dec_rehome_label_;
                 }
-                // The labels by value; the outputs (lst, hemisphere, the flags) and the arguments by reference.
+                // Snapshot the labels and publish the resulting leg under the same motion claim.
                 if (!run_motion_stage(context, claim, [&, ra_rehome_label, dec_rehome_label] {
                         const auto reference_generation = protocol_.session_generation();
                         protocol_.set_axis_position(CgxAxis::RightAscension, ra_rehome_label);
@@ -3172,21 +3175,12 @@ void CelestronCgxTelescopeDriver::run_flip_slew_operation(util::OperationContext
                             reference_established = true;
                             at_home_ = true;
                             write_frame(ra_rehome_label, dec_rehome_label);
-                            lst = cgx_local_sidereal_time_hours(
-                                utc_now_locked(),
-                                configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude));
-                            hemisphere = hemisphere_locked();
-                            latitude = configured_site_coordinate(info_.site_latitude_degrees, kMissingLatitude);
+                            // The flip keeps its destination side but checks the target at the new sidereal time.
+                            const auto target = checked_slew_target_locked(ra, dec, destination_side);
+                            flip_leg = {target.positions.first, target.positions.second};
                         }
-                        const auto target = cgx_sky_position_to_encoders(ra, dec, lst, hemisphere, destination_side);
-                        // #2640: the target, at the sidereal time after the route, passes the pose guard again.
-                        if (const auto refusal = cgx_encoder_target_refusal(target.first, target.second, hemisphere,
-                                                                            destination_side, latitude))
-                            throw AlpacaException("Celestron CGX GOTO refused: " + *refusal,
-                                                  AlpacaError::InvalidOperation);
-                        flip_leg = {target.first, target.second};
-                        protocol_.goto_axis_fast(CgxAxis::RightAscension, target.first);
-                        protocol_.goto_axis_fast(CgxAxis::Declination, target.second);
+                        protocol_.goto_axis_fast(CgxAxis::RightAscension, *flip_leg[0]);
+                        protocol_.goto_axis_fast(CgxAxis::Declination, *flip_leg[1]);
                         std::lock_guard<std::mutex> lock(mutex_);
                         at_home_ = false;
                     })) {

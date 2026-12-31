@@ -211,6 +211,21 @@ TEST_CASE("Celestron CGX MoveAxis - Park, a slew and a Disconnect stop a running
         REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
         driver->set_connected(false);
     }
+    SECTION("a clock change during the post-stop position read puts the target below the horizon") {
+        alpacacore::test::HostClockTrustGuard host(false);
+        driver->set_tracking(true);
+        const double ra = std::fmod(driver->get_sidereal_time() + 23.0, 24.0);
+        const auto later = driver->get_utc_date() + 10h;
+        auto& read = alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).coordinate_read;
+        read.set([&] { driver->set_utc_date(later); });
+        const int code = error_code_of([&] { driver->slew_to_coordinates_async(ra, 0.0); });
+        read.set(nullptr);
+        CHECK(code == AlpacaError::InvalidOperation);
+        CHECK(mount.last_rate_command(0x11) == kStopped);
+        CHECK(mount.last_rate_command(0x10) == kSidereal);
+        CHECK_FALSE(driver->get_slewing());
+        driver->set_connected(false);
+    }
     SECTION("Disconnect") {
         driver->set_connected(false);
         CHECK(mount.last_rate_command(0x11) == kStopped);
@@ -379,10 +394,13 @@ private:
 
 TEST_CASE("Celestron CGX - shared motion scenarios for MoveAxis (#4316)",
           "[celestron][cgx][telescope][mount-scenarios]") {
-    MountScenarios::run([] { return std::make_unique<CgxJogSequence>(); },
-                        {.refuses_jog_during_pulse = true,
-                         .only = {Scenario::AxisRatesAreMoveAxisRates, Scenario::DisconnectStopsJog,
-                                  Scenario::RemovalStopsJog, Scenario::ShutdownStopsJog, Scenario::StopOneOfTwoJogs,
-                                  Scenario::TrackingDuringJog, Scenario::JogDuringPulse}});
+    MountScenarios::run(
+        [] { return std::make_unique<CgxJogSequence>(); },
+        {.refuses_jog_during_pulse = true,
+         .checks_horizon = true,
+         .reports_jog_rates = true,
+         .only = {Scenario::AxisRatesAreMoveAxisRates, Scenario::DisconnectStopsJog, Scenario::RemovalStopsJog,
+                  Scenario::ShutdownStopsJog, Scenario::StopOneOfTwoJogs, Scenario::TrackingDuringJog,
+                  Scenario::JogDuringPulse, Scenario::RefusedSlewKeepsJog}});
 }
 }  // namespace alpacacore::test

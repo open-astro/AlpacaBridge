@@ -105,6 +105,7 @@ enum class Scenario {
     AxisRatesAreMoveAxisRates,
     BlockingSlewEndsWithSession,
     JogDuringPulse,
+    RefusedSlewKeepsJog,
 };
 
 /// Why a driver that sends the AbortSlew of a mount at rest without a stop check skips UnseenGoToStopIsOwed.
@@ -126,6 +127,10 @@ struct ScenarioTable {
     bool one_mount_per_bridge = false;
     /// A nonzero MoveAxis refuses while a guide packet runs on either axis.
     bool refuses_jog_during_pulse = false;
+    /// The mount checks a below-horizon target at the test site before dispatch.
+    bool checks_horizon = false;
+    /// Some mount fixtures expose motion flags only. Compare signed rates when available.
+    bool reports_jog_rates = false;
     /// When not empty, the only scenarios that run: for a second model of a mount that already runs them all.
     std::vector<Scenario> only{};
     /// Runs every `parts`th scenario from number `part`. A mount whose full set comes near run_all_tests.sh's per-test
@@ -1520,6 +1525,41 @@ private:
                  }
                  REQUIRE(m.until([&] { return !m.driver().get_is_pulse_guiding(); }));
                  m.jog(0);
+                 m.abort(false);
+             }},
+            {Scenario::RefusedSlewKeepsJog, "A refused slew keeps both axes jogging (#4316)",
+             [](MountSequence& m, const ScenarioTable& table) {
+                 m.connect();
+                 m.call([&] { m.driver().set_tracking(true); });
+                 m.jog(0);
+                 m.jog(1);
+                 const auto before = m.state();
+                 constexpr double ra = 1.0;  // Dec -70 stays below the CGX site's horizon at every RA.
+                 const auto check_jogs = [&] {
+                     const auto after = m.state();
+                     for (int axis : {0, 1}) {
+                         REQUIRE(after.axis_moving[axis]);
+                         if (table.reports_jog_rates) {
+                             REQUIRE(before.axis_rate[axis] != 0.0);
+                             REQUIRE(after.axis_rate[axis] == before.axis_rate[axis]);
+                         }
+                     }
+                     REQUIRE(after.tracking == before.tracking);
+                     REQUIRE(m.driver().get_slewing());
+                 };
+                 require_alpaca_error([&] { m.driver().slew_to_coordinates_async(ra, -91.0); },
+                                      AlpacaError::InvalidValue);
+                 check_jogs();
+                 if (table.checks_horizon) {
+                     require_alpaca_error([&] { m.driver().slew_to_coordinates_async(ra, -70.0); },
+                                          AlpacaError::InvalidOperation);
+                     check_jogs();
+                     m.driver().set_target_right_ascension(ra);
+                     m.driver().set_target_declination(-70.0);
+                     require_alpaca_error([&] { m.driver().slew_to_target_async(); }, AlpacaError::InvalidOperation);
+                     check_jogs();
+                     REQUIRE(m.driver().get_tracking());
+                 }
                  m.abort(false);
              }},
         };
