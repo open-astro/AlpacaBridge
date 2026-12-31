@@ -388,8 +388,15 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
     // defaults differ by vendor, and a slot keeps its UniqueID across edits.
     const auto changed = [&](const alpacacore::catalog::FieldRef& field) {
         using alpacacore::catalog::Role;
-        return (field.role == Role::EnumerationIndex || field.role == Role::DeviceId) &&
-               has_value(expected, field.key) && value_or_default(*saved, field) != expected.at(field.key);
+        if ((field.role != Role::EnumerationIndex && field.role != Role::DeviceId) || !has_value(expected, field.key))
+            return false;
+        const auto original = value_or_default(*saved, field);
+        const auto& seen = expected.at(field.key);
+        // Compare corrupt numbers outside JavaScript's safe integer range as
+        // the browser saw them. Every valid repair is a distinct, exact index.
+        if (original.is_number() && seen.is_number() && std::abs(seen.get<double>()) >= 0x1p53)
+            return original.get<double>() != seen.get<double>();
+        return original != seen;
     };
     if (!saved || get_string(*saved, "serialNumber") != serial ||
         (!id.empty() && get_string(*saved, "uniqueId") != id) || (!vendor.empty() && stored_vendor != vendor) ||
