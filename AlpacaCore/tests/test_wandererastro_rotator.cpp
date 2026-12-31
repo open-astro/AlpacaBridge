@@ -2745,12 +2745,11 @@ TEST_CASE("WandererAstro Rotator Driver - a move onto a limit stays inside the t
     const bool low = GENERATE(true, false);
     CAPTURE(low);
     alpacacore::test::TempSyncOffsetDir dir;
-    WandererFake rotator(
-        0.0, {.limited = true, .start_degrees = low ? 131.0 : 340.0, .model = wanderer::kRotatorLiteV2});
+    WandererFake rotator(0.0,
+                         {.limited = true, .start_degrees = low ? 131.0 : 340.0, .model = wanderer::kRotatorLiteV2});
     auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
     driver->set_connected(true);
-    for (const double target :
-         low ? std::vector<double>{132.2, 105.6, 0.0} : std::vector<double>{205.7, 204.4, 0.0}) {
+    for (const double target : low ? std::vector<double>{132.2, 105.6, 0.0} : std::vector<double>{205.7, 204.4, 0.0}) {
         CAPTURE(target);
         driver->move_absolute(target);
         wait_rotator_idle(*driver);  // throws when the unit refused the move
