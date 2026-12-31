@@ -328,3 +328,43 @@ TEST_CASE("ToupTek thermal switch - a serial number that could not be saved is s
     heater->set_connected(true);
     CHECK(calls == 2);
 }
+
+TEST_CASE("ToupTek and Altair refuse another camera's serial on save and clear a stored duplicate",
+          "[catalog][camera][touptek][altair][unit][fakesdk][4333]") {
+    Rig rig;
+    DeviceKey key = kCamera;
+#ifdef ALPACACORE_ENABLE_ALTAIR
+    register_altair_camera_factory(rig.catalog, rig.fake);
+    key.vendor = GENERATE(as<std::string>{}, "touptek", "altair");
+#endif
+    CAPTURE(key.vendor);
+    const auto main = camera_config(0, "TPMAIN22", "ATR2600M");
+    const auto duplicate = camera_config(1, "TPMAIN22", "ATR2600M");
+    const std::vector<PeerEntry> peers{{3, main}, {4, duplicate}};
+    const BindContext api{Source::Api, peers};
+    const auto refused = rig.catalog.bind(key, duplicate, 4, api);
+    CHECK_FALSE(refused.driver);
+    REQUIRE(refused.rejection);
+    CHECK(refused.rejection->find("serialNumber") != std::string::npos);
+
+    const std::vector<PeerEntry> edits{{3, main}, {4, camera_config(1)}};
+    const BindContext edit{Source::Api, edits};
+    const auto own = rig.catalog.bind(key, main, 3, edit);
+    REQUIRE(own.driver);
+    CHECK_FALSE(own.rejection);
+    CHECK(rig.catalog.bind(key, camera_config(1), 4, edit).driver != nullptr);
+
+    rig.swap_order();  // index 1 now points at the guide camera
+    DeviceConfig learned;
+    const auto saved = rig.catalog.bind(
+        key, duplicate, 4, {Source::Persisted, peers, [&](const DeviceConfig& config) { learned = config; }});
+    REQUIRE(saved.driver);
+    CHECK_FALSE(saved.rejection);
+    REQUIRE_FALSE(saved.warnings.empty());
+    CHECK(saved.warnings.front().find("serialNumber") != std::string::npos);
+    CHECK(saved.erased == std::vector<std::string>{"serialNumber", "cameraName"});
+    saved.driver->set_connected(true);
+    CHECK(text(learned, "serialNumber") == "TPGUIDE1");
+    CHECK(text(learned, "cameraName") == "G3M662C");
+    saved.driver->set_connected(false);
+}
