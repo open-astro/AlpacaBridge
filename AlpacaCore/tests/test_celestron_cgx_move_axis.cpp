@@ -455,8 +455,9 @@ TEST_CASE("Celestron CGX - shared motion scenarios for MoveAxis (#4316)",
           "[celestron][cgx][telescope][mount-scenarios]") {
     MountScenarios::run(
         [] { return std::make_unique<CgxJogSequence>(); },
-        {.only = {Scenario::AxisRatesAreMoveAxisRates, Scenario::DisconnectStopsJog, Scenario::RemovalStopsJog,
+        {.jog_blocks_both_guide_axes = true,
+         .only = {Scenario::AxisRatesAreMoveAxisRates, Scenario::DisconnectStopsJog, Scenario::RemovalStopsJog,
                   Scenario::ShutdownStopsJog, Scenario::StopOneOfTwoJogs, Scenario::TrackingDuringJog,
-                  Scenario::JogDuringPulse, Scenario::RefusedSlewKeepsJog}});
+                  Scenario::JogDuringPulse, Scenario::RefusedSlewKeepsJog, Scenario::PulseDuringJog}});
 }
 }  // namespace alpacacore::test

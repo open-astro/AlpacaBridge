@@ -106,6 +106,7 @@ enum class Scenario {
     BlockingSlewEndsWithSession,
     JogDuringPulse,
     RefusedSlewKeepsJog,
+    PulseDuringJog,
 };
 
 /// Why a driver that sends the AbortSlew of a mount at rest without a stop check skips UnseenGoToStopIsOwed.
@@ -127,6 +128,8 @@ struct ScenarioTable {
     bool one_mount_per_bridge = false;
     /// A synchronous guide can finish at the driver before the model's pulse ends.
     bool guide_reply_precedes_pulse_end = false;
+    /// The stop of a jog may write both motors, so neither can guide while a jog runs.
+    bool jog_blocks_both_guide_axes = false;
     /// When not empty, the only scenarios that run: for a second model of a mount that already runs them all.
     std::vector<Scenario> only{};
     /// Runs every `parts`th scenario from number `part`. A mount whose full set comes near run_all_tests.sh's per-test
@@ -1550,6 +1553,23 @@ private:
                      require_alpaca_error([&] { m.driver().slew_to_coordinates_async(1.0, -91.0); },
                                           AlpacaError::InvalidValue);
                  });
+             }},
+            {Scenario::PulseDuringJog, "A refused PulseGuide leaves a running RA jog alone (#4316)",
+             [](MountSequence& m, const ScenarioTable& table) {
+                 m.connect();
+                 m.call([&] { m.driver().set_tracking(true); });
+                 m.jog(0);
+                 for (int direction : {2, 0}) {
+                     if (direction == 0 && !table.jog_blocks_both_guide_axes) continue;
+                     CAPTURE(direction);
+                     require_alpaca_error([&] { m.driver().pulse_guide(direction, 2000); },
+                                          AlpacaError::InvalidOperation);
+                     REQUIRE_FALSE(m.driver().get_is_pulse_guiding());
+                     const auto after = m.state();
+                     REQUIRE_FALSE(after.pulse_active);
+                     REQUIRE(after.axis_moving[0]);
+                 }
+                 m.abort(false);
              }},
         };
     }
