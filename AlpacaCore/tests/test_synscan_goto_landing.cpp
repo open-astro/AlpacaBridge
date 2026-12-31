@@ -1881,6 +1881,93 @@ TEST_CASE("SynScan GOTO landing - a failed landing stop is owed after the landin
     n.driver->set_connected(false);
 }
 
+// The cap of a landing move cannot start, so the driver stops the axis at once. No initiator lock is held then: a
+// MoveAxis that takes the axis during that stop's exchange keeps its flag and its own cap (#3921).
+TEST_CASE("SynScan GOTO landing - a MoveAxis during the emergency stop of a landing move keeps its own state",
+          "[synscan][goto-landing][send-fault]") {
+    LongDecNudge n;
+    auto& seams = alpacacore::vendor::synscan::seams_for_testing(*n.driver);
+    seams.move_axis_cap_spawn.set([](const std::function<void()>&) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    std::atomic<bool> queued{false};
+    std::atomic<int> stops{0};
+    std::thread jogger;
+    SynScanSendFault fault(EHOSTUNREACH, [&](const auto& c) {
+        if (!is_dec_rate_stop(c)) return false;
+        const int nth = ++stops;
+        if (nth == 4) {  // the emergency stop is on the wire
+            seams.move_axis_cap_spawn.set([](std::function<void()> body) { return std::thread(std::move(body)); });
+            seams.wire_turn_wait.set([&] { queued = true; });
+            jogger = std::thread([&] { CHECK_NOTHROW(n.driver->move_axis(1, 0.1)); });
+            (void)alpacacore::test::wait_until([&] { return queued.load(); });
+        }
+        return nth <= 3;
+    });
+    fault.arm();
+    const auto deadline = Clock::now() + kRealLimit;
+    while (!queued.load() && Clock::now() < deadline) step_virtual(n.clock);
+    REQUIRE(queued.load());
+    jogger.join();
+    seams.wire_turn_wait.set({});
+    CHECK(n.st->axis_counts_per_s[1].load() != 0.0);
+    CHECK(n.driver->get_slewing());
+    CHECK(alpacacore::test::step_until(n.clock, [&] { return n.st->axis_counts_per_s[1].load() == 0.0; },
+                                       {.limit = std::chrono::seconds(70)}));
+    n.driver->set_connected(false);
+}
+
+// #3739: the handset goes silent during that move. The stop needs no answer, so it counts as sent, and the slew fails
+// at its next read. The axis may still run.
+TEST_CASE("SynScan GOTO landing - a landing move that a silent handset did not stop is stopped by the next Connect",
+          "[synscan][goto-landing][link-lost][goto-safety][send-fault]") {
+    LongDecNudge n;
+    // Paused, so that only the slew meets the silence: a fault that the poll latches would end the loop below early.
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*n.driver, true);
+    {
+        SynScanSendFault silent(EHOSTUNREACH,
+                                [](const std::string& command) { return !command.empty() && command[0] != 'P'; });
+        silent.arm();
+        CHECK_FALSE(slew_failure(n.clock, *n.driver).empty());
+        REQUIRE(silent.failed() > 0);
+        REQUIRE(n.driver->get_connected());
+    }
+    n.server->reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*n.driver);
+    REQUIRE_FALSE(n.driver->get_connected());
+    const auto cancels = [&] {
+        const auto wire = n.st->wire_log();
+        return std::count(wire.begin(), wire.end(), "M");
+    };
+    const auto before = cancels();
+    alpacacore::test::call_stepping(n.clock, [&] { n.driver->set_connected(true); });
+    REQUIRE(n.driver->get_connected());
+    CHECK(cancels() == before + 1);
+    n.driver->set_connected(false);
+}
+
+// A MoveAxis on Dec takes the landing over, but the RA move whose stop failed runs on: Tracking reads false. A MoveAxis
+// on RA has replaced that move and restores the mode itself (#3921).
+TEST_CASE("SynScan GOTO landing - Tracking reads false while a newer MoveAxis left an RA landing move running",
+          "[synscan][goto-landing][send-fault]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    LongRaNudge n;
+    std::atomic<int> failures{3};
+    SynScanSendFault fault(EHOSTUNREACH, [&](const auto& c) { return c[0] == 'T' && failures.fetch_sub(1) > 0; });
+    fault.arm();
+    REQUIRE_NOTHROW(n.driver->move_axis(axis, 0.1));
+    CHECK(failures.load() == 0);
+    CHECK(n.driver->get_tracking() == (axis == 0));
+    REQUIRE_NOTHROW(n.driver->move_axis(axis, 0.0));
+    CHECK(n.driver->get_tracking() == (axis == 0));
+    // The time limit of the RA move ends it and restores tracking.
+    CHECK(alpacacore::test::step_until(
+        n.clock, [&] { return n.driver->get_tracking() && n.st->ra_motor_speed() == kSiderealArcsecPerSec; },
+        {.limit = std::chrono::seconds(70)}));
+    n.driver->set_connected(false);
+}
+
 // A Disconnect cuts the landing move short, and its interrupt can cost the move its stop: the Disconnect sends it
 // before the close, as for a MoveAxis (#3904, #3921). It does not join a blocking slew, so it waits for that move's
 // turn.

@@ -18,6 +18,7 @@
 #include <alpacacore/util/http_weather_driver.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/observation_age.h>
 #include <alpacacore/version.h>
 
 #include <algorithm>
@@ -71,21 +72,9 @@ bool is_ascom_sensor_name(const std::string& normalized) {
 
 struct Snapshot {
     WeatherReading values;
-    std::chrono::system_clock::time_point timestamp{};
+    std::chrono::system_clock::time_point fetched{};
     std::uint64_t fetch_serial{0};  // the order the fetches started in; a later one is newer
 };
-
-// Stamp with the OBSERVATION time the service reports, not the fetch time: a fetch of an unchanged observation
-// must not reset TimeSinceLastUpdate. The fetch time stands in when the reply carries none, or one ahead of the
-// bridge clock (the WeeWX rule, issue #3025); the comparison runs on the double, so no epoch can overflow.
-Snapshot to_snapshot(const WeatherReading& values, std::uint64_t fetch_serial) {
-    Snapshot snapshot{values, std::chrono::system_clock::now(), fetch_serial};
-    const double epoch = values.observed_epoch_s;
-    if (epoch > 0.0 && epoch <= std::chrono::duration<double>(snapshot.timestamp.time_since_epoch()).count()) {
-        snapshot.timestamp = std::chrono::system_clock::time_point(std::chrono::seconds(static_cast<long long>(epoch)));
-    }
-    return snapshot;
-}
 
 class HttpWeatherDriverImpl final : public ObservingConditionsDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -226,14 +215,15 @@ public:
         require_connected();
         std::lock_guard<std::mutex> lock(data_mutex_);
         require_connected_locked();  // the poll may have lost the feed since the check above
-        std::optional<std::chrono::system_clock::time_point> last_update;
+        const auto now = std::chrono::system_clock::now();
+        const auto task_now = clock_.now();
+        std::optional<double> age;
         if (key.empty()) {
             require_not_faulted_locked();
             // An empty name asks for the most recent update of any sensor.
             for (const auto& entry : property_last_update_) {
-                if (!last_update || entry.second > *last_update) {
-                    last_update = entry.second;
-                }
+                const double sensor_age = entry.second.age_s(now, task_now);
+                age = std::min(age.value_or(sensor_age), sensor_age);
             }
         } else {
             require_supported_locked(key);
@@ -242,14 +232,10 @@ public:
             // reports it again it has none (-1).
             const auto it = property_last_update_.find(key);
             if (it != property_last_update_.end()) {
-                last_update = it->second;
+                age = it->second.age_s(now, task_now);
             }
         }
-        if (!last_update) {
-            return -1.0;
-        }
-        const std::chrono::duration<double> elapsed = std::chrono::system_clock::now() - *last_update;
-        return elapsed.count();
+        return age.value_or(-1.0);
     }
 
     // ASCOM: SensorDescription works while disconnected. The service may leave any value out of a reply, so a sensor it
@@ -355,7 +341,8 @@ private:
     }
 
     // Only add sensors that have had a value, never remove them: a gust that the service reports only on a windy
-    // night becomes supported for good (the WeeWX rule). Each sensor's time is the observation time of its value.
+    // night becomes supported for good (the WeeWX rule). Each sensor's time is the OBSERVATION time the service reports
+    // for its value, not the fetch time: a fetch of an unchanged observation must not reset TimeSinceLastUpdate.
     // Returns false, and keeps what is served, when the served reply comes from a fetch that started later: a slow
     // Refresh never puts an older reply over a newer poll's, nor the other way round (#3922).
     bool commit_snapshot_locked(const Snapshot& snapshot) {
@@ -363,10 +350,11 @@ private:
             return false;
         }
         last_snapshot_ = snapshot;
+        const auto stamp = observation_age_.on_fetch(snapshot.values.observed_epoch_s, snapshot.fetched, clock_.now());
         for (const WeatherSensor& s : service_.sensors) {
             if (std::isfinite(snapshot.values.*(s.member))) {
                 supported_properties_.insert(s.key);
-                property_last_update_[s.key] = snapshot.timestamp;
+                property_last_update_[s.key] = stamp;
             }
         }
         return true;
@@ -375,7 +363,8 @@ private:
     // The service's request and parser over the HTTP seam (decision 0023).
     Snapshot fetch_snapshot() {
         const std::uint64_t serial = fetch_serial_.fetch_add(1) + 1;
-        return to_snapshot(service_.fetch(*http_), serial);
+        const WeatherReading values = service_.fetch(*http_);
+        return Snapshot{values, std::chrono::system_clock::now(), serial};
     }
 
     const WeatherSensor* find_sensor(std::string_view key) const {
@@ -482,7 +471,8 @@ private:
     HttpWeatherSeams seams_;  // test seams, bound in the constructor; empty in production
     const HttpWeatherService service_;
     std::shared_ptr<util::HttpClient> http_;
-    util::TaskClock& clock_;  // the fault stamp and the loss bound (decision 0005); the poll waits on it
+    // The fault stamp, the loss bound and an observation's age (decision 0005); the poll waits on it.
+    util::TaskClock& clock_;
 
     std::atomic<bool> connected_;
     std::atomic<std::uint64_t> fetch_serial_{0};  // fetches started, by the Connect, the poll and Refresh
@@ -492,7 +482,8 @@ private:
     util::PolledLinkHealth link_health_;  // decision 0009: the poll's fault latch, stamped on clock_
     util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3: when the feed was lost, on clock_; consumed by Connect
     Snapshot last_snapshot_{};
-    std::unordered_map<std::string, std::chrono::system_clock::time_point> property_last_update_;
+    std::unordered_map<std::string, util::ObservationAge::Stamp> property_last_update_;
+    util::ObservationAge observation_age_;  // kept across a Disconnect and a loss: an old observation stays old
     std::unordered_set<std::string> supported_properties_;
 
     // Guards set_connected() against a concurrent set_connected() only (#528).

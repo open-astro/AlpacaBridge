@@ -252,7 +252,9 @@ public:
         // state_mutex_ -> protocol mutex; the protocol never calls back).
         std::lock_guard<std::mutex> lock(state_mutex_);
         const FilterWheelStatus s = protocol_.get_status();
-        if (s.valid && s.since_move && !moving_ && s.position == target) {
+        // At rest on this slot, or arrived there on a move whose end no Position read has met yet.
+        if (s.valid && s.since_move && s.position == target && (!moving_ || target_slot_ == target)) {
+            moving_ = false;
             move_fault_.clear();  // a new move, already done: the last one's failure no longer stands
             return;               // already there — the wheel ignores same-slot moves anyway
         }

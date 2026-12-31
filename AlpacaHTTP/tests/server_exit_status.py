@@ -17,7 +17,8 @@ Restart=on-failure needs a non-zero status to respawn it.
 
 A SIGTERM ends the process with status 0 whatever a restart from the web UI is
 doing at that moment (#3918): before its delay is over, while it stops and
-starts the listener, and after it.
+starts the listener, and after it. A restart that is still pending then starts
+no listener below the driver teardown.
 
 Usage: server_exit_status.py <alpacahttp_server binary>
 """
@@ -64,7 +65,7 @@ def restart_then_sigterm(server, delay):
     """The problem found, or "" when the process ended with status 0 in time."""
     port = free_port()
     env = dict(os.environ, ALPACAHTTP_PORT=str(port), ALPACAHTTP_DISCOVERY="false",
-               ALPACAHTTP_FILE_LOGGING="false")
+               ALPACAHTTP_FILE_LOGGING="false", ALPACAHTTP_LOG_LEVEL="info")
     with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile("w+") as log:
         proc = subprocess.Popen([server], cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -86,10 +87,17 @@ def restart_then_sigterm(server, delay):
                 code = proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 return "the process was still there 15 s after SIGTERM"
-            if code == 0:
-                return ""
             log.seek(0)
-            return "exit status %d\n%s" % (code, log.read())
+            text = log.read()
+            if code != 0:
+                return "exit status %d\n%s" % (code, text)
+            before, shutdown, after = text.partition("Shutting down...")
+            if not shutdown or "Server listening on port" not in before:
+                return "the log lacks the lines this check reads\n%s" % text
+            # Only while the restart is pending: one that is under way may start its listener just after the line.
+            if delay == 0 and "Server listening on port" in after:
+                return "the restart started the server again after the shutdown began\n%s" % text
+            return ""
         finally:
             if proc.poll() is None:
                 proc.kill()

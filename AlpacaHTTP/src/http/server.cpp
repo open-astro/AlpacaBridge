@@ -1472,6 +1472,8 @@ Server::ConnectionPtr Server::take_ready_locked() {
     }
     ConnectionPtr conn = std::move(*it);
     ready_queue_.erase(it);
+    // stop() waits for the queue to empty, and a close_only connection never enters serving_.
+    serving_cv_.notify_all();
     if (!conn->close_only) {
         // In the same hold as the pop, so stop() never sees the queue empty and this connection nowhere.
         conn->phase = Connection::Phase::Handling;

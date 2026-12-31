@@ -259,7 +259,7 @@ public:
         return status_locked();
     }
 
-    void move_to(std::int32_t position) {
+    void move_to(std::int32_t position, const std::function<void()>& before_send) {
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
         if (position < 0 || position > IEAF_MAX_POSITION) {
@@ -268,6 +268,7 @@ public:
         char cmd[16];
         // Space-padded 7-wide, matching INDI's ":FM%7u#".
         std::snprintf(cmd, sizeof(cmd), ":FM%7u#", static_cast<unsigned>(position));
+        if (before_send) before_send();
         send_command_blind_locked(cmd);
     }
 
@@ -491,7 +492,9 @@ std::string IeafProtocolWrapper::link_fault() const { return impl_->link_fault()
 
 IeafStatus IeafProtocolWrapper::get_status() { return impl_->get_status(); }
 
-void IeafProtocolWrapper::move_to(std::int32_t position) { impl_->move_to(position); }
+void IeafProtocolWrapper::move_to(std::int32_t position, const std::function<void()>& before_send) {
+    impl_->move_to(position, before_send);
+}
 
 void IeafProtocolWrapper::halt() { impl_->halt(); }
 

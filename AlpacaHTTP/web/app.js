@@ -6175,7 +6175,11 @@ async function wifiApplyAp(enabled, fromToggle, revert) {
     }
     wifiState.busy = true;
     try {
-        const apBody = { Ssid: ssid, Passphrase: passphrase, Band: wifiSelectedBand(), Channel: 0, Enabled: enabled };
+        // The page has no channel control: send the stored one back, or 0 (automatic) for another band (issue #4355).
+        const band = wifiSelectedBand();
+        const stored = wifiState.ap || {};
+        const channel = stored.Band === band ? stored.Channel || 0 : 0;
+        const apBody = { Ssid: ssid, Passphrase: passphrase, Band: band, Channel: channel, Enabled: enabled };
         // Keep the exact configured bytes when the user leaves the displayed SSID text unchanged.
         if (wifiState.ap && wifiState.ap.Configured && ssid === wifiState.ap.Ssid && wifiState.ap.SsidHex) {
             apBody.SsidHex = wifiState.ap.SsidHex;

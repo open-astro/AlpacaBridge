@@ -1803,6 +1803,25 @@ TEST_CASE("iOptron iFR Focuser Driver - a Halt or a Disconnect cancels a move th
     CHECK(fake.count(":FM0005000#") == 1);
 }
 
+// Falsified by: ioptron_ifr_focuser_driver.cpp move() clearing the hold for a move that never armed it (IsMoving reads
+// false before the newer move has started).
+TEST_CASE("iOptron iFR Focuser Driver - a cancelled move leaves the hold of a newer move alone",
+          "[ioptron][ifr][focuser][unit][halt-race]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_start_delay_polls(1 << 20);  // the unit reads stopped, so only the hold answers IsMoving
+    auto driver = connected_focuser(fake, clock);
+    ifr::seams_for_testing(*driver).move_before_lock.set([&] {
+        if (fake.count(":FQ#") != 0) return;  // the newer move, below
+        driver->halt();
+        driver->move(6000);
+    });
+    require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+    CHECK(fake.count(":FM") == 1);
+    CHECK(fake.count(":FM0006000#") == 1);
+    CHECK(driver->get_is_moving());
+}
+
 // Falsified by: ioptron_ifr_focuser_driver.cpp seams_for_testing() casting without a check.
 TEST_CASE("iOptron iFR Focuser Driver - the test seams refuse another vendor's focuser",
           "[ioptron][ifr][focuser][unit]") {

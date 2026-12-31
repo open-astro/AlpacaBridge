@@ -702,6 +702,42 @@ TEST_CASE("Gemini PDH Switch Driver - a DEW output stays inside its range when t
     driver->set_connected(false);
 }
 
+TEST_CASE("Gemini PDH Switch Driver - writing the mode a DEW channel already has keeps its output value",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const int heater = GENERATE(0, 1);
+    CAPTURE(heater);
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);  // the frame stays the one from before the writes
+    driver->set_switch_value(11 + heater, 80.0);
+    driver->set_switch_value(13 + heater, 1.0);  // Manual, as the hub reports
+    CHECK(driver->get_switch_value(11 + heater) == 80.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE(
+    "Gemini PDH Switch Driver - a DEW value written in one scale is not served in the other after the hub's change",
+    "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const int heater = GENERATE(0, 1);
+    CAPTURE(heater);
+    const int output = 11 + heater;
+    hub.set_reply_override(">G#", "*G1111U111111A1T1D1M2D1M2B55C55S12.5H21.3V45.2P8.9D13.1C0.85B11.2#");  // Switch mode
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);  // only the pushed frames land from here
+    driver->set_switch_value(output, 1.0);
+    REQUIRE(land_frame(hub, *driver, "12.01", "D1M1D1M1B55C55"));  // the hub goes to Manual itself
+    CHECK(driver->get_max_switch_value(output) == 100.0);
+    CHECK(driver->get_switch_value(output) == 55.0);  // not the "on" as 1 %
+
+    driver->set_switch_value(output, 1.0);  // 1 %
+    CHECK(driver->get_switch_value(output) == 1.0);
+    REQUIRE(land_frame(hub, *driver, "12.02", "D0M2D0M2B1C1"));  // Switch mode again, both off
+    CHECK(driver->get_max_switch_value(output) == 1.0);
+    CHECK(driver->get_switch_value(output) == 0.0);  // not the 1 % as "on"
+    driver->set_connected(false);
+}
+
 TEST_CASE("Gemini PDH Switch Driver - a sensor that is not there raises and leaves DeviceState without its id",
           "[gemini][switch][unit][fake]") {
     FakeGeminiPdh hub;

@@ -166,8 +166,9 @@ datagrams before each send so replies cannot get off-by-one.
     through `end_interrupted_goto_locked()` with no further goto and no error; MoveAxis itself drops the goto's flags
     the same way. The other axis's leg runs on until it lands or the jog ends (#3306), and `axis_busy_locked()`
     counts it, so a rate write there waits. The end of a Dec jog restarts the RA drive the goto had stopped
-    (`ra_drive_missing_locked()`). The MoveAxis cap restores nothing: `Tracking` then reads false
-    (`note_ra_left_stopped_locked()`). A jog whose start fails for any other reason than a newer command (a failed
+    (`ra_drive_missing_locked()`, not while a rate write waits to start RA itself). The MoveAxis cap restores nothing:
+    `Tracking` then reads false (`note_ra_left_stopped_locked()`), as after a `MoveAxis(axis, 0)` whose stop body gets
+    no thread. A jog whose start fails for any other reason than a newer command (a failed
     AbortSlew that cancelled it counts as such a failure) stops
     its axis, and the goto's other one, through `stop_jog_locked()`, and `Tracking` reads false when that leaves RA
     stopped. When that stop fails too, the jog keeps `Slewing` and gets a new cap (#3921).
@@ -189,6 +190,10 @@ datagrams before each send so replies cannot get off-by-one.
   - *A tracking restart that fails in the background* (after a jog, after a landing, in the post-slew rate check)
     goes through `fail_tracking_restore_locked()`: `Tracking` reads false when RA is left stopped, and `Slewing`
     raises the error until the next motion command. A restore that a newer command overtook stores nothing.
+  - *RA with a commanded rate of zero has no rate to change in place.* After a Dec jog ended a goto, RA stands still or
+    ramps down in GOTO mode, and the `:J` of an in-place RA pulse drove it on to the target of that goto. So
+    `pulse_guide()` takes the stop-wait and the full start (`ra_pulse_restart`) there. Not while a `Tracking=false`
+    waits for RA to stop: the restart would take RA from it (#4034), and the pulse then sends RA nothing.
   - *AtHome* ends in `set_commanded_rate_locked()`, which every speed-mode motion passes (tracking, a rate offset, a
     pulse, a jog); gotos clear it in their initiators. FindHome returns early only with `AtHome` true and both axes
     read within 0.1 degrees of home, so after `Tracking` true it goes home and turns tracking off.
@@ -339,8 +344,19 @@ datagrams before each send so replies cannot get off-by-one.
 - **PulseGuide is also an async initiator**: the axis dispatch (stop-and-wait on a
   ramping axis + possible UDP retries) took 1.79 s synchronously; it now runs inside the
   background pulse task with `IsPulseGuiding` already true at return. A dispatch that fails there
-  is kept in `last_pulse_error_` and `IsPulseGuiding` raises it until the next PulseGuide or a
-  connect (#3907); a pulse the client ended meanwhile keeps nothing.
+  (#3907), and a pulse that cannot stop its axis or put RA back on its drive rate (#4328), are kept in
+  `pulse_errors_`, one text per axis (0 RA, 1 Dec), and `IsPulseGuiding` raises it. The next accepted PulseGuide on
+  that axis, an AbortSlew whose two stops are answered, or a disconnect or connect ends it; `MoveAxis(axis, 0)`, the
+  time limit and a Tracking write do not. A pulse the client ended meanwhile keeps nothing.
+- **A pulse whose stop fails three times leaves its axis to the MoveAxis cap (#4328, fakes only).**
+  `note_pulse_ran_on_locked()` stores the error, holds `Slewing` true and arms the cap, in the lock hold of the last
+  try, so a Tracking write that waited behind that try finds the note and takes RA from the cap. A later stop of the
+  same pulse that lands ends all three. The cap starts as the last thing the pulse body does, with no lock held, and
+  `cancel_async_tasks()` joins the caps after the pulses. No limit guard starts there: its stop calls `move_axis()`,
+  which joins the pulse slot. A verified stop by the cap turns Tracking off when it stopped RA, as for a MoveAxis, and
+  adds no text to `Slewing`. A pulse that did not start leaves the same error and cap when its axis may turn all the
+  same (`axis_unstopped_`): its start failed and so did the stop after it, or it took RA from a failed pulse and could
+  not stop it either. An RA that only misses its drive rate gets the error and no cap: Tracking is on and has RA.
 - **AutoHome (home index sensors)**: the Wave reports feature bit 0x04 (":q" data
   0x000001 -> 0x100C) on both axes. FindHome ports the EQMod AutoHome procedure:
   arm the indexer (":W" data 0x000008), read it (":q" data 0x000000 -> 0 below /
@@ -512,7 +528,7 @@ datagrams before each send so replies cannot get off-by-one.
   A goto, Park or FindHome supersedes both pulses the same way inside `claim_slew_slot_locked()` (#2416),
   and a PulseGuide the older pulse on its axis (the sequence bump plus a claim on the axis, which ends a
   dispatch stop-wait the old pulse is parked in); a slew start the slot refuses after superseding a pulse
-  stops both axes, as for a slew body in flight. `MoveAxis(axis, 0)`, sync, AbortSlew and disconnect still
+  or a MoveAxis (its time limit is gone, #3903) stops both axes, as for a slew body in flight. `MoveAxis(axis, 0)`, sync, AbortSlew and disconnect still
   cancel and join the pulse. Tests:
   `[motion-owner]`, and `SkyWatcher async - a pulse on the other axis does not supersede a MoveAxis
   stop-wait (#2067)`.
@@ -534,7 +550,8 @@ datagrams before each send so replies cannot get off-by-one.
   the lost stop of the other axis is still sent again, and never to the axis the newer command moves. A body cancelled in its settle time ends there too, and does not go on to its own stop of RA.
   An AbortSlew or Unpark that lands before the slot has started the body finds none to cancel: a slew, Park or
   FindHome body reads the cancelled claim (`cancel_body_of_stopped_claim_locked()`) or the dropped flag at its entry and
-  sends no motion, and stops the axes when AbortSlew's own stop failed (#3921).
+  sends no motion, and stops the axes when AbortSlew's own stop failed (#3921). It reads the cancel count, so a
+  `Tracking=true` that took RA from the claim after the AbortSlew does not hide the stop.
   The end of a cancelled goto is logged at DEBUG ("Async slew ended"), a goto that fails at WARN (#4018).
   A goto that fails (a timed-out wait, a refused dispatch, a failed landing), async or
   synchronous, stops both axes before it drops Slewing (open-astro#2407), as a failed Park
@@ -564,7 +581,10 @@ datagrams before each send so replies cannot get off-by-one.
     most. Each non-zero MoveAxis starts a body in that axis's own slot (`util::MoveAxisCap`, #3304) that waits on the
     task clock until the window the move armed has passed; a new MoveAxis call on the axis, or a
     `MoveAxis(axis, 0)` or AbortSlew that the board answered, ends it, a slew, Park or FindHome cancels it, and a
-    disconnect joins it. A stop that failed leaves it running (#3921). On expiry the body runs
+    disconnect joins it. A stop that failed leaves it running (#3921). It starts before the limit guard, and a cap that
+    can neither start nor stop the axis leaves it to that guard (`start_jog_watches()`). A slew, Park or FindHome that
+    took over a MoveAxis (`slew_over_jog_`) and then failed, its stop included, hands both axes to the stop check
+    (`stop_jog_of_failed_slew_locked()`). On expiry the body runs
     `util::run_motion_deadline()`: `:L` on that axis, verified by its running bit and its own axis angle, up to 3
     stops in all. A verified stop leaves RA's drive off (no tracking restore: the client that owned the jog is gone)
     and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving, sets

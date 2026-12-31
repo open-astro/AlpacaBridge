@@ -171,6 +171,11 @@ public:
         if (connected == link_.is_open() && (connected || link_.reason().empty())) {
             return;
         }
+        {
+            // A move that was not sent yet belongs to the session that ends here, and is never sent in the next one.
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++motion_generation_;
+        }
         // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a call that captured the old link
         // can no longer drop this one (issue #1500).
         if (connected) {
@@ -310,6 +315,10 @@ public:
 
     void halt() override {
         ensure_connected();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ++motion_generation_;  // a move that was not sent yet is not sent after this stop
+        }
         const auto drop_frame = status_cache_.invalidate_on_exit();  // also when the call throws (#3922)
         // Waits for a status refill in flight (the I/O lock is not preemptible); the stop follows at once.
         std::lock_guard<std::mutex> io(io_mutex_);
@@ -317,6 +326,11 @@ public:
     }
 
     void move(int position) override {
+        std::uint64_t generation = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            generation = motion_generation_;
+        }
         ensure_connected();
         const int max_step = get_max_step();
         if (max_step <= 0) {
@@ -331,12 +345,30 @@ public:
         if (const std::string fault = status_cache_.fault(); !fault.empty()) {
             throw AlpacaException("ZWO EAF communications compromised: " + fault, AlpacaError::DriverException);
         }
+        seams_.move_before_send();
         const auto drop_frame = status_cache_.invalidate_on_exit();  // also when the call throws (#3922)
         std::lock_guard<std::mutex> io(io_mutex_);
-        call_locked([&] { sdk_.move(open_id_, position); });
+        call_locked([&] {
+            refuse_cancelled_move(generation);
+            sdk_.move(open_id_, position);
+        });
     }
 
+    // The test seams, for seams_for_testing().
+    ZWOEAFFocuserSeams& seams() { return seams_; }
+
 private:
+    // Caller holds io_mutex_, right before the move command: a Halt or Disconnect that came before this turn cancels
+    // the move (#3922), and one that comes after it sends its stop after the move. A disconnected driver never gets
+    // here.
+    void refuse_cancelled_move(std::uint64_t generation) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (motion_generation_ != generation) {
+            throw AlpacaException("The move was cancelled by a Halt or a Disconnect before it was sent",
+                                  AlpacaError::InvalidOperation);
+        }
+    }
+
     // The SetZero action: the current position becomes 0 and nothing moves (EAFResetPostion). The moving check and
     // the reset run in one hold of the I/O lock, so no Move or Halt of this driver lands between them.
     void set_zero() {
@@ -698,6 +730,8 @@ private:
     // Published at the end of connect and read lock-free by MaxStep/MaxIncrement (decision 0016).
     std::atomic<int> max_step_{0};
     std::atomic<int> step_range_{0};
+    std::uint64_t motion_generation_{0};  // under mutex_; a Halt or a transition cancels every move not sent yet
+    ZWOEAFFocuserSeams seams_;            // test seams; empty in production
     // Connected (issue #1500), the loss reason (decision 0009 rule 5) and the loss stamp (rule 3): begin_connect(),
     // begin_disconnect() and publish_open() in set_connected(), mark_lost() on loss evidence (issue #3308).
     mutable util::LostLinkLatch link_;
@@ -741,6 +775,10 @@ std::unique_ptr<FocuserDriver> create_zwo_eaf_focuser(int device_number, int foc
 std::unique_ptr<FocuserDriver> create_zwo_eaf_focuser_by_index(int device_number, int focuser_index,
                                                                std::optional<int> max_step) {
     return create_zwo_eaf_focuser_by_index(device_number, focuser_index, ZWOEAFSDKWrapper::instance(), max_step);
+}
+
+ZWOEAFFocuserSeams& seams_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<ZWOEAFFocuserDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {

@@ -919,7 +919,10 @@ TEST_CASE("Celestron CGX - site writes are refused until the stop worker returns
     cel::cgx_seams_for_testing(*rig.driver).stop_completion.set([&] { latch.block(); });
     rig.driver->abort_slew();
     REQUIRE(latch.wait_entered());
-    require_alpaca_error([&] { rig.driver->set_site_latitude(46.0); }, AlpacaError::InvalidOperation);
+    // The write gives the worker 100 ms to return (#3621).
+    require_alpaca_error(
+        [&] { alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_site_latitude(46.0); }); },
+        AlpacaError::InvalidOperation);
     CHECK(rig.driver->get_slewing());  // the stop is verified, its worker has not returned
     latch.release();
     REQUIRE(wait_until([&] { return rig.idle(); }));

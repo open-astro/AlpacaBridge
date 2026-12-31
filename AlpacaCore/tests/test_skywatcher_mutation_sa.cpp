@@ -563,7 +563,7 @@ TEST_CASE("Sky-Watcher telescope - a pulse whose stops all fail leaves its axis 
     start_tracking(r);
     pulse_and_park(r, 0, 300);  // Dec: a speed-mode nudge the end must stop
     r.mount.reject_ramped_stops(2, 3);
-    REQUIRE(r.settle([&] { return !r.driver->get_is_pulse_guiding(); }, 10s));
+    REQUIRE(r.settle([&] { return pulse_failure_raised(*r.driver); }, 10s));  // #4328
     CHECK(r.driver->get_slewing());
     require_alpaca_error([&] { r.driver->pulse_guide(1, 300); }, AlpacaError::InvalidOperation);
 }

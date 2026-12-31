@@ -218,9 +218,10 @@ public:
     void close_cover() override { start_cover_move(false); }
 
     // The ALTO has a stop (MOT_STOP). It is sent while the status poll is faulted too: a stop is refused only without a
-    // link. A stop that was not written or has no answer is sent again, then raised with the move still reported. Once
-    // the unit has accepted it, CoverState stops reporting Moving at once, as ConformU requires after HaltCover, and
-    // then reads the end the arm stopped at, or Unknown part-way.
+    // link. A stop that was not written or has no answer is sent again, then raised with the move still reported. Any
+    // reply that is not a refusal counts as taken: no source shows the words a real ALTO answers a stop with (#3914).
+    // Then CoverState stops reporting Moving at once, as ConformU requires after HaltCover, and reads the end the arm
+    // stopped at, or Unknown part-way.
     void halt_cover() override {
         unit_.ensure_connected();
         std::lock_guard<std::mutex> command(command_mutex_);
@@ -232,7 +233,7 @@ public:
                 ALPACA_LOG_WARN(kLog, std::string("ALTO stop not sent: ") + e.what());
             }
         }
-        if (answer != PrimaLuceAck::Accepted) {
+        if (answer == PrimaLuceAck::Refused || answer == PrimaLuceAck::Silent) {
             throw AlpacaException(answer == PrimaLuceAck::Refused
                                       ? "PrimaLuceLab ALTO refused the stop"
                                       : "PrimaLuceLab ALTO did not answer the stop; the cover may still be moving",

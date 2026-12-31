@@ -236,7 +236,10 @@ public:
                 if (!wrapper_.is_open()) {
                     wrapper_.open();
                 }
-                write_port(static_cast<int>(i), *plan[i]);
+                {
+                    std::lock_guard<std::mutex> write(write_mutex_);
+                    write_port_locked(static_cast<int>(i), *plan[i]);
+                }
                 ALPACA_LOG_INFO(profile_.log_category,
                                 profile_.ports[i].name + " set to " + std::to_string(*plan[i]) + " at server start");
             }
@@ -306,7 +309,9 @@ public:
         }
         ensure_connected();
         ensure_writable(id);
-        write_port(id, static_cast<int>(rounded));
+        std::lock_guard<std::mutex> write(write_mutex_);
+        ensure_connected();  // a Disconnect may have ended the session while this write waited for another one
+        write_port_locked(id, static_cast<int>(rounded));
     }
 
     void set_async_value(int id, double /*value*/) override {
@@ -358,9 +363,8 @@ private:
     const PowerPortProfilePort& port(int id) const { return profile_.ports[static_cast<std::size_t>(id)]; }
 
     // Sets a port and saves its state as one step, so of two concurrent writes the last one on the port is also the
-    // one the wrapper reports and the store keeps.
-    void write_port(int id, int value) {
-        std::lock_guard<std::mutex> lock(write_mutex_);
+    // one the wrapper reports and the store keeps. Caller holds write_mutex_.
+    void write_port_locked(int id, int value) {
         wrapper_.set_value(static_cast<std::size_t>(id), value);
         save_port_state(id, value);
     }

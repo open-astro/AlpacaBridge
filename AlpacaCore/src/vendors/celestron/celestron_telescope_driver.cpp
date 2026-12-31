@@ -1715,6 +1715,7 @@ public:
         const bool sent = send_motion_locked(
             lock, [this, &claim] { return connected_ && !lost_locked(claim); }, [&] { send_cap_stop(axis, axes); });
         if (sent) {
+            move_axis_leases().note_axis_stopped(axis);  // #2856: a renewal, whose MoveAxis the book still holds
             manual_axis_slewing_[axis] = false;
             motion_owner_.cancel(axes);
             start_stop_check(lock, "MoveAxis", {});
@@ -1857,6 +1858,8 @@ public:
         if (goto_axes_ != 0) relink_stop_.stop_sent();
         goto_axes_ = 0;  // the stop was for its axes too, and they were read as still
         end_jog_locked(axis);
+        // #3921: the cancel above also ended the check of an AbortSlew whose stops failed, which held Slewing.
+        if (!replaced && slewing_cached_ && !manual_axis_slewing_[1 - axis]) set_slewing_locked(false);
         ALPACA_LOG_INFO("Celestron", text);
         if (!replaced) start_stop_check(lock, "MoveAxis", {});  // it starts tracking again after a GOTO (#4068)
     }
@@ -2106,9 +2109,11 @@ public:
         util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
         // #3306: refused on the axis a GOTO or FindHome still drives after a jog took the other one from it.
         // #4014, #4068: on both axes while the check of a stopped GOTO or home search runs. The pulse's claim would end
-        // that check, which alone ends the record of a search and starts tracking again. Asked in the step that claims:
-        // the check can start during the pier read.
-        const bool slew_stop_check = tracking_restore_due_ && stop_check_ && !lost_locked(*stop_check_);
+        // that check, which alone ends the record of a search and starts tracking again. #3921: also while the check of
+        // a stop that failed runs, whose resends it would end with the motion running on. Asked in the step that
+        // claims: the check can start during the pier read.
+        const bool slew_stop_check =
+            (tracking_restore_due_ || !last_slew_error_.empty()) && stop_check_ && !lost_locked(*stop_check_);
         if (slew_stop_check || (goto_axes_ & util::MotionOwner::axes_of(util::MotionCommand::PulseGuide, axis)) != 0) {
             throw AlpacaException(kPulseRefusedText, AlpacaError::InvalidOperation);
         }
@@ -2751,10 +2756,20 @@ public:
         }
         std::unique_lock<std::mutex> lock(mutex_);
         util::check_move_axis_state(kCommandLimits, /*stop=*/!moving, GateChecks{*this, "MoveAxis"});
+        // MoveAxis ends a pulse on this axis (superseded below or joined above): the pulse's window, its correction and
+        // its hold on the other axis close (decision 0022 rule 2). #3905: before a stop goes out, because the pulse is
+        // over whether or not the mount answers the stop.
+        pulse_hold_[static_cast<std::size_t>(axis)].clear();
+        pg_correction_[static_cast<std::size_t>(axis)].clear();
+        pg_hold_[static_cast<std::size_t>(1 - axis)].clear();
         // #2458: the mount's GOTO drives both axes, so a stop during a slew or FindHome stops both, as AbortSlew does.
         // A rate 0 on one axis alone would leave the other moving after Slewing reads false.
         // #3306: so does a stop while a GOTO or FindHome that a jog took one axis from still drives the other.
-        const bool stop_goto = !moving && (motion_owner_.slew_running() || goto_axes_ != 0);
+        // #3921: so does one after a stop of both axes that got no answer. It ends the check that would have sent that
+        // stop again; once the check gave up, a jog or a pulse of the other axis runs on.
+        const bool unstopped =
+            relink_stop_.stop_unanswered() && (abort_verify_.running() || !jogs_or_pulses_locked(1 - axis));
+        const bool stop_goto = !moving && (motion_owner_.slew_running() || goto_axes_ != 0 || unstopped);
         const bool verify_stop = stop_goto && motion_to_verify_locked();
         // Supersedes a slew body in flight; it is not joined. A stop of one axis claims below, once it was answered.
         if (moving || stop_goto) claim_slew_slot_locked();
@@ -2785,6 +2800,7 @@ public:
                 throw AlpacaException("MoveAxis stop failed: " + stop_error, AlpacaError::DriverException);
             }
             homing_ = false;
+            move_axis_leases().note_axis_stopped(1 - axis);  // #2856: the route notes the client's axis only
             end_jog_locked(0);
             end_jog_locked(1);
         } else {
@@ -2816,13 +2832,9 @@ public:
         } else {
             move_axis_cap_.cancel(axis);
         }
-        // MoveAxis ends a pulse on this axis (superseded or joined above): the pulse's window, its correction and
-        // its hold on the other axis close (decision 0022 rule 2). A moving axis also ends the hold a pulse on the
-        // other axis put on it, which no longer describes where it points.
-        pulse_hold_[static_cast<std::size_t>(axis)].clear();
-        pg_correction_[static_cast<std::size_t>(axis)].clear();
-        pg_hold_[static_cast<std::size_t>(1 - axis)].clear();
         if (moving) {
+            // A moving axis also ends the hold a pulse on the other axis put on it, which no longer describes where it
+            // points.
             pg_hold_[static_cast<std::size_t>(axis)].clear();
             parked_ = false;
             at_home_ = false;

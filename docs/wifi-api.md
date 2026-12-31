@@ -180,6 +180,23 @@ DHCP on the fleet-wide subnet `172.24.1.0/24`; the portal is always at
   5 GHz is refused until the regulatory country is set (`PUT /management/v1/wifi/country`), so
   set the country first or send `"Band": "bg"`. `Channel: 0` lets
   NetworkManager pick.
+- An existing profile is edited in place. A save writes the profile name
+  (`OpenAstro-AP`), autoconnect, SSID, mode, band, channel and the shared
+  address `172.24.1.1/24`, plus the passphrase when you send one, and keeps
+  every other setting NetworkManager stores (`pmf`, `autoconnect-priority`,
+  `ipv6.method` and so on), with these exceptions:
+  - Channel: a `Channel` of 0 or left out removes a stored channel. To keep it,
+    send the `Channel` from `GET`. The web UI does that while the band is
+    unchanged, and sends 0 when the band changes.
+  - Interface: on a board with more than one Wi-Fi device the profile is pinned
+    to the hotspot interface. With one device, a pin that names it stays and any
+    other is removed.
+  - Security: a stored `key-mgmt` of `wpa-psk` or `sae` stays; any other becomes
+    `wpa-psk`. A profile with none of `proto`, `pairwise` and `group` gets `rsn`,
+    `ccmp` and `ccmp` (WPA2 with CCMP only); a stored value of any of the three
+    is not changed. A new hotspot gets the same three values.
+  - The legacy `ipv4.addresses` is removed; NetworkManager would use it instead
+    of the address above.
 - A new hotspot, or one whose profile has no security (an open hotspot from an
   earlier release), requires a passphrase of 8–63 chars; an empty one is refused,
   except with `Enabled: false` on an existing profile, which turns it off.

@@ -205,6 +205,57 @@ bool drive_until(HandsetRig& rig, const std::function<bool()>& done,
     return alpacacore::test::step_until(rig.clock, done, {.step = step, .limit = std::chrono::seconds(70)});
 }
 
+// The text IsPulseGuiding raises as a DriverException, empty when it answers.
+std::string pulse_error(alpacacore::TelescopeDriver& driver) {
+    try {
+        static_cast<void>(driver.get_is_pulse_guiding());
+        return {};
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::DriverException);
+        return e.what();
+    }
+}
+
+// A tracking rig whose guide pulses can end with a stop that fails (#4328). On an equatorial mount RA ends with its
+// `T` alone, Dec with rate 0.
+struct FailedPulseRig {
+    HandsetRig rig;
+    std::atomic<int> failing_stops{0};
+    alpacacore::test::MotionWorker pulse;
+    alpacacore::test::MotionWorker cap;
+    SendFault fault{[this](const std::string& c) {
+        int left = failing_stops.load();
+        const bool stop = c == variable_rate(16, 6, 0) || c == variable_rate(17, 6, 0);
+        return stop && left > 0 && failing_stops.compare_exchange_strong(left, left - 1);
+    }};
+
+    explicit FailedPulseRig(HandsetRigOptions options = {}) : rig(std::move(options)) {
+        rig.driver->set_tracking(true);
+        auto& seams = alpacacore::vendor::synscan::seams_for_testing(*rig.driver);
+        seams.pulse_spawn.set(pulse.spawn());
+        seams.move_axis_cap_spawn.set(cap.spawn());
+        alpacacore::test::wait_for_a_parked_waiter(rig.clock);  // the status poll
+    }
+
+    bool step_until(const std::function<bool()>& done) {
+        return alpacacore::test::advance_verify_until(rig.clock, done, std::chrono::seconds(70));
+    }
+
+    // Runs a pulse whose three stops fail, up to the point where its cap waits.
+    void fail_pulse(int direction) {
+        rig.driver->pulse_guide(direction, 100);
+        REQUIRE(pulse.parked(rig.clock));
+        REQUIRE(step_until([&] { return rig.driver->get_slewing(); }));
+        REQUIRE(cap.parked(rig.clock));
+    }
+
+    // Rate 0 commands that reached the handset for `axis`.
+    std::ptrdiff_t stops(int axis) {
+        const auto wire = rig.handset.command_snapshot();
+        return std::count(wire.begin(), wire.end(), variable_rate(16 + axis, 6, 0));
+    }
+};
+
 } // namespace
 
 TEST_CASE("SynScan Telescope Driver - Defaults", "[synscan][telescope][unit]") {
@@ -1911,6 +1962,225 @@ TEST_CASE("SynScan Telescope Driver - a Dec pulse whose end stop fails is tried 
     REQUIRE(drive_until(rig, [&] { return d.get_slewing(); }, std::chrono::milliseconds(5)));
     CHECK(stops.load() == 3);
     CHECK(d.get_tracking());  // no RA restore is owed for a Dec pulse
+    CHECK(pulse_error(d).starts_with("PulseGuide on axis 1 could not be stopped after 3 attempts"));  // #4328
+}
+
+// #3921: a guide pulse whose stop failed may run on at the guide rate, so the axis is capped as a MoveAxis is. Slewing
+// raises nothing for a pulse: it reads true until the cap has stopped the axis.
+TEST_CASE("SynScan Telescope Driver - a pulse whose stop failed is stopped by the cap", "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    auto& seams = alpacacore::vendor::synscan::seams_for_testing(d);
+    const auto no_thread = [](const std::function<void()>&) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
+    };
+    SECTION("the stop after a refused timer start") {
+        f.failing_stops = 1;
+        seams.pulse_spawn.set(no_thread);
+        CHECK_THROWS(d.pulse_guide(0, 200));  // North: Dec
+        REQUIRE(f.cap.parked(f.rig.clock));
+    }
+    SECTION("the stop at the end of the pulse") {
+        f.failing_stops = 3;
+        f.fail_pulse(0);
+    }
+    SECTION("the stop at the end of the pulse, and the cap cannot start: the stop goes out at once") {
+        f.failing_stops = 3;
+        seams.move_axis_cap_spawn.set(no_thread);
+        d.pulse_guide(0, 200);
+        REQUIRE(f.pulse.parked(f.rig.clock));
+        CHECK(f.step_until([&] { return f.pulse.state->exited.load(); }));
+        CHECK(f.stops(1) == 1);
+        CHECK_FALSE(d.get_slewing());
+        return;
+    }
+    CHECK(d.get_slewing());
+    CHECK(f.stops(1) == 0);
+    CHECK(f.step_until([&] { return !d.get_slewing(); }));
+    CHECK(f.stops(1) == 1);
+    CHECK(d.get_tracking());
+}
+
+// #3921: the same for a pulse that AbortSlew cut short and whose stop did not go out. AbortSlew's own stops fail too.
+TEST_CASE("SynScan Telescope Driver - a pulse cut short whose stop failed is stopped by the cap",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    d.pulse_guide(0, 5000);  // North: Dec
+    {
+        const SendFault refused([](const std::string& c) { return c[0] == 'M' || c == variable_rate(17, 6, 0); });
+        CHECK_THROWS(d.abort_slew());
+    }
+    REQUIRE(f.cap.parked(f.rig.clock));
+    CHECK(f.stops(1) == 0);
+    CHECK(f.step_until([&] { return f.stops(1) > 0; }));
+}
+
+// #4328: a pulse whose stop failed keeps its error for IsPulseGuiding, and its axis is capped.
+TEST_CASE("SynScan Telescope Driver - an RA pulse whose end gets no answer raises its error and leaves Tracking honest",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    auto& handset = f.rig.handset;
+    bool answers_again = true;
+    SECTION("the handset never took the tracking command") {
+        handset.reject_tracking = true;
+        f.fail_pulse(2);                           // East
+        CHECK(handset.tracking_mode.load() == 0);  // RA still runs at the pulse rate
+    }
+    SECTION("only the answers were lost, and RA tracks") {
+        handset.lose_tracking_answer = true;
+        f.fail_pulse(2);
+        CHECK(handset.tracking_mode.load() == 2);
+    }
+    SECTION("the handset does not answer the cap either") {
+        handset.reject_tracking = true;
+        f.fail_pulse(2);
+        answers_again = false;
+    }
+    CHECK(pulse_error(d).starts_with("PulseGuide on axis 0 could not be stopped after 3 attempts"));
+    CHECK_FALSE(d.get_tracking());  // no answer says that RA tracks
+    if (answers_again) {
+        handset.reject_tracking = false;
+        handset.lose_tracking_answer = false;
+    }
+    CHECK(f.step_until([&] { return !d.get_slewing(); }));
+    CHECK(f.stops(0) == 1);  // the cap stops RA, then restores the drive
+    CHECK(d.get_tracking() == answers_again);
+    CHECK(handset.tracking_mode.load() == (answers_again ? 2 : 0));
+    CHECK_FALSE(pulse_error(d).empty());  // why the axis ran on is still there for a client that polls late
+}
+
+TEST_CASE("SynScan Telescope Driver - a Tracking write after a failed RA pulse", "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.rig.handset.reject_tracking = true;
+    f.fail_pulse(3);  // West
+    f.rig.handset.reject_tracking = false;
+    SECTION("Tracking on ends the pulse's motion, and the cap does not stop RA") {
+        d.set_tracking(true);
+        CHECK_FALSE(d.get_slewing());
+        CHECK(d.get_tracking());
+        alpacacore::test::advance_verify_for(f.rig.clock, std::chrono::seconds(70));
+        CHECK(f.stops(0) == 0);
+        CHECK(d.get_tracking());
+    }
+    SECTION("Tracking off leaves RA to the cap") {
+        d.set_tracking(false);
+        CHECK(d.get_slewing());
+        CHECK(f.step_until([&] { return !d.get_slewing(); }));
+        CHECK(f.stops(0) == 1);
+        CHECK_FALSE(d.get_tracking());
+    }
+    CHECK_FALSE(pulse_error(d).empty());
+}
+
+// #4328: a Tracking write that waits behind the last try of the pulse end is answered. RA then tracks for the client,
+// so the cap must not stop it.
+TEST_CASE("SynScan Telescope Driver - a Tracking write right after the last try of a failed RA pulse keeps RA",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.rig.handset.reject_tracking = true;
+    const int writes = f.rig.handset.command_count('T');
+    d.pulse_guide(3, 100);  // West
+    REQUIRE(f.pulse.parked(f.rig.clock));
+    REQUIRE(f.step_until([&] { return f.rig.handset.command_count('T') >= writes + 3; }));
+    f.rig.handset.reject_tracking = false;
+    d.set_tracking(true);
+    alpacacore::test::advance_verify_for(f.rig.clock, std::chrono::seconds(70));
+    CHECK_FALSE(d.get_slewing());
+    CHECK(f.stops(0) == 0);
+    CHECK(d.get_tracking());
+    CHECK_FALSE(pulse_error(d).empty());  // the three tries did fail
+}
+
+// An Alt-Az mount ends the pulse with rate 0 and then its `T`: the `T` alone does not end the motion.
+TEST_CASE("SynScan Telescope Driver - Tracking on leaves a failed azimuth pulse to the cap on an Alt-Az mount",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f(rig_options([](HandsetRigOptions& o) {
+        o.model = 5;  // AZ-EQ6
+        o.alignment = alpacacore::vendor::synscan::SynScanAlignmentSetting::AltAz;
+    }));
+    auto& d = *f.rig.driver;
+    f.failing_stops = 3;
+    f.fail_pulse(2);  // East
+    d.set_tracking(true);
+    CHECK(d.get_slewing());
+    CHECK(f.step_until([&] { return !d.get_slewing(); }));
+    CHECK(f.stops(0) == 1);
+    CHECK(d.get_tracking());
+}
+
+TEST_CASE("SynScan Telescope Driver - the next PulseGuide on the axis ends the error of a failed pulse",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.failing_stops = 3;
+    f.fail_pulse(0);  // North: Dec
+    // Refused while the axis may still move, which leaves the error.
+    CHECK(alpacacore::test::error_code_of([&] { d.pulse_guide(0, 100); }) == alpacacore::AlpacaError::InvalidOperation);
+    // Neither stop is a pulse command, so the error stays for the client that polls after it.
+    SECTION("after MoveAxis(axis, 0)") { d.move_axis(1, 0.0); }
+    SECTION("after the cap") {}
+    CHECK(f.step_until([&] { return !d.get_slewing(); }));
+    CHECK_FALSE(pulse_error(d).empty());
+    d.pulse_guide(0, 100);
+    CHECK(pulse_error(d).empty());
+    CHECK(d.get_is_pulse_guiding());
+    CHECK(f.step_until([&] { return !d.get_is_pulse_guiding(); }));
+}
+
+TEST_CASE("SynScan Telescope Driver - a pulse on the other axis runs and keeps the error of a failed pulse",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.failing_stops = 3;
+    f.fail_pulse(0);        // North: Dec
+    d.pulse_guide(2, 100);  // East: RA
+    CHECK(pulse_error(d).starts_with("PulseGuide on axis 1 could not be stopped"));
+    CHECK(f.step_until([&] { return f.rig.handset.command_count('T') == 2; }));  // its own end restored the drive
+    CHECK(pulse_error(d).starts_with("PulseGuide on axis 1 could not be stopped"));
+}
+
+TEST_CASE("SynScan Telescope Driver - an AbortSlew ends the error of a failed pulse once its stops went out",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.failing_stops = 3;
+    f.fail_pulse(0);  // North: Dec
+    {
+        const SendFault refused([](const std::string& c) { return c == "M" || c == variable_rate(17, 6, 0); });
+        CHECK_THROWS(d.abort_slew());
+    }
+    CHECK_FALSE(pulse_error(d).empty());
+    d.abort_slew();
+    CHECK(pulse_error(d).empty());
+    CHECK_FALSE(d.get_is_pulse_guiding());
+}
+
+TEST_CASE("SynScan Telescope Driver - a reconnect ends the error of a failed pulse", "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.failing_stops = 3;
+    f.fail_pulse(0);  // North: Dec
+    d.set_connected(false);
+    d.set_connected(true);
+    CHECK(pulse_error(d).empty());
+    CHECK_FALSE(d.get_is_pulse_guiding());
+}
+
+TEST_CASE("SynScan Telescope Driver - a pulse that the client ends between two tries of its stop keeps no error",
+          "[synscan][telescope][unit]") {
+    FailedPulseRig f;
+    auto& d = *f.rig.driver;
+    f.failing_stops = 1;
+    d.pulse_guide(0, 100);  // North: Dec
+    REQUIRE(f.pulse.parked(f.rig.clock));
+    f.rig.clock.advance(std::chrono::milliseconds(100));
+    REQUIRE(alpacacore::test::wait_until([&] { return f.failing_stops.load() == 0; }));
+    d.move_axis(1, 0.0);  // its own stop lands and answers the client
+    CHECK(pulse_error(d).empty());
     CHECK_FALSE(d.get_is_pulse_guiding());
 }
 
@@ -2719,6 +2989,11 @@ TEST_CASE("SynScan Telescope Driver - a relink with no motion under way sends no
     auto& d = *rig.driver;
     d.move_axis(1, 1.0);
     d.move_axis(1, 0.0);
+    rig.clock.advance(std::chrono::seconds(3));  // past the time a stop keeps the poll off the line
+    for (int i = 0; i < 2; ++i) {                // the mount is seen at rest after that stop, which has no answer
+        rig.clock.advance(std::chrono::seconds(1));
+        alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+    }
     const int stops = rig.handset.command_count('M');
     rig.server->reset_connections();
     CHECK(alpacacore::test::error_code_of([&] { d.set_tracking(false); }) != 0);
@@ -3164,6 +3439,275 @@ TEST_CASE("SynScan Link - only a verified stop or a new session clears the stop 
     } else {
         CHECK(rig.handset.command_count('M') == stops);
     }
+}
+
+// #3739: a slew or Park supersedes a running pulse, whose body then returns and sends nothing, and sends the stop
+// that pulse owed itself. When that stop meets the lost link nothing else shows the axis still runs at the guide
+// rate, so the record is made there. RA only: the slew gate reads no tracking mode while an RA pulse runs, so no
+// earlier exchange of the command meets the loss.
+TEST_CASE(
+    "SynScan Link - a pulse guide that a slew or Park superseded over the lost link is stopped by the next Connect",
+    "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);  // a mode the driver knows, so the relink restores it
+    d.set_park();          // a Park that needs no read before its stop
+    const alpacacore::test::MotionWorker pulse;
+    ss::seams_for_testing(d).pulse_spawn.set(pulse.spawn());
+    d.pulse_guide(3, 5000);  // West: RA; its stop body waits out the pulse on the task clock
+    REQUIRE(d.get_is_pulse_guiding());
+    const int stops = rig.handset.command_count('M');
+    rig.server->reset_connections();
+    {
+        // The superseded body has returned before the stop goes out, so the pulse slot no longer shows the motion.
+        const SendFault after_body([&](const std::string&) {
+            (void)alpacacore::test::wait_until([&] { return pulse.state->exited.load(); });
+            return false;
+        });
+        SECTION("Park") {
+            require_alpaca_error([&] { d.park(); }, alpacacore::AlpacaError::NotConnected);
+        }
+        SECTION("SlewToCoordinatesAsync") {
+            require_alpaca_error([&] { d.slew_to_coordinates_async(2.0, 46.0); },
+                                 alpacacore::AlpacaError::NotConnected);
+        }
+    }
+    REQUIRE(pulse.state->exited);
+    check_relink_stops(rig, stops);
+}
+
+// #3739: the link goes while the handset takes the pulse's rate command: the axis runs, and PulseGuide throws before a
+// stop body exists. A MoveAxis in the same place is recorded through its jog flag.
+TEST_CASE("SynScan Link - a pulse guide whose rate command met the lost link is stopped by the next Connect",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);                  // a mode the driver knows, so the relink restores it
+    const int direction = GENERATE(3, 0);  // West: RA; North: Dec
+    INFO("direction " << direction);
+    rig.server->hang_up_on(std::string{'P', 3, static_cast<char>(direction == 3 ? 16 : 17)});
+    CHECK(alpacacore::test::error_code_of([&] { d.pulse_guide(direction, 5000); }) != 0);
+    check_relink_stops(rig, rig.handset.command_count('M'));
+}
+
+// #3739: a silent handset counts as lost only after 30 s with no answered poll. By then a GOTO that got no answer has
+// ended and dropped its motion state, but the mount may still move.
+namespace {
+enum class AfterSilence : std::uint8_t { LostThenConnect, LostThenDisconnect, WorkingLink };
+
+// Whether the Connect after it sent the stops, and then the tracking mode that the RA stop ended.
+void check_connect_after_silence(HandsetRig& rig, AfterSilence after, bool owed) {
+    auto& d = *rig.driver;
+    if (after != AfterSilence::WorkingLink) lose_by_silence(rig);
+    rig.handset.silent.store(false);
+    if (after != AfterSilence::LostThenConnect) d.set_connected(false);
+    const int stops = rig.handset.command_count('M');
+    const int modes = rig.handset.command_count('T');
+    const auto from = rig.handset.command_snapshot().size();
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    CHECK((rig.handset.command_count('M') > stops) == owed);
+    CHECK((rig.handset.command_count('T') > modes) == owed);
+    if (owed) check_stops_lead(rig, from);
+}
+
+// A GOTO that the handset takes and never answers. The async body has ended when this returns.
+void fail_unanswered_goto(HandsetRig& rig, bool blocking) {
+    auto& d = *rig.driver;
+    rig.handset.reject_goto.store(true);
+    if (blocking) {
+        CHECK(alpacacore::test::error_code_of([&] { d.slew_to_coordinates(2.0, 46.0); }) != 0);
+    } else {
+        d.slew_to_coordinates_async(2.0, 46.0);
+        REQUIRE(alpacacore::test::wait_until(
+            [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }) != 0; }));
+    }
+    rig.handset.reject_goto.store(false);
+    REQUIRE(d.get_connected());
+}
+}  // namespace
+
+TEST_CASE("SynScan Link - a GOTO without an answer owes the relink stop only when the link is lost",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    const bool blocking = GENERATE(false, true);
+    const auto after =
+        GENERATE(AfterSilence::LostThenConnect, AfterSilence::LostThenDisconnect, AfterSilence::WorkingLink);
+    CAPTURE(blocking, after);
+    HandsetRig rig;
+    rig.driver->set_tracking(true);
+    ss::set_status_poll_paused_for_testing(*rig.driver, true);
+    fail_unanswered_goto(rig, blocking);
+    check_connect_after_silence(rig, after, after != AfterSilence::WorkingLink);
+}
+
+TEST_CASE("SynScan Link - a GOTO without an answer owes no relink stop once polls show the mount at rest",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    enum class Then : std::uint8_t { EarlyPolls, LatePolls, NextGoto };
+    const auto then = GENERATE(Then::EarlyPolls, Then::LatePolls, Then::NextGoto);
+    CAPTURE(then);
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    ss::set_status_poll_paused_for_testing(d, true);
+    fail_unanswered_goto(rig, false);
+    if (then == Then::NextGoto) {
+        alpacacore::test::call_stepping(rig.clock, [&] { d.slew_to_coordinates(2.0, 46.0); });
+        REQUIRE(rig.handset.goto_count.load() == 1);
+    } else {
+        // A mount at rest within the 8 s in which the handset may still report the GOTO proves nothing.
+        for (int n = 0; n < (then == Then::EarlyPolls ? 5 : 12); ++n) {
+            rig.clock.advance(std::chrono::seconds(1));
+            ss::poll_status_now_for_testing(d);
+        }
+    }
+    check_connect_after_silence(rig, AfterSilence::LostThenConnect, then == Then::EarlyPolls);
+}
+
+// #3739: the handset need not answer the `P` that stops an axis, so a stop sent to a silent handset counts as sent and
+// its motion state is dropped. Until the polls show the mount at rest, the axis may still run.
+namespace {
+enum class BlindStop : std::uint8_t {
+    DecPulse,
+    CancelledPulse,
+    RefusedPulseTimer,
+    DecJog,
+    RaJogRestoreFails,
+    RefusedCap
+};
+
+// Leaves the handset silent, with the stop of `kind` the last command sent to it.
+void send_blind_stop(HandsetRig& rig, BlindStop kind) {
+    auto& d = *rig.driver;
+    auto& seams = ss::seams_for_testing(d);
+    const alpacacore::test::MotionWorker body;
+    seams.pulse_spawn.set(body.spawn());
+    const auto refuse = [&](const std::function<void()>&) -> std::thread {
+        rig.handset.silent.store(true);
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    };
+    switch (kind) {
+        case BlindStop::DecPulse:
+            d.pulse_guide(0, 500);
+            rig.handset.silent.store(true);
+            REQUIRE(drive_until(rig, [&] { return body.state->exited.load(); }));
+            break;
+        case BlindStop::CancelledPulse:
+            d.pulse_guide(0, 5000);
+            rig.handset.silent.store(true);
+            d.move_axis(1, 0.0);
+            break;
+        case BlindStop::RefusedPulseTimer:
+            seams.pulse_spawn.set(refuse);
+            CHECK_THROWS(d.pulse_guide(0, 5000));
+            break;
+        case BlindStop::DecJog:
+            d.move_axis(1, 1.0);
+            rig.handset.silent.store(true);
+            d.move_axis(1, 0.0);
+            break;
+        case BlindStop::RaJogRestoreFails:
+            d.move_axis(0, 1.0);
+            rig.handset.silent.store(true);
+            CHECK_THROWS(d.move_axis(0, 0.0));  // the tracking mode does get an answer from a working handset
+            break;
+        case BlindStop::RefusedCap:
+            seams.move_axis_cap_spawn.set(refuse);
+            CHECK_THROWS(d.move_axis(1, 1.0));
+            seams.move_axis_cap_spawn.set(kRealSpawn);
+            break;
+    }
+    seams.pulse_spawn.set(kRealSpawn);
+    REQUIRE(rig.handset.silent.load());
+    REQUIRE(d.get_connected());
+}
+}  // namespace
+
+TEST_CASE("SynScan Link - an axis stop sent to a silent handset is sent again by the next Connect",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    const auto kind = GENERATE(BlindStop::DecPulse, BlindStop::CancelledPulse, BlindStop::RefusedPulseTimer,
+                               BlindStop::DecJog, BlindStop::RaJogRestoreFails, BlindStop::RefusedCap);
+    CAPTURE(kind);
+    HandsetRig rig;
+    rig.driver->set_tracking(true);
+    ss::set_status_poll_paused_for_testing(*rig.driver, true);
+    send_blind_stop(rig, kind);
+    check_connect_after_silence(rig, AfterSilence::LostThenConnect, true);
+}
+
+TEST_CASE("SynScan Link - an axis stop that a silent handset missed sends nothing over a working link",
+          "[synscan][telescope][unit][link-lost]") {
+    const auto kind = GENERATE(BlindStop::DecPulse, BlindStop::DecJog);
+    const bool answered = GENERATE(true, false);  // polls show the mount at rest and then the link is lost, or no poll
+    CAPTURE(kind, answered);
+    HandsetRig rig;
+    rig.driver->set_tracking(true);
+    ss::set_status_poll_paused_for_testing(*rig.driver, true);
+    send_blind_stop(rig, kind);
+    rig.handset.silent.store(false);
+    if (answered) {
+        rig.clock.advance(std::chrono::seconds(3));  // past the time a stop keeps the poll off the line
+        poll_twice(rig);
+    }
+    check_connect_after_silence(rig, answered ? AfterSilence::LostThenConnect : AfterSilence::WorkingLink, false);
+}
+
+// #3905: a blind axis stop does not count as the stop of a motion whose own stop never went out.
+TEST_CASE("SynScan Link - an axis stop leaves an older stop that was never sent owed",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    fail_stop_by_send_fault(rig, "an unstarted GOTO");
+    d.move_axis(1, 1.0);
+    d.move_axis(1, 0.0);
+    rig.clock.advance(std::chrono::seconds(3));  // past the time a stop keeps the poll off the line
+    poll_twice(rig);
+    check_stop_owed_after_loss(rig, true);
+}
+
+// #3739: the mode a Dec pulse or a Park holds is the mount's at its start. An operator can change it at the hand
+// controller, and nothing but the poll sees that.
+TEST_CASE("SynScan Link - the relink stop of a Dec pulse or Park restores the mode last set at the hand controller",
+          "[synscan][telescope][unit][link-lost][goto-safety][tracking]") {
+    const bool park = GENERATE(false, true);
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(false);
+    rig.handset.tracking_mode.store(2);          // at the hand controller
+    rig.clock.advance(std::chrono::seconds(5));  // past the time the handset's mode is not believed after a `T`
+    ss::poll_status_now_for_testing(d);
+    REQUIRE(d.get_tracking());
+    if (park) {
+        start_endless(rig, [&] { d.park(); });
+    } else {
+        d.pulse_guide(0, 5000);  // North
+    }
+    const int modes = rig.handset.command_count('T');
+    check_stop_owed_after_loss(rig, true);
+    CHECK(rig.handset.command_count('T') == modes + 1);
+    CHECK(rig.handset.tracking_mode.load() == 2);
+}
+
+// #3739: after an RA stop whose tracking restore failed the handset reads tracking off, but the driver still owes the
+// mode. The polled frame is not what a Park then takes.
+TEST_CASE("SynScan Link - the relink stop of a Park restores the tracking mode that a failed restore still owes",
+          "[synscan][telescope][unit][link-lost][goto-safety][tracking]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    d.move_axis(0, 1.0);
+    rig.handset.reject_tracking.store(true);
+    CHECK_THROWS(d.move_axis(0, 0.0));
+    rig.handset.reject_tracking.store(false);
+    rig.handset.tracking_mode.store(0);          // what the handset reads after the rate command
+    rig.clock.advance(std::chrono::seconds(5));  // past the time the handset's mode is not believed after a stop
+    ss::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_tracking());
+    start_endless(rig, [&] { d.park(); });
+    const int modes = rig.handset.command_count('T');
+    check_stop_owed_after_loss(rig, true);
+    CHECK(rig.handset.command_count('T') == modes + 1);
+    CHECK(rig.handset.tracking_mode.load() == 2);
 }
 
 #ifdef ALPACACORE_ENABLE_BISQUE

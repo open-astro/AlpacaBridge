@@ -2824,3 +2824,667 @@ TEST_CASE("SkyWatcher state - the limit guard leaves a mount to a slew whose bod
     body.release();
     rig.driver->set_connected(false);
 }
+
+namespace {
+
+const auto no_thread = [](const std::function<void()>&) -> std::thread {
+    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+};
+
+constexpr std::string_view kDecRanOn = "PulseGuide on axis 1 could not be stopped after 3 attempts";
+constexpr std::string_view kRaRanOn = "PulseGuide on axis 0 could not be stopped after 3 attempts";
+
+// Why IsPulseGuiding raises, or empty.
+std::string pulse_error(const alpacacore::TelescopeDriver& driver) {
+    std::string message;
+    return error_code_of([&] { (void)driver.get_is_pulse_guiding(); }, &message) == 0 ? std::string{} : message;
+}
+
+// Takes the pulse hooks down when a case ends, also by a failed REQUIRE.
+struct PulseHooksReset {
+    ~PulseHooksReset() {
+        sw::detail::set_pulse_restore_hook(nullptr);
+        sw::detail::set_pulse_dispatch_failure_hook(nullptr);
+        sw::detail::set_pulse_stop_hook(nullptr);
+    }
+};
+
+// A mount that tracks, with a short MoveAxis time limit: a pulse that cannot be stopped gets that limit (#4328).
+struct PulseRig : Rig {
+    explicit PulseRig(const FakeMountProfile& profile = FakeMountProfile::wave_100i()) : Rig(profile) {
+        driver->set_move_axis_time_limit(5s);
+        mount.jump_axis_degrees(2, 20.0);
+        call([&] { driver->set_tracking(true); });
+    }
+    // Starts a North pulse and returns once Dec turns: the start of the pulse sends a stop of its own.
+    void start_dec_pulse() {
+        driver->pulse_guide(0, 500);
+        REQUIRE(until([&] { return mount.axis_running(2); }, 5s));
+    }
+    // The board refuses the three stops at the end of a North pulse. Returns with Dec still turning.
+    void fail_dec_pulse() {
+        start_dec_pulse();
+        mount.reject_ramped_stops(2, 3);
+        REQUIRE(until([&] { return driver->get_slewing(); }, 5s));
+        REQUIRE(mount.axis_running(2));
+    }
+    // An East pulse at nearly the sidereal rate stops RA and starts it again at its end.
+    void start_restarted_ra_pulse() {
+        driver->set_guide_rate(
+            {0.97 * FakeSkyWatcherMount::kSiderealDegPerSec, 0.5 * FakeSkyWatcherMount::kSiderealDegPerSec});
+        const int starts = mount.start_count(1);
+        driver->pulse_guide(2, 500);
+        REQUIRE(until([&] { return mount.start_count(1) > starts; }, 5s));
+    }
+    // The same with that end refused, by a stop that is not taken or by a start: RA then turns on or stands still.
+    void fail_restarted_ra_pulse(bool ra_turns) {
+        start_restarted_ra_pulse();
+        ra_turns ? mount.reject_ramped_stops(1, 3) : mount.reject_start_motion(1, 3);
+        REQUIRE(until([&] { return driver->get_slewing(); }, 10s));
+        REQUIRE(pulse_error(*driver).starts_with(kRaRanOn));
+        REQUIRE(mount.axis_running(1) == ra_turns);
+    }
+    // An East pulse whose Tracking=false stops RA. The rate check of the pulse then starts RA again, and the board
+    // refuses `stops` stops from there.
+    void fail_ra_stop_after_tracking_off(int stops) {
+        const int starts = mount.frames_seen('J');
+        driver->pulse_guide(2, 2000);  // long enough for the rate check
+        REQUIRE(until([&] { return mount.frames_seen('J') > starts; }, 5s));
+        call([&] { driver->set_tracking(false); });
+        mount.reject_ramped_stops(1, stops);
+        REQUIRE(until([&] { return driver->get_slewing(); }, 1500ms));
+        REQUIRE(pulse_error(*driver).starts_with("PulseGuide could not stop RA after Tracking=false"));
+    }
+    // RA turns forward at about the sidereal rate (0.00418 deg/s).
+    bool ra_turns_at_the_drive_rate() {
+        const double before = mount.physical_degrees(1);
+        run_for(10s);
+        return std::abs((mount.physical_degrees(1) - before) / 10.0 - FakeSkyWatcherMount::kSiderealDegPerSec) < 0.0004;
+    }
+};
+
+}  // namespace
+
+// The axis of a pulse that could not be stopped runs on, so it gets the time limit of a MoveAxis. IsPulseGuiding says
+// why until the next pulse, also once the axis rests.
+TEST_CASE("SkyWatcher state - a Dec pulse that cannot be stopped raises why and gets the MoveAxis time limit (#4328)",
+          "[skywatcher][async][pulse][goto-safety]") {
+    PulseRig rig;
+    SECTION("the limit stops the axis") {
+        rig.fail_dec_pulse();
+        CHECK(pulse_error(*rig.driver).starts_with(kDecRanOn));
+        CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 10s));
+        CHECK(rig.until([&] { return rig.idle(); }, 5s));  // and no MoveAxis text: there was none
+        CHECK(rig.ra_tracks());
+    }
+    SECTION("the stop of the limit is lost: Slewing raises") {
+        rig.fail_dec_pulse();
+        rig.mount.lose_frames("L");
+        CHECK(rig.until([&] { return !rig.slewing_error().empty(); }, 60s));
+        rig.mount.lose_frames("");
+    }
+    SECTION("the limit cannot start: the axis is stopped at once") {
+        sw::seams_for_testing(*rig.driver).move_axis_cap_spawn.set(no_thread);
+        rig.start_dec_pulse();
+        rig.mount.reject_ramped_stops(2, 3);
+        CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 3s));
+        CHECK(rig.until([&] { return !pulse_error(*rig.driver).empty(); }, 1s));
+        CHECK(rig.until([&] { return rig.idle(); }, 1s));
+    }
+    CHECK(pulse_error(*rig.driver).starts_with(kDecRanOn));
+    rig.driver->set_connected(false);
+}
+
+// An RA pulse ends with the drive rate, not with a stop. The limit then stops RA, so Tracking must read false.
+TEST_CASE("SkyWatcher state - an RA pulse whose drive restore is refused gets the MoveAxis time limit (#4328)",
+          "[skywatcher][async][pulse][goto-safety]") {
+    PulseRig rig;
+    const int starts = rig.mount.frames_seen('J');
+    rig.driver->pulse_guide(2, 500);  // East
+    REQUIRE(rig.until([&] { return rig.mount.frames_seen('J') > starts; }, 5s));
+    rig.mount.reject_start_motion(1, 3);
+    REQUIRE(rig.until([&] { return rig.driver->get_slewing(); }, 5s));
+    CHECK(pulse_error(*rig.driver).starts_with(kRaRanOn));
+    CHECK(rig.driver->get_tracking());  // RA turns, at the drive rate or at the guide rate
+    bool tracks = false;
+    SECTION("the limit stops RA") {
+        CHECK(rig.until([&] { return !rig.mount.axis_running(1); }, 10s));
+        CHECK(rig.until([&] { return rig.idle(); }, 5s));
+    }
+    SECTION("Tracking=false stops RA first") {
+        rig.call([&] { rig.driver->set_tracking(false); });
+        CHECK(rig.idle());
+        CHECK_FALSE(rig.mount.axis_running(1));
+    }
+    SECTION("MoveAxis(axis, 0) stops RA first and restores the drive") {
+        rig.call([&] { rig.driver->move_axis(0, 0.0); });
+        CHECK(rig.until([&] { return rig.idle(); }, 5s));
+        rig.run_for(8s);
+        tracks = true;
+    }
+    CHECK(rig.driver->get_tracking() == tracks);
+    CHECK(rig.ra_tracks() == tracks);
+    CHECK_FALSE(pulse_error(*rig.driver).empty());
+    rig.driver->set_connected(false);
+}
+
+// A Tracking=false lands while the pulse checks its rate, and the three stops after it are refused. RA runs on and has
+// the error and the time limit. The end of the pulse stops RA again: answered, nothing is left of either.
+TEST_CASE("SkyWatcher state - the end of a pulse makes good the RA stop that failed after Tracking=false (#4328)",
+          "[skywatcher][async][pulse][goto-safety]") {
+    const bool end_lands = GENERATE(true, false);
+    CAPTURE(end_lands);
+    PulseRig rig;
+    rig.fail_ra_stop_after_tracking_off(end_lands ? 3 : 6);
+    if (end_lands) {
+        CHECK(rig.until([&] { return pulse_error(*rig.driver).empty(); }, 5s));
+        CHECK(rig.idle());
+        CHECK(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 2s));
+    } else {
+        CHECK(rig.until([&] { return pulse_error(*rig.driver).starts_with(kRaRanOn); }, 5s));
+        CHECK(rig.until([&] { return rig.idle(); }, 15s));
+    }
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// Tracking=true gives RA a rate of its own, so the time limit of the failed pulse must not stop it.
+TEST_CASE("SkyWatcher state - Tracking=true takes RA from a pulse that could not be stopped (#4328)",
+          "[skywatcher][async][pulse][goto-safety]") {
+    PulseRig rig;
+    rig.fail_ra_stop_after_tracking_off(6);
+    REQUIRE(rig.until([&] { return pulse_error(*rig.driver).starts_with(kRaRanOn); }, 5s));
+    rig.call([&] { rig.driver->set_tracking(true); });
+    CHECK(rig.idle());
+    rig.run_for(8s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK_FALSE(pulse_error(*rig.driver).empty());
+    rig.driver->set_connected(false);
+}
+
+// Tracking=false lands inside the drive restore at the end of the pulse, whose start then turns RA again. The first
+// three stops are refused, and the release of the pulse stops RA.
+TEST_CASE("SkyWatcher state - the release of a pulse makes good the RA stop that failed in its restore (#4328)",
+          "[skywatcher][async][pulse][goto-safety]") {
+    alpacacore::test::Latch restore;  // before the driver, which joins the held body
+    const PulseHooksReset reset;
+    PulseRig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{restore};
+    sw::detail::set_pulse_restore_hook([&restore] { restore.block(); });
+    rig.driver->pulse_guide(2, 500);  // East
+    REQUIRE(rig.until([&] { return restore.wait_entered(0ms); }, 5s));
+    rig.mount.set_stop_ramp_ms(0);  // the held body is off the clock, so the write must not wait on it
+    rig.driver->set_tracking(false);
+    rig.mount.reject_ramped_stops(1, 3);
+    const int stops = rig.mount.frames_seen('K');
+    restore.release();
+    REQUIRE(rig.until([&] { return rig.mount.frames_seen('K') >= stops + 4; }, 5s));
+    CHECK(rig.until([&] { return pulse_error(*rig.driver).empty(); }, 1s));
+    CHECK(rig.idle());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 2s));
+    rig.driver->set_connected(false);
+}
+
+// The board refused the pulse, and then the three restores of the drive rate. The release tries the drive once more
+// when a new rate waits for it. That try landed, so IsPulseGuiding raises only why the pulse did not start (#3907).
+TEST_CASE("SkyWatcher state - a pulse release that restores the RA drive reports the refused start alone (#4328)",
+          "[skywatcher][async][pulse]") {
+    alpacacore::test::Latch failed;  // before the driver, which joins the held body
+    const PulseHooksReset reset;
+    PulseRig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{failed};
+    sw::detail::set_pulse_dispatch_failure_hook([&failed] { failed.block(); });
+    const bool rate_waits = GENERATE(true, false);
+    CAPTURE(rate_waits);
+    rig.mount.reject_start_motion(1, 4);  // the start of the pulse and the three restores
+    rig.driver->pulse_guide(2, 500);
+    REQUIRE(failed.wait_entered());
+    if (rate_waits) rig.driver->set_right_ascension_rate(0.3);  // stored: the pulse has RA
+    failed.release();
+    REQUIRE(rig.until([&] { return !pulse_error(*rig.driver).empty(); }, 5s));
+    rig.run_for(1s);
+    INFO(pulse_error(*rig.driver));
+    const bool told = pulse_error(*rig.driver).find("could not restore the RA drive rate") != std::string::npos;
+    CHECK(told != rate_waits);
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher state - what ends the error of a pulse that could not be stopped (#4328)",
+          "[skywatcher][async][pulse][abort]") {
+    PulseRig rig;
+    rig.fail_dec_pulse();
+    REQUIRE(pulse_error(*rig.driver).starts_with(kDecRanOn));
+    SECTION("the next PulseGuide on the axis, once it is accepted") {
+        // Refused while the axis may still move, which leaves the error.
+        CHECK(error_code_of([&] { rig.driver->pulse_guide(0, 100); }) == AlpacaError::InvalidOperation);
+        CHECK(pulse_error(*rig.driver).starts_with(kDecRanOn));
+        // Not a pulse command, so the error stays for the client that polls after it.
+        rig.call([&] { rig.driver->move_axis(1, 0.0); });
+        REQUIRE(rig.until([&] { return rig.idle(); }, 5s));
+        CHECK(pulse_error(*rig.driver).starts_with(kDecRanOn));
+        rig.driver->pulse_guide(0, 500);
+        CHECK(pulse_error(*rig.driver).empty());
+        CHECK(rig.driver->get_is_pulse_guiding());
+        CHECK(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 5s));
+        CHECK_FALSE(rig.mount.axis_running(2));
+    }
+    SECTION("not a pulse on the other axis") {
+        const int starts = rig.mount.frames_seen('J');
+        rig.driver->pulse_guide(2, 500);  // East: RA
+        CHECK(pulse_error(*rig.driver).starts_with(kDecRanOn));
+        CHECK(rig.until([&] { return rig.mount.frames_seen('J') == starts + 2; }, 5s));  // its start and its restore
+        rig.run_for(1s);
+        CHECK(pulse_error(*rig.driver).starts_with(kDecRanOn));
+        CHECK(rig.ra_tracks());
+    }
+    SECTION("an AbortSlew once both stops are answered") {
+        rig.mount.reject_instant_stop(2, 1);
+        CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
+        CHECK(pulse_error(*rig.driver).starts_with(kDecRanOn));
+        rig.call([&] { rig.driver->abort_slew(); });
+        CHECK(pulse_error(*rig.driver).empty());
+        CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    }
+    SECTION("a reconnect") {
+        rig.call([&] { rig.driver->set_connected(false); });
+        rig.call([&] { rig.driver->set_connected(true); });
+        CHECK(pulse_error(*rig.driver).empty());
+        CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    }
+    rig.driver->set_connected(false);
+}
+
+// The board takes the last stop of the pulse, and a Tracking=false takes RA while RA brakes. The pulse has nothing left
+// to report.
+TEST_CASE("SkyWatcher state - a Tracking=false during the last stop of a pulse leaves no error (#4328)",
+          "[skywatcher][async][pulse]") {
+    PulseRig rig;
+    rig.start_restarted_ra_pulse();
+    rig.mount.set_stop_ramp_ms(1000);
+    rig.mount.reject_ramped_stops(1, 2);
+    const int stops = rig.mount.frames_seen('K');
+    REQUIRE(rig.until([&] { return rig.mount.frames_seen('K') >= stops + 3; }, 5s));
+    rig.call([&] { rig.driver->set_tracking(false); });
+    rig.run_for(500ms);
+    CHECK(pulse_error(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.idle());
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    rig.driver->set_connected(false);
+}
+
+// The pulse turned RA against the drive, so its end stops RA and starts it again. The stop landed and the starts were
+// refused: RA stands still. The next pulse starts RA, also on a board that gets no ":J" for a rate change (EQ-AL55i),
+// and the time limit of the failed one does not stop it.
+TEST_CASE("SkyWatcher state - a new pulse takes an RA that the failed one left at rest (#4328)",
+          "[skywatcher][async][pulse][goto-safety]") {
+    const bool al55i = GENERATE(false, true);
+    CAPTURE(al55i);
+    PulseRig rig(al55i ? FakeMountProfile::eq_al55i() : FakeMountProfile::wave_100i());
+    rig.fail_restarted_ra_pulse(/*ra_turns=*/false);
+    rig.driver->pulse_guide(3, 8000);  // West
+    CHECK(rig.idle());
+    CHECK(pulse_error(*rig.driver).empty());
+    REQUIRE(rig.until([&] { return rig.mount.axis_running(1); }, 2s));
+    rig.run_for(6500ms);
+    CHECK(rig.mount.axis_running(1));
+    CHECK(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 5s));
+    CHECK(rig.ra_tracks());
+    CHECK(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// The next pulse on RA is accepted, takes RA from the time limit of the failed one, and then does not start.
+TEST_CASE("SkyWatcher state - a new pulse that does not start leaves RA an error, and its limit if it runs (#4328)",
+          "[skywatcher][async][pulse][goto-safety]") {
+    alpacacore::test::Latch bodies;  // before the driver, which joins the held bodies
+    PulseRig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{bodies};
+    auto& pulse_spawn = sw::seams_for_testing(*rig.driver).pulse_ra_spawn;
+    bool ra_turns = true;
+    SECTION("RA still turns and refuses every stop") {
+        rig.fail_restarted_ra_pulse(ra_turns);
+        rig.mount.reject_ramped_stops(1, 2);  // of the start, and of the drive restore after it
+        rig.driver->pulse_guide(3, 500);
+    }
+    SECTION("the same with two pulses, the first one replaced before it sent anything") {
+        rig.fail_restarted_ra_pulse(ra_turns);
+        rig.mount.reject_ramped_stops(1, 2);
+        pulse_spawn.set(alpacacore::test::spawn_held_by(bodies));
+        rig.driver->pulse_guide(3, 500);
+        rig.driver->pulse_guide(3, 500);
+        bodies.release();
+    }
+    SECTION("RA still turns and the pulse gets no thread") {
+        rig.fail_restarted_ra_pulse(ra_turns);
+        pulse_spawn.set(no_thread);
+        CHECK(error_code_of([&] { rig.driver->pulse_guide(3, 500); }) != 0);
+    }
+    SECTION("RA stands still and refuses every start") {
+        ra_turns = false;
+        rig.fail_restarted_ra_pulse(ra_turns);
+        rig.mount.reject_start_motion(1, 2);
+        rig.driver->pulse_guide(3, 500);
+    }
+    REQUIRE(rig.until([&] { return !pulse_error(*rig.driver).empty(); }, 5s));
+    INFO(pulse_error(*rig.driver));
+    CHECK(rig.driver->get_slewing() == ra_turns);
+    CHECK(rig.mount.axis_running(1) == ra_turns);
+    if (ra_turns) {
+        CHECK(pulse_error(*rig.driver).starts_with("PulseGuide on axis 0 did not start and its axis took no stop"));
+        CHECK(rig.until([&] { return !rig.mount.axis_running(1); }, 10s));
+        CHECK(rig.until([&] { return rig.idle(); }, 5s));
+        CHECK_FALSE(rig.driver->get_tracking());
+    } else {
+        CHECK(pulse_error(*rig.driver).find("; PulseGuide could not restore the RA drive rate") != std::string::npos);
+    }
+    rig.driver->set_connected(false);
+}
+
+// The board answers the start of the pulse with an error and turns the axis all the same (#4009), and refuses the stop
+// after it. The pulse is over, so the axis needs the error and the time limit here too.
+TEST_CASE("SkyWatcher state - a pulse that starts its axis and cannot stop it gets the MoveAxis time limit (#4328)",
+          "[skywatcher][async][pulse][goto-safety]") {
+    PulseRig rig;
+    rig.mount.reject_but_start(2, 1);
+    // The pulse stops Dec before it starts it, so the refusal is armed after that first stop.
+    const int stops = rig.mount.frames_seen('K');
+    std::atomic<bool> armed{false};
+    rig.mount.set_reply_hook([&] {
+        if (rig.mount.frames_seen('K') > stops && !armed.exchange(true)) rig.mount.reject_ramped_stops(2, 1);
+    });
+    rig.driver->pulse_guide(0, 500);  // North
+    REQUIRE(rig.until([&] { return !pulse_error(*rig.driver).empty(); }, 5s));
+    CHECK(rig.until([&] { return rig.driver->get_slewing(); }, 1s));
+    rig.mount.set_reply_hook({});
+    CHECK(pulse_error(*rig.driver).starts_with("PulseGuide on axis 1 did not start and its axis took no stop"));
+    CHECK(rig.mount.axis_running(2));
+    CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 10s));
+    CHECK(rig.until([&] { return rig.idle(); }, 5s));
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+// A pulse body that a disconnect joins can still start the time limit. The disconnect ends that body too.
+TEST_CASE("SkyWatcher state - a disconnect ends the time limit that a failed pulse starts meanwhile (#4328)",
+          "[skywatcher][async][pulse]") {
+    alpacacore::test::Latch stop;  // before the driver, which joins the held body
+    const PulseHooksReset reset;
+    const alpacacore::test::MotionWorker limit;
+    PulseRig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{stop};
+    sw::seams_for_testing(*rig.driver).move_axis_cap_spawn.set(limit.spawn());
+    rig.start_dec_pulse();
+    sw::detail::set_pulse_stop_hook([&stop] { stop.block(); });  // before the first stop of the pulse
+    REQUIRE(rig.until([&] { return stop.wait_entered(0ms); }, 5s));
+    rig.mount.reject_ramped_stops(2, 1);
+    sw::seams_for_testing(*rig.driver).slots_cancelled.set([&stop] { stop.release(); });
+    rig.call([&] { rig.driver->set_connected(false); });
+    REQUIRE(limit.state->id.load() != std::thread::id{});
+    CHECK(limit.state->exited.load());
+    sw::seams_for_testing(*rig.driver).slots_cancelled.set({});
+}
+
+// Under a Dec jog that ended a goto, and in the stop after it, RA has no drive that a guide pulse can change in place.
+// The ":J" of the pulse drove RA on to the target of the goto that the client had stopped.
+TEST_CASE("SkyWatcher state - a guide pulse after a jog ended a goto does not drive RA to the old target (#3903)",
+          "[skywatcher][async][moveaxis][pulse][goto-safety]") {
+    const std::string mount = GENERATE("Wave 100i", "EQM-35 Pro", "EQ-AL55i");
+    const int direction = GENERATE(2, 3);
+    CAPTURE(mount, direction);
+    PulseRig rig(mount == "Wave 100i"    ? FakeMountProfile::wave_100i()
+                 : mount == "EQM-35 Pro" ? FakeMountProfile::eqm35_pro()
+                                         : FakeMountProfile::eq_al55i());
+    rig.start_goto();
+    const int targets = rig.mount.frames_seen('S');
+    rig.call([&] { rig.driver->move_axis(1, 0.5); });
+    rig.run_for(1s);
+    rig.mount.set_stop_ramp_ms(1000);
+    rig.call([&] { rig.driver->move_axis(1, 0.0); });
+    REQUIRE(rig.mount.axis_in_goto(1));  // still ramps down
+    rig.call([&] { rig.driver->pulse_guide(direction, 300); });
+    REQUIRE(rig.until([&] { return !rig.mount.axis_in_goto(1); }, 2s));
+    const double stopped_at = rig.mount.physical_degrees(1);
+    REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 5s));
+    rig.run_for(20s);
+    CHECK(std::abs(rig.mount.physical_degrees(1) - stopped_at) < 0.5);
+    CHECK(rig.mount.frames_seen('S') == targets);
+    CHECK(rig.idle());
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_turns_at_the_drive_rate());
+    rig.driver->set_connected(false);
+}
+
+// The same pulse once the RA leg has landed under the Dec jog. RA turned the way of the last goto leg, or not at all.
+TEST_CASE("SkyWatcher state - a guide pulse under a jog that ended a goto leaves RA tracking (#3903)",
+          "[skywatcher][async][moveaxis][pulse][goto-safety]") {
+    const bool al55i = GENERATE(false, true);
+    const int direction = GENERATE(2, 3);
+    CAPTURE(al55i, direction);
+    PulseRig rig(al55i ? FakeMountProfile::eq_al55i() : FakeMountProfile::wave_100i());
+    rig.driver->set_move_axis_time_limit(60s);
+    rig.start_goto();
+    rig.call([&] { rig.driver->move_axis(1, 0.1); });
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(1); }));
+    rig.run_for(1s);  // a poll sampled after the landing
+    REQUIRE(rig.mount.axis_running(2));
+    rig.call([&] { rig.driver->pulse_guide(direction, 300); });
+    REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 5s));
+    rig.call([&] { rig.driver->move_axis(1, 0.0); });
+    REQUIRE(rig.until([&] { return rig.idle(); }, 5s));
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_turns_at_the_drive_rate());
+    rig.driver->set_connected(false);
+}
+
+// Tracking=false takes RA from the ended goto and waits for it to stop. A guide pulse in that wait sent the ":J" that
+// drives RA on to the target of that goto.
+TEST_CASE("SkyWatcher state - a guide pulse sends RA nothing while Tracking=false stops it (#3903)",
+          "[skywatcher][async][moveaxis][pulse][goto-safety]") {
+    PulseRig rig;
+    rig.driver->set_move_axis_time_limit(60s);
+    rig.start_goto();
+    rig.call([&] { rig.driver->move_axis(1, 0.5); });
+    rig.run_for(1s);
+    REQUIRE(rig.mount.axis_in_goto(1));
+    rig.mount.set_stop_ramp_ms(1500);
+    auto off = async_on_clock(rig.clock, [&] { return error_code_of([&] { rig.driver->set_tracking(false); }); });
+    rig.run_for(200ms);
+    REQUIRE(off.wait_for(0s) != std::future_status::ready);
+    const int starts = rig.mount.start_count(1);
+    rig.driver->pulse_guide(2, 3000);
+    CHECK(rig.until([&] { return !rig.mount.axis_running(1); }, 2s));
+    REQUIRE(rig.until([&] { return off.wait_for(0s) == std::future_status::ready; }, 5s));
+    CHECK(off.get() == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }, 10s));
+    rig.run_for(1s);
+    CHECK(rig.mount.start_count(1) == starts);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    rig.call([&] { rig.driver->move_axis(1, 0.0); });
+    rig.driver->set_connected(false);
+}
+
+// The jog came before the goto's body, so the goto had not stopped the drive yet. The end of a Dec jog stops RA as the
+// other axis of that goto, and has to start the drive again.
+TEST_CASE("SkyWatcher state - the end of a Dec jog restores the drive of a goto that never ran (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    alpacacore::test::Latch body;  // before the driver, which joins the held body
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{body};
+    rig.mount.jump_axis_degrees(2, 20.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    sw::seams_for_testing(*rig.driver).slew_spawn.set(alpacacore::test::spawn_held_by(body));
+    rig.driver->slew_to_coordinates_async(std::fmod(rig.driver->get_sidereal_time() - 2.0 + 24.0, 24.0), 40.0);
+    rig.driver->move_axis(1, 1.0);
+    body.release();
+    rig.run_for(3s);
+    REQUIRE(rig.mount.axis_running(2));
+    rig.call([&] { rig.driver->move_axis(1, 0.0); });
+    REQUIRE(rig.until([&] { return rig.idle(); }, 5s));
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 5s));
+    CHECK(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// The new goto ended the jog and its time limit when its body could not start, and no body was there to stop the axis:
+// it ran on, with Slewing false.
+TEST_CASE("SkyWatcher state - a goto that cannot start stops the jog it replaced (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    Rig rig;
+    rig.start_tracking_goto();
+    rig.call([&] { rig.driver->move_axis(axis, 1.0); });
+    rig.run_for(1s);
+    sw::seams_for_testing(*rig.driver).slew_spawn.set(no_thread);
+    CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(rig.target_ra, Rig::kTargetDec); }) != 0);
+    rig.run_for(3s);
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(rig.idle());
+    CHECK_FALSE(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// A slew, Park or FindHome takes the axis of a jog and ends its time limit. When the board refuses the stop, and the
+// one after the failure too, the jog drove on with no limit. The driver now stops it.
+TEST_CASE("SkyWatcher state - a slew that fails over a jog it could not stop stops it later (#3921)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const std::string command = GENERATE("goto", "Park", "FindHome", "refused goto");
+    CAPTURE(command);
+    Rig rig(FakeMountProfile::eqm35_pro());
+    rig.mount.jump_axis_degrees(2, 20.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    rig.call([&] { rig.driver->move_axis(1, 1.0); });
+    rig.mount.reject_ramped_stops(2, 1);
+    rig.mount.reject_instant_stop(2, 1);
+    const auto start_goto = [&] {
+        rig.driver->slew_to_coordinates_async(std::fmod(rig.driver->get_sidereal_time() - 2.0 + 24.0, 24.0), 40.0);
+    };
+    if (command == "refused goto") {
+        sw::seams_for_testing(*rig.driver).slew_spawn.set(no_thread);
+        CHECK(error_code_of(start_goto) != 0);
+    } else if (command == "goto") {
+        start_goto();
+    } else {
+        command == "Park" ? rig.driver->park() : rig.driver->find_home();
+    }
+    rig.run_for(500ms);
+    REQUIRE(rig.mount.axis_running(2));
+    if (command == "refused goto") {
+        CHECK(rig.driver->get_slewing());  // the call itself reported the failure
+    } else {
+        CHECK_FALSE(rig.slewing_error().empty());
+    }
+    CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 3s));  // the time limit was 60 s
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.driver->get_tracking());
+    if (command == "refused goto") {
+        CHECK(rig.until([&] { return rig.idle(); }, 3s));
+    }
+    rig.driver->set_connected(false);
+}
+
+// Neither the time limit nor its stop is answered, so the axis may run on: the motion limits watch it, also when
+// nothing moved before.
+TEST_CASE("SkyWatcher state - a jog that the driver could not stop is watched by the motion limits (#3921)",
+          "[skywatcher][async][moveaxis][limits][goto-safety]") {
+    alpacacore::util::MotionLimits limits;
+    limits.min_altitude_deg = 45.0;
+    Rig rig(FakeMountProfile::wave_100i(), {}, limits);
+    rig.mount.jump_axis_degrees(2, 20.0);
+    rig.run_for(1s);
+    REQUIRE(rig.driver->get_altitude() > 45.0);
+    sw::seams_for_testing(*rig.driver).move_axis_cap_spawn.set([&](const std::function<void()>& body) -> std::thread {
+        rig.mount.reject_instant_stop(2, 1);
+        return no_thread(body);
+    });
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->move_axis(1, -1.0); }); }) != 0);
+    REQUIRE(rig.mount.axis_running(2));
+    CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 20s));  // the time limit is 60 s
+    CHECK(rig.until([&] { return rig.idle(); }, 5s));
+    rig.driver->set_connected(false);
+}
+
+// The stop went out and the driver ended the jog, but the call throws, so no route notes it in the lease book: a time
+// limit that cannot start, a check of the stop that cannot start, and a renewal that a Tracking=false overtook.
+TEST_CASE("SkyWatcher state - a jog that the driver ends as the call throws leaves the lease book (#3921)",
+          "[skywatcher][async][moveaxis][move-axis-lease]") {
+    const std::string cause = GENERATE("limit", "stop check", "Tracking write");
+    CAPTURE(cause);
+    const int axis = cause == "Tracking write" ? 0 : 1;
+    Rig rig;
+    rig.call([&] { rig.driver->set_tracking(true); });
+    auto& book = rig.driver->move_axis_leases();
+    rig.call([&] { rig.driver->move_axis(axis, 1.0); });
+    book.note_move_axis("client-1", axis, 1.0, std::chrono::steady_clock::now(), book.generation());
+    if (cause == "limit") {
+        sw::seams_for_testing(*rig.driver).move_axis_cap_spawn.set(no_thread);
+        CHECK(error_code_of([&] { rig.call([&] { rig.driver->move_axis(axis, 2.0); }); }) != 0);
+    } else if (cause == "stop check") {
+        sw::seams_for_testing(*rig.driver).move_axis_stop_spawn.set(no_thread);
+        CHECK(error_code_of([&] { rig.call([&] { rig.driver->move_axis(axis, 0.0); }); }) != 0);
+    } else {
+        rig.mount.set_stop_ramp_ms(1000);
+        auto renewal =
+            async_on_clock(rig.clock, [&] { return error_code_of([&] { rig.driver->move_axis(axis, 2.0); }); });
+        rig.call([&] { rig.driver->set_tracking(false); });
+        REQUIRE(rig.until([&] { return renewal.wait_for(0s) == std::future_status::ready; }, 2s));
+        CHECK(renewal.get() != 0);
+    }
+    CHECK_FALSE(book.move_axis_running());
+    rig.run_for(1s);
+    CHECK_FALSE(rig.mount.axis_running(axis + 1));
+    CHECK(rig.idle());
+    CHECK(rig.driver->get_tracking() == (cause != "Tracking write"));
+    rig.driver->set_connected(false);
+}
+
+// A rate write that reverses RA waits for RA to stop, with the commanded rate at zero. The time limit of a Dec jog in
+// that wait read RA as the lost drive of an earlier goto: Tracking read false, and the write then started RA.
+TEST_CASE("SkyWatcher state - the time limit of a Dec jog leaves Tracking on under a rate write (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    PulseRig rig;
+    rig.call([&] { rig.driver->move_axis(1, 0.1); });
+    rig.run_for(4500ms);  // the limit is 5 s
+    rig.mount.set_stop_ramp_ms(2500);
+    auto write =
+        async_on_clock(rig.clock, [&] { return error_code_of([&] { rig.driver->set_right_ascension_rate(2.0); }); });
+    REQUIRE(write.wait_for(0s) != std::future_status::ready);
+    rig.mount.set_stop_ramp_ms(0);
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(2); }, 1s));
+    REQUIRE(write.wait_for(0s) != std::future_status::ready);  // the limit ended Dec inside the wait for RA
+    REQUIRE(rig.until([&] { return write.wait_for(0s) == std::future_status::ready; }, 5s));
+    CHECK(write.get() == 0);
+    rig.run_for(1s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    rig.call([&] { rig.driver->set_tracking(false); });
+    CHECK_FALSE(rig.mount.axis_running(1));
+    rig.driver->set_connected(false);
+}
+
+// The stop of the Dec jog went out, but nothing can wait for its end and start the RA drive of the interrupted goto.
+TEST_CASE("SkyWatcher state - Tracking reads false when the stop of a Dec jog cannot restore RA (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    Rig rig;
+    rig.start_tracking_goto();
+    rig.call([&] { rig.driver->move_axis(1, 0.5); });
+    rig.run_for(1s);
+    sw::seams_for_testing(*rig.driver).move_axis_stop_spawn.set(no_thread);
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->move_axis(1, 0.0); }); }) != 0);
+    sw::seams_for_testing(*rig.driver).move_axis_stop_spawn.set({});
+    REQUIRE(rig.until([&] { return rig.idle(); }, 5s));
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_tracking());
+    rig.call([&] { rig.driver->set_tracking(true); });
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}

@@ -21,6 +21,15 @@ Related decision: [LAN surface threat model](../../docs/decisions/0007-lan-surfa
   (hardware-verified on the Pi 5 rig). `GetSettings()` never returns
   secrets, so this cannot be confirmed from read-back — verify on hardware
   when in doubt.
+- `Update()` replaces the whole profile, so an edit of a stored profile goes
+  through `patch_connection()`, the hotspot in `set_ap()` too: an image's
+  profile carries settings the board needs (without `pmf=1` the iMate's
+  hotspot did not start, issue #4355). `SVal::removed()` drops a key. A key the
+  old replacement dropped by accident may have to go on purpose: a pin to an
+  interface that is gone, a `key-mgmt` that is no passphrase hotspot, and the
+  legacy `ipv4.addresses`, which NetworkManager lists beside `address-data` and
+  prefers when both are sent. What a hotspot save writes is in
+  [`docs/wifi-api.md`](../../docs/wifi-api.md); a new owned key goes there too.
 - One `sd_bus*` connection is not thread-safe: every method serializes on
   one mutex. A wait between bus calls must not carry anything read from the
   bus across an unlock (a review round caught an unlock-during-sleep race).
@@ -50,7 +59,7 @@ Related decision: [LAN surface threat model](../../docs/decisions/0007-lan-surfa
   (`AlpacaHTTP/include/alpacahttp/wifi_manager.h`, in `util::detail`) is
   borrowed, test-only injection for `save_profile()`'s connection lookup,
   device-role lookup (which carries the adapter list and each permanent MAC,
-  issue #856), add and update operations, and for exactly two more operations:
+  issue #856), add and patch operations, and for exactly two more operations:
   `set_client_adapter()` with its re-pin of saved client profiles, and the
   re-pin `connect_profile()` does before it activates (the activation itself
   needs the real bus and refuses an injected backend). The fake must outlive the

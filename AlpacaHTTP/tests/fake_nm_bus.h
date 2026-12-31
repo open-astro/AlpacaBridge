@@ -24,7 +24,8 @@
 // library"):
 // - The harsher side. A property read must ask for the property's own D-Bus
 //   type ("o" read as "s" fails, as in sd-bus); GetSettings never returns a
-//   secret; an activation never completes by itself (State 40); a refused call
+//   secret; an Update or Add that carries the legacy ipv4.addresses loses its
+//   address-data, as in the daemon; an activation never completes by itself (State 40); a refused call
 //   sets a heap-allocated error the caller must free, and every message and bus
 //   reference must be released (live_*() count them). The nl80211 side answers
 //   as the kernel does: a reply, then a separate ACK datagram when the request
@@ -47,6 +48,8 @@
 //   IPv4 address appears; a case sets the end state with activate_on().
 // - Turning the radio off only clears WirelessEnabled; NetworkManager would
 //   also take the devices down and deactivate their connections.
+// - GetSettings lists the legacy ipv4 keys (addresses, routes) only when the test
+//   stored them; NetworkManager always adds them beside address-data.
 // - Polkit is not modelled apart from what a script() refusal says; NM's
 //   connection normalization (defaults it adds) is not modelled: GetSettings
 //   returns what was stored, minus secrets.

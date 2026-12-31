@@ -127,6 +127,8 @@ public:
     void pulse_guide_axis(CgxAxis axis, int velocity_percent, int duration_centiseconds,
                           Timeout timeout = std::nullopt);
     bool is_aux_guide_active(CgxAxis axis, Timeout timeout = std::nullopt);
+    /// The timeout of an exchange that names none: 500 ms over USB, 1000 ms over TCP.
+    std::chrono::milliseconds normal_timeout() const { return checked_timeout(std::nullopt); }
 
 private:
     void goto_axis(CgxAxis axis, std::uint32_t position, std::uint8_t command, const char* operation, Timeout timeout);

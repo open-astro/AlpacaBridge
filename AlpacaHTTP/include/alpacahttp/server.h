@@ -58,7 +58,8 @@ public:
     // Stop the server for good, for a process that is about to end (issue #3918): waits for a restart in progress,
     // lets no later one begin, and stop()s. From then on start() and start_async() do nothing. When it returns no
     // request can reach a driver, so the caller can destroy the drivers, whose motor stops go out then. Call it from
-    // any thread but a server's own: a shutdown callback runs on the thread this call joins.
+    // any thread but a server's own: a shutdown callback runs on the thread this call joins. One caller at a time, and
+    // no stop() on another thread meanwhile: the later call would return before the workers have ended.
     void shut_down();
 
     // Check if server is running. stop() clears running_ before it joins, so
@@ -293,7 +294,7 @@ private:
     std::size_t withheld_permits_{0};
     bool shutdown_workers_{false};
     // The connections workers serve now, so stop() can end the ones a slow peer holds (cut_slow_connections()).
-    // Under queue_mutex_; serving_cv_ is notified when a phase or serving_ changes.
+    // Under queue_mutex_; serving_cv_ is notified when a phase changes or ready_queue_ or serving_ shrinks.
     std::vector<const Connection*> serving_;
     std::condition_variable serving_cv_;
     // Worker threads currently alive, including any that detached themselves

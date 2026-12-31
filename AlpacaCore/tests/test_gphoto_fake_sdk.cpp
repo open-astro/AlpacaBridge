@@ -1981,6 +1981,7 @@ TEST_CASE("GPhoto camera fake - AbortExposure after a StopExposure discards the 
 
     driver->start_exposure(600.0, true);
     await_exposure_worker(*driver);
+    await_aborted_body(*driver);  // the state is Idle from the abort on; the body still closes the shutter
 
     CHECK_FALSE(driver->get_image_ready());
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);

@@ -443,6 +443,12 @@ private:
         return status_cache_.get([this] {
             std::lock_guard<std::mutex> io(io_mutex_);
             Status fresh;
+            {
+                // The direction this angle is read in: set_reverse() writes it under the I/O lock too. Read before
+                // call_locked() checks the link: a Disconnect clears it only after it has closed the link.
+                std::lock_guard<std::mutex> lock(mutex_);
+                fresh.reversed = reverse_;
+            }
             try {
                 call_locked([&] {
                     fresh.is_moving = sdk_.get_motion_status(open_id_).is_moving;
@@ -459,8 +465,6 @@ private:
                 return fresh;
             }
             last_degree_ = fresh.degree;
-            std::lock_guard<std::mutex> lock(mutex_);
-            fresh.reversed = reverse_;  // written under the I/O lock too: the direction this angle was read in
             return fresh;
         });
     }

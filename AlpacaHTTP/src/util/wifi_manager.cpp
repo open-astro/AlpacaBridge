@@ -69,8 +69,24 @@ WifiSettingValue WifiSettingValue::u32(std::uint32_t value) {
 }
 
 WifiSettingValue WifiSettingValue::bytearr(const std::string& value) {
-    return {'y', {}, 0, false, std::vector<std::uint8_t>(value.begin(), value.end())};
+    return {'y', {}, 0, false, std::vector<std::uint8_t>(value.begin(), value.end()), {}};
 }
+
+WifiSettingValue WifiSettingValue::strlist(std::vector<std::string> values) {
+    WifiSettingValue result;
+    result.type = 'l';
+    result.strings = std::move(values);
+    return result;
+}
+
+WifiSettingValue WifiSettingValue::ip4_address(std::string address, std::uint32_t prefix) {
+    WifiSettingValue result = str(std::move(address));
+    result.type = 'a';
+    result.integer_value = prefix;
+    return result;
+}
+
+WifiSettingValue WifiSettingValue::removed() { return {}; }
 
 }  // namespace detail
 
@@ -286,7 +302,7 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
     }
 
     // Parse a connection's GetSettings() a{sa{sv}} into json (scalars and
-    // ssid byte-arrays only; nested containers we don't need are skipped).
+    // ssid byte-arrays only; a nested container's key is kept with a null).
     nlohmann::json get_settings(const std::string& conn_path) {
         sd_bus_error err = SD_BUS_ERROR_NULL;
         sd_bus_message* m = nullptr;
@@ -335,6 +351,7 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
                                 sec[key] = data && n ? std::string(static_cast<const char*>(data), n) : std::string();
                             } else {
                                 sd_bus_message_skip(m, ct.c_str());
+                                sec[key] = nullptr;
                             }
                             sd_bus_message_exit_container(m);  // v
                         }
@@ -352,6 +369,7 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
     }
 
     static void append_entry(sd_bus_message* m, const std::string& key, const WifiSettingValue& val) {
+        if (val.type == 0) return;  // removed: patch_connection has skipped the stored one
         sd_bus_message_open_container(m, 'e', "sv");
         sd_bus_message_append(m, "s", key.c_str());
         switch (val.type) {
@@ -375,15 +393,38 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
                 sd_bus_message_open_container(m, 'v', "ay");
                 sd_bus_message_append_array(m, 'y', val.bytes.data(), val.bytes.size());
                 break;
+            case 'l':
+                sd_bus_message_open_container(m, 'v', "as");
+                sd_bus_message_open_container(m, 'a', "s");
+                for (const auto& value : val.strings) sd_bus_message_append(m, "s", value.c_str());
+                sd_bus_message_close_container(m);
+                break;
+            case 'a':  // [{address: <string>, prefix: <u32>}]
+                sd_bus_message_open_container(m, 'v', "aa{sv}");
+                sd_bus_message_open_container(m, 'a', "a{sv}");
+                sd_bus_message_open_container(m, 'a', "{sv}");
+                sd_bus_message_open_container(m, 'e', "sv");
+                sd_bus_message_append(m, "s", "address");
+                sd_bus_message_open_container(m, 'v', "s");
+                sd_bus_message_append(m, "s", val.string_value.c_str());
+                sd_bus_message_close_container(m);
+                sd_bus_message_close_container(m);
+                sd_bus_message_open_container(m, 'e', "sv");
+                sd_bus_message_append(m, "s", "prefix");
+                sd_bus_message_open_container(m, 'v', "u");
+                sd_bus_message_append(m, "u", static_cast<std::uint32_t>(val.integer_value));
+                sd_bus_message_close_container(m);
+                sd_bus_message_close_container(m);
+                sd_bus_message_close_container(m);  // a{sv}
+                sd_bus_message_close_container(m);  // a
+                break;
         }
         sd_bus_message_close_container(m);  // v
         sd_bus_message_close_container(m);  // e
     }
 
-    // Append a SettingsSpec as a{sa{sv}} to an open message. pin_shared_ip4:
-    // when true, an "ipv4" section with method=shared and address-data
-    // 172.24.1.1/24 is appended (the OpenAstro fleet-wide AP subnet).
-    static void append_settings(sd_bus_message* m, const WifiSettings& spec, bool pin_shared_ip4) {
+    // Append a SettingsSpec as a{sa{sv}} to an open message.
+    static void append_settings(sd_bus_message* m, const WifiSettings& spec) {
         sd_bus_message_open_container(m, 'a', "{sa{sv}}");
         for (const auto& [section, entries] : spec) {
             sd_bus_message_open_container(m, 'e', "sa{sv}");
@@ -393,50 +434,14 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
             sd_bus_message_close_container(m);  // a{sv}
             sd_bus_message_close_container(m);  // e
         }
-        if (pin_shared_ip4) {
-            sd_bus_message_open_container(m, 'e', "sa{sv}");
-            sd_bus_message_append(m, "s", "ipv4");
-            sd_bus_message_open_container(m, 'a', "{sv}");
-            // method = shared
-            sd_bus_message_open_container(m, 'e', "sv");
-            sd_bus_message_append(m, "s", "method");
-            sd_bus_message_open_container(m, 'v', "s");
-            sd_bus_message_append(m, "s", "shared");
-            sd_bus_message_close_container(m);
-            sd_bus_message_close_container(m);
-            // address-data = [{address: 172.24.1.1, prefix: 24}]
-            sd_bus_message_open_container(m, 'e', "sv");
-            sd_bus_message_append(m, "s", "address-data");
-            sd_bus_message_open_container(m, 'v', "aa{sv}");
-            sd_bus_message_open_container(m, 'a', "a{sv}");
-            sd_bus_message_open_container(m, 'a', "{sv}");
-            sd_bus_message_open_container(m, 'e', "sv");
-            sd_bus_message_append(m, "s", "address");
-            sd_bus_message_open_container(m, 'v', "s");
-            sd_bus_message_append(m, "s", "172.24.1.1");
-            sd_bus_message_close_container(m);
-            sd_bus_message_close_container(m);
-            sd_bus_message_open_container(m, 'e', "sv");
-            sd_bus_message_append(m, "s", "prefix");
-            sd_bus_message_open_container(m, 'v', "u");
-            sd_bus_message_append(m, "u", 24u);
-            sd_bus_message_close_container(m);
-            sd_bus_message_close_container(m);
-            sd_bus_message_close_container(m);  // a{sv}
-            sd_bus_message_close_container(m);  // a
-            sd_bus_message_close_container(m);  // v
-            sd_bus_message_close_container(m);  // e address-data
-            sd_bus_message_close_container(m);  // a{sv} of ipv4
-            sd_bus_message_close_container(m);  // e ipv4
-        }
         sd_bus_message_close_container(m);  // a{sa{sv}}
     }
 
-    void add_connection(const WifiSettings& spec, bool pin_shared_ip4) override {
+    void add_connection(const WifiSettings& spec) override {
         sd_bus_message* m = nullptr;
         int r = sd_bus_message_new_method_call(bus, &m, kNmService, kNmSettingsPath, kNmSettingsIface, "AddConnection");
         if (r < 0) throw_bus("AddConnection new_method_call", r);
-        append_settings(m, spec, pin_shared_ip4);
+        append_settings(m, spec);
         sd_bus_error err = SD_BUS_ERROR_NULL;
         sd_bus_message* reply = nullptr;
         r = sd_bus_call(bus, m, 0, &err, &reply);
@@ -449,25 +454,8 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
         sd_bus_message_unref(reply);
     }
 
-    void update_connection(const std::string& conn_path, const WifiSettings& spec, bool pin_shared_ip4) override {
-        sd_bus_message* m = nullptr;
-        int r = sd_bus_message_new_method_call(bus, &m, kNmService, conn_path.c_str(), kNmConnIface, "Update");
-        if (r < 0) throw_bus("Update new_method_call", r);
-        append_settings(m, spec, pin_shared_ip4);
-        sd_bus_error err = SD_BUS_ERROR_NULL;
-        sd_bus_message* reply = nullptr;
-        r = sd_bus_call(bus, m, 0, &err, &reply);
-        sd_bus_message_unref(m);
-        if (r < 0) {
-            std::string msg = err.message ? std::string(err.message) : alpacacore::util::errno_string(-r);
-            sd_bus_error_free(&err);
-            throw WifiError("Update failed: " + msg);
-        }
-        sd_bus_message_unref(reply);
-    }
-
-    // Set the given keys on an existing profile, copying every other section
-    // and key VERBATIM at the sd-bus message level. A JSON round-trip cannot
+    // Set or remove the given keys on an existing profile, copying every other
+    // section and key VERBATIM at the sd-bus message level. A JSON round-trip cannot
     // do this: get_settings() drops nested containers (static IP config,
     // 802.1x, bssid locks...), and NM's Update() replaces the whole settings
     // dict, so a rebuilt minimal spec would silently strip those settings from
@@ -1395,7 +1383,7 @@ nlohmann::json WifiManager::save_profile(const std::string& ssid, const std::str
         spec.push_back(
             {"802-11-wireless-security", {{"key-mgmt", SVal::str("wpa-psk")}, {"psk", SVal::str(passphrase)}}});
     }
-    backend.add_connection(spec, /*pin_shared_ip4=*/false);
+    backend.add_connection(spec);
 
     return {{"Id", connection_id},
             {"Ssid", ssid},
@@ -1511,30 +1499,50 @@ nlohmann::json WifiManager::set_ap(const std::string& ssid, const std::string& p
                  {"type", SVal::str("802-11-wireless")},
                  {"autoconnect", SVal::boolean(enabled)}};
     // Keep the hotspot pinned to the AP-type interface on dual-interface
-    // boards so a client join can never displace it (and vice versa).
+    // boards so a client join can never displace it (and vice versa). On a
+    // board with one device a stored pin stays only when it names that device:
+    // NetworkManager refuses to start a profile pinned to one that is gone.
     if (roles.count > 1 && !roles.ap_if.empty()) {
         conn.push_back({"interface-name", SVal::str(roles.ap_if)});
-    }
-    if (!existing_path.empty()) {
-        conn.push_back({"uuid", SVal::str(existing["connection"].value("uuid", ""))});
+    } else if (!existing_path.empty() && existing["connection"].value("interface-name", roles.ap_if) != roles.ap_if) {
+        conn.push_back({"interface-name", SVal::removed()});
     }
     Section wifi{{"ssid", SVal::bytearr(ssid)}, {"mode", SVal::str("ap")}, {"band", SVal::str(band)}};
-    if (channel != 0) wifi.push_back({"channel", SVal::u32(channel)});
-    SettingsSpec spec{{"connection", conn}, {"802-11-wireless", wifi}};
-    if (!passphrase.empty()) {
-        spec.push_back(
-            {"802-11-wireless-security", {{"key-mgmt", SVal::str("wpa-psk")}, {"psk", SVal::str(passphrase)}}});
-    } else if (!existing.empty() && existing.contains("802-11-wireless-security")) {
-        // Declaring key-mgmt without a psk preserves the stored secret.
-        // Hardware-verified 2026-08-09 on the Pi 5 rig: Update() with this
-        // payload left psk= untouched in the NM keyfile (PR #198 review).
-        spec.push_back({"802-11-wireless-security", {{"key-mgmt", SVal::str("wpa-psk")}}});
+    wifi.push_back({"channel", channel != 0 ? SVal::u32(channel) : SVal::removed()});
+    // The OpenAstro fleet-wide AP subnet. NetworkManager lists the legacy
+    // `addresses` beside address-data and ignores address-data when both are
+    // sent, so the stored one must not be copied.
+    Section ipv4{{"method", SVal::str("shared")},
+                 {"address-data", SVal::ip4_address("172.24.1.1", 24)},
+                 {"addresses", SVal::removed()}};
+    SettingsSpec spec{{"connection", conn}, {"802-11-wireless", wifi}, {"ipv4", ipv4}};
+    const bool secured = existing.contains("802-11-wireless-security");
+    if (secured || !passphrase.empty()) {
+        const auto stored = secured ? existing["802-11-wireless-security"] : nlohmann::json::object();
+        Section security;
+        // Any other stored value (none, wpa-eap...) is not a passphrase
+        // hotspot; with "none" it would be an open one (decision 0007).
+        const std::string key_mgmt = stored.value("key-mgmt", "");
+        if (key_mgmt != "wpa-psk" && key_mgmt != "sae") security.push_back({"key-mgmt", SVal::str("wpa-psk")});
+        // Without a psk in the payload NetworkManager keeps the stored secret.
+        // Hardware-verified 2026-08-09 on the Pi 5 rig: Update() with only
+        // key-mgmt left psk= untouched in the NM keyfile (PR #198 review).
+        if (!passphrase.empty()) security.push_back({"psk", SVal::str(passphrase)});
+        // With none of the three, NetworkManager also offers WPA1 and TKIP.
+        if (!stored.contains("proto") && !stored.contains("pairwise") && !stored.contains("group")) {
+            security.push_back({"proto", SVal::strlist({"rsn"})});
+            security.push_back({"pairwise", SVal::strlist({"ccmp"})});
+            security.push_back({"group", SVal::strlist({"ccmp"})});
+        }
+        spec.push_back({"802-11-wireless-security", security});
     }
 
     if (existing_path.empty()) {
-        bus_->add_connection(spec, /*pin_shared_ip4=*/true);
+        bus_->add_connection(spec);
     } else {
-        bus_->update_connection(existing_path, spec, /*pin_shared_ip4=*/true);
+        // Read-modify-write, as save_profile does: an image's profile carries
+        // settings its board needs (pmf=1 on the iMate, issue #4355).
+        bus_->patch_connection(existing_path, spec);
     }
 
     // Re-resolve (AddConnection does not return the path through our helper)

@@ -4665,6 +4665,87 @@ TEST_CASE("OnStep Telescope Driver - a GOTO or FindHome refused during a park is
     driver->set_connected(false);
 }
 
+// #4255: OnStepX takes :Te# during a park, and on a servo mount or with MOUNT_ENABLE_IN_STANDBY ON the tracking
+// outlives the park: the mount reads parked and tracks away. Tracking=true is refused while the park runs, before
+// anything is sent; Tracking=false, a stop, still goes out.
+TEST_CASE("OnStep Telescope Driver - Tracking=true during a park is refused and Tracking=false is sent (#4255)",
+          "[onstep][telescope][unit]") {
+    auto mount = std::make_shared<ParkHomeFake>();
+    mount->park_runs = true;
+    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    REQUIRE(server.ok());
+    auto driver = connect_park_home_fake(server, *mount);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+
+    driver->park();  // taken at once: the write-through shows a slew, and only :GU# shows 'I'
+    const auto during = alpaca_error_of([&] { driver->set_tracking(true); });
+    INFO("Tracking=true: " << during.second);
+    CHECK(during.first == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(during.second.find("parking") != std::string::npos);
+    CHECK(mount->count(":Te#") == 0);
+    CHECK(mount->count(":Q") == 0);  // the park is left running
+
+    CHECK_NOTHROW(driver->set_tracking(false));
+    CHECK(mount->count(":ST0#") == 1);
+
+    {
+        std::lock_guard<std::mutex> lock(mount->mutex);
+        mount->parking = false;
+        mount->goto_active = false;
+        mount->parked = true;
+    }
+    // The park ended since the last status: the refusal names the parked mount.
+    CHECK(alpaca_error_of([&] { driver->set_tracking(true); }).first == alpacacore::AlpacaError::InvalidWhileParked);
+    CHECK(mount->count(":Te#") == 0);
+    driver->set_connected(false);
+}
+
+// #4255: a park another client or the hand controller started shows only as 'I'. When it has ended unparked since the
+// last status (an abort on the hand controller), the write reads :GU# again and goes out.
+TEST_CASE("OnStep Telescope Driver - Tracking=true reads the status again before it refuses for a park (#4255)",
+          "[onstep][telescope][unit]") {
+    auto mount = std::make_shared<ParkHomeFake>();
+    {
+        std::lock_guard<std::mutex> lock(mount->mutex);
+        mount->parking = true;
+    }
+    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    REQUIRE(server.ok());
+    auto driver = connect_park_home_fake(server, *mount);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+
+    CHECK(alpaca_error_of([&] { driver->set_tracking(true); }).first == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(mount->count(":Te#") == 0);
+
+    {
+        std::lock_guard<std::mutex> lock(mount->mutex);
+        mount->parking = false;
+    }
+    CHECK_NOTHROW(driver->set_tracking(true));
+    CHECK(mount->count(":Te#") == 1);
+    driver->set_connected(false);
+}
+
+// #4255: a Park that still stops a MoveAxis has sent no :hP# yet, so no status shows it.
+TEST_CASE("OnStep Telescope Driver - Tracking=true is refused while a Park waits for the mount to stop (#4255)",
+          "[onstep][telescope][unit]") {
+    auto mount = std::make_shared<ParkHomeFake>();
+    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    REQUIRE(server.ok());
+    auto driver = connect_park_home_fake(server, *mount);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+
+    start_move(*driver, *mount, 0, 1.0);
+    const auto waits_before = mount->clock.wait_count();
+    driver->park();
+    REQUIRE(mount->count(":hP#") == 0);
+    CHECK(alpaca_error_of([&] { driver->set_tracking(true); }).first == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(mount->count(":Te#") == 0);
+    REQUIRE_NOTHROW(settle(*mount, *driver, waits_before));
+    CHECK(mount->count(":hP#") >= 1);  // the refused write left the Park to run
+    driver->set_connected(false);
+}
+
 // #3018: while the park still runs its GOTO ('I' without 'N'), FindHome supersedes it as it does any slew: AbortSlew's
 // stops end the park, and the home goes out once the mount is still.
 TEST_CASE("OnStep Telescope Driver - FindHome during a park's GOTO stops the park and homes",
@@ -5690,6 +5771,35 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis cap stop ends that MoveAxis in t
     }
     require_alpaca_error([&] { (void)driver->get_slewing(); }, alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(book.move_axis_running());
+    driver->set_connected(false);
+}
+
+// Review of #4312: a refused renewal fails its MoveAxis, so the HTTP layer notes no stop in the lease book.
+TEST_CASE("OnStep Telescope Driver - the stop of a refused MoveAxis renewal ends that MoveAxis in the lease book",
+          "[onstep][telescope][unit][goto-safety][move-axis-lease]") {
+    MoveAxisFake fake(true);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    const bool cap = GENERATE(false, true);         // which body cannot start: the time limit's or the re-send's
+    const bool stop_fails = GENERATE(false, true);  // the axis may still move, so its entry stays
+    CAPTURE(cap, stop_fails);
+    auto& book = driver->move_axis_leases();
+    fake.guide_active->store(true);
+    fake.start_move(*driver, 0, 1.0);
+    book.note_move_axis("client-1", 0, 1.0, std::chrono::steady_clock::now(), book.generation());
+    const auto refuse = [&fake, stop_fails](const std::function<void()>&) -> std::thread {
+        if (stop_fails) (void)fake.server.drop_connections();
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    };
+    if (cap) {
+        alpacacore::vendor::onstep::seams_for_testing(*driver).move_axis_cap_spawn.set(refuse);
+    } else {
+        alpacacore::vendor::onstep::seams_for_testing(*driver).move_axis_resend_spawn.set(refuse);
+    }
+    require_alpaca_error([&] { driver->move_axis(0, 1.0); }, alpacacore::AlpacaError::DriverException);
+    CHECK(book.move_axis_running() == stop_fails);
+    fake.guide_active->store(false);
     driver->set_connected(false);
 }
 
