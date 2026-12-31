@@ -364,7 +364,8 @@ nlohmann::json describe_json(const alpacacore::catalog::DeviceCatalog& catalog) 
 
 // Compare only after decoding and normalizing the entire entry. A damaged
 // serial can invalidate a sibling index even if that index was absent on disk.
-static void collect_corrections(NormalizedEntry& out, const nlohmann::json& entry, std::span<const FieldRef> fields) {
+static NormalizedEntry collect_corrections(NormalizedEntry out, const nlohmann::json& entry,
+                                           std::span<const FieldRef> fields) {
     for (const auto& field : fields) {
         if (!field.repair_saved) continue;
         const auto* value = out.result.config.find_value(field.key);
@@ -374,15 +375,16 @@ static void collect_corrections(NormalizedEntry& out, const nlohmann::json& entr
         out.corrections[field.key] = corrected;
         out.result.warnings.emplace_back(std::string("repaired invalid field ") + field.key);
     }
+    return out;
 }
 
 NormalizedEntry normalize_entry(const alpacacore::catalog::DeviceCatalog& catalog,
                                 const alpacacore::catalog::DescriptorView& view, const nlohmann::json& entry,
                                 alpacacore::catalog::Source source) {
     const auto typed = config_from_json(entry, view.fields, source);
-    NormalizedEntry out{catalog.normalize(view.key, typed, source)};
-    if (source == alpacacore::catalog::Source::Persisted) collect_corrections(out, entry, view.fields);
-    return out;
+    if (source == alpacacore::catalog::Source::Persisted)
+        return collect_corrections({catalog.normalize(view.key, typed, source)}, entry, view.fields);
+    return {catalog.normalize(view.key, typed, source)};
 }
 
 void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohmann::json& expected,
