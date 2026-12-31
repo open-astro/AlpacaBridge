@@ -2727,8 +2727,9 @@ TEST_CASE("SkyWatcher state - a Dec pulse during the stop of a Dec MoveAxis keep
     rig.mount.hold_running(2, false);
     REQUIRE(rig.until([&] { return pulse.wait_for(0s) == std::future_status::ready; }, 5s));
     CHECK_NOTHROW(pulse.get());
-    rig.run_for(2s);
-    CHECK(rig.idle());
+    // The end of the MoveAxis may look at Dec only once the pulse drives it: it then waits out its 5 s for the stop.
+    CHECK(rig.until([&] { return rig.idle(); }, 6s));
+    rig.run_for(1s);
     CHECK(rig.driver->get_is_pulse_guiding());
     CHECK(rig.mount.axis_running(2));
     CHECK(rig.mount.stop_count(2) == stops);
@@ -2816,11 +2817,13 @@ TEST_CASE("SkyWatcher state - the limit guard leaves a mount to a slew whose bod
     const auto end = rig.clock.now() + 5s;  // two looks of the guard; the held body never waits on the clock
     REQUIRE(step_until(rig.clock, [&] { return rig.clock.now() >= end; },
                        {.step = 50ms, .limit = 6s, .on_thread = guard.state->id.load()}));
-    CHECK(rig.driver->get_altitude() < 0.0);
     CHECK(rig.mount.stop_count(1) == stops);
     CHECK(rig.ra_tracks());
     CHECK(rig.driver->get_tracking());
     rig.driver->abort_slew();
     body.release();
+    // The mount was below the limit. Not read above: Altitude is the status poll's frame, and the steps above wait for
+    // the guard only, so that poll may still be on the wire.
+    CHECK(rig.until([&] { return rig.driver->get_altitude() < 0.0; }, 5s));
     rig.driver->set_connected(false);
 }
