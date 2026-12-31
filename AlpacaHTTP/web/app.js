@@ -412,7 +412,12 @@ function applyCameraEdit(edit, device, uniqueId, fields, values) {
     if (device.deviceType === 'camera' && device.vendor === vendor && vendor !== 'zwo' &&
         cameraIndex !== undefined && (!Number.isInteger(cameraIndex) || cameraIndex < 0 || cameraIndex > 2147483647)) {
         const control = fields.find(field => field.configKey === 'cameraIndex');
-        if (control && !String(values[control.id] ?? '').trim()) delete device.cameraIndex;
+        if (control && device.cameraIndex !== undefined) {
+            // Read the full number. parseInt on a numeric input such as 1e10 would silently select camera 1.
+            const raw = String(values[control.id] ?? '').trim();
+            if (raw) device.cameraIndex = Number(raw);
+            else delete device.cameraIndex;
+        }
     }
     if (!edit.changed && serialNumber && vendor !== 'zwo' && device.deviceType === 'camera' && vendor === device.vendor) {
         device.serialNumber = serialNumber;
@@ -5191,16 +5196,11 @@ document.getElementById('device-form').addEventListener('submit', async function
             }
         }
         if (normalizedType === 'camera' || normalizedType === 'switch') {
-            const cameraIndex = Number.parseInt(formData.get('cameraIndex'), 10);
-            if (!Number.isNaN(cameraIndex)) {
-                deviceData.cameraIndex = cameraIndex;
-            }
-            const cameraIdValue = formData.get('cameraId');
-            if (cameraIdValue !== null && cameraIdValue !== undefined && cameraIdValue !== '') {
-                const cameraId = Number.parseInt(cameraIdValue, 10);
-                if (!Number.isNaN(cameraId)) {
-                    deviceData.cameraId = cameraId;
-                }
+            for (const key of ['cameraIndex', 'cameraId']) {
+                const raw = formData.get(key);
+                if (raw == null || raw === '') continue;
+                const selector = normalizedType === 'camera' ? Number(raw) : Number.parseInt(raw, 10);
+                if (Number.isFinite(selector)) deviceData[key] = selector;
             }
             if (normalizedType === 'camera') {
                 const zwoCamera = zwoCameraPicker.read();
