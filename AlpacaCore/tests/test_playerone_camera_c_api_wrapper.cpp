@@ -438,7 +438,7 @@ TEST_CASE("Player One camera wrapper translates SDK error categories and keeps t
 // attachedcameras?vendor=playerone (#2313): the lister reads POAGetCameraProperties, which needs no open, so it lists
 // a camera another holder has open and exposing without a POAOpenCamera and without disturbing it. Index is the
 // position the camera form's cameraIndex selects (the driver's cameras[cameraIndex]), so a slot the SDK cannot read
-// is skipped and the camera after it takes its place.
+// stops the listing before another camera can take its place.
 TEST_CASE("Player One camera wrapper - the camera lister reports name and SN and opens none",
           "[playerone][camera-c-api]") {
     fake::reset();
@@ -475,9 +475,11 @@ TEST_CASE("Player One camera wrapper - the camera lister reports name and SN and
     fake::state().fail_next("POAGetCameraProperties", POA_ERROR_OPERATION_FAILED);  // slot 0 unreadable
     cameras = catalog.list_cameras("playerone");
     REQUIRE(cameras.has_value());
-    REQUIRE(cameras->size() == 1);
-    CHECK((*cameras)[0].index == 0);
-    CHECK((*cameras)[0].name == "Mars-M");
+    CHECK(cameras->empty());
+    cameras = catalog.list_cameras("playerone");
+    REQUIRE(cameras.has_value());
+    REQUIRE(cameras->size() == 2);
+    CHECK((*cameras)[0].serial == "POA001");
     CHECK(fake::state().count("POAOpenCamera") == opens);
     wrapper.stop_exposure(kCameraId);
 }

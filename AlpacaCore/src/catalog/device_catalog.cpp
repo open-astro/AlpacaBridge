@@ -83,8 +83,8 @@ DeviceConfig normalize_fields(std::span<const FieldRef> fields, const DeviceConf
             continue;  // Persisted: stays absent
         }
         const auto discard_invalid = [&] {
-            if (f.invalid_saved_value)
-                out.set(f.key, *f.invalid_saved_value);
+            if (f.repair_saved)
+                f.repair_saved(out);
             else
                 out.erase(f.key);
         };

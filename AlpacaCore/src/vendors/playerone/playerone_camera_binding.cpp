@@ -58,6 +58,9 @@ PlayerOneCameraInfo CameraBinding::select(const std::vector<PlayerOneCameraInfo>
         if (index < 0 || index >= static_cast<int>(cameras.size()))
             throw AlpacaException("Camera index out of range", AlpacaError::InvalidValue);
         selected = cameras.begin() + index;
+        // The SDK skips failed property reads. Never learn the next camera from a shifted position.
+        if (selected->index != index)
+            throw AlpacaException("Incomplete Player One camera listing. Try again.", AlpacaError::NotConnected);
     } else {
         selected =
             std::find_if(cameras.begin(), cameras.end(), [&](const auto& c) { return c.serial_number == serial; });

@@ -76,6 +76,7 @@ bool exceeds_int64(const nlohmann::json& v) {
 DeviceConfig config_from_json_fields(const nlohmann::json& object, std::span<const FieldRef> fields,
                                      const std::string& prefix, alpacacore::catalog::Source source) {
     DeviceConfig out;
+    std::vector<const FieldRef*> repairs;
     for (const FieldRef& f : fields) {
         const std::string name = prefix + f.key;
         const auto it = object.find(f.key);
@@ -91,8 +92,8 @@ DeviceConfig config_from_json_fields(const nlohmann::json& object, std::span<con
                     out.set(f.key, v.get<std::int64_t>());
                 } else if (const auto whole = whole_number(v)) {
                     out.set(f.key, *whole);
-                } else if (source == alpacacore::catalog::Source::Persisted && f.invalid_saved_value) {
-                    out.set(f.key, *f.invalid_saved_value);
+                } else if (source == alpacacore::catalog::Source::Persisted && f.repair_saved) {
+                    repairs.push_back(&f);
                 } else if (v.is_boolean() || (v.is_number_float() && std::isfinite(v.get<double>()) &&
                                               v.get<double>() != std::trunc(v.get<double>()))) {
                     throw_not_whole_number(name, v);
@@ -108,8 +109,8 @@ DeviceConfig config_from_json_fields(const nlohmann::json& object, std::span<con
                     out.set(f.key, v.get<double>());
                 break;
             case FieldRef::Kind::String:
-                if (!v.is_string() && source == alpacacore::catalog::Source::Persisted && f.invalid_saved_value) {
-                    out.set(f.key, *f.invalid_saved_value);
+                if (!v.is_string() && source == alpacacore::catalog::Source::Persisted && f.repair_saved) {
+                    repairs.push_back(&f);
                     break;
                 }
                 if (!v.is_string()) throw_wrong_type(name, v);
@@ -141,6 +142,8 @@ DeviceConfig config_from_json_fields(const nlohmann::json& object, std::span<con
             }
         }
     }
+    // A failed selector can disable a sibling selector. Do this only after decoding every field.
+    for (const auto* field : repairs) field->repair_saved(out);
     return out;
 }
 

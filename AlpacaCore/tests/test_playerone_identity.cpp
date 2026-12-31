@@ -279,3 +279,19 @@ TEST_CASE("Duplicate Player One hardware serials block both learning and reconne
         CHECK(rig.stored.empty());
     }
 }
+
+TEST_CASE("Player One never learns a shifted camera after a failed enumeration read", "[playerone][catalog][4329]") {
+    Cameras rig;
+    rig.sdk.skip_first_slot(true);
+    auto camera = rig.catalog.bind(kPlayer, {}, 0, rig.context).driver;
+    REQUIRE(camera);
+    test::require_alpaca_error([&] { camera->set_connected(true); }, AlpacaError::NotConnected);
+    CHECK(rig.sdk.open_count() == 0);
+    CHECK(rig.stored.empty());
+    rig.sdk.skip_first_slot(false);
+    camera->set_connected(true);
+    CHECK(rig.sdk.open_refs(17) == 1);
+    REQUIRE(rig.stored.size() == 1);
+    REQUIRE(rig.stored.front().has("serialNumber"));
+    CHECK(std::get<std::string>(*rig.stored.front().find_value("serialNumber")) == "fake-17");
+}

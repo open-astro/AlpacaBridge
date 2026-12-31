@@ -38,12 +38,13 @@ namespace alpacacore::catalog {
 // a camera by it too. Range 0..INT_MAX so validation refuses a value the
 // static_cast<int> in playerone_catalog.cpp would wrap; the driver still refuses
 // an index past the attached cameras at connect.
-inline const Field<std::int64_t> kPlayerOneCameraIndex{.key = "cameraIndex",
-                                                       .default_value = 0,
-                                                       .role = Role::EnumerationIndex,
-                                                       .min = 0,
-                                                       .max = std::numeric_limits<int>::max(),
-                                                       .invalid_saved_value = -1};
+inline const Field<std::int64_t> kPlayerOneCameraIndex{
+    .key = "cameraIndex",
+    .default_value = 0,
+    .role = Role::EnumerationIndex,
+    .min = 0,
+    .max = std::numeric_limits<int>::max(),
+    .repair_saved = [](DeviceConfig& c) { c.set("cameraIndex", std::int64_t{-1}); }};
 
 // 0-based Phoenix wheel enumeration index, same range as above.
 inline const Field<std::int64_t> kPlayerOneFilterwheelIndex{.key = "filterwheelIndex",
@@ -56,11 +57,14 @@ inline const Field<std::int64_t> kPlayerOneFilterwheelIndex{.key = "filterwheelI
 inline const Field<std::vector<std::string>> kPlayerOneFilterNames{.key = "filterNames", .default_value = {}};
 
 inline const Field<std::string> kPlayerOneSerial{.key = "serialNumber", .default_value = ""};
-// DEL makes a malformed on-disk value unmatchable and keeps the error visible in the edit form.
+// A damaged serial cannot select an index instead. Keep the camera editable but unbound.
 inline const Field<std::string> kPlayerOneCameraSerial{
-    .key = "serialNumber", .default_value = "", .invalid_saved_value = "Invalid serial\x7f"};
+    .key = "serialNumber", .default_value = "", .repair_saved = [](DeviceConfig& c) {
+        c.erase("serialNumber");
+        kPlayerOneCameraIndex.repair_saved(c);
+    }};
 inline const Field<std::string> kPlayerOneCameraName{
-    .key = "cameraName", .default_value = "", .invalid_saved_value = "Invalid model\x7f"};
+    .key = "cameraName", .default_value = "", .repair_saved = [](DeviceConfig& c) { c.erase("cameraName"); }};
 
 NormalizeResult normalize_playerone_camera(const DeviceConfig& in, Source source);
 

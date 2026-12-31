@@ -4687,14 +4687,16 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                     return false;
                 }
             } else {
-                // ALP-271: normalize() has already substituted a usable value (the field's default, or
-                // unset), so the device is not refusing to connect over this.
+                // A descriptor may disable a damaged selector instead of falling back to a usable default.
+                const bool repairs =
+                    std::ranges::any_of(view->fields, [](const auto& field) { return field.repair_saved != nullptr; });
                 for (const auto& warning : result.warnings) {
                     util::log_warning(persisted_device_subject(vendor, device_type_str, device_number) +
                                       " config normalized: " + warning +
-                                      ". The saved value is not used: the field falls back to its default, or "
-                                      "stays unset if it has none. Registered so it stays listed and editable in "
-                                      "the web UI.");
+                                      (repairs ? ". Check the saved setting before connecting."
+                                               : ". The saved value is not used: the field falls back to its default, "
+                                                 "or stays unset if it has none.") +
+                                      " Registered so it stays listed and editable in the web UI.");
                 }
                 if (learned_config != nullptr) {
                     // #508 item 5: a saved site coordinate that the descriptor declares and
@@ -4705,11 +4707,14 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                     const auto normalized = catalog_json::json_from_config(result.config);
                     // Keep the edit form, discovery and later learned writes on the same repaired fields.
                     for (const auto& field : view->fields) {
-                        if (!field.invalid_saved_value || !catalog_json::has_value(config, field.key)) continue;
-                        if (!normalized.contains(field.key))
-                            (*learned_config)[field.key] = nullptr;
-                        else if (normalized.at(field.key) != config.at(field.key))
-                            (*learned_config)[field.key] = normalized.at(field.key);
+                        if (!field.repair_saved) continue;
+                        const auto before = config.find(field.key);
+                        const auto after = normalized.find(field.key);
+                        if (after == normalized.end() && (before == config.end() || before->is_null())) continue;
+                        if (before != config.end() && after != normalized.end() && *before == *after) continue;
+                        util::log_warning(persisted_device_subject(vendor, device_type_str, device_number) +
+                                          " repaired invalid field " + field.key + ". Check the camera selection.");
+                        (*learned_config)[field.key] = after == normalized.end() ? nlohmann::json(nullptr) : *after;
                     }
                     for (const char* key : {"siteLatitude", "siteLongitude"}) {
                         const auto original = config.find(key);

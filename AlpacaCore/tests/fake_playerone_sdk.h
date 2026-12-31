@@ -97,6 +97,7 @@ public:
         for (const auto& listed : listed_) cameras.push_back(listed.info);
         if (reverse_listing_) std::reverse(cameras.begin(), cameras.end());
         for (std::size_t i = 0; i < cameras.size(); ++i) cameras[i].index = static_cast<int>(i);
+        if (skip_first_slot_ && !cameras.empty()) cameras.erase(cameras.begin());
         return cameras;
     }
     void open_camera(int camera_id) override {
@@ -556,6 +557,10 @@ public:
         }
         return camera_id == camera_.camera_id ? open_refs_ : 0;
     }
+    void skip_first_slot(bool skip) {
+        std::lock_guard lock(mutex_);
+        skip_first_slot_ = skip;
+    }
     void set_listing(bool primary_present, bool reversed) {
         std::lock_guard lock(mutex_);
         primary_present_ = primary_present;
@@ -830,6 +835,7 @@ private:
     int downloads_in_flight_{0};
     bool primary_present_ = true;
     bool reverse_listing_ = false;
+    bool skip_first_slot_ = false;
     bool no_cameras_{false};
     std::chrono::milliseconds open_delay_{0};
     ImageFormat format_{ImageFormat::Raw16};

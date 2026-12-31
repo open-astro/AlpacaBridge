@@ -1988,8 +1988,8 @@ async function startEditDevice(device) {
         delete form.dataset.originalCameraSerial;
         delete form.dataset.originalCameraVendor;
         delete form.dataset.cameraSelectionEdited;
-        if (deviceType === 'camera' && descriptor?.fields?.some(field => field.key === 'serialNumber') &&
-            (config.serialNumber == null || typeof config.serialNumber === 'string')) {
+        // A slot can be reused by a different camera vendor, including one with a serial selector.
+        if (deviceType === 'camera' && (config.serialNumber == null || typeof config.serialNumber === 'string')) {
             form.dataset.originalCameraSerial = config.serialNumber || '';
             form.dataset.originalCameraVendor = vendor;
         }
@@ -4320,7 +4320,12 @@ document.getElementById('device-form').addEventListener('input', event => {
         event.target.dataset.userModified = 'true';
     }
     if (event.target.dataset.clearsSerial || event.target.dataset.configKey === 'serialNumber') {
-        event.currentTarget.dataset.cameraSelectionEdited = 'true';
+        const form = event.currentTarget;
+        if (form.dataset.originalCameraVendor &&
+            event.target.closest('[data-vendor]')?.dataset.vendor === form.dataset.originalCameraVendor &&
+            event.target.closest('[data-device-type]')?.dataset.deviceType === 'camera') {
+            form.dataset.cameraSelectionEdited = 'true';
+        }
     }
     if (event.target.dataset.clearsSerial) setFormValue(event.target.dataset.clearsSerial, '');
 });
