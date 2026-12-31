@@ -140,6 +140,7 @@ TEST_CASE("Player One list identifies an iCAM by serial and an unbound camera by
     REQUIRE(list.devices.size() == 2);
     REQUIRE(list.devices[0].configured_as.size() == 1);
     CHECK(list.devices[0].configured_as[0].device_number == 5);
+    CHECK(list.devices[1].name == "Main [é]");
     REQUIRE(list.devices[1].configured_as.size() == 1);
     CHECK(list.devices[1].configured_as[0].device_number == 3);
     REQUIRE(list.devices[1].candidates.size() == 1);

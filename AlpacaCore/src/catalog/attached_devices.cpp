@@ -258,8 +258,8 @@ bool configured_entry_names_camera(const DeviceConfig& config, std::span<const C
 // when the descriptor declares them.
 // The result is a by-value parameter its callers leave at its default: a local returned by NRVO leaves its exception
 // cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
-AttachedCandidate camera_candidate(const DescriptorView& view, const AttachedCamera& camera,
-                                   AttachedCandidate candidate = {}) {
+AttachedCandidate camera_candidate(const DeviceCatalog& catalog, const DescriptorView& view,
+                                   const AttachedCamera& camera, AttachedCandidate candidate = {}) {
     candidate.key = view.key;
     if (const auto index = first_field(view.fields, Role::EnumerationIndex)) {
         candidate.config.set(index->key, static_cast<std::int64_t>(camera.index));
@@ -268,7 +268,11 @@ AttachedCandidate camera_candidate(const DescriptorView& view, const AttachedCam
         candidate.config.set("serialNumber", camera.serial);
     }
     if (!camera.name.empty() && field_named(view.fields, "cameraName").has_value()) {
+        // A display name can include a user ID the schema cannot persist.
+        // Keep the original for discovery and offer only accepted metadata.
         candidate.config.set("cameraName", camera.name);
+        if (!catalog.normalize(view.key, candidate.config, Source::Persisted).config.has("cameraName"))
+            candidate.config.erase("cameraName");
     }
     return candidate;
 }
@@ -298,7 +302,7 @@ void list_cameras(const DeviceCatalog& catalog, const std::vector<ConfiguredDevi
             device.serial_number = camera.serial;
             device.camera_index = camera.index;
             device.name = camera.name;
-            device.candidates.push_back(camera_candidate(view, camera));
+            device.candidates.push_back(camera_candidate(catalog, view, camera));
             for (const ConfiguredDevice& entry : configured) {
                 const bool same_listing = entry.key == key || (entry.key.type == DeviceType::Camera &&
                                                                entry.key.vendor == policy.alternate_vendor);

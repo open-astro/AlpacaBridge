@@ -33,8 +33,7 @@ void register_playerone_camera_lister(DeviceCatalog& catalog, vendor::playerone:
             if (!vendor::playerone::valid_identity_text(found[i].serial_number) ||
                 vendor::playerone::ambiguous_camera_serial(found, found[i].serial_number))
                 continue;
-            cameras.push_back(
-                {static_cast<int>(i), vendor::playerone::camera_identity_name(found[i].name), found[i].serial_number});
+            cameras.push_back({static_cast<int>(i), found[i].name, found[i].serial_number});
         }
         return cameras;
     };
