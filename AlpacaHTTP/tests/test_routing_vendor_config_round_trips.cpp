@@ -469,22 +469,36 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
 #ifdef ALPACACORE_ENABLE_PLAYERONE
     {
         // playerone / camera — full round-trip (previous test was configure-only).
-        const auto cfg = roundtrip_config(
-            router, {{"vendor", "playerone"}, {"deviceType", "camera"}, {"deviceNumber", 9611}, {"cameraIndex", 3}},
-            "Camera", 9611);
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "playerone"},
+                                           {"deviceType", "camera"},
+                                           {"deviceNumber", 9611},
+                                           {"cameraIndex", 3},
+                                           {"serialNumber", " SN-9611 "},
+                                           {"cameraName", "Player One"}},
+                                          "Camera", 9611);
         EXPECT(cfg.is_object() && !cfg.empty());
         EXPECT(cfg.value("cameraIndex", -1) == 3);
+        EXPECT(cfg.value("serialNumber", "") == " SN-9611 ");
+        EXPECT(cfg.value("cameraName", "") == "Player One");
         remove_device(router, "playerone", "camera", 9611);
     }
     {
         // ioptron / camera (iCAM178M) — rebadged Player One camera routed to
         // the Player One driver; cameraIndex must survive the sanitizer.
-        const auto cfg = roundtrip_config(
-            router, {{"vendor", "ioptron"}, {"deviceType", "camera"}, {"deviceNumber", 9624}, {"cameraIndex", 2}},
-            "Camera", 9624);
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "ioptron"},
+                                           {"deviceType", "camera"},
+                                           {"deviceNumber", 9624},
+                                           {"cameraIndex", 2},
+                                           {"serialNumber", " SN-9624 "},
+                                           {"cameraName", "iCAM"}},
+                                          "Camera", 9624);
         EXPECT(cfg.is_object() && !cfg.empty());
         EXPECT(cfg.value("vendor", "") == "ioptron");
         EXPECT(cfg.value("cameraIndex", -1) == 2);
+        EXPECT(cfg.value("serialNumber", "") == " SN-9624 ");
+        EXPECT(cfg.value("cameraName", "") == "iCAM");
         remove_device(router, "ioptron", "camera", 9624);
     }
     {

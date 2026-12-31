@@ -42,7 +42,8 @@ inline const Field<std::int64_t> kPlayerOneCameraIndex{.key = "cameraIndex",
                                                        .default_value = 0,
                                                        .role = Role::EnumerationIndex,
                                                        .min = 0,
-                                                       .max = std::numeric_limits<int>::max()};
+                                                       .max = std::numeric_limits<int>::max(),
+                                                       .invalid_saved_index = -1};
 
 // 0-based Phoenix wheel enumeration index, same range as above.
 inline const Field<std::int64_t> kPlayerOneFilterwheelIndex{.key = "filterwheelIndex",

@@ -66,7 +66,6 @@ void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view displa
     schema.fields = fields;
     schema.vendor_label = kPlayerOneLabel;
     schema.normalize = std::move(normalize);
-    if (type == DeviceType::Camera) schema.invalid_saved_index = -1;
     catalog.add(std::move(schema));
 }
 
@@ -75,15 +74,17 @@ void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view displa
 // Invalid camera identities must not silently select another unit by index.
 NormalizeResult normalize_playerone_camera(const DeviceConfig& in, Source source) {
     NormalizeResult result{in, {}, {}};
-    if (!vendor::playerone::valid_identity_text(in.get(kPlayerOneSerial)))
-        result.rejection = "Invalid value for serialNumber";
-    if (!vendor::playerone::valid_identity_text(in.get(kPlayerOneCameraName), vendor::playerone::kMaxCameraName))
-        result.rejection = "Invalid value for cameraName";
-    if (source == Source::Persisted && result.rejection) {
-        result.warnings.push_back(*result.rejection);
-        result.rejection.reset();
-        result.config.erase(kPlayerOneCameraName.key);
-        // Keep a malformed serial pinned. No camera can match it.
+    const auto report = [&](const char* message) {
+        if (source == Source::Persisted)
+            result.warnings.emplace_back(message);
+        else if (!result.rejection)
+            result.rejection = message;
+    };
+    // Keep malformed serials pinned so a damaged saved entry never selects by index.
+    if (!vendor::playerone::valid_identity_text(in.get(kPlayerOneSerial))) report("Invalid value for serialNumber");
+    if (!vendor::playerone::valid_identity_text(in.get(kPlayerOneCameraName), vendor::playerone::kMaxCameraName)) {
+        report("Invalid value for cameraName");
+        if (source == Source::Persisted) result.config.erase(kPlayerOneCameraName.key);
     }
     return result;
 }
