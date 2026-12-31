@@ -125,12 +125,6 @@ struct ScenarioTable {
     bool relink_stop_fails_connect = false;
     /// The bridge drives one mount of this vendor at a time: a second entry's Connect is refused (#3906).
     bool one_mount_per_bridge = false;
-    /// A nonzero MoveAxis refuses while a guide packet runs on either axis.
-    bool refuses_jog_during_pulse = false;
-    /// The mount checks a below-horizon target at the test site before dispatch.
-    bool checks_horizon = false;
-    /// Some mount fixtures expose motion flags only. Compare signed rates when available.
-    bool reports_jog_rates = false;
     /// When not empty, the only scenarios that run: for a second model of a mount that already runs them all.
     std::vector<Scenario> only{};
     /// Runs every `parts`th scenario from number `part`. A mount whose full set comes near run_all_tests.sh's per-test
@@ -160,6 +154,38 @@ public:
                 }
             }
         }
+    }
+
+    // The common cases refuse invalid arguments. Drivers with stricter motion policies replay these
+    // sequences with their own well-formed requests and refusal codes.
+    static void refused_jog_keeps_pulse(MountSequence& m, const std::function<void(int)>& refuse) {
+        m.connect();
+        m.call([&] { m.driver().set_tracking(true); });
+        m.pulse_guide(0);  // North, on Dec
+        for (int axis : {0, 1}) {
+            CAPTURE(axis);
+            refuse(axis);
+            REQUIRE(m.driver().get_is_pulse_guiding());
+            REQUIRE(m.state().pulse_active);
+            REQUIRE_FALSE(m.state().axis_moving[axis]);
+        }
+        REQUIRE(m.until([&] { return !m.driver().get_is_pulse_guiding(); }));
+        m.jog(0);
+        m.abort(false);
+    }
+
+    static void refused_slew_keeps_jogs(MountSequence& m, const std::function<void()>& refuse) {
+        m.connect();
+        m.call([&] { m.driver().set_tracking(true); });
+        m.jog(0);
+        m.jog(1);
+        const bool tracking = m.state().tracking;
+        refuse();
+        REQUIRE(m.state().axis_moving[0]);
+        REQUIRE(m.state().axis_moving[1]);
+        REQUIRE(m.state().tracking == tracking);
+        REQUIRE(m.driver().get_slewing());
+        m.abort(false);
     }
 
 private:
@@ -1506,61 +1532,20 @@ private:
                  REQUIRE(slew.get() != 0);
              }},
             {Scenario::JogDuringPulse, "A refused MoveAxis leaves a guide pulse running (#4316)",
-             [](MountSequence& m, const ScenarioTable& table) {
-                 m.connect();
-                 m.call([&] { m.driver().set_tracking(true); });
-                 m.pulse_guide(0);  // North, on Dec
-                 for (int axis : {0, 1}) {
-                     CAPTURE(axis);
+             [](MountSequence& m, const ScenarioTable&) {
+                 refused_jog_keeps_pulse(m, [&](int axis) {
                      const auto rates = m.driver().get_axis_rate_ranges(axis);
                      REQUIRE_FALSE(rates.empty());
                      require_alpaca_error([&] { m.driver().move_axis(axis, rates.back().second * 1.5); },
                                           AlpacaError::InvalidValue);
-                     if (table.refuses_jog_during_pulse)
-                         require_alpaca_error([&] { m.call([&] { m.driver().move_axis(axis, m.jog_rate()); }); },
-                                              AlpacaError::InvalidOperation);
-                     REQUIRE(m.driver().get_is_pulse_guiding());
-                     REQUIRE(m.state().pulse_active);
-                     REQUIRE_FALSE(m.state().axis_moving[axis]);
-                 }
-                 REQUIRE(m.until([&] { return !m.driver().get_is_pulse_guiding(); }));
-                 m.jog(0);
-                 m.abort(false);
+                 });
              }},
             {Scenario::RefusedSlewKeepsJog, "A refused slew keeps both axes jogging (#4316)",
-             [](MountSequence& m, const ScenarioTable& table) {
-                 m.connect();
-                 m.call([&] { m.driver().set_tracking(true); });
-                 m.jog(0);
-                 m.jog(1);
-                 const auto before = m.state();
-                 constexpr double ra = 1.0;  // Dec -70 stays below the CGX site's horizon at every RA.
-                 const auto check_jogs = [&] {
-                     const auto after = m.state();
-                     for (int axis : {0, 1}) {
-                         REQUIRE(after.axis_moving[axis]);
-                         if (table.reports_jog_rates) {
-                             REQUIRE(before.axis_rate[axis] != 0.0);
-                             REQUIRE(after.axis_rate[axis] == before.axis_rate[axis]);
-                         }
-                     }
-                     REQUIRE(after.tracking == before.tracking);
-                     REQUIRE(m.driver().get_slewing());
-                 };
-                 require_alpaca_error([&] { m.driver().slew_to_coordinates_async(ra, -91.0); },
-                                      AlpacaError::InvalidValue);
-                 check_jogs();
-                 if (table.checks_horizon) {
-                     require_alpaca_error([&] { m.driver().slew_to_coordinates_async(ra, -70.0); },
-                                          AlpacaError::InvalidOperation);
-                     check_jogs();
-                     m.driver().set_target_right_ascension(ra);
-                     m.driver().set_target_declination(-70.0);
-                     require_alpaca_error([&] { m.driver().slew_to_target_async(); }, AlpacaError::InvalidOperation);
-                     check_jogs();
-                     REQUIRE(m.driver().get_tracking());
-                 }
-                 m.abort(false);
+             [](MountSequence& m, const ScenarioTable&) {
+                 refused_slew_keeps_jogs(m, [&] {
+                     require_alpaca_error([&] { m.driver().slew_to_coordinates_async(1.0, -91.0); },
+                                          AlpacaError::InvalidValue);
+                 });
              }},
         };
     }

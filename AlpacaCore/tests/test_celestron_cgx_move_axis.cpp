@@ -167,22 +167,36 @@ TEST_CASE("Celestron CGX MoveAxis - a Tracking write during a move wins and leav
 
 TEST_CASE("Celestron CGX MoveAxis - stopping one of two axes leaves the other moving (#4316)",
           "[celestron][cgx][telescope][moveaxis]") {
+    alpacacore::test::Latch latch;
     FakeCelestronCgxMount mount;
     REQUIRE(mount.ok());
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount));
+    alpacacore::test::ReleaseLatchOnExit release{latch};
     connect_and_home(mount, *driver);
     driver->set_tracking(true);
     driver->move_axis(0, 2.0);
     driver->move_axis(1, 2.0);
     const auto dec_moving = mount.last_rate_command(0x11);
 
-    driver->move_axis(0, 0.0);
+    SECTION("while both axes jog") { driver->move_axis(0, 0.0); }
+    SECTION("during a tracking write") {
+        auto& drain = alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).drain;
+        drain.set([&] { driver->move_axis(0, 0.0); });
+        driver->set_tracking(true);
+        drain.set(nullptr);
+    }
     CHECK(mount.last_rate_command(0x10) == kSidereal);
     CHECK(mount.last_rate_command(0x11) == dec_moving);
     CHECK(driver->get_slewing());
     CHECK(error_code_of([&] { driver->pulse_guide(0, 100); }) == AlpacaError::InvalidOperation);
 
+    // A jog on RA stays refused until the stop of the remaining Dec jog finishes.
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_spawn.set(
+        alpacacore::test::spawn_held_by(latch));
     driver->abort_slew();
+    REQUIRE(latch.wait_entered());
+    CHECK(error_code_of([&] { driver->move_axis(0, 1.0); }) == AlpacaError::InvalidOperation);
+    latch.release();
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
     CHECK(mount.last_rate_command(0x11) == kStopped);
     driver->set_connected(false);
@@ -215,15 +229,14 @@ TEST_CASE("Celestron CGX MoveAxis - Park, a slew and a Disconnect stop a running
         alpacacore::test::HostClockTrustGuard host(false);
         driver->set_tracking(true);
         const double ra = std::fmod(driver->get_sidereal_time() + 23.0, 24.0);
+        const auto gotos = mount.count_command(0x11, 0x02);
         const auto later = driver->get_utc_date() + 10h;
         auto& read = alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).coordinate_read;
         read.set([&] { driver->set_utc_date(later); });
         const int code = error_code_of([&] { driver->slew_to_coordinates_async(ra, 0.0); });
         read.set(nullptr);
         CHECK(code == AlpacaError::InvalidOperation);
-        CHECK(mount.last_rate_command(0x11) == kStopped);
-        CHECK(mount.last_rate_command(0x10) == kSidereal);
-        CHECK_FALSE(driver->get_slewing());
+        CHECK(mount.count_command(0x11, 0x02) == gotos);
         driver->set_connected(false);
     }
     SECTION("Disconnect") {
@@ -371,6 +384,36 @@ public:
         driver_ = create_cgx_telescope_poll_held(0, info, clock_);
     }
 
+    void check_jog_during_guide() {
+        MountScenarios::refused_jog_keeps_pulse(*this, [&](int axis) {
+            require_alpaca_error([&] { call([&] { driver().move_axis(axis, jog_rate()); }); },
+                                 AlpacaError::InvalidOperation);
+        });
+    }
+
+    void check_unsafe_target_during_jogs() {
+        const bool stored_target = GENERATE(false, true);
+        CAPTURE(stored_target);
+        MountScenarios::refused_slew_keeps_jogs(*this, [&] {
+            // Dec -70 stays below this site's horizon at every RA.
+            const auto before = state();
+            if (stored_target) {
+                driver().set_target_right_ascension(1.0);
+                driver().set_target_declination(-70.0);
+                require_alpaca_error([&] { driver().slew_to_target_async(); }, AlpacaError::InvalidOperation);
+            } else {
+                require_alpaca_error([&] { driver().slew_to_coordinates_async(1.0, -70.0); },
+                                     AlpacaError::InvalidOperation);
+            }
+            const auto after = state();
+            for (int axis : {0, 1}) {
+                REQUIRE(before.axis_rate[axis] != 0.0);
+                REQUIRE(after.axis_rate[axis] == before.axis_rate[axis]);
+            }
+            REQUIRE(driver().get_tracking());
+        });
+    }
+
 private:
     TelescopeDriver& driver() override { return *driver_; }
     State state() override { return mount_.motion()->state(); }
@@ -392,14 +435,18 @@ private:
 };
 }  // namespace
 
+TEST_CASE("Celestron CGX - refused motion preserves guide pulses and jog rates (#4316)",
+          "[celestron][cgx][telescope][moveaxis]") {
+    CgxJogSequence mount;
+    SECTION("a nonzero jog refuses on both axes during a guide pulse") { mount.check_jog_during_guide(); }
+    SECTION("an unsafe target leaves both rates alone") { mount.check_unsafe_target_during_jogs(); }
+}
+
 TEST_CASE("Celestron CGX - shared motion scenarios for MoveAxis (#4316)",
           "[celestron][cgx][telescope][mount-scenarios]") {
     MountScenarios::run(
         [] { return std::make_unique<CgxJogSequence>(); },
-        {.refuses_jog_during_pulse = true,
-         .checks_horizon = true,
-         .reports_jog_rates = true,
-         .only = {Scenario::AxisRatesAreMoveAxisRates, Scenario::DisconnectStopsJog, Scenario::RemovalStopsJog,
+        {.only = {Scenario::AxisRatesAreMoveAxisRates, Scenario::DisconnectStopsJog, Scenario::RemovalStopsJog,
                   Scenario::ShutdownStopsJog, Scenario::StopOneOfTwoJogs, Scenario::TrackingDuringJog,
                   Scenario::JogDuringPulse, Scenario::RefusedSlewKeepsJog}});
 }
