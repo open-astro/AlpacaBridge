@@ -4068,8 +4068,12 @@ TEST_CASE("GPhoto camera fake - StartExposure while the last frame's body is ret
     FakeGPhotoSDK fake;
     fake.cameras.push_back(make_camera());
     FakeRawDecoder decoder;
-    HeldNativeCapture counted;  // never armed: it only counts the captures
-    counted.install(fake);
+    std::atomic<int> captures{0};
+    std::atomic<int> widget_reads{0};
+    fake.before_call = [&](const std::string& name) {
+        if (name == "capture_and_download") ++captures;
+        if (name == "has_widget") ++widget_reads;
+    };
     alpacacore::test::Latch published;
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
     alpacacore::vendor::gphoto::seams_for_testing(*driver).frame_published.set([&] { published.block(); });
@@ -4078,16 +4082,18 @@ TEST_CASE("GPhoto camera fake - StartExposure while the last frame's body is ret
     driver->start_exposure(0.01, true);
     REQUIRE(published.wait_entered());
     REQUIRE(driver->get_image_ready());
-    const int captures = counted.captures.load();
+    const int first_captures = captures.load();
+    const int first_reads = widget_reads.load();
 
     auto second = alpacacore::test::async_on_clock(
         clock, [&] { return alpacacore::test::worker_code_of([&] { driver->start_exposure(0.01, true); }); });
-    CHECK(counted.captures.load() == captures);  // no second capture beside the first body
+    CHECK(widget_reads.load() > first_reads);  // past the busy check, so it waits in the session's start
+    CHECK(captures.load() == first_captures);  // no second capture beside the first body
     published.release();
     CHECK(second.get() == 0);
     await_exposure_worker(*driver);
     CHECK(driver->get_image_ready());
-    CHECK(counted.captures.load() == captures + 1);
+    CHECK(captures.load() == first_captures + 1);
     driver->set_connected(false);
 }
 
