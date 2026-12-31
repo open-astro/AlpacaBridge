@@ -126,7 +126,7 @@ int main() {
                 {"vendor", vendor}, {"deviceType", "camera"}, {"serialNumber", ""}, {"cameraIndex", -1}};
             candidate = damaged;
             candidate.erase("cameraIndex");
-            const auto partial = candidate;
+            const nlohmann::json partial = {{"deviceType", "camera"}, {"deviceNumber", 17}};
             try {
                 cj::prepare_edit(catalog, partial, &damaged, candidate);
                 EXPECT(false);

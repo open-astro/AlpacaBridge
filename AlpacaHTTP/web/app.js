@@ -412,12 +412,7 @@ function applyCameraEdit(edit, device, uniqueId, fields, values) {
     if (device.deviceType === 'camera' && device.vendor === vendor && vendor !== 'zwo' &&
         cameraIndex !== undefined && (!Number.isInteger(cameraIndex) || cameraIndex < 0 || cameraIndex > 2147483647)) {
         const control = fields.find(field => field.configKey === 'cameraIndex');
-        if (control && device.cameraIndex !== undefined) {
-            // Read the full number. parseInt on a numeric input such as 1e10 would silently select camera 1.
-            const raw = String(values[control.id] ?? '').trim();
-            if (raw) device.cameraIndex = Number(raw);
-            else delete device.cameraIndex;
-        }
+        if (control && !String(values[control.id] ?? '').trim()) delete device.cameraIndex;
     }
     if (!edit.changed && serialNumber && vendor !== 'zwo' && device.deviceType === 'camera' && vendor === device.vendor) {
         device.serialNumber = serialNumber;

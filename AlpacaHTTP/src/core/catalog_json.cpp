@@ -408,8 +408,12 @@ static void require_camera_repair(std::span<const FieldRef> fields, const nlohma
 
 void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohmann::json& expected,
                   const nlohmann::json* saved, nlohmann::json& config) {
-    if (get_string(expected, "deviceType") != "camera" || !has_value(expected, "serialNumber")) return;
-    const auto serial = get_string(expected, "serialNumber");
+    if (get_string(expected, "deviceType") != "camera") return;
+    const bool snapshot = has_value(expected, "serialNumber");
+    // A minimal replaces object names only the slot. Its stored selectors
+    // still need validation, even without a browser snapshot to compare.
+    if (!snapshot && !saved) return;
+    const auto serial = saved ? get_string(*saved, "serialNumber") : std::string{};
     const auto id = get_string(expected, "uniqueId");
     const auto vendor = get_string(expected, "vendor");
     const auto stored_vendor = saved ? get_string(*saved, "vendor") : std::string{};
@@ -421,7 +425,7 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
         throw alpacacore::AlpacaException("The camera entry changed. Reopen the edit form.",
                                           alpacacore::AlpacaError::InvalidOperation);
     };
-    if (!saved || get_string(*saved, "serialNumber") != serial ||
+    if (!saved || (snapshot && get_string(expected, "serialNumber") != serial) ||
         (!id.empty() && get_string(*saved, "uniqueId") != id) || (!vendor.empty() && stored_vendor != vendor))
         stale();
     if (serial.empty() && view) {
