@@ -593,13 +593,7 @@ const std::vector<ProbeExemption> kProbeExemptions = {
     {"onstep_telescope", kOn, "set_guide_rate_declination(-1)", kPermanent, "guide rate is read-only on OnStep"},
     {"onstep_telescope", kParked, "set_guide_rate_declination(-1)", kPermanent, "guide rate is read-only on OnStep"},
 
-    // Celestron CGX: CanSlew is false (only the async slew) and MoveAxis is not implemented; both check the axis first.
-    {"celestron_telescope_cgx", kOff, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
-    {"celestron_telescope_cgx_tcp", kOff, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
-    {"celestron_telescope_cgx", kOn, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
-    {"celestron_telescope_cgx", kParked, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
-    {"celestron_telescope_cgx_tcp", kOn, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
-    {"celestron_telescope_cgx_tcp", kParked, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
+    // Celestron CGX: CanSlew is false (only the async slew).
     {"celestron_telescope_cgx", kOff, "slew_to_coordinates(25, 0)", kPermanent, "CanSlew is false on the CGX"},
     {"celestron_telescope_cgx_tcp", kOff, "slew_to_coordinates(25, 0)", kPermanent, "CanSlew is false on the CGX"},
     {"celestron_telescope_cgx", kOff, "slew_to_coordinates(0, 91)", kPermanent, "CanSlew is false on the CGX"},

@@ -593,6 +593,9 @@ TEST_CASE("Celestron CGX - failed tracking and rollback acknowledgements block r
     const auto failed = thrown_by([&] { driver->set_tracking_rate(1); });
     REQUIRE(failed.code == alpacacore::AlpacaError::DriverException);
     const auto frames = mount.requests().size();
+    const auto jog = thrown_by([&] { driver->move_axis(0, 1.0); });
+    CHECK(jog.code == alpacacore::AlpacaError::DriverException);
+    CHECK(jog.text.find("tracking state is unknown") != std::string::npos);
     const auto rate = thrown_by([&] { driver->set_tracking_rate(2); });
     CHECK(rate.code == alpacacore::AlpacaError::InvalidOperation);
     CHECK(rate.text.find("Set Tracking before changing TrackingRate") != std::string::npos);

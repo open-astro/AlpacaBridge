@@ -184,4 +184,19 @@ std::optional<std::string> cgx_encoder_target_refusal(std::uint32_t ra_encoder, 
     return std::nullopt;
 }
 
+CgxAxisRateCommand cgx_move_axis_rate_command(int axis, double rate_deg_per_sec, CgxHemisphere hemisphere,
+                                              CgxPointingSide pointing_side) {
+    if (axis != 0 && axis != 1) throw std::invalid_argument("CGX MoveAxis axis must be 0 or 1");
+    if (!std::isfinite(rate_deg_per_sec) || std::abs(rate_deg_per_sec) > kCgxMaxMoveAxisRateDegPerSec)
+        throw std::invalid_argument("CGX MoveAxis rate is out of range");
+    if (rate_deg_per_sec == 0.0) return {};
+    // In the north a rising RA count raises the hour angle, so it lowers RA; a rising Dec count lowers Dec on the
+    // Normal side (docs/failures/0012-cgx-dec-guide-polarity.md) and raises it beyond the pole.
+    bool raises_count = rate_deg_per_sec < 0.0;
+    if (axis == 1 && pointing_side == CgxPointingSide::BeyondPole) raises_count = !raises_count;
+    if (hemisphere == CgxHemisphere::South) raises_count = !raises_count;
+    const double units = std::max(1.0, std::round(std::abs(rate_deg_per_sec) * 3600.0 * 4.0));
+    return {static_cast<std::uint8_t>(raises_count ? 0x06 : 0x07), static_cast<std::uint16_t>(units)};
+}
+
 }  // namespace alpacacore::vendor::celestron

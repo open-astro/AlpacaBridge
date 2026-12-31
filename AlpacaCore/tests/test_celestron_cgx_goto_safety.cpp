@@ -255,6 +255,7 @@ TEST_CASE("Celestron CGX goto safety - a stop whose encoders never hold still fa
         CHECK(std::string(error.what()).find("did not confirm that both motor axes stopped") != std::string::npos);
     }
     require_unverified_motion(*rig.driver);
+    require_alpaca_error([&] { rig.driver->move_axis(0, 1.0); }, AlpacaError::InvalidOperation);
     // No stop was resent, and the fake moved exactly once per read the stop made.
     CHECK(rig.mount.count_command(kRa, 0x24) == ra_stops + 1);
     CHECK(rig.mount.count_command(kDec, 0x24) == dec_stops + 1);

@@ -3383,6 +3383,7 @@ CGX_FRAME_WRITERS = {
     ("read_sky_position", "write_frame"): (1, "the control-path read below; each of its callers is pinned"),
     ("finish_slew_operation", "read_sky_position"): (1, "once per arrival check, at most kMaxSlewCorrections + 1"),
     ("pulse_guide", "read_sky_position"): (1, "once per PulseGuide, for the polarity"),
+    ("start_move_axis", "read_sky_position"): (1, "once per moving MoveAxis, for the Dec polarity"),
     ("sync_to_coordinates", "read_sky_position"): (1, "once per Sync"),
     ("sync_to_coordinates", "write_frame"): (1, "once per Sync, the verified labels"),
     ("run_home_operation", "write_frame"): (1, "once per home, the home labels"),

@@ -744,7 +744,7 @@ inline ContractEntry contract_entry_celestron_cgx_telescope() {
             return vendor::celestron::create_celestron_cgx_telescope(n, info);
         },
         kSrcCelestronCgx);
-    entry.can_move_axis = {false, false, false};
+    entry.can_move_axis = {true, true, false};
     return entry;
 }
 // The same CGX driver over the SkyPortal WiFi adapter (AUX over TCP): a non-empty host selects the transport. The
@@ -761,7 +761,7 @@ inline ContractEntry contract_entry_celestron_cgx_tcp_telescope() {
             return vendor::celestron::create_celestron_cgx_telescope(n, info);
         },
         kSrcCelestronCgx);
-    entry.can_move_axis = {false, false, false};
+    entry.can_move_axis = {true, true, false};
     return entry;
 }
 inline ContractEntry contract_entry_celestron_focuser() {
