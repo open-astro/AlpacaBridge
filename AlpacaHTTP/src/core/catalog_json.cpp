@@ -362,4 +362,27 @@ nlohmann::json describe_json(const alpacacore::catalog::DeviceCatalog& catalog) 
     return out;
 }
 
+void prepare_edit(const nlohmann::json& expected, const nlohmann::json* saved, nlohmann::json& config) {
+    if (get_string(expected, "deviceType") != "camera" || !has_value(expected, "serialNumber")) return;
+    const auto serial = get_string(expected, "serialNumber");
+    const auto id = get_string(expected, "uniqueId");
+    const auto vendor = get_string(expected, "vendor");
+    // Before the first connection, the index is the only selector. Two tabs
+    // can select different cameras without changing the slot's UniqueID.
+    if (!saved || get_string(*saved, "serialNumber") != serial ||
+        (!id.empty() && get_string(*saved, "uniqueId") != id) ||
+        (!vendor.empty() && get_string(*saved, "vendor") != vendor) ||
+        (serial.empty() && has_value(expected, "cameraIndex") &&
+         get_int(*saved, "cameraIndex", 0) != get_int(expected, "cameraIndex", 0))) {
+        throw alpacacore::AlpacaException("The camera entry changed. Reopen the edit form.",
+                                          alpacacore::AlpacaError::InvalidOperation);
+    }
+    const auto name = saved->find("cameraName");
+    if (!serial.empty() && name != saved->end() && name->is_string() && !has_value(config, "cameraName") &&
+        get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == get_string(*saved, "vendor") &&
+        get_string(config, "serialNumber") == serial) {
+        config["cameraName"] = *name;
+    }
+}
+
 }  // namespace alpacahttp::catalog_json

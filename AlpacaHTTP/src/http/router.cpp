@@ -3542,18 +3542,13 @@ void Router::retire_device(alpacacore::AlpacaDriver& device) {
 // number free. Its stored entry is left alone until the new one is stored.
 class Router::DeviceBeingReplaced {
 public:
-    struct CameraIdentity {
-        std::string serial;
-        std::string unique_id;
-    };
-
-    DeviceBeingReplaced(Router& router, const PersistedKey& key, const std::optional<CameraIdentity>& expected)
+    DeviceBeingReplaced(Router& router, const PersistedKey& key, const nlohmann::json& expected, nlohmann::json& config)
         : router_(router), key_(key) {
         auto& registry = alpacacore::management::DeviceRegistry::instance();
         const auto type = router_.string_to_device_type(key_.device_type);
         driver_ = registry.get_device(type, key_.device_number);
         if (!driver_) {
-            capture_entry(expected);
+            capture_entry(expected, config);
             return;
         }
         // Under the op mutex, as a removal is, so no connection op is in progress
@@ -3567,7 +3562,7 @@ public:
             throw alpacacore::AlpacaException("Wait for the camera connection to finish before editing it",
                                               alpacacore::AlpacaError::InvalidOperation);
         }
-        capture_entry(expected);
+        capture_entry(expected, config);
         registry.unregister_device(type, key_.device_number);
     }
     ~DeviceBeingReplaced() {
@@ -3577,28 +3572,6 @@ public:
     DeviceBeingReplaced& operator=(const DeviceBeingReplaced&) = delete;
 
     const nlohmann::json* entry() const { return entry_ ? &*entry_ : nullptr; }
-
-    // Keep the latest learned model even if a connect completed after the form was opened.
-    // A malformed stored label must not prevent the edit from repairing the entry.
-    void retain_camera_name(nlohmann::json& config, const CameraIdentity& expected) const {
-        if (catalog_json::has_value(config, "cameraName") || !entry_ || expected.serial.empty() ||
-            catalog_json::get_string(config, "deviceType") != "camera" ||
-            catalog_json::get_string(config, "serialNumber") != expected.serial ||
-            catalog_json::get_string(config, "vendor") != catalog_json::get_string(*entry_, "vendor"))
-            return;
-        const auto name = entry_->find("cameraName");
-        if (name == entry_->end() || !name->is_string()) return;
-        const alpacacore::catalog::DeviceKey key{catalog_json::get_string(*entry_, "vendor"),
-                                                 alpacacore::DeviceType::Camera};
-        const auto view = router_.catalog_.describe(key);
-        if (!view) return;
-        auto proposed = config;
-        proposed["cameraName"] = *name;
-        const auto typed = catalog_json::config_from_json(proposed, view->fields);
-        if (typed.has("cameraName") &&
-            !router_.catalog_.normalize(key, typed, alpacacore::catalog::Source::Api).rejection)
-            config["cameraName"] = *name;
-    }
 
     // The new device, with the config `now`, is registered: forgets the old one and returns its driver. The caller
     // stores the new entry and saves, then releases its reference after its DeviceEdit has ended.
@@ -3614,16 +3587,12 @@ public:
 private:
     // Snapshot only after the connection has finished. Compare with what the web form saw before
     // unregistering the old driver, so a stale edit can never drop an identity learned meanwhile.
-    void capture_entry(const std::optional<CameraIdentity>& expected) {
+    void capture_entry(const nlohmann::json& expected, nlohmann::json& config) {
         for (const auto& entry : router_.persisted_store_->snapshot()) {
             if (!PersistedConfigStore::matches(entry, key_.device_type, key_.device_number)) continue;
             entry_ = entry;
         }
-        if (expected && (!entry_ || catalog_json::get_string(*entry_, "serialNumber") != expected->serial ||
-                         (!expected->unique_id.empty() && stored_unique_id(*entry_) != expected->unique_id))) {
-            throw alpacacore::AlpacaException("The camera entry changed. Reopen the edit form.",
-                                              alpacacore::AlpacaError::InvalidOperation);
-        }
+        catalog_json::prepare_edit(expected, entry(), config);
     }
 
     Router& router_;
@@ -3675,18 +3644,14 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         // An edit names the device it replaces, which may have another type or
         // number. That device stays when the new config is refused.
         std::optional<PersistedKey> replaces;
-        std::optional<DeviceBeingReplaced::CameraIdentity> expected_camera;
+        nlohmann::json expected;
         if (catalog_json::has_value(config, "replaces")) {
             replaces = persisted_key(config["replaces"]);
             if (!replaces || replaces->device_number < 0) {
                 return call.error(util::ErrorCode::INVALID_VALUE,
                                   "Field 'replaces' must be an object with a deviceType and a deviceNumber");
             }
-            if (replaces->device_type == "camera" && catalog_json::has_value(config["replaces"], "serialNumber")) {
-                expected_camera =
-                    DeviceBeingReplaced::CameraIdentity{catalog_json::get_string(config["replaces"], "serialNumber"),
-                                                        catalog_json::get_string(config["replaces"], "uniqueId")};
-            }
+            expected = std::move(config["replaces"]);
             try {
                 (void)string_to_device_type(replaces->device_type);
             } catch (const std::exception&) {
@@ -3722,8 +3687,7 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         }
 
         std::optional<DeviceBeingReplaced> old_device;
-        if (replaces) old_device.emplace(*this, *replaces, expected_camera);
-        if (expected_camera) old_device->retain_camera_name(config, *expected_camera);
+        if (replaces) old_device.emplace(*this, *replaces, expected, config);
         // Issue #4033: what a client wrote since this call began, for the new driver; add_or_replace() has the rest.
         persisted_store_->apply_kept_edits(config);
 
@@ -4713,7 +4677,7 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                         if (after == normalized.end() && (before == config.end() || before->is_null())) continue;
                         if (before != config.end() && after != normalized.end() && *before == *after) continue;
                         util::log_warning(persisted_device_subject(vendor, device_type_str, device_number) +
-                                          " repaired invalid field " + field.key + ". Check the camera selection.");
+                                          " repaired invalid field " + field.key + ". Check the device settings.");
                         (*learned_config)[field.key] = after == normalized.end() ? nlohmann::json(nullptr) : *after;
                     }
                     for (const char* key : {"siteLatitude", "siteLongitude"}) {

@@ -1672,6 +1672,7 @@ function setEditMode(isEditing, name = '') {
             delete form.dataset.originalUniqueId;
             delete form.dataset.originalCameraSerial;
             delete form.dataset.originalCameraVendor;
+            delete form.dataset.originalCameraIndex;
             delete form.dataset.cameraSelectionEdited;
             const deviceNumberInput = document.getElementById('device-number');
             if (deviceNumberInput) {
@@ -1987,11 +1988,16 @@ async function startEditDevice(device) {
         // An edit opened before a camera first connects must not overwrite the serial it learns meanwhile.
         delete form.dataset.originalCameraSerial;
         delete form.dataset.originalCameraVendor;
+        delete form.dataset.originalCameraIndex;
         delete form.dataset.cameraSelectionEdited;
         // A slot can be reused by a different camera vendor, including one with a serial selector.
         if (deviceType === 'camera' && (config.serialNumber == null || typeof config.serialNumber === 'string')) {
             form.dataset.originalCameraSerial = config.serialNumber || '';
             form.dataset.originalCameraVendor = vendor;
+            if (!config.serialNumber && descriptor?.fields?.some(field => field.key === 'cameraIndex') &&
+                Number.isInteger(config.cameraIndex ?? 0)) {
+                form.dataset.originalCameraIndex = String(config.cameraIndex ?? 0);
+            }
         }
         // Decision 0018: an edit removes the entry and adds it again, so it sends
         // the device's stored ID back to keep its UniqueID (and a rotator's offset).
@@ -5450,6 +5456,10 @@ document.getElementById('device-form').addEventListener('submit', async function
                 if (this.dataset.originalCameraSerial !== undefined) {
                     deviceData.replaces.serialNumber = this.dataset.originalCameraSerial;
                     deviceData.replaces.uniqueId = this.dataset.originalUniqueId;
+                    deviceData.replaces.vendor = this.dataset.originalCameraVendor;
+                    if (this.dataset.originalCameraIndex !== undefined) {
+                        deviceData.replaces.cameraIndex = Number(this.dataset.originalCameraIndex);
+                    }
                     // Text controls strip CR/LF and submission trims spaces. Send the actual stored
                     // serial for validation until the operator explicitly edits the serial or index.
                     if (deviceData.deviceType === 'camera' && deviceData.vendor === this.dataset.originalCameraVendor &&
