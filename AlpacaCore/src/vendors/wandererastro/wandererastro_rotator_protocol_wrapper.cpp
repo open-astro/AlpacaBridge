@@ -358,9 +358,13 @@ public:
             handshake->mechanical_angle > travel_.max + kTravelInset) {
             char turned[32];
             std::snprintf(turned, sizeof(turned), "%.1f", handshake->mechanical_angle);
+            // A unit that enforces its travel refuses a move that still ends outside it, so a count more than a turn
+            // out cannot be unwound a turn a move.
+            const char* const outlook = handshake->firmware >= kRotatorLimitFirmware
+                                            ? "the unit refuses a move that ends outside 0 to 360 degrees"
+                                            : "the next moves turn it back";
             ALPACA_LOG_WARN("WandererAstro", std::string("WandererRotator reports it has turned ") + turned +
-                                                 " degrees from its zero, so its cables may be twisted; the next "
-                                                 "moves turn it back");
+                                                 " degrees from its zero, so its cables may be twisted; " + outlook);
         }
         // A pull a getter's node check saw during this connect (issue #3481): before the session opened it latched
         // only the link, and after that its try_lock found io_mutex_ held. Either way the port is released here.
