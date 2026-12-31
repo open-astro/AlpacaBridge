@@ -480,9 +480,10 @@ to run.
 
 - Each driver owns a wrapper object (`wrapper_`) on the shared implementation (`util::SharedLinkHandle` in
   `util/shared_link.h`). `connect()` opens a session, and the object keeps its number. Once another object has opened a
-  session, the exchanges of the first one throw `NotConnected`, its `disconnect()` does nothing, its `link_alive()`
-  stays false and its `link_fault()` keeps its own reason. The check runs under the wrapper's exchange lock, so a
-  command that waited there while the link changed hands is refused too.
+  session, the exchanges of the first one throw `NotConnected`, its `disconnect()` does nothing and its `link_alive()`
+  stays false. Its `link_fault()` keeps its own reason until a second entry loses its link too: there is one fault text
+  per link, and the first entry then answers an empty one, never the other's. The check runs under the wrapper's
+  exchange lock, so a command that waited there while the link changed hands is refused too.
 - Call the wrapper through `wrapper_`, never through `instance()`. `instance()` acts on whatever session there is. It is
   for tests, and for the two closes that keep the behaviour of 7.0.0: a Connect of an entry that lost its link takes the
   link from the entry connected since (each of these drivers), and a Connect refused because another entry has the link

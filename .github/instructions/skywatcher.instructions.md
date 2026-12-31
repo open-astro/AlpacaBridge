@@ -289,6 +289,20 @@ datagrams before each send so replies cannot get off-by-one.
 - **PulseGuide is also an async initiator**: the axis dispatch (stop-and-wait on a
   ramping axis + possible UDP retries) took 1.79 s synchronously; it now runs inside the
   background pulse task with `IsPulseGuiding` already true at return.
+- **A pulse that cannot stop its axis** (#4328, fakes only): after three failed tries at the end of the pulse, or of
+  the RA stop that follows a Tracking=false, the axis counts as jogging and gets a MoveAxis cap
+  (`note_pulse_ran_on_locked()`), and `IsPulseGuiding` raises a kept error (`pulse_errors_`, per axis). The error ends
+  with the next accepted PulseGuide on that axis, an AbortSlew whose two stops were answered, a disconnect or a
+  connect. `MoveAxis(axis, 0)`, the cap, a slew, a Tracking write and a pulse on the other axis leave it. A Tracking
+  write that the board answered owns RA from then on, so it ends the flag and the cap (`end_pulse_ran_on_locked()`),
+  as does a later stop of the same pulse, which ends the error too. The cap starts as the last thing the pulse body
+  does, with no lock held. No limit guard starts there: its stop calls `move_axis()`, which joins the pulse slot. A
+  stop of RA by the cap turns Tracking off, as for a MoveAxis, and adds no text to Slewing. When a pulse cannot start
+  or has ended, and RA cannot be put back to the drive rate, `IsPulseGuiding` raises that too, with no cap: Tracking is
+  on and RA belongs to it. The end of the pulse notes the axis in the lock hold of its last try, so a Tracking write
+  that waited behind that try finds the note and takes RA from the cap. A pulse that did not start leaves the same error
+  and cap when its axis may turn all the same (`axis_unstopped_`): its start failed and so did the stop after it, or it
+  took RA from a failed pulse and could not stop it either.
 - **AutoHome (home index sensors)**: the Wave reports feature bit 0x04 (":q" data
   0x000001 -> 0x100C) on both axes. FindHome ports the EQMod AutoHome procedure:
   arm the indexer (":W" data 0x000008), read it (":q" data 0x000000 -> 0 below /

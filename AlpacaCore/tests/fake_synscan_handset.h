@@ -190,6 +190,8 @@ public:
     std::atomic<Clock::rep> gate_l_entered{0};
     /// Every T write goes unanswered (the wrapper times out).
     std::atomic<bool> reject_tracking{false};
+    /// Every T write takes effect and its answer is lost (the wrapper times out).
+    std::atomic<bool> lose_tracking_answer{false};
     /// A T write of mode 0 goes unanswered; tracking_stop_attempts counts those writes.
     std::atomic<bool> reject_tracking_stop{false};
     std::atomic<int> tracking_stop_attempts{0};
@@ -451,7 +453,7 @@ private:
                 if (hold_tracking_write.exchange(false)) park_tracking_write();
                 if (chunk.size() > 1) tracking_mode.store(static_cast<unsigned char>(chunk[1]));
                 if (motion_ && chunk.size() > 1) motion_->set_tracking(chunk[1] != 0);
-                return "#";
+                return lose_tracking_answer.load() ? "" : "#";
             case 'P':  // passthrough: "P" & chr(len) & chr(dev) & chr(op) & ...
                 // A variable-rate move on the RA motor is the motor's own speed and replaces tracking on the handset,
                 // and so does its zero-rate stop (EQM-35 Pro, HC 06.03.00, synscan.instructions.md "Pulse guiding").
