@@ -29,8 +29,8 @@ namespace alpacacore::catalog {
 void register_svbony_camera_factory(DeviceCatalog& catalog, vendor::svbony::SVBSDK& sdk) {
     Factory factory;
     factory.key = DeviceKey{"svbony", DeviceType::Camera};
-    factory.bind = [&sdk, claims = std::make_shared<vendor::svbony::CameraClaims>()](
-                       const DeviceConfig& config, int number, const BindContext& context) {
+    factory.bind = [&sdk, claims = std::make_shared<util::CameraClaims>()](const DeviceConfig& config, int number,
+                                                                           const BindContext& context) {
         BindResult result;
         vendor::svbony::CameraBinding binding;
         binding.claims = claims;

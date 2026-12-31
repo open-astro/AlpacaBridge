@@ -3086,12 +3086,20 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
         CHECK(sdk.open_count() == 0);
     }
     SECTION("failed persistence does not lose the live binding") {
-        auto camera = catalog
-                          .bind(key, {}, 7,
-                                {Source::Api, {}, [](const DeviceConfig&) { throw std::runtime_error("save failed"); }})
-                          .driver;
+        int attempts = 0;
+        auto retry = context;
+        retry.learned_at_connect = [&](const DeviceConfig& learned) {
+            if (++attempts == 1) throw std::runtime_error("save failed");
+            saved = learned;
+        };
+        auto camera = catalog.bind(key, {}, 7, retry).driver;
         camera->set_connected(true);
         CHECK(camera->get_connected());
+        camera->set_connected(false);
+        sdk.set_second_camera(other, true);
+        camera->set_connected(true);
+        REQUIRE(saved.has("serialNumber"));
+        CHECK(std::get<std::string>(*saved.find_value("serialNumber")) == "fake-17");
         camera->set_connected(false);
         sdk.set_camera_present(false);
         require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::NotConnected);

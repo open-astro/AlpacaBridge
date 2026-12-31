@@ -1696,7 +1696,7 @@ private:
     }
 
     // Called under transition_mutex_. An edit can reserve the number before the old driver closes its handle.
-    std::shared_ptr<const CameraClaim> reserve_camera(const std::string& serial) const {
+    std::shared_ptr<const util::CameraClaim> reserve_camera(const std::string& serial) const {
         if (!binding_.claims || serial.empty()) return {};
         auto ticket = binding_.reservation;
         if (!ticket) ticket = binding_.claims->reserve(device_number_, serial);
