@@ -5370,9 +5370,10 @@ private:
     // which reads no position back) anchors the model before the stop drops
     // the old rate and again once the new one starts, so neither rate is
     // applied over the other's time.
-    // Returns the command's claim on `channel`.
+    // Returns the command's claim on `channel`. `at_rest`, if given, is set once the stop-wait ended: a throw after it
+    // is a refused start, not a stop that may have failed.
     util::MotionClaim start_speed_motion_locked(StateLock& lock, int channel, double signed_rate_deg_per_sec,
-                                                bool anchor_model = false) {
+                                                bool anchor_model = false, bool* at_rest = nullptr) {
         const Wire protocol = wire();
         const util::MotionClaim claim = claim_axis_locked(channel);
         if (anchor_model) {
@@ -5382,6 +5383,9 @@ private:
         const bool kept = stop_axis_and_wait_locked(lock, channel, claim);
         if (!kept) {
             throw MotionSupersededError("Motion superseded before dispatch", motion_owner_.stop_reason(claim));
+        }
+        if (at_rest != nullptr) {
+            *at_rest = true;
         }
         const bool fast = std::abs(signed_rate_deg_per_sec) > kFastModeThresholdDegPerSec;
         // Motion mode: '1' = speed slow, '3' = speed fast.
@@ -5711,13 +5715,13 @@ private:
     // creep). The duty worker must be running when this sets a duty rate —
     // callers check duty rates after and start it outside the mutex.
     // False when a newer command took RA in the stop-wait of a duty or zero rate; a continuous rate throws
-    // MotionSupersededError then.
-    bool apply_ra_drive_locked(StateLock& lock) {
+    // MotionSupersededError then. `at_rest` as for start_speed_motion_locked().
+    bool apply_ra_drive_locked(StateLock& lock, bool* at_rest = nullptr) {
         double eff = effective_ra_rate_locked();
         double floor_rate = slow_mode_floor_rate_locked(kAxisRa) * kSlowModeFloorPad;
         if (std::abs(eff) >= floor_rate) {
             ra_duty_rate_deg_s_ = 0.0;
-            start_speed_motion_locked(lock, kAxisRa, eff);
+            start_speed_motion_locked(lock, kAxisRa, eff, /*anchor_model=*/false, at_rest);
             return true;
         }
         const util::MotionClaim claim = claim_axis_locked(kAxisRa);
@@ -5791,9 +5795,35 @@ private:
             // The write owns the start of RA over its stop-wait. Refused, it leaves the drive to the end of the Dec
             // MoveAxis that owes it (#3903).
             const PendingWrite pending(tracking_on_pending_);
-            if (apply_ra_drive_locked(lock)) {
-                ended_goto_left_ra_stopped_ = false;
+            bool at_rest = false;
+            try {
+                if (apply_ra_drive_locked(lock, &at_rest)) {
+                    ended_goto_left_ra_stopped_ = false;
+                }
+            } catch (const std::exception& e) {
+                note_failed_ra_restart_locked(at_rest, e);
+                throw;
             }
+        }
+    }
+
+    // A rate write stopped RA and did not start it again (#4388). The write reports its own error; Tracking must not
+    // go on reading true over RA at rest, where the next Tracking=true is a no-op.
+    void note_failed_ra_restart_locked(bool at_rest, const std::exception& e) {
+        if (ended_goto_left_ra_stopped_ && jog_has_axis_locked(1)) {
+            return;  // the end of that Dec MoveAxis still starts RA (#3903)
+        }
+        if (at_rest && !axis_unstopped_[0]) {
+            fail_tracking_restore_locked("RA restart after a rate change failed: ", e);
+            return;
+        }
+        // The stop itself failed, so RA may still turn at the old rate: Tracking reads true until a poll shows RA at
+        // rest. Not with a running Dec offset: Tracking=false stops that one, and is a no-op once Tracking reads false.
+        if (connected_ && dynamic_cast<const MotionSupersededError*>(&e) == nullptr && !axis_busy_locked(kAxisRa) &&
+            !dec_offset_running_) {
+            tracking_stop_unconfirmed_ = true;
+            tracking_stop_unconfirmed_since_ = clock_.now();
+            tracking_stop_unconfirmed_claim_ = motion_owner_.observe(util::MotionOwner::kPrimaryAxis);
         }
     }
 

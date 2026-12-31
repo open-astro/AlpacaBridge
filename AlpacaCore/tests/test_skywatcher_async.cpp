@@ -10052,7 +10052,7 @@ TEST_CASE("SkyWatcher async - a SiteLatitude crossing keeps a sub-floor Declinat
     driver->set_connected(false);
 }
 
-TEST_CASE("SkyWatcher async - a SiteLatitude crossing whose RA restart the board refuses keeps the duty cycle",
+TEST_CASE("SkyWatcher async - a SiteLatitude crossing whose RA stop the board refuses keeps the duty cycle",
           "[skywatcher][async][duty][hemisphere]") {
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
@@ -10060,13 +10060,15 @@ TEST_CASE("SkyWatcher async - a SiteLatitude crossing whose RA restart the board
     auto driver = connected_driver(mount, clock);
     driver->set_tracking(true);
     driver->set_declination_rate(0.1);
-    mount.reject_start_motion(1, 3);
+    // RA tracks on, so Tracking stays true and the Dec offset with it. A refused restart ends both (#4388).
+    mount.reject_ramped_stops(1, 3);
     int code = 0;
     REQUIRE(call_on_clock(
         clock, [&] { code = alpacacore::test::error_code_of([&] { driver->set_site_latitude(-33.856784); }); },
         std::chrono::seconds(10)));
-    mount.reject_start_motion(1, 0);
+    mount.reject_ramped_stops(1, 0);
     CHECK(code != 0);
+    CHECK(driver->get_tracking());
     const int starts = mount.start_count(2);
     CHECK(run_clock_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(7500)));
     driver->set_connected(false);
@@ -11422,6 +11424,97 @@ TEST_CASE("SkyWatcher async - a rate write starts the RA drive that an ended GoT
     CHECK(rig.ra_tracks());
     CHECK(rig.mount.stop_count(1) > stops);  // a full start, not a step period written to a stopped axis
     REQUIRE(rig.jog(1, 0.0) == 0);
+    rig.driver->set_connected(false);
+}
+
+// #4388: a rate write that needs a stop and a new start of RA left Tracking true when the board refused that start, and
+// the next Tracking=true did nothing over RA at rest.
+TEST_CASE("SkyWatcher async - Tracking reads false when the RA restart of a rate write is refused (#4388)",
+          "[skywatcher][async][goto-safety]") {
+    enum class Write : std::uint8_t { RightAscensionRate, TrackingRate, SiteLatitude };
+    const auto write = GENERATE(Write::RightAscensionRate, Write::TrackingRate, Write::SiteLatitude);
+    CAPTURE(static_cast<int>(write));
+    GotoRig rig;
+    // TrackingRate zeroes the offset, so it turns a drive that the offset had reversed.
+    if (write == Write::TrackingRate) {
+        REQUIRE(rig.call([&] { rig.driver->set_right_ascension_rate(3.0); }) == 0);
+    } else {
+        REQUIRE(rig.call([&] { rig.driver->set_declination_rate(30.0); }) == 0);
+        REQUIRE(rig.mount.axis_running(2));
+    }
+    REQUIRE(rig.ra_tracks());
+    rig.mount.reject_start_motion(1, 1);
+    CHECK(rig.call([&] {
+        if (write == Write::RightAscensionRate) rig.driver->set_right_ascension_rate(3.0);
+        if (write == Write::TrackingRate) rig.driver->set_tracking_rate(1);
+        if (write == Write::SiteLatitude) rig.driver->set_site_latitude(-33.856784);
+    }) != 0);
+    rig.run_for(1s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));  // no DeclinationRate offset over Tracking false
+    REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+// #4388: a stop that fails says nothing about RA. Tracking reads true while RA turns, and false once a poll sees it at
+// rest.
+TEST_CASE("SkyWatcher async - a rate write whose RA stop fails keeps Tracking true while RA turns (#4388)",
+          "[skywatcher][async][goto-safety]") {
+    GotoRig rig;
+    SECTION("the stop is refused: RA tracks on") {
+        rig.mount.reject_ramped_stops(1, 1);
+        CHECK(rig.call([&] { rig.driver->set_right_ascension_rate(3.0); }) != 0);
+        rig.run_for(2s);
+        CHECK(rig.mount.axis_running(1));
+        CHECK(rig.driver->get_tracking());
+        REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+        CHECK_FALSE(rig.mount.axis_running(1));
+    }
+    SECTION("the wait for the stop runs out: RA stops later") {
+        rig.mount.hold_running(1, true);
+        CHECK(rig.call([&] { rig.driver->set_right_ascension_rate(3.0); }) != 0);
+        rig.run_for(2s);
+        CHECK(rig.driver->get_tracking());
+        rig.mount.hold_running(1, false);
+        rig.run_for(2s);
+        CHECK_FALSE(rig.driver->get_tracking());
+        REQUIRE(rig.call([&] { rig.driver->set_tracking(true); }) == 0);
+        CHECK(rig.ra_tracks());
+    }
+    SECTION("the wait runs out with a DeclinationRate offset: Tracking=false still stops Dec") {
+        REQUIRE(rig.call([&] { rig.driver->set_declination_rate(30.0); }) == 0);
+        rig.mount.hold_running(1, true);
+        CHECK(rig.call([&] { rig.driver->set_right_ascension_rate(3.0); }) != 0);
+        rig.mount.hold_running(1, false);
+        rig.run_for(2s);
+        CHECK(rig.driver->get_tracking());
+        REQUIRE(rig.call([&] { rig.driver->set_tracking(false); }) == 0);
+        CHECK_FALSE(rig.mount.axis_running(2));
+    }
+    rig.driver->set_connected(false);
+}
+
+// #4388: the end of a Dec MoveAxis that ended a GoTo still owes the start of RA, so Tracking stays on.
+TEST_CASE("SkyWatcher async - a refused rate write leaves the RA start to the end of a Dec MoveAxis (#4388)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    GotoRig rig;
+    rig.start_goto_under_way();
+    REQUIRE(rig.jog(1, 0.5) == 0);
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(1); }, 40s));
+    rig.run_for(1s);
+    rig.mount.reject_start_motion(1, 1);
+    CHECK(rig.call([&] { rig.driver->set_right_ascension_rate(0.5); }) != 0);
+    rig.run_for(1s);
+    CHECK(rig.driver->get_tracking());
+    REQUIRE(rig.jog(1, 0.0) == 0);
+    REQUIRE(rig.until([&] { return !rig.driver->get_slewing(); }, 5s));
+    rig.run_for(1s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
     rig.driver->set_connected(false);
 }
 
