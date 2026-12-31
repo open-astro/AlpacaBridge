@@ -7308,7 +7308,7 @@ private:
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         const int channel = axis == 0 ? kAxisRa : kAxisDec;
         advance_model_anchor_locked();
-        cmd_axis_rate_deg_s_[axis] = 0.0;
+        cmd_axis_rate_deg_s_[channel - 1] = 0.0;
         motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, channel - 1));
         manual_axis_slewing_[axis] = false;
         note_ra_left_stopped_locked(axis);
