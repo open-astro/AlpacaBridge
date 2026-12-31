@@ -164,7 +164,8 @@ TEST_CASE("SVBONY C API - every SVB error code reaches the client with its name 
     }
 }
 
-TEST_CASE("SVBONY C API - enumeration converts every field of each readable slot", "[svbony][svbony-c-api]") {
+TEST_CASE("SVBONY C API - enumeration rejects an unreadable slot and converts every field on retry",
+          "[svbony][svbony-c-api]") {
     fs::reset();
     auto& cameras = fs::svb().cameras;
     cameras.reserve(4);
