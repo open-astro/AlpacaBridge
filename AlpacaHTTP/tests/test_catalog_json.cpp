@@ -126,8 +126,9 @@ int main() {
                 {"vendor", vendor}, {"deviceType", "camera"}, {"serialNumber", ""}, {"cameraIndex", -1}};
             candidate = damaged;
             candidate.erase("cameraIndex");
+            const auto partial = candidate;
             try {
-                cj::prepare_edit(catalog, damaged, &damaged, candidate);
+                cj::prepare_edit(catalog, partial, &damaged, candidate);
                 EXPECT(false);
             } catch (const AlpacaException& error) {
                 EXPECT(error.error_code() == AlpacaError::InvalidValue);
@@ -150,6 +151,14 @@ int main() {
                         {"cameraIndex", 9007199254740992LL}};
             saved = expected;
             saved["cameraIndex"] = 9007199254740993LL;
+            const auto view = catalog.describe({vendor, alpacacore::DeviceType::Camera});
+            EXPECT(view.has_value());
+            try {
+                (void)cj::normalize_entry(catalog, *view, {{"cameraIndex", 4294967296LL}}, Source::Api);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
             for (const auto& invalid : nlohmann::json::array({-1, nullptr, 9007199254740992LL})) {
                 candidate = expected;
                 candidate["cameraIndex"] = invalid;
