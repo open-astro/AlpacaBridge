@@ -425,7 +425,7 @@ private:
 
     // A slew, Park or FindHome supersedes motion and waits out any active guide packet (#2263).
     // A jog refuses while either axis guides. Only Sync, Tracking and TrackingRate join pulse bodies (#1156).
-    enum class Initiator { Slew, Jog, Write };
+    enum class Initiator : std::uint8_t { Slew, Jog, Write };
     class MotionTransition final {
     public:
         explicit MotionTransition(CelestronCgxTelescopeDriver& driver, Initiator kind);
@@ -581,7 +581,7 @@ private:
     std::string home_axes_status(std::string status = {});
     void log_home_wait(std::chrono::steady_clock::time_point& next_log);
     struct SlewTarget {
-        CgxPointingSide side;
+        CgxPointingSide side{};
         std::pair<std::uint32_t, std::uint32_t> positions;
     };
     SlewTarget checked_slew_target_locked(double ra, double dec, std::optional<CgxPointingSide> fixed_side = {}) const;
