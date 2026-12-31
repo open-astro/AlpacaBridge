@@ -1670,6 +1670,7 @@ function setEditMode(isEditing, name = '') {
             delete form.dataset.originalDeviceType;
             delete form.dataset.originalDeviceNumber;
             delete form.dataset.originalUniqueId;
+            delete form.dataset.originalCameraSerial;
             const deviceNumberInput = document.getElementById('device-number');
             if (deviceNumberInput) {
                 delete deviceNumberInput.dataset.userModified;
@@ -1981,6 +1982,12 @@ async function startEditDevice(device) {
     if (form) {
         form.dataset.originalDeviceType = deviceType;
         form.dataset.originalDeviceNumber = String(device.DeviceNumber);
+        // An edit opened before a camera first connects must not overwrite the serial it learns meanwhile.
+        delete form.dataset.originalCameraSerial;
+        if (deviceType === 'camera' && descriptor?.fields?.some(field => field.key === 'serialNumber') &&
+            (config.serialNumber == null || typeof config.serialNumber === 'string')) {
+            form.dataset.originalCameraSerial = config.serialNumber || '';
+        }
         // Decision 0018: an edit removes the entry and adds it again, so it sends
         // the device's stored ID back to keep its UniqueID (and a rotator's offset).
         form.dataset.originalUniqueId = typeof config.uniqueId === 'string' ? config.uniqueId : '';
@@ -5427,6 +5434,10 @@ document.getElementById('device-form').addEventListener('submit', async function
                     deviceType: this.dataset.originalDeviceType || deviceData.deviceType,
                     deviceNumber: originalDeviceNumber
                 };
+                if (this.dataset.originalCameraSerial !== undefined) {
+                    deviceData.replaces.serialNumber = this.dataset.originalCameraSerial;
+                    deviceData.replaces.uniqueId = this.dataset.originalUniqueId;
+                }
             }
         }
 

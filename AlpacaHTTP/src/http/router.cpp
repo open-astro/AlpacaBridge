@@ -3542,14 +3542,20 @@ void Router::retire_device(alpacacore::AlpacaDriver& device) {
 // number free. Its stored entry is left alone until the new one is stored.
 class Router::DeviceBeingReplaced {
 public:
-    DeviceBeingReplaced(Router& router, const PersistedKey& key) : router_(router), key_(key) {
-        for (const auto& entry : router_.persisted_store_->snapshot()) {
-            if (PersistedConfigStore::matches(entry, key_.device_type, key_.device_number)) entry_ = entry;
-        }
+    struct CameraIdentity {
+        std::string serial;
+        std::string unique_id;
+    };
+
+    DeviceBeingReplaced(Router& router, const PersistedKey& key, const std::optional<CameraIdentity>& expected)
+        : router_(router), key_(key) {
         auto& registry = alpacacore::management::DeviceRegistry::instance();
         const auto type = router_.string_to_device_type(key_.device_type);
         driver_ = registry.get_device(type, key_.device_number);
-        if (!driver_) return;
+        if (!driver_) {
+            capture_entry(expected);
+            return;
+        }
         // Under the op mutex, as a removal is, so no connection op is in progress
         // on the driver when it leaves.
         const auto op_mutex =
@@ -3561,6 +3567,7 @@ public:
             throw alpacacore::AlpacaException("Wait for the camera connection to finish before editing it",
                                               alpacacore::AlpacaError::InvalidOperation);
         }
+        capture_entry(expected);
         registry.unregister_device(type, key_.device_number);
     }
     ~DeviceBeingReplaced() {
@@ -3583,6 +3590,20 @@ public:
     }
 
 private:
+    // Snapshot only after the connection has finished. Compare with what the web form saw before
+    // unregistering the old driver, so a stale edit can never drop an identity learned meanwhile.
+    void capture_entry(const std::optional<CameraIdentity>& expected) {
+        for (const auto& entry : router_.persisted_store_->snapshot()) {
+            if (!PersistedConfigStore::matches(entry, key_.device_type, key_.device_number)) continue;
+            entry_ = entry;
+        }
+        if (expected && (!entry_ || catalog_json::get_string(*entry_, "serialNumber") != expected->serial ||
+                         (!expected->unique_id.empty() && stored_unique_id(*entry_) != expected->unique_id))) {
+            throw alpacacore::AlpacaException("The camera entry changed. Reopen the edit form.",
+                                              alpacacore::AlpacaError::InvalidOperation);
+        }
+    }
+
     Router& router_;
     const PersistedKey key_;
     std::optional<nlohmann::json> entry_;
@@ -3632,11 +3653,17 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         // An edit names the device it replaces, which may have another type or
         // number. That device stays when the new config is refused.
         std::optional<PersistedKey> replaces;
+        std::optional<DeviceBeingReplaced::CameraIdentity> expected_camera;
         if (catalog_json::has_value(config, "replaces")) {
             replaces = persisted_key(config["replaces"]);
             if (!replaces || replaces->device_number < 0) {
                 return call.error(util::ErrorCode::INVALID_VALUE,
                                   "Field 'replaces' must be an object with a deviceType and a deviceNumber");
+            }
+            if (replaces->device_type == "camera" && catalog_json::has_value(config["replaces"], "serialNumber")) {
+                expected_camera =
+                    DeviceBeingReplaced::CameraIdentity{catalog_json::get_string(config["replaces"], "serialNumber"),
+                                                        catalog_json::get_string(config["replaces"], "uniqueId")};
             }
             try {
                 (void)string_to_device_type(replaces->device_type);
@@ -3673,7 +3700,7 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         }
 
         std::optional<DeviceBeingReplaced> old_device;
-        if (replaces) old_device.emplace(*this, *replaces);
+        if (replaces) old_device.emplace(*this, *replaces, expected_camera);
         // Issue #4033: what a client wrote since this call began, for the new driver; add_or_replace() has the rest.
         persisted_store_->apply_kept_edits(config);
 

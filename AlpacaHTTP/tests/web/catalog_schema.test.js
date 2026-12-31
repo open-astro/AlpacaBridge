@@ -351,6 +351,10 @@ test('startEditDevice opens the Add a device page before it waits for the catalo
     assert.equal(body.split("showTab('configure'").length - 1, 1, 'the tab is opened once');
 });
 
+test('editing the Player One or iCAM index clears its serial', () => {
+    for (const vendor of ['playerone', 'ioptron']) checkCameraSerialEdit(vendor);
+});
+
 // The delegated listener replaced 29 per-field ones: typing in an index field
 // must mark it user-modified so auto-numbering leaves it alone.
 test('the delegated input listener marks only index fields as user-modified', () => {
@@ -384,10 +388,6 @@ function checkCameraSerialEdit(vendor) {
 
 test('typing a ToupTek or Altair camera index clears the saved serial number', () => {
     for (const vendor of ['touptek', 'altair']) checkCameraSerialEdit(vendor);
-});
-
-test('editing the Player One or iCAM index clears its serial', () => {
-    for (const vendor of ['playerone', 'ioptron']) checkCameraSerialEdit(vendor);
 });
 
 // A read-only mapped control holds a value the server fixes (the ASIAIR GPIO
