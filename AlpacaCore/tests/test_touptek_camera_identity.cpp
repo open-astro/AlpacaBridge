@@ -369,6 +369,11 @@ TEST_CASE("ToupTek and Altair refuse another camera's serial on save and clear a
         CHECK(survivor.warnings.empty());
         CHECK(survivor.erased.empty());
         CHECK(survivor.driver->get_name().find("ATR2600M") != std::string::npos);
+        const std::vector<PeerEntry> failed{{3, main}};
+        BindContext keep{Source::Api, failed};
+        keep.replaces_device_number = 4;
+        CHECK(rig.catalog.bind(key, duplicate, 4, keep).driver != nullptr);
+        CHECK(rig.catalog.bind(key, duplicate, 5, keep).driver != nullptr);
         rig.swap_order();
     }
 

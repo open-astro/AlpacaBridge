@@ -41,24 +41,27 @@ auto toup_camera_binder(const Field<std::int64_t>& index, Create create) {
         binding.serial = configured_serial;
         binding.camera_name = config.get(kToupCameraName);
         constexpr auto refusal = "Invalid value for serialNumber: another camera already uses it";
-        // The snapshot also includes failed and not-yet-registered entries. At startup only a
-        // successfully registered peer can own the serial. An API save checks every stored peer.
+        const int previous_number = context.replaces_device_number.value_or(device_number);
+        // A failed entry stays in the snapshot. It cannot displace a working camera at startup
+        // or prevent an edit that keeps that camera's own serial.
         const auto duplicate = [&](const PeerEntry& peer) {
             return peer.device_number != device_number && peer.config.get(kToupCameraSerial) == configured_serial;
         };
-        if (!configured_serial.empty() && std::any_of(context.peers.begin(), context.peers.end(), duplicate) &&
-            (context.source == Source::Api || claims->held(configured_serial))) {
-            if (context.source == Source::Api) {
+        if (!configured_serial.empty() && std::any_of(context.peers.begin(), context.peers.end(), duplicate)) {
+            const auto owner = claims->owner_number(configured_serial);
+            if (context.source == Source::Api && owner != previous_number) {
                 result.rejection = refusal;
                 return result;
             }
-            // Forget the model too. It describes the other camera and would bias the next search.
-            binding.serial.clear();
-            binding.camera_name.clear();
-            result.erased = {kToupCameraSerial.key, kToupCameraName.key};
-            result.warnings.emplace_back(
-                "Duplicate camera serialNumber cleared. Check the camera index before connecting.");
-            ALPACA_LOG_WARN("Camera", "Device " + std::to_string(device_number) + ": " + result.warnings.front());
+            if (context.source == Source::Persisted && owner) {
+                // Forget the model too. It describes the other camera and would bias the next search.
+                binding.serial.clear();
+                binding.camera_name.clear();
+                result.erased = {kToupCameraSerial.key, kToupCameraName.key};
+                result.warnings.emplace_back(
+                    "Duplicate camera serialNumber cleared. Check the camera index before connecting.");
+                ALPACA_LOG_WARN("Camera", "Device " + std::to_string(device_number) + ": " + result.warnings.front());
+            }
         }
         binding.claims = claims;
         if (context.learned_at_connect) {
@@ -74,7 +77,7 @@ auto toup_camera_binder(const Field<std::int64_t>& index, Create create) {
         // Concurrent saves can see the same snapshot. Reserve the serial until this driver is destroyed,
         // including when registration rolls back. The old driver keeps its claim until the edit commits.
         if (context.source == Source::Api && !configured_serial.empty() &&
-            !claims->claim(driver.get(), configured_serial, context.replaces_device_number.value_or(device_number))) {
+            !claims->claim(driver.get(), configured_serial, previous_number)) {
             result.rejection = refusal;
             return result;
         }
