@@ -1671,6 +1671,8 @@ function setEditMode(isEditing, name = '') {
             delete form.dataset.originalDeviceNumber;
             delete form.dataset.originalUniqueId;
             delete form.dataset.originalCameraSerial;
+            delete form.dataset.originalCameraVendor;
+            delete form.dataset.cameraSelectionEdited;
             const deviceNumberInput = document.getElementById('device-number');
             if (deviceNumberInput) {
                 delete deviceNumberInput.dataset.userModified;
@@ -1984,9 +1986,12 @@ async function startEditDevice(device) {
         form.dataset.originalDeviceNumber = String(device.DeviceNumber);
         // An edit opened before a camera first connects must not overwrite the serial it learns meanwhile.
         delete form.dataset.originalCameraSerial;
+        delete form.dataset.originalCameraVendor;
+        delete form.dataset.cameraSelectionEdited;
         if (deviceType === 'camera' && descriptor?.fields?.some(field => field.key === 'serialNumber') &&
             (config.serialNumber == null || typeof config.serialNumber === 'string')) {
             form.dataset.originalCameraSerial = config.serialNumber || '';
+            form.dataset.originalCameraVendor = vendor;
         }
         // Decision 0018: an edit removes the entry and adds it again, so it sends
         // the device's stored ID back to keep its UniqueID (and a rotator's offset).
@@ -4314,6 +4319,9 @@ document.getElementById('device-form').addEventListener('input', event => {
     if (indexFields.some(field => field.fieldId === event.target.id)) {
         event.target.dataset.userModified = 'true';
     }
+    if (event.target.dataset.clearsSerial || event.target.dataset.configKey === 'serialNumber') {
+        event.currentTarget.dataset.cameraSelectionEdited = 'true';
+    }
     if (event.target.dataset.clearsSerial) setFormValue(event.target.dataset.clearsSerial, '');
 });
 document.getElementById('device-form').addEventListener('change', updateFieldApplicability);
@@ -5437,6 +5445,12 @@ document.getElementById('device-form').addEventListener('submit', async function
                 if (this.dataset.originalCameraSerial !== undefined) {
                     deviceData.replaces.serialNumber = this.dataset.originalCameraSerial;
                     deviceData.replaces.uniqueId = this.dataset.originalUniqueId;
+                    // Text controls strip CR/LF and submission trims spaces. Send the actual stored
+                    // serial for validation until the operator explicitly edits the serial or index.
+                    if (deviceData.deviceType === 'camera' && deviceData.vendor === this.dataset.originalCameraVendor &&
+                        deviceData.vendor !== 'zwo' && this.dataset.originalCameraSerial && !this.dataset.cameraSelectionEdited) {
+                        deviceData.serialNumber = this.dataset.originalCameraSerial;
+                    }
                 }
             }
         }

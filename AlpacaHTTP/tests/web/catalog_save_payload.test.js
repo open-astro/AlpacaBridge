@@ -77,6 +77,12 @@ test('Player One and iCAM edits keep the saved camera serial', async () => {
             editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3',
             originalCameraSerial: saved.serialNumber, originalUniqueId: 'slot-id'
         });
+        const stale = { editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3',
+            originalCameraVendor: vendor, originalCameraSerial: 'bad\nserial' };
+        const untouched = await submit(fields, elements, {}, stale);
+        assert.equal(untouched.serialNumber, stale.originalCameraSerial);
+        const repaired = await submit(fields, elements, {}, { ...stale, cameraSelectionEdited: 'true' });
+        assert.equal(repaired.serialNumber, saved.serialNumber);
         assert.equal(body.replaces.serialNumber, saved.serialNumber);
         assert.equal(body.replaces.uniqueId, 'slot-id');
         assert.equal(body.serialNumber, saved.serialNumber);

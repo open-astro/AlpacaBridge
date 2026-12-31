@@ -380,7 +380,12 @@ function checkCameraSerialEdit(vendor) {
         [], (id, value) => cleared.push([id, value]));
     const id = vendor + '-camera-index';
     const [, clearsSerial] = html.match(new RegExp('id="' + id + '"[^>]*data-clears-serial="([^"]+)"'));
-    listener({ target: { id, dataset: { clearsSerial } } });
+    const currentTarget = { dataset: {} };
+    listener({ currentTarget, target: { id, dataset: { clearsSerial } } });
+    assert.equal(currentTarget.dataset.cameraSelectionEdited, 'true');
+    delete currentTarget.dataset.cameraSelectionEdited;
+    listener({ currentTarget, target: { id: serial.id, dataset: { configKey: 'serialNumber' } } });
+    assert.equal(currentTarget.dataset.cameraSelectionEdited, 'true');
     listener({ target: { id: serial.id, dataset: {} } });
     listener({ target: { id: 'touptek-focuser-index', dataset: {} } });
     assert.deepEqual(cleared, [[serial.id, '']]);
