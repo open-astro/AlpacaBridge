@@ -29,11 +29,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -990,8 +992,9 @@ TEST_CASE("Celestron NexStar - a motion whose stop was lost gets another stop wi
     REQUIRE(rig.st->cancel_goto_count.load() == 0);
     CHECK(read_slewing(driver) != SlewingRead::False);  // nothing stopped the mount yet
 
+    const auto stopped = [&] { return rig.st->cancel_goto_count.load() >= 1; };
     alpacacore::test::advance_polling(rig.clock, 310s);
-    CHECK(rig.st->cancel_goto_count.load() >= 1);
+    CHECK(advance_until(rig.clock, stopped, 250ms, 10s));  // real time for a stop still on the socket on a busy host
 }
 
 // #3921: the failure stays readable after the resent stop worked, and the next AbortSlew clears it.
@@ -2994,6 +2997,45 @@ TEST_CASE("Celestron GOTO - a GOTO that comes to rest far from its target fails 
         CHECK(st->cancel_goto_count.load() == 0);
     } else {
         CHECK(st->cancel_goto_count.load() >= 1);
+    }
+    driver->set_connected(false);
+}
+
+// #4147: near the pole a large RA angle is a short distance on the sky: 60 arcsec at Dec 89 is 3438 arcsec of RA angle.
+// Falsified by: util::LandingGate comparing axis_miss_arcsec() (the landing), or await_landing() naming it (the miss).
+TEST_CASE("Celestron GOTO - a landing 60 arcsec off on the sky is a landing near the pole too (#4147)",
+          "[celestron][telescope][async][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const double dec = GENERATE(45.0, 89.0);
+    const double miss_arcsec = GENERATE(60.0, 700.0);
+    CAPTURE(dec, miss_arcsec);
+    const double ra = no_flip_ra_hours();
+    const double landed_ra =
+        std::fmod(ra + miss_arcsec / 3600.0 / 15.0 / std::cos(dec * std::numbers::pi / 180.0), 24.0);
+    char at[32];
+    std::snprintf(at, sizeof(at), "%06X00,%06X00#", static_cast<unsigned>(std::lround(landed_ra / 24.0 * 16777216.0)),
+                  static_cast<unsigned>(std::lround(dec / 360.0 * 16777216.0)));
+    st->set_position(at);
+    std::string message;
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(ra, dec));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    SlewingRead last = SlewingRead::True;
+    REQUIRE(advance_until(clock, [&] { return (last = read_slewing(*driver, &message)) != SlewingRead::True; }));
+    CAPTURE(message);
+    if (miss_arcsec > alpacacore::util::kLandingFarMissArcsec) {
+        CHECK(last == SlewingRead::Threw);
+        const auto text = message.find("Slew ended ");
+        REQUIRE(text != std::string::npos);
+        CHECK(std::stod(message.substr(text + 11)) == Catch::Approx(miss_arcsec).epsilon(0.01));
+        CHECK(st->cancel_goto_count.load() >= 1);
+    } else {
+        CHECK(last == SlewingRead::False);
+        CHECK(st->cancel_goto_count.load() == 0);  // a mount that landed gets no stop
     }
     driver->set_connected(false);
 }

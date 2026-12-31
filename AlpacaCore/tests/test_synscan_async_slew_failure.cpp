@@ -37,6 +37,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1639,6 +1640,7 @@ TEST_CASE("SynScan MoveAxis - the status poll stays off the line just after a st
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE(clock.wait_for_waiters(1, 5s));  // the poll: a jog's cap waits on the clock too, and would hide a late poll
     driver->move_axis(0, 4.0);
     driver->move_axis(0, 0.0);
     const int requests = st->requests.load();
@@ -1657,6 +1659,7 @@ TEST_CASE("SynScan AbortSlew - the status poll stays off the line just after a s
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE(clock.wait_for_waiters(1, 5s));  // the poll: a jog's cap waits on the clock too, and would hide a late poll
     driver->move_axis(0, 4.0);
     const auto stopped_at = clock.now();
     REQUIRE_NOTHROW(driver->abort_slew());
@@ -4595,6 +4598,70 @@ TEST_CASE("SynScan V3 - a 16-bit GOTO that comes to rest far from its target fai
     driver->set_connected(false);
 }
 
+// #4147: near the pole a large RA angle is a short distance on the sky: 60 arcsec at Dec 89 is 3438 arcsec of RA angle.
+// The same holds for a GOTO the handset never reports in progress, which is good when the mount is at its target.
+// Falsified by: util::LandingGate comparing axis_miss_arcsec(), or at_target_locked() comparing it (the GOTO that is
+// never reported in progress), or check_v3_landing_locked() naming it (the miss).
+TEST_CASE("SynScan V3 - a GOTO 60 arcsec off on the sky lands near the pole too (#4147)",
+          "[synscan][telescope][async][slewfailure][goto-safety]") {
+    const double dec = GENERATE(45.0, 89.0);
+    const double miss_arcsec = GENERATE(60.0, 700.0);
+    const bool never_running = GENERATE(false, true);
+    CAPTURE(dec, miss_arcsec, never_running);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->land_on_goto.store(false);
+    st->no_motion.store(never_running);
+    const double ra = 5.5 + miss_arcsec / 3600.0 / 15.0 / std::cos(dec * std::numbers::pi / 180.0);
+    char at[32];
+    std::snprintf(at, sizeof(at), "0000%04X,%04X0000#", static_cast<unsigned>(std::lround(ra / 24.0 * 65536.0)),
+                  static_cast<unsigned>(std::lround(dec / 360.0 * 65536.0)));
+    st->set_position(at);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> finished{false};
+    auto driver = make_v3_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker = std::this_thread::get_id();
+            body();
+            finished = true;
+        });
+    });
+    const int stops_before = st->command_count('M');
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, dec));
+    // Virtual time moves only while the slew body itself waits on the clock.
+    REQUIRE(wait_until([&] {
+        if (!finished.load() && clock.wait_for_waiter_thread(worker.load(), 10ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(2s);
+        }
+        return finished.load();
+    }));
+    std::string message;
+    const SlewingRead slewing = read_slewing(*driver, &message);
+    CAPTURE(message);
+    CHECK(st->goto_count.load() == 1);
+    if (miss_arcsec > alpacacore::util::kLandingFarMissArcsec) {
+        CHECK(slewing == SlewingRead::Threw);
+        if (never_running) {
+            CHECK(st->command_count('M') > stops_before);
+            CHECK(message.find("the mount never started") != std::string::npos);
+        } else {
+            const auto text = message.find("GOTO ended ");
+            REQUIRE(text != std::string::npos);
+            CHECK(std::stod(message.substr(text + 11)) == Catch::Approx(miss_arcsec).epsilon(0.03));  // 16-bit reads
+        }
+    } else {
+        CHECK(slewing == SlewingRead::False);
+        CHECK(st->command_count('M') == stops_before);  // a mount that landed gets no stop
+    }
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan Sync - a Sync more than 5 degrees from the mount's position is refused",
           "[synscan][telescope][goto-safety]") {
     auto st = make_handset();
@@ -7202,7 +7269,7 @@ TEST_CASE("SynScan V3 - a blocking GOTO that comes to rest far from its target r
     REQUIRE(rig.code.load() == alpacacore::AlpacaError::DriverException);
     double reported = -1.0;
     REQUIRE(std::sscanf(rig.message.c_str(), "GOTO ended %lf arcsec from the target", &reported) == 1);
-    const double expected = alpacacore::util::axis_miss_arcsec(
+    const double expected = alpacacore::util::landing_miss_arcsec(
         {rig.driver->get_right_ascension(), rig.driver->get_declination()}, {5.5, 20.0});
     REQUIRE(expected > alpacacore::util::kLandingFarMissArcsec);
     CHECK(reported == Catch::Approx(expected).epsilon(0.01));

@@ -181,6 +181,44 @@ test('band click, OK: sends PUT /ap with the new band', async () => {
     assert.equal(t.sent()[0].body.Band, 'a');
 });
 
+// The server drops the stored channel for a 0, and the page has no channel control (issue #4355).
+// Falsified by: app.js wifiApplyAp, send Channel 0 always.
+test('hotspot name change and toggle, band unchanged: the stored channel is sent back', async () => {
+    for (const edit of ['wifi-ap-ssid', 'wifi-ap-toggle']) {
+        const t = await setup({ apOn: true, confirmAnswer: { value: true } });
+        t.ctx.__wifiState.ap.Channel = 6;
+        t.els['wifi-ap-ssid'].value = 'New Name';
+        t.els['wifi-ap-toggle'].checked = edit === 'wifi-ap-ssid';
+        t.els[edit].handlers.change();
+        await flush();
+        assert.equal(t.sent().length, 1);
+        assert.equal(t.sent()[0].body.Band, 'bg');
+        assert.equal(t.sent()[0].body.Channel, 6);
+    }
+});
+
+// Falsified by: app.js wifiApplyAp, send the stored channel without the band check.
+test('band click: channel 0 is sent, never the stored channel of the other band', async () => {
+    const t = await setup({ apOn: true, confirmAnswer: { value: true } });
+    t.ctx.__wifiState.ap.Channel = 6;
+    t.bands[1].handlers.click();
+    await flush();
+    assert.equal(t.sent()[0].body.Band, 'a');
+    assert.equal(t.sent()[0].body.Channel, 0);
+});
+
+// Falsified by: app.js wifiApplyAp, drop the `|| 0` after the stored channel.
+test('hotspot with no stored channel, or not configured yet: channel 0 is sent', async () => {
+    for (const ap of [{ Configured: true, Ssid: 'Old Name', Band: 'bg' }, { Configured: false }]) {
+        const t = await setup({ apOn: false, confirmAnswer: { value: true } });
+        t.ctx.__wifiState.ap = ap;
+        t.els['wifi-ap-pass'].value = 'password123';
+        t.els['wifi-ap-pass'].handlers.change();
+        await flush();
+        assert.equal(t.sent()[0].body.Channel, 0);
+    }
+});
+
 test('hotspot edits while the hotspot is off save without a prompt', async () => {
     const t = await setup({ apOn: false, confirmAnswer: { value: false } });
     t.els['wifi-ap-ssid'].value = 'New Name';

@@ -5254,8 +5254,8 @@ private:
     }
 
     // #2406 (#2396 AB-7): `frame` shows no GOTO, and its position was read after that :GU#. A GOTO that ended more
-    // than util::kLandingFarMissArcsec from its target on either axis did not land: it is stopped, and Slewing
-    // raises it. One frame is taken as still, without util::LandingGate's stillness pair.
+    // than util::kLandingFarMissArcsec from its target (util::landing_miss_arcsec) did not land: it is stopped, and
+    // Slewing raises it. One frame is taken as still, without util::LandingGate's stillness pair.
     // Only a GOTO a :GU# has shown running is judged: a frame from before the mount started it holds the position
     // before the slew. A GOTO never seen running is left to the GOTO bound.
     // #3756: a GOTO sent with tracking off (SlewToAltAz) that ends with tracking still off held its target's hour
@@ -5277,7 +5277,7 @@ private:
         }
         goto_target_.reset();
         goto_seen_slewing_ = false;
-        const double miss = util::axis_miss_arcsec({frame.ra_hours, frame.dec_degrees}, target);
+        const double miss = util::landing_miss_arcsec({frame.ra_hours, frame.dec_degrees}, target);
         if (miss <= util::kLandingFarMissArcsec) {
             return;
         }

@@ -631,6 +631,8 @@ TEST_CASE("Celestron sync slew - superseded by AbortSlew, Park or MoveAxis throw
             done.store(true);
         });
         REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));  // the GOTO is on the wire
+        // Asleep between two status reads, so the loop's own check sees the newer command, not the one after a read.
+        const bool asleep = clock.wait_for_waiter_thread(slewer.get_id(), 5s);
         c.supersede(*driver);
         const int t_after_supersede = st->t_count.load();
         // The slewer sleeps on the task clock between polls; step it until it has noticed.
@@ -641,6 +643,7 @@ TEST_CASE("Celestron sync slew - superseded by AbortSlew, Park or MoveAxis throw
         }
         slewer.join();
         REQUIRE(finished);
+        CHECK(asleep);
         CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
         CHECK(t_at_exit.load() == t_after_supersede);  // no tracking restore after the supersede
         driver->set_connected(false);

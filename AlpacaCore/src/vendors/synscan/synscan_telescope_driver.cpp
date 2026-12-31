@@ -3216,8 +3216,8 @@ private:
             ALPACA_LOG_WARN("SynScan", text);
             return;
         }
+        manual_axis_slewing_[axis] = false;          // first: gcc -O2 warns after the book's range check (0 to 2)
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
-        manual_axis_slewing_[axis] = false;
         if (!replaced && !manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
             set_slewing_locked(false);
         }
@@ -5411,14 +5411,14 @@ private:
     // Caller holds mutex_.
     bool abort_verifying_locked() const { return abort_verify_claim_ && !claim_lost_locked(*abort_verify_claim_); }
 
-    // True when the mount reads within kLandingFarMissArcsec of the GOTO target on both axes: a GOTO to where the
+    // True when the mount reads within kLandingFarMissArcsec of the GOTO target (#4147): a GOTO to where the
     // mount already points may never report itself in progress (#2412). A failed read, or a newer owner, is false.
     bool at_target_locked(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim,
                           const util::OperationContext* ctx) const {
         try {
             const auto [ra, dec] = measure_equatorial(lock);
             return !lost_ownership_locked(claim, ctx) &&
-                   util::axis_miss_arcsec({ra, dec}, {target_ra_hours_, target_dec_degrees_}) <=
+                   util::landing_miss_arcsec({ra, dec}, {target_ra_hours_, target_dec_degrees_}) <=
                        util::kLandingFarMissArcsec;
         } catch (const std::exception&) {
             return false;
@@ -5448,7 +5448,7 @@ private:
                 case util::Landing::Landed:
                     return true;
                 case util::Landing::FarMiss: {
-                    const double miss = util::axis_miss_arcsec(reading->position, {ra, dec});
+                    const double miss = util::landing_miss_arcsec(reading->position, {ra, dec});
                     throw AlpacaException("GOTO ended " + std::to_string(miss) + " arcsec from the target",
                                           AlpacaError::DriverException);
                 }
