@@ -4676,6 +4676,8 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                     const auto value = prepared.find(field.key);
                     if (value != prepared.end() && !value->is_null() && !is_readable_integer(*value)) {
                         *value = *field.invalid_saved_index;
+                        // Discovery, the edit form and subsequent learned writes must see the same selector.
+                        if (learned_config) (*learned_config)[field.key] = *value;
                     }
                 }
             }

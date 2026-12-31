@@ -68,6 +68,9 @@ test('a ToupTek thermal switch sends the serial number its picker kept', async (
 test('Player One and iCAM edits keep the saved camera serial', async () => {
     for (const vendor of ['playerone', 'ioptron']) {
         const camera = descriptors.find(d => d.vendor === vendor && d.deviceType === 'camera');
+        // Startup marks an unreadable stored index as -1. An edit must not turn it into zero.
+        const invalid = inputs(camera, 'defaults', { cameraIndex: -1 });
+        assert.equal((await submit(invalid.fields, invalid.elements)).cameraIndex, -1);
         const saved = { cameraIndex: 1, serialNumber: ' POA-321 ' };
         const changes = schema.editAssignments(camera, saved, controls);
         const serial = changes.find(a => a.id === vendor + '-camera-serial');

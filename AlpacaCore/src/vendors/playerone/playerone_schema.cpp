@@ -73,7 +73,8 @@ void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view displa
 
 // Invalid camera identities must not silently select another unit by index.
 NormalizeResult normalize_playerone_camera(const DeviceConfig& in, Source source) {
-    NormalizeResult result{in, {}, {}};
+    NormalizeResult result;
+    result.config = in;
     const auto report = [&](const char* message) {
         if (source == Source::Persisted)
             result.warnings.emplace_back(message);
