@@ -800,7 +800,9 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
             throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
     }
     if (kind != Initiator::Slew && driver_.motion_slot_.running()) {
-        throw AlpacaException("Celestron CGX is already moving", AlpacaError::InvalidOperation);
+        std::lock_guard<std::mutex> state_lock(driver_.mutex_);
+        if (kind != Initiator::Jog || driver_.slew_in_progress_)
+            throw AlpacaException("Celestron CGX is already moving", AlpacaError::InvalidOperation);
     }
     if (kind == Initiator::Jog) {
         if (driver_.pulse_running())
@@ -1691,6 +1693,10 @@ bool CelestronCgxTelescopeDriver::finish_slew_operation(util::OperationContext& 
                 ALPACA_LOG_DEBUG("Celestron CGX", arrival_diagnostic);
                 if (ra_error_degrees <= kSlewArrivalToleranceDegrees &&
                     dec_error_degrees <= kSlewArrivalToleranceDegrees) {
+                    // Tracking is restored. The slot alone keeps Slewing true through settle, which a jog
+                    // may end (decision 0022). Park and FindHome still need their final label writes.
+                    slew_in_progress_ = false;
+                    restore_tracking_after_slew_ = false;
                     arrived = true;
                     return;
                 }
@@ -1736,11 +1742,7 @@ bool CelestronCgxTelescopeDriver::finish_slew_operation(util::OperationContext& 
             if (motion_stop_reason(context, claim) == util::StopReason::Cancelled) stop_motion_worker_checked(claim);
             return false;
         }
-        return run_motion_stage(context, claim, [this] {
-            std::lock_guard<std::mutex> lock(mutex_);
-            slew_in_progress_ = false;
-            restore_tracking_after_slew_ = false;
-        });
+        return true;
     }
 }
 
@@ -2286,6 +2288,7 @@ void CelestronCgxTelescopeDriver::start_move_axis(int axis, double rate) {
         stop_slot_.clear_failure();
         ticket = move_axis_cap_.arm(axis, move_axis_time_limit());
         jog.confirm();
+        motion_slot_.cancel();  // Wake a settling GOTO only after the jog has superseded its claim.
         const MutexRelease unlocked(lock);
         try {
             const auto address = static_cast<std::uint8_t>(axis == 0 ? CgxAxis::RightAscension : CgxAxis::Declination);

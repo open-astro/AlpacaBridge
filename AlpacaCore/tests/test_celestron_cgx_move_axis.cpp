@@ -429,8 +429,18 @@ private:
     double lst_hours() override { return driver().get_sidereal_time(); }
     void connect() override {
         SteppedSequence::connect();
+        driver().set_slew_settle_time(0);  // Reconnect also runs FindHome to establish the reference.
         call([&] { driver().find_home(); });
         REQUIRE(until([&] { return !driver().get_slewing() && driver().get_at_home(); }));
+    }
+    void go_to(const State&) override {
+        // Keep successive targets above this northern site's horizon and on the same pier side.
+        const double ra = std::fmod(lst_hours() + 23.0, 24.0);
+        const double dec = next_dec_;
+        next_dec_ = dec == 25.0 ? 45.0 : 25.0;
+        call([&] { driver().slew_to_coordinates_async(ra, dec); });
+        REQUIRE(driver().get_slewing());
+        REQUIRE(until([&] { return state().slewing; }));
     }
     void lose_link() override { mount_.sever_link(); }
     void go_silent(bool on) override { mount_.set_muted(on); }
@@ -438,6 +448,7 @@ private:
     void miss_stops(bool on) override { REQUIRE_FALSE(on); }
     void spoil_reply(Fault) override { FAIL("AUX faults need a command and motor address"); }
 
+    double next_dec_ = 25.0;
     FakeCelestronCgxMount mount_;
     std::unique_ptr<TelescopeDriver> driver_;
     CgxClockCleanup cleanup_{driver_, clock_};
@@ -453,11 +464,11 @@ TEST_CASE("Celestron CGX - refused motion preserves guide pulses and jog rates (
 
 TEST_CASE("Celestron CGX - shared motion scenarios for MoveAxis (#4316)",
           "[celestron][cgx][telescope][mount-scenarios]") {
-    MountScenarios::run(
-        [] { return std::make_unique<CgxJogSequence>(); },
-        {.jog_blocks_both_guide_axes = true,
-         .only = {Scenario::AxisRatesAreMoveAxisRates, Scenario::DisconnectStopsJog, Scenario::RemovalStopsJog,
-                  Scenario::ShutdownStopsJog, Scenario::StopOneOfTwoJogs, Scenario::TrackingDuringJog,
-                  Scenario::JogDuringPulse, Scenario::RefusedSlewKeepsJog, Scenario::PulseDuringJog}});
+    MountScenarios::run([] { return std::make_unique<CgxJogSequence>(); },
+                        {.jog_blocks_both_guide_axes = true,
+                         .only = {Scenario::AxisRatesAreMoveAxisRates, Scenario::DisconnectStopsJog,
+                                  Scenario::RemovalStopsJog, Scenario::ShutdownStopsJog, Scenario::StopOneOfTwoJogs,
+                                  Scenario::TrackingDuringJog, Scenario::JogDuringPulse, Scenario::RefusedSlewKeepsJog,
+                                  Scenario::PulseDuringJog, Scenario::SettleEnds}});
 }
 }  // namespace alpacacore::test
