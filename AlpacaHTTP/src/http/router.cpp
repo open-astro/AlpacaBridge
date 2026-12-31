@@ -3542,14 +3542,12 @@ void Router::retire_device(alpacacore::AlpacaDriver& device) {
 // number free. Its stored entry is left alone until the new one is stored.
 class Router::DeviceBeingReplaced {
 public:
-    DeviceBeingReplaced(Router& router, const PersistedKey& key) : router_(router), key_(key) {
-        for (const auto& entry : router_.persisted_store_->snapshot()) {
-            if (PersistedConfigStore::matches(entry, key_.device_type, key_.device_number)) entry_ = entry;
-        }
+    DeviceBeingReplaced(Router& router, const PersistedKey& key, const std::optional<std::string>& expected_serial)
+        : router_(router), key_(key) {
         auto& registry = alpacacore::management::DeviceRegistry::instance();
         const auto type = router_.string_to_device_type(key_.device_type);
         driver_ = registry.get_device(type, key_.device_number);
-        if (!driver_) return;
+        if (!driver_) return capture_entry(expected_serial);
         // Under the op mutex, as a removal is, so no connection op is in progress
         // on the driver when it leaves.
         const auto op_mutex =
@@ -3561,6 +3559,7 @@ public:
             throw alpacacore::AlpacaException("Wait for the camera connection to finish before editing it",
                                               alpacacore::AlpacaError::InvalidOperation);
         }
+        capture_entry(expected_serial);
         registry.unregister_device(type, key_.device_number);
     }
     ~DeviceBeingReplaced() {
@@ -3583,6 +3582,19 @@ public:
     }
 
 private:
+    // Snapshot only after the connection has finished. Compare with what the web form saw before
+    // unregistering the old driver, so a stale edit can never drop an identity learned meanwhile.
+    void capture_entry(const std::optional<std::string>& expected_serial) {
+        for (const auto& entry : router_.persisted_store_->snapshot()) {
+            if (!PersistedConfigStore::matches(entry, key_.device_type, key_.device_number)) continue;
+            if (expected_serial && catalog_json::get_string(entry, "serialNumber") != *expected_serial) {
+                throw alpacacore::AlpacaException("The camera serial changed. Reopen the edit form.",
+                                                  alpacacore::AlpacaError::InvalidOperation);
+            }
+            entry_ = entry;
+        }
+    }
+
     Router& router_;
     const PersistedKey key_;
     std::optional<nlohmann::json> entry_;
@@ -3677,13 +3689,7 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         }
 
         std::optional<DeviceBeingReplaced> old_device;
-        if (replaces) old_device.emplace(*this, *replaces);
-        // The web form gives the serial it saw, including an empty one. A retry after a first Connect
-        // must reopen the editor if the camera learned its identity while the form was open.
-        if (expected_camera_serial && old_device && old_device->entry() &&
-            catalog_json::get_string(*old_device->entry(), "serialNumber") != *expected_camera_serial) {
-            return call.error(util::ErrorCode::INVALID_OPERATION, "The camera serial changed. Reopen the edit form.");
-        }
+        if (replaces) old_device.emplace(*this, *replaces, expected_camera_serial);
         // Issue #4033: what a client wrote since this call began, for the new driver; add_or_replace() has the rest.
         persisted_store_->apply_kept_edits(config);
 
@@ -4764,10 +4770,12 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                  [sink = learned_sink_, registered](const alpacacore::catalog::DeviceConfig& learned_at_connect) {
                      const nlohmann::json learned = catalog_json::json_from_config(learned_at_connect);
                      std::lock_guard<std::mutex> lock(sink->mutex);
-                     if (sink->router != nullptr) {
-                         sink->router->store_learned_config(registered->driver, registered->config, learned);
-                     }
+                     // A failed disk write still commits the in-memory entry. Keep its snapshot for retries.
+                     const auto previous = registered->config;
                      merge_learned(registered->config, learned);
+                     if (sink->router != nullptr) {
+                         sink->router->store_learned_config(registered->driver, previous, learned);
+                     }
                  },
                  // Decision 0023 rule 4: the listener binds the wildcard of both families, so every local and
                  // loopback address on this port is this server.

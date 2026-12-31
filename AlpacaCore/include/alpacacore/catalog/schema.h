@@ -209,6 +209,9 @@ struct Schema {
     // the entry still registers and the next start does not warn about it again.
     // Off by default: another vendor's stored entry keeps the key it has.
     bool forget_dropped_selectors = false;
+    // Some drivers learn an identity on first connect. A rejected saved index must then
+    // stay unusable instead of learning whichever device happens to be at the default.
+    std::optional<std::int64_t> invalid_saved_index{};
 };
 
 // Another persisted entry with the same DeviceKey, as the router holds it.

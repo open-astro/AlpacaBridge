@@ -773,16 +773,42 @@ int main() {
         EditRig rig("connecting-camera");
         struct ConnectingCamera final : route_table_stubs::CameraStub {
             using CameraStub::CameraStub;
-            bool get_connecting() const override { return connecting; }
+            bool get_connecting() const override {
+                if (auto complete = std::exchange(finish, nullptr)) complete();
+                return connecting;
+            }
+            mutable std::function<void()> finish;
             bool connecting = true;
         };
-        auto camera = std::make_shared<ConnectingCamera>(9712);
-        const Registered registered(camera);
-        const auto edit = EditRig::config("camera", 9712, 9712);
-        EXPECT(rig.post("configuredevice", edit) == alpacacore::AlpacaError::InvalidOperation);
-        EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712) == camera);
-        camera->connecting = false;
-        EXPECT(rig.post("configuredevice", edit) == 0);
+        ConnectingCamera* camera = nullptr;
+        catalog::Factory factory;
+        factory.key = {"uuu", DeviceType::Camera};
+        factory.bind = [&](const catalog::DeviceConfig&, int n, const catalog::BindContext& context) {
+            rig.hooks->learned_at_connect = context.learned_at_connect;
+            catalog::BindResult result;
+            auto device = std::make_unique<ConnectingCamera>(n);
+            camera = device.get();
+            result.driver = std::move(device);
+            return result;
+        };
+        rig.router.catalog().add(std::move(factory));
+        EXPECT(rig.post("configuredevice", EditRig::config("camera", 9712)) == 0);
+        auto edit = nlohmann::json::parse(EditRig::config("camera", 9712, 9712));
+        edit["replaces"]["serialNumber"] = "";
+        EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
+        const auto original = alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712);
+        EXPECT(original.get() == camera);
+        camera->finish = [&] {
+            catalog::DeviceConfig learned;
+            learned.set("serialNumber", std::string("SV-17"));
+            rig.hooks->learned_at_connect(learned);
+            camera->connecting = false;
+        };
+        EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
+        EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712) == original);
+        EXPECT(EditRig::stored("camera", 9712).value("serialNumber", "") == "SV-17");
+        edit["replaces"]["serialNumber"] = "SV-17";
+        EXPECT(rig.post("configuredevice", edit.dump()) == 0);
     }
 
     {
@@ -1799,6 +1825,8 @@ int main() {
         }
         fs::permissions("config", fs::perms::owner_all);
         EXPECT(failed);
+        rig.hooks->learned_at_connect(EditRig::learned_port("renamed"));
+        EXPECT(EditRig::stored("focuser", 9750).value("portPath", "") == "renamed");
         learn();
         EXPECT(EditRig::stored("focuser", 9750).value("portPath", "") == "retry");
     }
