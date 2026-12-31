@@ -23,8 +23,24 @@ AbortSlew, GOTO, Park and FindHome have their own rules.
 | Refused write | No refusal reply defined | Pass | Pass | Pass for detected failure | Pass |
 | Time limit | Pass | Pass | Pass | Fixed verification race | Pass |
 
-Celestron CGX has no applicable cases. Its driver reports CanMoveAxis false and
-raises NotImplemented for a connected MoveAxis request.
+The native Celestron CGX driver (#4316) keeps the last Tracking write and leaves the
+moving motor alone. The shared TrackingDuringJog scenario checks both values on the
+fake mount, with one axis, both axes and the time limit. A disconnect stops tracking.
+Wait for a guide pulse to finish before starting a jog. The CGX refuses PulseGuide
+during a jog on either axis because a stop or tracking restore can write both motors.
+
+If the time limit stops a jog, Slewing reports the timeout. When both axes have
+stopped, send MoveAxis with rate zero on the timed-out axis to clear the report.
+If the other axis is still jogging, a zero rate on the idle axis leaves that jog
+and the timeout report in place. To stop both axes and verify the stop, call
+AbortSlew. Wait for Slewing to return false and confirm Tracking is on before
+resuming guiding.
+
+On a bare northern CGX over USB, tracking resumed after each RA move at ±3 degrees
+per second and ten alternating RA moves at ±4 degrees per second.
+Tracking stayed off after both Dec moves at ±1 degree per second.
+ConformU verified both tracking states after moves on each axis over USB and SkyPortal Direct Connect.
+These hardware checks left the requested tracking mode unchanged during each move.
 
 ## How each driver preserves the write
 

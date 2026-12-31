@@ -205,7 +205,7 @@ const INDEX_FIELDS_AT_BASE = [
     { fieldId: 'filterwheel-index', vendor: 'zwo', deviceType: 'filterwheel', configKey: 'filterwheelIndex', idFieldId: 'filterwheel-id' },
     { fieldId: 'focuser-index', vendor: 'zwo', deviceType: 'focuser', configKey: 'focuserIndex', idFieldId: 'focuser-id' },
     { fieldId: 'rotator-index', vendor: 'zwo', deviceType: 'rotator', configKey: 'rotatorIndex', idFieldId: 'rotator-id' },
-    { fieldId: 'qhy-camera-index', vendor: 'qhy', deviceType: 'camera', configKey: 'cameraIndex' },
+    { fieldId: 'qhy-camera-index', vendor: 'qhy', deviceType: 'camera', configKey: 'cameraIndex', idFieldId: 'qhy-camera-id' },
     { fieldId: 'qhy-cfw-camera-index', vendor: 'qhy', deviceType: 'filterwheel', configKey: 'cameraIndex', idFieldId: 'qhy-cfw-camera-id' },
     { fieldId: 'qhy-cfw3-index', vendor: 'qhy', deviceType: 'filterwheel', configKey: 'filterwheelIndex' },
     { fieldId: 'qhy-focuser-index', vendor: 'qhy', deviceType: 'focuser', configKey: 'focuserIndex' },
@@ -387,6 +387,8 @@ function checkCameraSerialEdit(vendor) {
     const otherId = other + '-camera-index';
     listener({ currentTarget, target: { id: otherId, dataset: { configKey: 'cameraIndex' } } });
     assert.deepEqual([...currentTarget.cameraEdit.modified], [id, serial.id, otherId]);
+    listener({ target: { id: serial.id, dataset: {} } });
+    listener({ target: { id: 'touptek-focuser-index', dataset: {} } });
     assert.deepEqual(cleared, [[serial.id, '']]);
 }
 
@@ -595,4 +597,86 @@ test('editAssignments leaves a Secret field out', () => {
     ];
     assert.deepEqual(editAssignments(descriptor, { apiKey: 'leaked', latitude: 52.52 }, fields).map(a => a.id),
         ['openweather-latitude']);
+});
+
+test('editing a SVBONY camera keeps its serial until the index changes', async () => {
+    checkCameraSerialEdit('svbony');
+    // A rejected index (-1) must not block a different vendor's form through browser validation.
+    const start = app.indexOf('function updateSvbonyConfigFields()');
+    const source = app.slice(start, app.indexOf('\n}', start) + 2);
+    const nodes = { 'device-type': { value: 'camera' }, vendor: { value: 'svbony' }, 'svbony-camera-config': { style: {} } };
+    const update = new Function('document', 'normalizeDeviceType', 'setFieldGroupEnabled', source + '; updateSvbonyConfigFields();');
+    for (const vendor of ['svbony', 'qhy', 'svbony']) {
+        nodes.vendor.value = vendor;
+        update({ getElementById: id => nodes[id] }, type => type, (group, enabled) => { group.enabled = enabled; });
+        assert.equal(nodes['svbony-camera-config'].enabled, vendor === 'svbony');
+    }
+    const { inputs, submit, captureCameraEdit } = require('./catalog_submit_form.js');
+    const descriptor = catalog.find(d => d.vendor === 'svbony' && d.deviceType === 'camera');
+    const { fields, elements } = inputs(descriptor, 'defaults', {});
+    for (const vendor of ['svbony', 'touptek', 'altair']) {
+        const camera = catalog.find(d => d.vendor === vendor && d.deviceType === 'camera');
+        const cameraEdit = captureCameraEdit('camera', vendor, { serialNumber: [] }, camera);
+        const edit = { editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3', cameraEdit };
+        for (const cameraIndex of ['', '0']) {
+            const { fields, elements } = inputs(camera, 'defaults', { cameraIndex, serialNumber: '[object Object]' });
+            const unchanged = await submit(fields, elements, {}, edit);
+            assert.equal(unchanged.replaces.damagedSerial, true);
+            assert.equal(unchanged.serialNumber, undefined);
+            assert.equal(unchanged.cameraIndex, undefined);
+            const repaired = await submit(fields, elements, {}, { ...edit, cameraEdit: { ...cameraEdit, modified: new Set([vendor + '-camera-index']) } });
+            assert.equal(repaired.cameraIndex, cameraIndex === '' ? undefined : 0);
+        }
+    }
+    for (const vendor of ['svbony', 'ioptron', 'qhy', 'gphoto', 'touptek', 'altair', 'zwo']) {
+        const camera = catalog.find(d => d.vendor === vendor && d.deviceType === 'camera');
+        for (const cameraIndex of [-1, 2 ** 53]) {
+            const editing = { editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3',
+                cameraEdit: captureCameraEdit('camera', vendor, { cameraIndex }, camera) };
+            const manual = { zwoCameraPicker: { read: () => ({ manual: true }) }, zwoCameraIdentityFields: () => ({}) };
+            for (const value of ['', '0', '1e10', '0.1e1']) {
+                const control = inputs(camera, 'defaults', { cameraIndex: value });
+                const payload = await submit(control.fields, control.elements, manual, editing);
+                assert.equal(payload.cameraIndex, value === '' ? undefined : Number(value), vendor);
+                assert.equal(payload.replaces.cameraIndex, cameraIndex, vendor);
+            }
+        }
+    }
+    for (const originalCameraSerial of ['', 'SV-17']) {
+        const cameraEdit = captureCameraEdit('camera', 'svbony', { serialNumber: originalCameraSerial }, descriptor);
+        cameraEdit.modified.add('svbony-camera-serial');
+        const body = await submit(fields, elements, {}, {
+            editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3', cameraEdit,
+            originalUniqueId: 'original-slot-id'
+        });
+        assert.equal(body.replaces.serialNumber, originalCameraSerial);
+        assert.equal(body.replaces.uniqueId, 'original-slot-id');
+        assert.equal(body.replaces.vendor, 'svbony');
+        assert.equal(body.replaces.cameraIndex, originalCameraSerial ? undefined : 0);
+        assert.equal(body.cameraIndex, originalCameraSerial ? undefined : 0);
+        assert.equal(body.serialNumber, undefined);
+    }
+    const invalid = inputs(descriptor, 'defaults', { cameraIndex: -1 });
+    assert.equal((await submit(invalid.fields, invalid.elements)).cameraIndex, -1);
+    const normalized = inputs(descriptor, 'defaults', { serialNumber: 'SV17' });
+    const edit = {
+        editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3',
+        cameraEdit: captureCameraEdit('camera', 'svbony', { serialNumber: 'SV\n17' }, descriptor)
+    };
+    const unchanged = await submit(normalized.fields, normalized.elements, {}, edit);
+    assert.equal(unchanged.serialNumber, 'SV\n17'); // let the server reject the malformed serial
+    edit.cameraEdit.modified.add('playerone-camera-serial'); // another brand's control is not an edit here
+    assert.equal((await submit(normalized.fields, normalized.elements, {}, edit)).serialNumber, 'SV\n17');
+    edit.cameraEdit.modified.add('svbony-camera-serial');
+    const corrected = await submit(normalized.fields, normalized.elements, {}, edit);
+    assert.equal(corrected.serialNumber, 'SV17');
+    for (const cameraIndex of ['', '0']) {
+        const control = inputs(descriptor, 'defaults', { serialNumber: '', cameraIndex });
+        const cleared = await submit(control.fields, control.elements, {}, edit);
+        assert.equal(cleared.cameraIndex, undefined);
+        const repaired = await submit(control.fields, control.elements, {}, {
+            ...edit, cameraEdit: { ...edit.cameraEdit, modified: new Set(['svbony-camera-index']) }
+        });
+        assert.equal(repaired.cameraIndex, cameraIndex === '' ? undefined : 0);
+    }
 });

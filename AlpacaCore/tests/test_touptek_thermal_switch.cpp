@@ -318,6 +318,28 @@ TEST_CASE("ToupTek Thermal Switch Driver - a latched link fault is the get_link_
     driver->set_connected(false);
 }
 
+TEST_CASE("ToupTek thermal switch refuses writes before the cooler check during a link fault",
+          "[touptek][switch][unit][link][4168]") {
+    using alpacacore::test::latch_status_fault;
+    using alpacacore::test::thrown_by;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    driver->set_connected(true);
+    fake.throw_from.insert("get_heat");
+    const auto fault = latch_status_fault(*driver, [&] { driver->get_switch_value(0); });
+    fake.throw_from.clear();
+
+    CHECK(thrown_by([&] { driver->set_switch(1, false); }) == fault);
+    CHECK(thrown_by([&] { driver->set_switch_value(0, 1); }) == fault);
+    CHECK(fake.call_count("get_tec_enable") == 0);
+    CHECK(fake.call_count("put_fan") == 0);
+    CHECK(fake.call_count("put_heat") == 0);
+    driver->get_switch_value(0);
+    driver->set_switch_value(0, 1);
+    CHECK(fake.call_count("put_heat") == 1);
+}
+
 // Decision 0009 rule 2(b), issue #3253: a latched status fault that has stood for util::kLinkStalenessBound on the
 // task clock is a lost link, found by the next failed read (the driver has no poll).
 // Falsified by: touptek_thermal_switch_driver.cpp read_value() without lose_link_if_fault_stale_locked() in its catch

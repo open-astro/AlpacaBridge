@@ -105,6 +105,7 @@ TEST_CASE("OnStep Alt/Az correction - the first GOTO after a boot gets one corre
     REQUIRE(second_ms < commands.size());
     CHECK(index_of(commands, ":GA#") < st0);  // the Alt/Az the end tick read, not a new read after the stop
     CHECK(rig.mount->count(":MS#") == 2);
+    CHECK(rig.mount->count(":Sd") == 2);  // the correction sends its own Dec target too
     CHECK(rig.mount->count(":ST0#") == 1);
     const auto second = mount_target(rig);
     // 30 s of sidereal time later

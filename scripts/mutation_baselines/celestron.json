@@ -6192,5 +6192,113 @@
     "line": "auto ports = scan_for_testing ? scan_for_testing() : enumerate_celestron_ports();",
     "classification": "skipped-gap",
     "reason": "The auto-detection tests inject a scan. Exercising the empty function would run enumeration against the host device tree and could probe attached hardware. This resolver has no roots parameter."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 1500,
+    "mutator": "cxx_init_const",
+    "line": "bool reached_goto = false;",
+    "classification": "equivalent",
+    "reason": "It is read only for an Alt-Az Park, which assigns it first."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 1530,
+    "mutator": "cxx_assign_const",
+    "line": "hooks.repeat_on_miss = park_altaz;",
+    "classification": "equivalent",
+    "reason": "Without an Alt-Az Park, repeat_allowed answers false, so nothing is repeated."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2880,
+    "mutator": "cxx_init_const",
+    "line": "bool owes_stop = false;",
+    "classification": "equivalent",
+    "reason": "The value is always assigned before it is read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2962,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (relink_stop_.stop_owed() || manual_axis_slewing_[0] || manual_axis_slewing_[1] || parking_ || homing_ ||",
+    "classification": "equivalent",
+    "reason": "A stop that is already owed stays owed. The answer only adds one."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2963,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "blocking_slew_.has_value() || slew_.running() || slew_hold_.active(clock_.now()) || tracking_restore_due_) {",
+    "classification": "skipped-gap",
+    "reason": "Slewing reads true for the same motion, so the last line of the function gives the same answer.",
+    "identity": [
+      1,
+      13,
+      0,
+      39,
+      "((void)(blocking_slew_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2963,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "blocking_slew_.has_value() || slew_.running() || slew_hold_.active(clock_.now()) || tracking_restore_due_) {",
+    "classification": "skipped-gap",
+    "reason": "Slewing reads true for the same motion, so the last line of the function gives the same answer.",
+    "identity": [
+      1,
+      43,
+      0,
+      58,
+      "((void)(slew_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2963,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "blocking_slew_.has_value() || slew_.running() || slew_hold_.active(clock_.now()) || tracking_restore_due_) {",
+    "classification": "skipped-gap",
+    "reason": "Slewing reads true for the same motion, so the last line of the function gives the same answer.",
+    "identity": [
+      1,
+      62,
+      0,
+      93,
+      "((void)(slew_hold_), (void)(clock_.now()), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2968,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return slewing_cached_ || (held && held->value.slewing_known && held->value.slewing);",
+    "classification": "equivalent",
+    "reason": "A connected driver always holds a frame, because the connect reads the first one."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2992,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (owed || !stop_answered || home_search_left_locked()) owe_stop_locked(stop_error);",
+    "classification": "skipped-gap",
+    "reason": "It matters only for an AbortSlew that ends a guide pulse while the home search of an earlier FindHome is left over. No case builds that state."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 4602,
+    "mutator": "cxx_sub_to_add",
+    "line": "return latitude >= 0.0 ? std::make_pair(util::wrap_hours(lst - 12.0), 90.0 - latitude)",
+    "classification": "equivalent",
+    "reason": "12 hours less and 12 hours more are the same hour angle after the wrap.",
+    "identity": [
+      1,
+      70,
+      0,
+      71,
+      "+"
+    ]
   }
 ]

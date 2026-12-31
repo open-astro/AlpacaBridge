@@ -1167,11 +1167,11 @@
                             </label>
                             <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
                         </div>
-                        <div class="form-group">
-                            <label for="celestron-move-axis-time-limit">MoveAxis time limit (s):</label>
-                            <input type="number" id="celestron-move-axis-time-limit" name="celestronMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60" data-config-blank="omit">
-                            <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
-                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="celestron-move-axis-time-limit">MoveAxis time limit (s):</label>
+                        <input type="number" id="celestron-move-axis-time-limit" name="celestronMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60" data-config-blank="omit">
+                        <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
                     </div>
                     <div class="form-group">
                         <label for="celestron-max-sync-offset">Sync limit (degrees):</label>
@@ -1697,6 +1697,11 @@
                             <input type="number" id="qhy-camera-index" name="qhyCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-save="manual">
                             <small>0-based index from the QHY SDK enumeration.</small>
                         </div>
+                        <div class="form-group">
+                            <label for="qhy-camera-id">Camera ID (optional):</label>
+                            <input type="text" id="qhy-camera-id" name="qhyCameraId" data-config-key="cameraId" placeholder="Leave blank to use the index" data-config-save="manual">
+                            <small>The QHY SDK camera ID takes priority over the index. Clear the ID to select by index.</small>
+                        </div>
                     </div>
 
                     <!-- Integrated CFW (e.g. miniCam8M): controlled through the SAME
@@ -1859,8 +1864,14 @@
 
                     <div class="form-group">
                         <label for="svbony-camera-index">Camera Index:</label>
-                        <input type="number" id="svbony-camera-index" name="svbonyCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
-                        <small>0-based index from the SVBONY SDK enumeration.</small>
+                        <input type="number" id="svbony-camera-index" name="svbonyCameraIndex" data-clears-serial="svbony-camera-serial" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
+                        <small>The first camera is 0. Changing the index clears the serial number.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="svbony-camera-serial">Camera Serial Number (optional):</label>
+                        <input type="text" id="svbony-camera-serial" name="svbonyCameraSerial" data-config-key="serialNumber" maxlength="32" placeholder="Learned at the first connect" autocomplete="off" spellcheck="false" data-config-blank="omit">
+                        <small>Leave this blank to select by index. Once the camera reports a serial number,
+                        the bridge saves it and connects only to that camera, even if its index changes.</small>
                     </div>
                   </div>
 

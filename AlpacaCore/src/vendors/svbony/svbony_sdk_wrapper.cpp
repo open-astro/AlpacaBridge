@@ -23,6 +23,8 @@
 #include <thread>
 #include <unordered_map>
 
+#include "svbony_identity_text.h"
+
 namespace alpacacore::vendor::svbony {
 
 namespace {
@@ -265,6 +267,9 @@ SVBCameraInfo convert_camera_info(const SVB_CAMERA_INFO& info, const SVB_CAMERA_
     out.camera_id = info.CameraID;
     out.name = util::sdk_text(info.FriendlyName);
     out.serial_number = util::sdk_text(info.CameraSN);
+    // Keep each row at its SDK index. Selection validates the original serial bytes
+    // so a malformed serial neither disables other cameras nor becomes an index fallback.
+    if (!valid_identity_text(out.name)) out.name.clear();
     out.max_width = static_cast<int>(prop.MaxWidth);
     out.max_height = static_cast<int>(prop.MaxHeight);
     out.is_color = (prop.IsColorCam == SVB_TRUE);
@@ -325,7 +330,9 @@ std::vector<SVBCameraInfo> SVBSDKWrapper::enumerate_cameras() {
         SVB_CAMERA_INFO info{};
         SVB_ERROR_CODE rc = SVBGetCameraInfo(&info, i);
         if (rc != SVB_SUCCESS) {
-            continue;
+            // Skipping a row would shift every later index and hide possible duplicate serials.
+            throw AlpacaException("Incomplete SVBONY camera listing at index " + std::to_string(i),
+                                  AlpacaError::NotConnected);
         }
 
         SVB_CAMERA_PROPERTY prop{};
@@ -354,33 +361,6 @@ std::vector<SVBCameraInfo> SVBSDKWrapper::enumerate_cameras() {
         result.push_back(std::move(cam_info));
     }
     return result;
-}
-
-bool SVBSDKWrapper::get_camera_info_by_index(int camera_index, SVBCameraInfo& info) {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex_);
-    SVB_CAMERA_INFO sdk_info{};
-    SVB_ERROR_CODE code = SVBGetCameraInfo(&sdk_info, camera_index);
-    if (code != SVB_SUCCESS) {
-        return false;
-    }
-
-    SVB_CAMERA_PROPERTY prop{};
-    code = SVBGetCameraProperty(sdk_info.CameraID, &prop);
-    if (code != SVB_SUCCESS) {
-        return false;
-    }
-
-    SVB_CAMERA_PROPERTY_EX prop_ex{};
-    SVBGetCameraPropertyEx(sdk_info.CameraID, &prop_ex); // tolerate failure
-
-    info = convert_camera_info(sdk_info, prop, prop_ex);
-
-    float pixel_size = 0.0f;
-    if (SVBGetSensorPixelSize(sdk_info.CameraID, &pixel_size) == SVB_SUCCESS) {
-        info.pixel_size_um = static_cast<double>(pixel_size);
-    }
-
-    return true;
 }
 
 void SVBSDKWrapper::open_camera(int camera_id) {

@@ -4163,6 +4163,7 @@ private:
         } catch (const std::exception&) {
             done = false;  // still driven until a read says done
         }
+        seams_.leftover_axis_read();
         std::lock_guard<std::mutex> lock(mutex_);
         if (done && !lost_locked(watch)) goto_axes_ = 0;
     }

@@ -356,5 +356,44 @@
     "line": "file.reset();",
     "classification": "equivalent",
     "reason": "the file is released at return instead; nothing between can throw, and the file count is read after return"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1543,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!link_.is_open() || session_.settings_locked()) continue;",
+    "classification": "skipped-gap",
+    "reason": "It differs only when the camera leaves USB while the connect still reads its settings. That connect fails on its own.",
+    "identity": [
+      1,
+      18,
+      0,
+      33,
+      "((void)(link_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1567,
+    "mutator": "cxx_remove_void_call",
+    "line": "usb_watch_.cancel();",
+    "classification": "skipped-gap",
+    "reason": "The watcher ends by itself at its next check, because the handle it watches is gone."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 64,
+    "mutator": "cxx_init_const",
+    "line": "unsigned bus = 0;",
+    "classification": "equivalent",
+    "reason": "A number that cannot be read returns before the value is used, and one that can be read replaces it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 65,
+    "mutator": "cxx_init_const",
+    "line": "unsigned device = 0;",
+    "classification": "equivalent",
+    "reason": "A number that cannot be read returns before the value is used, and one that can be read replaces it."
   }
 ]

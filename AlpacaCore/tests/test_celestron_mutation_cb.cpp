@@ -334,7 +334,9 @@ TEST_CASE("Celestron CGX - range checks take their end values and refuse the fir
     require_alpaca_error([&] { d.set_site_elevation(nan); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { d.set_site_elevation(-300.0); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { d.set_site_elevation(10000.0); }, AlpacaError::NotConnected);
-    require_alpaca_error([&] { d.move_axis(2, 0.0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { d.move_axis(2, 0.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.move_axis(1, 4.0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { d.move_axis(1, 4.0001); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { static_cast<void>(d.get_axis_rate_range(2)); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { static_cast<void>(d.get_axis_rate_ranges(2)); }, AlpacaError::NotConnected);
     // The factory: elevation NaN and aperture NaN are refused, the elevation ends are taken.

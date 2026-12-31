@@ -80,7 +80,7 @@ public:
     FakeSVBSDK() {
         camera_.camera_id = 17;
         camera_.name = "Fake SVBONY Camera";
-        camera_.serial_number = "fake-17";
+        camera_.serial_number = "listed-17";
         camera_.max_width = 16;
         camera_.max_height = 8;
         camera_.is_color = true;
@@ -112,15 +112,7 @@ public:
         std::lock_guard lock(mutex_);
         record_locked("enumerate_cameras");
         maybe_fail_locked("enumerate_cameras");
-        return camera_present_ ? std::vector<CameraInfo>{camera_} : std::vector<CameraInfo>{};
-    }
-    bool get_camera_info_by_index(int index, CameraInfo& info) override {
-        std::lock_guard lock(mutex_);
-        record_locked("get_camera_info_by_index");
-        maybe_fail_locked("get_camera_info_by_index");
-        if (index != 0 || !camera_present_) return false;
-        info = camera_;
-        return true;
+        return listing_locked();
     }
     void open_camera(int camera_id) override {
         // Outside the mutex, so the delay holds only the caller (the driver's connect), not other fake calls.
@@ -215,14 +207,15 @@ public:
                                               alpacacore::AlpacaError::DriverException);
         }
         // A camera that lists no bins still takes its native bin, 1.
-        const auto& bins = camera_.supported_bins;
+        const auto& sensor = sensor_locked(camera_id);
+        const auto& bins = sensor.supported_bins;
         const bool known_bin = bins.empty() ? bin == 1 : std::find(bins.begin(), bins.end(), bin) != bins.end();
         if (!known_bin || width <= 0 || height <= 0 || x < 0 || y < 0) {
             throw alpacacore::AlpacaException("Fake SVBONY ROI is outside configured sensor bounds",
                                               alpacacore::AlpacaError::InvalidValue);
         }
-        const int max_width = camera_.max_width / bin;
-        const int max_height = camera_.max_height / bin;
+        const int max_width = sensor.max_width / bin;
+        const int max_height = sensor.max_height / bin;
         if (x > max_width || y > max_height || width > max_width - x || height > max_height - y) {
             throw alpacacore::AlpacaException("Fake SVBONY ROI is outside configured sensor bounds",
                                               alpacacore::AlpacaError::InvalidValue);
@@ -245,8 +238,8 @@ public:
             throw alpacacore::AlpacaException("Fake SVBONY format changed during video capture",
                                               alpacacore::AlpacaError::DriverException);
         }
-        if (std::find(camera_.supported_formats.begin(), camera_.supported_formats.end(), type) ==
-            camera_.supported_formats.end()) {
+        const auto& formats = sensor_locked(camera_id).supported_formats;
+        if (std::find(formats.begin(), formats.end(), type) == formats.end()) {
             throw alpacacore::AlpacaException("Fake SVBONY output format is unsupported",
                                               alpacacore::AlpacaError::DriverException);
         }
@@ -399,7 +392,8 @@ public:
         record_locked("get_serial_number");
         maybe_fail_locked("get_serial_number");
         require_open_locked(camera_id);
-        return "fake-17";
+        // The real SDK's post-open serial has a different representation from CameraSN.
+        return "fake-" + std::to_string(camera_id);
     }
     std::string get_sdk_version() override {
         std::lock_guard lock(mutex_);
@@ -447,11 +441,17 @@ public:
         std::lock_guard lock(mutex_);
         camera_.name = std::move(name);
     }
+    // The cameras have separate identities and sensor limits but share control state and frame data.
+    void set_second_camera(CameraInfo camera, bool first) {
+        std::lock_guard lock(mutex_);
+        second_ = std::move(camera);
+        second_first_ = first;
+    }
     void set_camera_present(bool present) {
         std::lock_guard lock(mutex_);
         camera_present_ = present;
     }
-    // Edits the camera enumerate_cameras() and get_camera_info_by_index() report (bayer pattern, bit depth, bins,
+    // Edits the camera enumerate_cameras() reports (bayer pattern, bit depth, bins,
     // pulse-guide support). Call it before the driver is built or connects.
     void edit_camera(const std::function<void(CameraInfo&)>& edit) {
         std::lock_guard lock(mutex_);
@@ -634,6 +634,15 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable video_data_cv_;
     CameraInfo camera_{};
+    std::optional<CameraInfo> second_;
+    bool second_first_ = false;
+    const CameraInfo& sensor_locked(int id) const { return second_ && second_->camera_id == id ? *second_ : camera_; }
+    std::vector<CameraInfo> listing_locked() const {
+        std::vector<CameraInfo> list;
+        if (camera_present_) list.push_back(camera_);
+        if (second_) list.insert(second_first_ ? list.begin() : list.end(), *second_);
+        return list;
+    }
     std::vector<ControlCaps> controls_;
     std::map<Control, long> values_;
     std::map<Control, bool> auto_values_;
@@ -706,6 +715,7 @@ private:
         }
     }
     void require_camera_locked(int camera_id) const {
+        if (second_ && second_->camera_id == camera_id) return;
         if (!camera_present_ || camera_id != camera_.camera_id) {
             throw alpacacore::AlpacaException("Fake SVBONY camera id is invalid",
                                               alpacacore::AlpacaError::DriverException);

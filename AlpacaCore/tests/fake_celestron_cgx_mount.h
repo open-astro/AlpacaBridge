@@ -352,6 +352,11 @@ public:
         return axes_[axis_index(axis)].command_counts[command];
     }
 
+    // The last rate command (0x06 or 0x07) `axis` got, its command byte and then its payload; requests() forgets.
+    std::vector<std::uint8_t> last_rate_command(std::uint8_t axis) const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return last_rate_commands_[axis_index(axis)];
+    }
     std::vector<alpacacore::vendor::celestron::AuxFrame> requests() const {
         std::lock_guard<std::mutex> lock(state_mutex_);
         return {requests_.begin(), requests_.end()};
@@ -601,6 +606,12 @@ private:
 
         std::lock_guard<std::mutex> lock(state_mutex_);
         if (requests_.size() == 128) requests_.pop_front();
+        if ((request.command == 0x06 || request.command == 0x07) &&
+            (request.destination == 0x10 || request.destination == 0x11)) {
+            auto& last = last_rate_commands_[axis_index(request.destination)];
+            last = {request.command};
+            last.insert(last.end(), request.payload.begin(), request.payload.end());
+        }
         requests_.push_back(request);
         if (muted_.load()) return std::nullopt;
         if (request.destination == 0x30 || request.destination == 0x31) {
@@ -832,6 +843,7 @@ private:
     std::array<std::vector<std::uint8_t>, 2> motor_versions_{{{7, 18}, {7, 18}}};
     std::array<std::vector<std::uint8_t>, 2> motor_models_{{{0x17, 0x88}, {0x17, 0x88}}};
     std::deque<alpacacore::vendor::celestron::AuxFrame> requests_;
+    std::array<std::vector<std::uint8_t>, 2> last_rate_commands_;
     std::vector<ReplyFault> reply_faults_;
     std::vector<std::uint8_t> receive_buffer_;
     std::thread worker_;

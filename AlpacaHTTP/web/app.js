@@ -435,7 +435,7 @@ function applyCameraEdit(edit, device, uniqueId, fields, values, pickedCamera) {
         if (!edited('cameraId')) delete device.cameraId;
     }
     // Both manual and catalog controls can supply a zero default for a blank.
-    if (unpinning || edit.invalidSelector) {
+    if (serialNumber || edit.original.damagedSerial || edit.invalidSelector) {
         const control = fields.find(field => field.configKey === 'cameraIndex');
         if (control && !String(values[control.id] ?? '').trim()) delete device.cameraIndex;
     }
@@ -3705,7 +3705,6 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('qhy-config').style.display = 'block';
     } else if (vendor === 'svbony') {
         document.getElementById('svbony-config').style.display = 'block';
-        updateSvbonyConfigFields();
     } else if (vendor === 'altair') {
         document.getElementById('altair-config').style.display = 'block';
     } else if (vendor === 'iguider') {
@@ -3751,6 +3750,7 @@ document.getElementById('vendor').addEventListener('change', function() {
     updatePlayerOneConfigFields();
     updateIoptronConfigFields();
     updateQhyConfigFields();
+    updateSvbonyConfigFields();
     updateAutoNumbering();
     syncAddPage();
 });
@@ -3955,7 +3955,7 @@ function updateSvbonyConfigFields() {
     const deviceTypeSelect = document.getElementById('device-type');
     const type = deviceTypeSelect ? normalizeDeviceType(deviceTypeSelect.value) : 'camera';
     const groups = { switch: 'svbony-sv241-config', focuser: 'svbony-sv242-config', camera: 'svbony-camera-config' };
-    const shownId = groups[type] || groups.camera;
+    const shownId = document.getElementById('vendor').value === 'svbony' ? groups[type] : undefined;
     for (const id of Object.values(groups)) {
         const group = document.getElementById(id);
         if (!group) {
@@ -5259,30 +5259,19 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (deviceData.connectionType !== 'serial') {
             deviceData.focuserIndex = parseInt(formData.get('qhyFocuserIndex')) || 0;
         }
-    } else if (deviceData.vendor === 'qhy' && normalizedType === 'filterwheel') {
-        if (deviceData.wheelType === 'cfw3-usb') {
-            // Standalone CFW3 on its own CP2102 serial port, fixed 9600 baud.
-            if (deviceData.connectionType !== 'serial') {
-                const qhyCfw3Index = readOptionalNumber(formData, 'qhyCfw3FilterwheelIndex');
-                deviceData.filterwheelIndex = qhyCfw3Index !== null ? qhyCfw3Index : 0;
-            }
-        } else {
-            // Integrated CFW (e.g. miniCam8M): bound to the paired camera's id/index.
-            const cameraId = (formData.get('qhyCfwCameraId') || '').trim();
-            if (cameraId) {
-                deviceData.cameraId = cameraId;
-            } else {
-                const qhyCfwCameraIndex = readOptionalNumber(formData, 'qhyCfwCameraIndex');
-                deviceData.cameraIndex = qhyCfwCameraIndex !== null ? qhyCfwCameraIndex : 0;
-            }
+    } else if (deviceData.vendor === 'qhy' && normalizedType === 'filterwheel' && deviceData.wheelType === 'cfw3-usb') {
+        // Standalone CFW3 on its own CP2102 serial port, fixed 9600 baud.
+        if (deviceData.connectionType !== 'serial') {
+            deviceData.filterwheelIndex = readOptionalNumber(formData, 'qhyCfw3FilterwheelIndex') ?? 0;
         }
-    } else if (deviceData.vendor === 'qhy' && normalizedType === 'camera') {
-        const qhyCameraId = formData.get('cameraId');
-        if (qhyCameraId && qhyCameraId.trim() !== '') {
-            deviceData.cameraId = qhyCameraId.trim();
+    } else if (deviceData.vendor === 'qhy' && (normalizedType === 'camera' || normalizedType === 'filterwheel')) {
+        // An integrated CFW selects its camera the same way as the camera form.
+        const prefix = normalizedType === 'camera' ? 'qhyCamera' : 'qhyCfwCamera';
+        const cameraId = (formData.get(`${prefix}Id`) || '').trim();
+        if (cameraId) {
+            deviceData.cameraId = cameraId;
         } else {
-            const qhyCameraIndex = readOptionalNumber(formData, 'qhyCameraIndex');
-            deviceData.cameraIndex = qhyCameraIndex !== null ? qhyCameraIndex : 0;
+            deviceData.cameraIndex = readOptionalNumber(formData, `${prefix}Index`) ?? 0;
         }
     } else if (deviceData.vendor === 'ifr') {
         // Both halves carry the same fields under their own prefixed names (the FormData collision rule).

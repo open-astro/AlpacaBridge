@@ -1114,8 +1114,12 @@ TEST_CASE("SkyWatcher async - a MoveAxis whose cap cannot start stops the axis a
 // The newer stop runs on its own thread: the spawn hook runs under the cap slot's mutex, which that stop's cancel
 // needs, so it holds the state lock and waits there until the refusal throws; the refused start's stop then finds
 // the axis taken.
+// Falsified by: skywatcher_telescope_driver.cpp stop_refused_cap() dropping "jog_serial_[axis] != owner" (MoveAxis) or
+// "!manual_axis_slewing_[axis] ||" together with it (AbortSlew): the refused start sends its own stop.
 TEST_CASE("SkyWatcher async - a refused cap start sends no stop once a newer stop owns the axis",
           "[skywatcher][async][moveaxis][goto-safety]") {
+    const bool abort = GENERATE(false, true);  // the newer stop: MoveAxis(axis, 0), or an AbortSlew, which ends the jog
+    CAPTURE(abort);
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
@@ -1126,7 +1130,8 @@ TEST_CASE("SkyWatcher async - a refused cap start sends no stop once a newer sto
     std::vector<std::future<void>> probes;  // a blocked probe's future must not join inside the hook
     sw::seams_for_testing(*driver).move_axis_cap_spawn.set([&](const std::function<void()>&) -> std::thread {
         stops_at_refusal = mount.frames_seen('L');
-        newer = std::async(std::launch::async, [&] { driver->move_axis(1, 0.0); });  // the newer command
+        mount.hold_running(2, !abort);  // the stopped jog reads as running, so it has not ended at the refusal
+        newer = std::async(std::launch::async, [&] { abort ? driver->abort_slew() : driver->move_axis(1, 0.0); });
         // The newer stop holds the state lock once a state read can no longer get it.
         for (int i = 0; i < 100 && !newer_holds_lock; ++i) {
             // The 200 ms run from the probe's own start: a thread that starts late is no evidence of a held lock.
@@ -1151,9 +1156,10 @@ TEST_CASE("SkyWatcher async - a refused cap start sends no stop once a newer sto
     REQUIRE(newer_holds_lock);
     REQUIRE(newer.valid());
     newer.get();
+    mount.hold_running(2, false);
     CHECK(message.rfind("MoveAxis on axis 1: the cap could not start (", 0) == 0);
     CHECK(message.find("stopped") == std::string::npos);  // the refused start sent no stop of its own
-    CHECK(mount.frames_seen('L') == stops_at_refusal);
+    CHECK(mount.frames_seen('L') == stops_at_refusal + (abort ? 2 : 0));  // AbortSlew stops both axes
     REQUIRE(run_clock_until(clock, [&] { return !mount.axis_running(2); }, std::chrono::milliseconds(10000)));
     driver->set_connected(false);
 }

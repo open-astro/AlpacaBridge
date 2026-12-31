@@ -1032,5 +1032,29 @@
       34,
       "(void)(elements_)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 282,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (connected && !link_.is_open() && !link_.reason().empty()) {",
+    "classification": "skipped-gap",
+    "reason": "A Connect with no loss on record then also joins the bodies and the pulse timer of the session. None run while the link is closed."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 220,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (it == pimpl_->usage_.end() || !it->second.open) return;",
+    "classification": "skipped-gap",
+    "reason": "For a camera id without an entry the mutant reads the end iterator, which is undefined. In the case that covers it the memory there reads as not open, so the function returns all the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 226,
+    "mutator": "cxx_lt_to_le",
+    "line": "const bool stale = err == POA_OK ? value.floatValue < kAbsoluteZeroC",
+    "classification": "equivalent",
+    "reason": "It differs only for a temperature of exactly -273.15 degrees, which no camera reports."
   }
 ]

@@ -169,3 +169,18 @@ test('a ToupTek thermal switch sends the serial number its picker kept', async (
     assert.equal(body.cameraIndex, 1);
     assert.equal(body.serialNumber, 'TP2305');
 });
+
+test('editing a QHY camera keeps its SDK ID and omits the index', async () => {
+    const camera = descriptors.find(d => d.vendor === 'qhy' && d.deviceType === 'camera');
+    const saved = { cameraId: 'QHY268M-1234' };
+    const { fields, elements } = inputs(camera, 'defaults', {});
+    for (const { id, value } of schema.editAssignments(camera, saved, controls)) {
+        if (value === null) continue;
+        elements[id].value = value;
+        fields[controls.find(c => c.id === id).name] = value;
+    }
+    const body = await submit(fields, elements);
+    assert.equal(body.cameraId, saved.cameraId);
+    assert.equal(elements['qhy-camera-id'].value, saved.cameraId);
+    assert.ok(!Object.hasOwn(body, 'cameraIndex'));
+});

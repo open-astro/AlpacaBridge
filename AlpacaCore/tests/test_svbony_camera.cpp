@@ -443,14 +443,11 @@ TEST_CASE("FakeSVBSDK behind LockedSVBSDK - forwards every entry point", "[svbon
     using namespace alpacacore::vendor::svbony;
     alpacacore::test::FakeSVBSDK fake;
     alpacacore::test::LockedSVBSDK sdk(fake);
-    SVBCameraInfo info;
     long value = 0;
     bool is_auto = true;
     std::vector<std::uint8_t> buf(16 * 8, 0);
 
     CHECK(sdk.enumerate_cameras().size() == 1);
-    CHECK(sdk.get_camera_info_by_index(0, info));
-    CHECK_FALSE(sdk.get_camera_info_by_index(3, info));
     sdk.open_camera(17);
     CHECK(sdk.get_control_caps(17).size() == 5);
     sdk.set_control_value(17, SVBControlType::Gain, 42, false);
@@ -474,12 +471,12 @@ TEST_CASE("FakeSVBSDK behind LockedSVBSDK - forwards every entry point", "[svbon
     sdk.close_camera(17);
 
     for (const char* name :
-         {"enumerate_cameras",   "get_camera_info_by_index", "open_camera",           "close_camera",
-          "get_control_caps",    "get_control_value",        "set_control_value",     "get_roi_format",
-          "set_roi_format",      "get_output_image_type",    "set_output_image_type", "start_video_capture",
-          "stop_video_capture",  "get_video_data",           "pulse_guide",           "get_sensor_pixel_size",
-          "get_serial_number",   "get_sdk_version",          "get_firmware_version",  "set_camera_mode_normal",
-          "set_auto_save_param", "restore_default_param"}) {
+         {"enumerate_cameras",     "open_camera",           "close_camera",           "get_control_caps",
+          "get_control_value",     "set_control_value",     "get_roi_format",         "set_roi_format",
+          "get_output_image_type", "set_output_image_type", "start_video_capture",    "stop_video_capture",
+          "get_video_data",        "pulse_guide",           "get_sensor_pixel_size",  "get_serial_number",
+          "get_sdk_version",       "get_firmware_version",  "set_camera_mode_normal", "set_auto_save_param",
+          "restore_default_param"}) {
         INFO(name);
         CHECK(fake.call_count(name) >= 1);
     }
@@ -2867,14 +2864,14 @@ TEST_CASE("SVBONY Camera Driver - the catalog factory passes the configured came
 
     alpacacore::catalog::DeviceConfig first;
     first.set("cameraIndex", std::int64_t{0});
-    auto camera = catalog.create(key, first, 0);
+    auto camera = catalog.bind(key, first, 0, {alpacacore::catalog::Source::Api, {}}).driver;
     camera->set_connected(true);
     CHECK(camera->get_connected());
     camera->set_connected(false);
 
     alpacacore::catalog::DeviceConfig past_the_end;
     past_the_end.set("cameraIndex", std::int64_t{1});
-    auto refused = catalog.create(key, past_the_end, 0);
+    auto refused = catalog.bind(key, past_the_end, 0, {alpacacore::catalog::Source::Api, {}}).driver;
     require_alpaca_error([&] { refused->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(sdk.call_count("open_camera") == 1);
 }
@@ -2963,3 +2960,208 @@ TEST_CASE("SVBONY Camera Driver - the test seams refuse another vendor's driver"
     CHECK_THROWS_AS(alpacacore::vendor::svbony::seams_for_testing(*other), std::bad_cast);
 }
 #endif
+
+TEST_CASE("SVBONY camera entries follow the listing serial across reorders and removal",
+          "[svbony][camera][unit][fake-sdk][4330]") {
+    using namespace alpacacore::catalog;
+    alpacacore::test::FakeSVBSDK sdk;
+    auto other = sdk.enumerate_cameras().front();
+    other.camera_id = 42;
+    other.serial_number = "B-42";
+    other.name = "Second";
+    other.max_width = 32;
+    sdk.set_second_camera(other, false);
+    DeviceCatalog catalog;
+    register_svbony_schema(catalog);
+    register_svbony_camera_factory(catalog, sdk);
+    const DeviceKey key{"svbony", alpacacore::DeviceType::Camera};
+    DeviceConfig saved;
+    int writes = 0;
+    const BindContext context{Source::Api, {}, [&](const DeviceConfig& learned) {
+                                  ++writes;
+                                  saved = learned;
+                              }};
+    DeviceConfig entry;
+    entry.set("cameraIndex", std::int64_t{0});
+    entry.set("serialNumber", std::string("listed-17"));
+    entry.set("cameraName", std::string("First"));
+
+    SECTION("a malformed SDK serial disables only that row and does not shift later cameras") {
+        other.serial_number = "bad\xff";
+        sdk.set_second_camera(other, true);
+        auto damaged = catalog.bind(key, {}, 8, context).driver;
+        require_alpaca_error([&] { damaged->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+        CHECK(sdk.call_count("open_camera") == 0);
+        auto healthy = catalog.bind(key, entry, 7, context).driver;
+        healthy->set_connected(true);
+        CHECK(healthy->get_connected());
+        healthy->set_connected(false);
+    }
+    SECTION("a damaged saved serial leaves the entry editable without selecting by index") {
+        entry.set("serialNumber", std::int64_t{42});
+        const auto stored = catalog.normalize(key, entry, Source::Persisted);
+        REQUIRE_FALSE(stored.warnings.empty());
+        REQUIRE_FALSE(stored.config.has("serialNumber"));
+        auto camera = catalog.bind(key, stored.config, 7, {Source::Persisted, {}}).driver;
+        require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+        CHECK(sdk.call_count("open_camera") == 0);
+    }
+    SECTION("a rejected stored index cannot learn camera zero") {
+        DeviceConfig bad;
+        bad.set("cameraIndex", std::int64_t{-2});
+        const auto stored = catalog.normalize(key, bad, Source::Persisted);
+        REQUIRE_FALSE(stored.warnings.empty());
+        auto camera = catalog.bind(key, stored.config, 7, {Source::Persisted, {}}).driver;
+        require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+        CHECK(sdk.call_count("open_camera") == 0);
+    }
+    SECTION("a missing camera is named even if its old index is occupied") {
+        sdk.set_camera_present(false);
+        auto camera = catalog.bind(key, entry, 7, context).driver;
+        CHECK(camera->get_name() == "SVBONY First");
+        CHECK(sdk.call_count("enumerate_cameras") == 1);  // only the setup read above
+        const auto [code, text] = error_of([&] { camera->set_connected(true); });
+        CHECK(code == alpacacore::AlpacaError::NotConnected);
+        CHECK(text.find("listed-17") != std::string::npos);
+        CHECK(text.find("First") != std::string::npos);
+        CHECK(sdk.call_count("open_camera") == 0);
+    }
+    SECTION("a good connect learns both fields and reconnect keeps the binding before and after restart") {
+        auto camera = catalog.bind(key, {}, 7, context).driver;
+        sdk.fail_next("get_serial_number");
+        REQUIRE_THROWS(camera->set_connected(true));
+        CHECK(saved.entries().empty());
+        camera->set_connected(true);
+        camera->set_connected(false);
+        sdk.set_second_camera(other, true);
+        for (int pass = 0; pass < 2; ++pass) {
+            if (pass == 1) {
+                REQUIRE(saved.has("serialNumber"));
+                CHECK(std::get<std::string>(*saved.find_value("serialNumber")) == "listed-17");
+                REQUIRE(saved.has("cameraName"));
+                CHECK(std::get<std::string>(*saved.find_value("cameraName")) == "Fake SVBONY Camera");
+                camera.reset();
+                camera = catalog.bind(key, saved, 7, context).driver;
+            }
+            CHECK(camera->get_name() == "SVBONY Fake SVBONY Camera");
+            camera->set_connected(true);
+            CHECK(camera->get_unique_id() == "SVBONY_SN_fake-17");
+            CHECK(camera->get_name() == "SVBONY Fake SVBONY Camera");
+            CHECK(dynamic_cast<alpacacore::CameraDriver&>(*camera).get_camera_x_size() == 16);
+            camera->set_connected(false);
+        }
+        CHECK(writes == 1);
+    }
+    SECTION("a missing serial keeps the index") {
+        other.serial_number.clear();
+        sdk.set_second_camera(other, true);
+        auto camera = catalog.bind(key, {}, 7, context).driver;
+        camera->set_connected(true);
+        CHECK(camera->get_name() == "SVBONY Second");
+        CHECK_FALSE(saved.has("serialNumber"));
+        camera->set_connected(false);
+        CHECK(camera->get_name() == "SVBONY Second");
+        sdk.set_second_camera(other, false);
+        camera->set_connected(true);
+        CHECK(camera->get_unique_id() == "SVBONY_SN_fake-17");
+        CHECK(saved.has("serialNumber"));
+    }
+    SECTION("an edit can keep its own serial but a peer cannot take it") {
+        const std::vector<PeerEntry> peers{{7, entry}};
+        const BindContext edit{Source::Api, peers};
+        auto owner = catalog.bind(key, entry, 7, edit);
+        REQUIRE(owner.driver);
+        CHECK(catalog.bind(key, entry, 8, edit).rejection.has_value());
+        auto by_index = catalog.bind(key, {}, 8, edit).driver;
+        require_alpaca_error([&] { by_index->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+        CHECK(sdk.call_count("open_camera") == 0);
+        owner.driver.reset();
+        by_index->set_connected(true);
+        CHECK(by_index->get_connected());
+    }
+    SECTION("a duplicate loaded from disk keeps its place after the original is removed") {
+        auto first = catalog.bind(key, entry, 7, context).driver;
+        auto next = catalog.bind(key, entry, 8, {Source::Persisted, {}}).driver;
+        auto unbound = catalog.bind(key, {}, 9, context).driver;
+        first.reset();
+        require_alpaca_error([&] { unbound->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+        CHECK(sdk.call_count("open_camera") == 0);
+        next->set_connected(true);
+        CHECK(next->get_unique_id() == "SVBONY_SN_fake-17");
+    }
+    SECTION("a stored duplicate stays editable and an edit retries after the previous driver goes away") {
+        const std::vector<PeerEntry> peers{{7, entry}, {8, entry}};
+        auto owner = catalog.bind(key, entry, 7, context).driver;
+        auto duplicate = catalog.bind(key, entry, 8, {Source::Persisted, peers});
+        REQUIRE(duplicate.driver);
+        REQUIRE_FALSE(duplicate.warnings.empty());
+        require_alpaca_error([&] { duplicate.driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+        duplicate.driver.reset();
+        CHECK(catalog.bind(key, entry, 8, context).rejection.has_value());  // stale peer snapshot
+        owner->set_connected(true);
+        auto replacement = context;
+        replacement.replaces_device_number = 7;
+        auto edit = catalog.bind(key, entry, 9, replacement).driver;
+        REQUIRE(edit);
+        require_alpaca_error([&] { edit->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+        CHECK(sdk.call_count("open_camera") == 1);
+        owner.reset();
+        edit->set_connected(true);
+        CHECK(edit->get_unique_id() == "SVBONY_SN_fake-17");
+    }
+    SECTION("a changed listing during open closes the handle before any writes") {
+        auto camera = catalog.bind(key, entry, 7, context).driver;
+        bool remove_first = false;
+        SECTION("the first camera disappears") { remove_first = true; }
+        SECTION("both rows now report the same serial") { other.serial_number = "listed-17"; }
+        SECTION("the same serial now has a different SDK ID") {
+            remove_first = true;
+            other.serial_number = "listed-17";
+        }
+        sdk.before_call = [&](const std::string& call) {
+            if (call == "enumerate_cameras" && sdk.open_count() != 0) {
+                sdk.set_camera_present(!remove_first);
+                sdk.set_second_camera(other, true);
+            }
+        };
+        require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+        CHECK(sdk.call_count("restore_default_param") == 0);
+        CHECK(sdk.open_count() == 0);
+    }
+    SECTION("an unreadable sensor after open never publishes zero dimensions") {
+        auto camera = catalog.bind(key, entry, 7, context).driver;
+        sdk.before_call = [&](const std::string& call) {
+            if (call == "enumerate_cameras" && sdk.open_count() != 0) sdk.set_sensor_size(0, 0);
+        };
+        require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::DriverException);
+        CHECK_FALSE(camera->get_connected());
+        CHECK(sdk.call_count("restore_default_param") == 0);
+        CHECK(sdk.open_count() == 0);
+    }
+    SECTION("failed persistence does not lose the live binding") {
+        int attempts = 0;
+        auto retry = context;
+        retry.learned_at_connect = [&](const DeviceConfig& learned) {
+            if (++attempts == 1) throw std::runtime_error("save failed");
+            saved = learned;
+        };
+        auto camera = catalog.bind(key, {}, 7, retry).driver;
+        camera->set_connected(true);
+        CHECK(camera->get_connected());
+        camera->set_connected(false);
+        sdk.set_second_camera(other, true);
+        camera->set_connected(true);
+        REQUIRE(saved.has("serialNumber"));
+        CHECK(std::get<std::string>(*saved.find_value("serialNumber")) == "listed-17");
+        camera->set_connected(false);
+        sdk.set_camera_present(false);
+        require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("two identical serials do not identify one camera") {
+        other.serial_number = "listed-17";
+        sdk.set_second_camera(other, true);
+        auto camera = catalog.bind(key, entry, 7, context).driver;
+        require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+        CHECK(sdk.call_count("open_camera") == 0);
+    }
+}

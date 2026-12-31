@@ -10,6 +10,7 @@
     "zwo-mount-aperture-area": "Aperture area, derived from the diameter for display; not saved."
   },
   "noFormField": {
+    "svbony/camera/cameraName": "The server keeps the learned name on a same-serial edit.",
     "bisque/telescope/responseTimeoutMs": "Not offered by the form; set in the device JSON only.",
     "bisque/telescope/siteLatitude": "No site inputs for this mount; the client sets the site.",
     "bisque/telescope/siteLongitude": "No site inputs for this mount; the client sets the site.",
@@ -57,7 +58,6 @@
     "playerone/camera/cameraName": "The server keeps the learned name on a same-serial edit.",
     "ioptron/camera/cameraName": "The server keeps the learned name on a same-serial edit.",
     "gemini/switch/switchType": "One model; the server reads the catalog default.",
-    "wandererastro/switch/switchType": "One model; the server reads the catalog default.",
-    "qhy/camera/cameraId": "No QHY camera ID input; the QHY camera submit reads the ZWO block's bare cameraId name instead."
+    "wandererastro/switch/switchType": "One model; the server reads the catalog default."
   }
 }

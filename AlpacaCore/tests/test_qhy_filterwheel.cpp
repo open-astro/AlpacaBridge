@@ -1607,14 +1607,17 @@ TEST_CASE("QHY Filter Wheel Driver - A refused release thread leaves the close t
     auto fake = make_fake();
     LockedQHYSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    int refused = 0;
     alpacacore::vendor::qhy::set_integrated_wheel_release_spawn_for_testing(
-        *driver, [](std::function<void()>) -> std::thread {
+        *driver, [&](std::function<void()>) -> std::thread {
+            ++refused;
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
     driver->set_connected(true);
     fake.set_pulled(true);
     require_alpaca_error([&] { static_cast<void>(driver->get_position()); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
+    CHECK(refused == 1);
     CHECK(fake.ref_count("fake-qhy-0") == 1);
     driver->set_connected(false);
     CHECK(fake.ref_count("fake-qhy-0") == 0);
