@@ -5029,6 +5029,8 @@ const alpacacore::test::lost_entry::Vendor& ioptron_entries() {
         io::set_state_poll_paused_for_testing,
         alpacacore::test::kIoptronConnectWaiters,
         15.0 / 3600.0,
+        ":GLS#",
+        ":MS1#",
         [](const std::vector<std::string>& session) { return !session.empty() && session.front() == ":Q#"; }};
     return vendor;
 }
@@ -5038,17 +5040,19 @@ const alpacacore::test::lost_entry::Vendor& ioptron_entries() {
 TEST_CASE("iOptron second entry - an entry that lost its link leaves the mount connected since alone (#3906)",
           "[ioptron][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
     using alpacacore::test::lost_entry::Leave;
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
     const auto leave = GENERATE(Leave::Stays, Leave::Disconnect, Leave::Removal);
-    CAPTURE(static_cast<int>(leave));
-    alpacacore::test::lost_entry::leaves_the_other_mount_alone(ioptron_entries(), leave);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::leaves_the_other_mount_alone(ioptron_entries(), motion, leave);
 }
 
 TEST_CASE("iOptron second entry - the stop owed by a lost entry goes out at its own next Connect (#3906)",
           "[ioptron][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
     using alpacacore::test::lost_entry::Leave;
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
     const auto leave = GENERATE(Leave::Stays, Leave::Disconnect);
-    CAPTURE(static_cast<int>(leave));
-    alpacacore::test::lost_entry::keeps_the_owed_stop(ioptron_entries(), leave);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::keeps_the_owed_stop(ioptron_entries(), motion, leave);
 }
 
 TEST_CASE("iOptron second entry - a Connect of the entry that lost its link takes the link (#3906)",

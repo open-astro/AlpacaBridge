@@ -486,7 +486,7 @@ to run.
 - Call the wrapper through `wrapper_`, never through `instance()`. `instance()` acts on whatever session there is. It is
   for tests, and for the two closes that keep the behaviour of 7.0.0: a Connect of an entry that lost its link takes the
   link from the entry connected since (each of these drivers), and a Connect refused because another entry has the link
-  closes that link (NexStar and SynScan).
+  closes that link (NexStar and SynScan). A Connect that opened its own link and then failed closes no other link.
 - The owed stop of a lost entry (`relink_stop_`) stays on record until that entry connects again. It never goes to the
   mount of the other entry, and polls of that mount do not clear it.
 - The mutex of `util::SharedLink` (the fault text) is a leaf that no exchange holds.

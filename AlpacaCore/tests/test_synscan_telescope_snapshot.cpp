@@ -2027,6 +2027,8 @@ const alpacacore::test::lost_entry::Vendor& synscan_entries() {
         sc::set_status_poll_paused_for_testing,
         1,
         1.0,
+        "V",
+        "r",
         [](const std::vector<std::string>& session) {
             std::string received;
             for (const auto& command : session) received += command;
@@ -2039,21 +2041,29 @@ const alpacacore::test::lost_entry::Vendor& synscan_entries() {
 
 TEST_CASE("SynScan second entry - an entry that lost its link leaves the mount connected since alone (#3906)",
           "[synscan][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
     const auto leave = GENERATE(Leave::Stays, Leave::Disconnect, Leave::Removal);
-    CAPTURE(static_cast<int>(leave));
-    alpacacore::test::lost_entry::leaves_the_other_mount_alone(synscan_entries(), leave);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::leaves_the_other_mount_alone(synscan_entries(), motion, leave);
 }
 
 TEST_CASE("SynScan second entry - the stop owed by a lost entry goes out at its own next Connect (#3906)",
           "[synscan][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
     const auto leave = GENERATE(Leave::Stays, Leave::Disconnect);
-    CAPTURE(static_cast<int>(leave));
-    alpacacore::test::lost_entry::keeps_the_owed_stop(synscan_entries(), leave);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::keeps_the_owed_stop(synscan_entries(), motion, leave);
 }
 
 TEST_CASE("SynScan second entry - a Connect of the entry that lost its link takes the link (#3906)",
           "[synscan][telescope][unit][fake][link-lost][second-entry]") {
     alpacacore::test::lost_entry::a_connect_takes_the_link(synscan_entries());
+}
+
+TEST_CASE("SynScan second entry - a Connect that lost its own link leaves the entry connected since alone (#3906)",
+          "[synscan][telescope][unit][fake][link-lost][second-entry]") {
+    alpacacore::test::lost_entry::a_connect_that_lost_its_link_closes_no_other(synscan_entries(),
+                                                                               "Configured site was not written");
 }
 
 TEST_CASE("SynScan second entry - a refused Connect closes the link of the connected entry (#3906)",
@@ -2070,7 +2080,7 @@ TEST_CASE("SynScan second entry - the teardown of a lost entry does not cut the 
     CAPTURE(static_cast<int>(leave));
     alpacacore::test::lost_entry::Entry lost(synscan_entries(), 0);
     lost.connect();
-    lost.lose_link_during_jog();
+    lost.lose_link_during(alpacacore::test::lost_entry::Motion::Jog);
 
     std::promise<void> asked;
     std::promise<void> answer;

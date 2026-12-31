@@ -374,16 +374,18 @@ public:
             return;
         }
         (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
+        bool opened_session = false;
         try {
-            connect_session(protocol);
+            connect_session(protocol, opened_session);
             // connect_session() starts the poll (polled_.start()): #2409, a refused start fails the Connect, since
             // with no poll nothing runs the MoveAxis cap or latches a lost link.
         } catch (...) {
             // Keep the opening error. The driver and its transport are both down before the caller sees it.
             clear_session_state();
             protocol.disconnect();
-            // #3906: a Connect refused because another entry has the link closes that link too, as in 7.0.0.
-            CelestronProtocolWrapper::instance().disconnect();
+            // #3906: a Connect refused because another entry has the link closes that link too, as in 7.0.0. One that
+            // failed after it opened its own link leaves the link of an entry connected since alone.
+            if (!opened_session) CelestronProtocolWrapper::instance().disconnect();
             throw;
         }
     }
@@ -3136,11 +3138,13 @@ private:
     // The connect, under transition_mutex_ with mutex_ free. Every exchange runs under the wrapper's lock alone;
     // what it learns goes into locals and is published under mutex_ in short steps, and connected_ is set last, so a
     // getter that sees Connected also sees the identity and the first frame (decision 0016 rules 3 and 4).
-    void connect_session(CelestronProtocolWrapper& protocol) {
+    // `opened_session`: whether the last try opened the link, also when this throws.
+    void connect_session(CelestronProtocolWrapper& protocol, bool& opened_session) {
         // An auto-detected mount resolves its port here, not in the factory (#659).
         util::connect_resolved(
             connection_info_, connection_resolved_, connection_resolver_,
-            [this, &protocol](const ConnectionInfo& info) {
+            [this, &protocol, &opened_session](const ConnectionInfo& info) {
+                opened_session = false;
                 if (!protocol.connect(info, connect_cancel())) {
                     if (const std::string cancelled = connect_cancel_message("Celestron mount"); !cancelled.empty()) {
                         throw AlpacaException(cancelled);
@@ -3157,6 +3161,7 @@ private:
                     }
                     throw AlpacaException(message);
                 }
+                opened_session = true;
             },
             "Celestron");
         std::string relink_stop_failure;

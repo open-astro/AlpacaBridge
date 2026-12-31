@@ -19,13 +19,17 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -41,6 +45,7 @@ struct Mount {
     int port = 0;
     std::function<std::vector<std::string>()> commands;  // everything received so far
     std::function<void()> drop;                          // resets the live connection
+    std::function<void(const std::string&)> drop_on{};   // the reset is the answer to this command, once
 };
 
 // A Mount from a responder that keeps no log of its own.
@@ -50,13 +55,29 @@ inline Mount recording_mount(std::function<std::string(const std::string&)> resp
         std::function<std::string(const std::string&)> respond;
         std::mutex mutex;
         std::vector<std::string> log;
+        std::string drop_on;
         FakeMountServer server{[this](const std::string& chunk) {
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 log.push_back(chunk);
+                if (chunk == drop_on) {
+                    drop_on.clear();
+                    // Not on this thread, which serves the connection that has to end.
+                    dropper = std::thread([this] { static_cast<void>(server.drop_connections()); });
+                    return std::string();
+                }
             }
             return respond(chunk);
         }};
+        std::thread dropper;
+        ~State() {
+            std::thread last;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                last.swap(dropper);
+            }
+            if (last.joinable()) last.join();
+        }
     };
     auto state = std::make_shared<State>(std::move(respond));
     REQUIRE(state->server.ok());
@@ -66,7 +87,11 @@ inline Mount recording_mount(std::function<std::string(const std::string&)> resp
                 std::lock_guard<std::mutex> lock(state->mutex);
                 return state->log;
             },
-            [state] { REQUIRE(state->server.drop_connections()); }};
+            [state] { REQUIRE(state->server.drop_connections()); },
+            [state](const std::string& command) {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                state->drop_on = command;
+            }};
 }
 
 struct Vendor {
@@ -75,9 +100,14 @@ struct Vendor {
     std::function<void(TelescopeDriver& driver, bool paused)> pause_poll;
     std::size_t parked_after_connect;  // the bodies a Connect leaves on the task clock
     double jog_rate;                   // of a MoveAxis on the primary axis
+    std::string raw_read;              // a raw command that reads the mount, also while it slews
+    std::string goto_command;          // how a GOTO starts
     // Whether the commands of a new session start with the stop of a motion left by the session before.
     std::function<bool(const std::vector<std::string>& session)> starts_with_stop;
 };
+
+enum class Leave { Stays, Disconnect, Removal };
+enum class Motion { Jog, Goto };
 
 struct Entry {
     Entry(const Vendor& vendor_, int device_number)
@@ -99,13 +129,28 @@ struct Entry {
         vendor.pause_poll(*driver, true);
         REQUIRE(clock.wait_for_waiters(vendor.parked_after_connect, std::chrono::seconds(5)));
     }
-    // A MoveAxis is running when a command meets the reset connection.
-    void lose_link_during_jog() {
-        driver->move_axis(0, vendor.jog_rate);
+    // The motion runs when a command meets the reset connection.
+    void lose_link_during(Motion motion) {
+        if (motion == Motion::Jog) driver->move_axis(0, vendor.jog_rate);
+        if (motion == Motion::Goto) {
+            driver->slew_to_coordinates_async(5.5, 20.0);  // the body sends the GOTO
+            REQUIRE(received_soon(vendor.goto_command));
+        }
         mount.drop();
-        require_alpaca_error([&] { driver->set_tracking(false); }, AlpacaError::NotConnected);
+        require_alpaca_error([&] { (void)driver->command_string(vendor.raw_read, true); }, AlpacaError::NotConnected);
         REQUIRE_FALSE(driver->get_connected());
         REQUIRE_FALSE(driver->get_link_fault().empty());
+    }
+    // Real time only bounds the wait for a body on its own thread.
+    bool received_soon(const std::string& start) const {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (std::chrono::steady_clock::now() < deadline) {
+            for (const auto& command : mount.commands()) {
+                if (command.starts_with(start)) return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
     }
     // The poll that the loss left waiting takes its tick, and the 60 s bound of the MoveAxis passes.
     void run_background_bodies() {
@@ -119,14 +164,12 @@ struct Entry {
     std::unique_ptr<TelescopeDriver> driver;
 };
 
-enum class Leave { Stays, Disconnect, Removal };
-
 // The entry that lost its link reads Connected false with its own reason, its commands answer NotConnected, and its
-// poll, its MoveAxis bound, its Disconnect and its removal leave the jog and the link of the other entry alone.
-inline void leaves_the_other_mount_alone(const Vendor& vendor, Leave leave) {
+// poll, the bodies of its motion, its Disconnect and its removal leave the jog and the link of the other entry alone.
+inline void leaves_the_other_mount_alone(const Vendor& vendor, Motion motion, Leave leave) {
     Entry lost(vendor, 0);
     lost.connect();
-    lost.lose_link_during_jog();
+    lost.lose_link_during(motion);
     const std::string reason = lost.driver->get_link_fault();
 
     Entry live(vendor, 1);
@@ -149,14 +192,19 @@ inline void leaves_the_other_mount_alone(const Vendor& vendor, Leave leave) {
     CHECK(live.driver->get_link_fault().empty());
     CHECK_NOTHROW(live.driver->move_axis(0, 0.0));  // the client still commands its mount
     CHECK(live.mount.commands().size() > received.size());
+
+    if (leave != Leave::Disconnect) return;
+    std::string message;  // the entry that disconnected is now a second entry like any other
+    CHECK(error_code_of([&] { call_stepping(lost.clock, [&] { lost.driver->set_connected(true); }); }, &message) != 0);
+    CHECK(message.find("mount per bridge") != std::string::npos);
 }
 
 // The stop that the lost entry owes its own mount is neither sent to the other mount, nor cleared by polls of it: the
 // next Connect that reaches the own mount sends it first.
-inline void keeps_the_owed_stop(const Vendor& vendor, Leave leave) {
+inline void keeps_the_owed_stop(const Vendor& vendor, Motion motion, Leave leave) {
     Entry lost(vendor, 0);
     lost.connect();
-    lost.lose_link_during_jog();
+    lost.lose_link_during(motion);
     {
         Entry live(vendor, 1);
         live.connect();  // at rest: a poll of this mount would verify any stop
@@ -175,7 +223,7 @@ inline void keeps_the_owed_stop(const Vendor& vendor, Leave leave) {
 inline void a_connect_takes_the_link(const Vendor& vendor) {
     Entry lost(vendor, 0);
     lost.connect();
-    lost.lose_link_during_jog();
+    lost.lose_link_during(Motion::Jog);
     Entry live(vendor, 1);
     live.connect();
 
@@ -205,6 +253,27 @@ inline void a_refused_connect_closes_the_link(const Vendor& vendor, const std::s
     const auto received = live.mount.commands();
     CHECK(error_code_of([&] { live.driver->set_tracking(false); }) != 0);
     CHECK(live.mount.commands() == received);
+}
+
+// A Connect that opened its own link and lost it in the handshake closes no other link, although another entry has
+// connected by the time it fails. `after_loss`: what the driver logs when the first exchange after the lost one fails.
+inline void a_connect_that_lost_its_link_closes_no_other(const Vendor& vendor, const std::string& after_loss) {
+    Entry live(vendor, 0);
+    Entry failing(vendor, 1);
+    failing.mount.drop_on("V");
+    struct SinkGuard {
+        logging::LogSink previous = logging::get_log_sink();
+        ~SinkGuard() { logging::set_log_sink(previous); }
+    } sink_guard;
+    std::atomic<bool> connected{false};
+    logging::set_log_sink([&](logging::LogLevel, std::string_view, std::string_view message) {
+        if (message.starts_with(after_loss) && !connected.exchange(true)) live.connect();
+    });
+    CHECK(error_code_of([&] { failing.driver->set_connected(true); }) == AlpacaError::NotConnected);
+    REQUIRE(connected);
+    CHECK_FALSE(failing.driver->get_connected());
+    CHECK(live.driver->get_connected());
+    CHECK_NOTHROW(live.driver->move_axis(0, vendor.jog_rate));
 }
 
 }  // namespace alpacacore::test::lost_entry

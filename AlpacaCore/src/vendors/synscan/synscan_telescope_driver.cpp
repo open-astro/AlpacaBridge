@@ -515,15 +515,17 @@ public:
         host_clock_gate_.begin_connect();
         auto& protocol = wrapper_;
         (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
+        bool opened_session = false;
         try {
-            connect_session(protocol);
+            connect_session(protocol, opened_session);
         } catch (...) {
             // Drain the poll, clear the half-built session and rethrow the connect failure. Teardown only
             // resets local state and closes the transport (SerialLink::close or POSIX close).
             polled_.stop_and_join();
             teardown_session();
-            // #3906: a Connect refused because another entry has the link closes that link too, as in 7.0.0.
-            SynScanProtocolWrapper::instance().disconnect();
+            // #3906: a Connect refused because another entry has the link closes that link too, as in 7.0.0. One that
+            // failed after it opened its own link leaves the link of an entry connected since alone.
+            if (!opened_session) SynScanProtocolWrapper::instance().disconnect();
             throw;
         }
     }
@@ -2619,7 +2621,8 @@ private:
         ALPACA_LOG_WARN("SynScan", "Sent the stops for the motion running when the last session ended");
     }
 
-    void connect_session(SynScanProtocolWrapper& protocol) {
+    // `opened_session`: whether the last try opened the link, also when this throws.
+    void connect_session(SynScanProtocolWrapper& protocol, bool& opened_session) {
         // An auto-detected mount resolves its port here, not in the factory (#659).
         // The echo test lives INSIDE the retry lambda: connect() only opens the
         // port, and a stale auto-detected path that another adapter now owns
@@ -2627,7 +2630,8 @@ private:
         // as "the resolved endpoint still answers" and never re-scan.
         util::connect_resolved(
             connection_info_, connection_resolved_, connection_resolver_,
-            [this, &protocol](const ConnectionInfo& info) {
+            [this, &protocol, &opened_session](const ConnectionInfo& info) {
+                opened_session = false;
                 if (!protocol.connect(info, connect_cancel())) {
                     if (const std::string cancelled = connect_cancel_message("SynScan mount"); !cancelled.empty()) {
                         throw AlpacaException(cancelled);
@@ -2645,6 +2649,7 @@ private:
                     }
                     throw AlpacaException(message);
                 }
+                opened_session = true;
                 if (!protocol.echo_test()) {
                     // Without this gate a link with nothing listening came up
                     // as Connected=true once every query below had burnt its

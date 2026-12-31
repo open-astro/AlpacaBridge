@@ -3585,6 +3585,7 @@ const alpacacore::test::lost_entry::Vendor& nexstar_entries() {
     static const alpacacore::test::lost_entry::Vendor vendor{
         [] {
             auto state = std::make_shared<SnapshotMount>();
+            state->pier = '0';            // no pier side: no forced flip, which a GOTO refuses (#2767)
             state->home_switches = true;  // an absent switch costs the connect's bus probe a real read timeout
             return alpacacore::test::lost_entry::recording_mount(
                 [state](const std::string& command) { return snapshot_reply(*state, command); });
@@ -3597,6 +3598,8 @@ const alpacacore::test::lost_entry::Vendor& nexstar_entries() {
         cel::set_status_poll_paused_for_testing,
         1,
         1.0,
+        "V",
+        "r",
         [](const std::vector<std::string>& session) {
             std::string received;
             for (const auto& command : session) received += command;
@@ -3610,22 +3613,29 @@ const alpacacore::test::lost_entry::Vendor& nexstar_entries() {
 TEST_CASE("Celestron second entry - an entry that lost its link leaves the mount connected since alone (#3906)",
           "[celestron][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
     using alpacacore::test::lost_entry::Leave;
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
     const auto leave = GENERATE(Leave::Stays, Leave::Disconnect, Leave::Removal);
-    CAPTURE(static_cast<int>(leave));
-    alpacacore::test::lost_entry::leaves_the_other_mount_alone(nexstar_entries(), leave);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::leaves_the_other_mount_alone(nexstar_entries(), motion, leave);
 }
 
 TEST_CASE("Celestron second entry - the stop owed by a lost entry goes out at its own next Connect (#3906)",
           "[celestron][telescope][unit][fake][link-lost][goto-safety][second-entry]") {
     using alpacacore::test::lost_entry::Leave;
+    const auto motion = GENERATE(alpacacore::test::lost_entry::Motion::Jog, alpacacore::test::lost_entry::Motion::Goto);
     const auto leave = GENERATE(Leave::Stays, Leave::Disconnect);
-    CAPTURE(static_cast<int>(leave));
-    alpacacore::test::lost_entry::keeps_the_owed_stop(nexstar_entries(), leave);
+    CAPTURE(static_cast<int>(motion), static_cast<int>(leave));
+    alpacacore::test::lost_entry::keeps_the_owed_stop(nexstar_entries(), motion, leave);
 }
 
 TEST_CASE("Celestron second entry - a Connect of the entry that lost its link takes the link (#3906)",
           "[celestron][telescope][unit][fake][link-lost][second-entry]") {
     alpacacore::test::lost_entry::a_connect_takes_the_link(nexstar_entries());
+}
+
+TEST_CASE("Celestron second entry - a Connect that lost its own link leaves the entry connected since alone (#3906)",
+          "[celestron][telescope][unit][fake][link-lost][second-entry]") {
+    alpacacore::test::lost_entry::a_connect_that_lost_its_link_closes_no_other(nexstar_entries(), "model query failed");
 }
 
 TEST_CASE("Celestron second entry - a refused Connect closes the link of the connected entry (#3906)",
