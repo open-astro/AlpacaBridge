@@ -27,6 +27,12 @@ inline bool valid_identity_text(std::string_view text, std::size_t limit = 64) {
            std::all_of(text.begin(), text.end(), [](unsigned char ch) { return ch >= 0x20 && ch <= 0x7e; });
 }
 
+// Empty serials use the index. A nonempty serial must identify only one listed camera.
+inline bool ambiguous_camera_serial(const auto& cameras, const std::string& serial) {
+    return !serial.empty() && std::count_if(cameras.begin(), cameras.end(),
+                                            [&](const auto& camera) { return camera.serial_number == serial; }) > 1;
+}
+
 inline std::string camera_identity_name(const std::string& name) {
     return valid_identity_text(name, kMaxCameraName) ? name : std::string{};
 }

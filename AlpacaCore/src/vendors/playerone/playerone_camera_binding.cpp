@@ -65,9 +65,7 @@ PlayerOneCameraInfo CameraBinding::select(const std::vector<PlayerOneCameraInfo>
             throw AlpacaException("Player One camera " + name + " (serial " + serial + ") is not attached",
                                   AlpacaError::NotConnected);
     }
-    const auto& wanted = selected->serial_number;
-    if (!wanted.empty() &&
-        std::count_if(cameras.begin(), cameras.end(), [&](const auto& c) { return c.serial_number == wanted; }) > 1)
+    if (ambiguous_camera_serial(cameras, selected->serial_number))
         throw AlpacaException("Multiple Player One cameras report the same serial number", AlpacaError::NotConnected);
     return *selected;
 }

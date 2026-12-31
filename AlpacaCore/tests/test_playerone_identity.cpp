@@ -266,11 +266,14 @@ TEST_CASE("An invalid saved camera index cannot teach Player One or iCAM the fir
 TEST_CASE("Duplicate Player One hardware serials block both learning and reconnect", "[playerone][catalog][4329]") {
     Cameras rig;
     rig.sdk.set_serial("guide-18");
+    test::FakeUsbSerialTree tree;
+    register_playerone_camera_lister(rig.catalog, rig.sdk);
     const auto config = GENERATE(false, true) ? pin("guide-18") : DeviceConfig{};
     auto camera = rig.catalog.bind(kPlayer, config, 0, rig.context).driver;
     REQUIRE(camera);
     for (bool reversed : {false, true}) {
         rig.sdk.set_listing(true, reversed);
+        CHECK(list_attached_devices(rig.catalog, {}, tree.roots()).devices.empty());
         test::require_alpaca_error([&] { camera->set_connected(true); }, AlpacaError::NotConnected);
         CHECK(rig.sdk.open_count() == 0);
         CHECK(rig.stored.empty());

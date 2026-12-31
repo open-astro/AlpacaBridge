@@ -30,7 +30,9 @@ void register_playerone_camera_lister(DeviceCatalog& catalog, vendor::playerone:
         const auto found = sdk.enumerate_cameras();
         std::vector<AttachedCamera> cameras;
         for (std::size_t i = 0; i < found.size(); ++i) {
-            if (!vendor::playerone::valid_identity_text(found[i].serial_number)) continue;
+            if (!vendor::playerone::valid_identity_text(found[i].serial_number) ||
+                vendor::playerone::ambiguous_camera_serial(found, found[i].serial_number))
+                continue;
             cameras.push_back(
                 {static_cast<int>(i), vendor::playerone::camera_identity_name(found[i].name), found[i].serial_number});
         }

@@ -1980,6 +1980,12 @@ async function startEditDevice(device) {
 
     const form = document.getElementById('device-form');
     if (form) {
+        delete form.dataset.originalCameraName;
+        if (deviceType === 'camera' && (vendor === 'playerone' || vendor === 'ioptron') &&
+            typeof config.cameraName === 'string' && config.cameraName) {
+            form.dataset.originalCameraName = config.cameraName;
+            form.dataset.originalCameraVendor = vendor;
+        }
         form.dataset.originalDeviceType = deviceType;
         form.dataset.originalDeviceNumber = String(device.DeviceNumber);
         // An edit opened before a camera first connects must not overwrite the serial it learns meanwhile.
@@ -5422,6 +5428,11 @@ document.getElementById('device-form').addEventListener('submit', async function
     };
     try {
         const isEditing = this.dataset.editing === 'true';
+        if (isEditing && this.dataset.originalCameraName && normalizedType === 'camera' &&
+            deviceData.vendor === this.dataset.originalCameraVendor && deviceData.serialNumber &&
+            deviceData.serialNumber === this.dataset.originalCameraSerial) {
+            deviceData.cameraName = this.dataset.originalCameraName;
+        }
         if (isEditing && this.dataset.originalUniqueId) {
             deviceData.uniqueId = this.dataset.originalUniqueId;
         }
