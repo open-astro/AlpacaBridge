@@ -53,6 +53,7 @@ These hold the cross-vendor rules. Read every one the task touches.
 | Jackery Explorer power stations over Bluetooth LE (BlueZ) | [Jackery](../.github/instructions/jackery.instructions.md) |
 | WandererAstro covers, rotators, SFW wheels, boxes | [WandererAstro](../.github/instructions/wandererastro.instructions.md) |
 | WeeWX weather integration | [WeeWX](../.github/instructions/weewx.instructions.md) |
+| Open-Meteo weather service | [Open-Meteo](../.github/instructions/openmeteo.instructions.md) |
 | OpenWeather weather service | [OpenWeather](../.github/instructions/openweather.instructions.md) |
 | Allsky camera cloud cover (star count in the published allsky image) | [Allsky](../.github/instructions/allsky.instructions.md) |
 | Conditions safety monitor (rules over the bridge's ObservingConditions devices) | [Conditions](../.github/instructions/conditions.instructions.md) |

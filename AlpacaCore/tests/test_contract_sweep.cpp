@@ -199,6 +199,11 @@
 
 #include "fake_http_client.h"
 #endif
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+#include <alpacacore/vendor/openmeteo/openmeteo_observingconditions_driver.h>
+
+#include "fake_http_client.h"
+#endif
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 #include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 
@@ -4059,6 +4064,39 @@ Tier2Host tier2_host_weewx_observingconditions() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+// The Open-Meteo reply over FakeHttpClient (recipe of test_openmeteo_observingconditions.cpp), as WeeWX: Connect
+// makes one fetch, whose delay is the hold; the failing leg refuses every connection.
+Tier2Host tier2_host_openmeteo_observingconditions() {
+    Tier2Host h{"openmeteo_observingconditions",
+                "openmeteo",
+                "observingconditions",
+                "fake_http_client.h",
+                DeviceType::ObservingConditions,
+                "openmeteo_observingconditions",
+                {},
+                true,
+                {},
+                ""};
+    auto make = [](bool hold, bool refuse) {
+        auto http = std::make_shared<alpacacore::test::FakeHttpClient>([] {
+            const long long now = static_cast<long long>(std::time(nullptr));
+            return R"({"current":{"interval":900,"temperature_2m":10.0,"time":)" + std::to_string(now) + "}}";
+        });
+        if (hold) http->set_delay(kHold);
+        if (refuse) http->refuse_next(1000000);
+        alpacacore::vendor::openmeteo::OpenMeteoConfig config;
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::openmeteo::create_openmeteo_observingconditions(0, config, http->client());
+        hosted.fake = http;
+        return hosted;
+    };
+    h.connectable = [make](bool hold) { return make(hold, false); };
+    h.failing = [make]() { return make(false, true); };
+    return h;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 // The OpenWeather reply over FakeHttpClient (recipe of test_openweather_observingconditions.cpp), as WeeWX: Connect
 // makes one fetch, whose delay is the hold; the failing leg refuses every connection.
@@ -5114,6 +5152,11 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
 #else
 #define CS2_WEEWX(X)
 #endif
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+#define CS2_OPENMETEO(X) X(openmeteo_observingconditions, PRB)
+#else
+#define CS2_OPENMETEO(X)
+#endif
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 #define CS2_OPENWEATHER(X) X(openweather_observingconditions, PRB)
 #else
@@ -5202,6 +5245,7 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
     CS2_PRIMALUCELAB(X) \
     CS2_REMOTEALPACA(X) \
     CS2_WEEWX(X) \
+    CS2_OPENMETEO(X) \
     CS2_OPENWEATHER(X) \
     CS2_ALLSKY(X) \
     CS2_DEEPSKYDAD(X) \
@@ -6846,6 +6890,7 @@ const std::vector<std::string>& name_brands_of(const std::string& vendor) {
         {"jackery", {"Jackery"}},
         {"conditions", {"AlpacaBridge"}},
         {"onstep", {"OnStep", "On-Step"}},
+        {"openmeteo", {"Open-Meteo"}},
         {"openweather", {"OpenWeather"}},
         {"allsky", {"Allsky"}},
         {"playerone", {"Player One"}},
@@ -7281,6 +7326,9 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
 #ifdef ALPACACORE_ENABLE_WEEWX
     CS2_ENABLED("weewx")
 #endif
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+    CS2_ENABLED("openmeteo")
+#endif
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
     CS2_ENABLED("openweather")
 #endif
@@ -7587,6 +7635,9 @@ TEST_CASE("Contract sweep - registry is not vacuous", "[contract][contract-sweep
 #endif
 #ifdef ALPACACORE_ENABLE_WEEWX
     CS_EXPECT_VENDOR("WEEWX", "weewx");
+#endif
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+    CS_EXPECT_VENDOR("OPENMETEO", "openmeteo");
 #endif
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
     CS_EXPECT_VENDOR("OPENWEATHER", "openweather");
@@ -9085,7 +9136,8 @@ LinkLoss link_loss_primalucelab_observingconditions() {
 }
 #endif
 
-#if defined(ALPACACORE_ENABLE_WEEWX) || defined(ALPACACORE_ENABLE_OPENWEATHER) || defined(ALPACACORE_ENABLE_ALLSKY)
+#if defined(ALPACACORE_ENABLE_WEEWX) || defined(ALPACACORE_ENABLE_OPENWEATHER) || \
+    defined(ALPACACORE_ENABLE_OPENMETEO) || defined(ALPACACORE_ENABLE_ALLSKY)
 // A weather source polled over HTTP loses its link when its fault stands past the staleness bound.
 struct HttpOnClock {
     FakeTaskClock clock;
@@ -9124,6 +9176,26 @@ LinkLoss link_loss_weewx_observingconditions() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+LinkLoss link_loss_openmeteo_observingconditions() {
+    LinkLoss loss;
+    loss.host = [] {
+        auto fake = std::make_shared<HttpOnClock>();
+        fake->http = std::make_shared<alpacacore::test::FakeHttpClient>([] {
+            return R"({"current":{"interval":900,"temperature_2m":10.0,"time":)" +
+                   std::to_string(static_cast<long long>(std::time(nullptr))) + "}}";
+        });
+        return host_over(fake, [](HttpOnClock& f) -> std::unique_ptr<AlpacaDriver> {
+            alpacacore::vendor::openmeteo::OpenMeteoConfig config;
+            return alpacacore::vendor::openmeteo::create_openmeteo_observingconditions(0, config, f.http->client(),
+                                                                                       f.clock);
+        });
+    };
+    loss.lose = refuse_http<HttpOnClock>;
+    loss.step = step_http_poll<HttpOnClock>;
+    return loss;
+}
+#endif
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 LinkLoss link_loss_openweather_observingconditions() {
     LinkLoss loss;
@@ -9355,6 +9427,11 @@ LinkLoss link_loss_wandererastro_rotator() {
 #else
 #define CLL_WEEWX(X)
 #endif
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+#define CLL_OPENMETEO(X) X(openmeteo_observingconditions)
+#else
+#define CLL_OPENMETEO(X)
+#endif
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 #define CLL_OPENWEATHER(X) X(openweather_observingconditions)
 #else
@@ -9416,7 +9493,7 @@ LinkLoss link_loss_wandererastro_rotator() {
 #define CLL_WANDERERASTRO(X)
 #endif
 #define CONTRACT_SWEEP_LINK_LOSS_HOSTS(X) \
-    CLL_ZWO(X) CLL_CELESTRON(X) CLL_SKYWATCHER(X) CLL_IOPTRON(X) CLL_PRIMALUCELAB(X) CLL_WEEWX(X) CLL_OPENWEATHER(X) \
+    CLL_ZWO(X) CLL_CELESTRON(X) CLL_SKYWATCHER(X) CLL_IOPTRON(X) CLL_PRIMALUCELAB(X) CLL_WEEWX(X) CLL_OPENWEATHER(X) CLL_OPENMETEO(X) \
         CLL_ALLSKY(X) CLL_GEMINI(X) CLL_QHY(X) CLL_TOUPTEK(X) CLL_ALTAIR(X) CLL_PLAYERONE(X) CLL_SVBONY(X) \
         CLL_SVBONY_POWER(X) CLL_GPHOTO(X) CLL_WANDERERASTRO(X)
 // The power ports of the host board itself, on its own GPIO chip: nothing to unplug, and these drivers have no lost

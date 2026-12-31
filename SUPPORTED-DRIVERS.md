@@ -694,6 +694,23 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 
 The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera devices of another Alpaca server through this one (a SafetyMonitor reads unsafe once the link to the other one is lost; see SafetyMonitor Drivers). It has no hardware evidence: unit tests against a scripted upstream, a fake ConformU run per device type (`AlpacaCore/conformu/Remote Alpaca/Fake/`), and ConformU 4.6.0-rc.1 runs against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig on the 7.0 code (`stable/7.0` 044689d86, 2026-12-15). All ten device types pass with no errors, warnings, issues or timing misses, one report each in `AlpacaCore/conformu/Remote Alpaca/OmniSim/`. The Telescope report has its site, site-derived and clock values redacted. Its extended rate-offset tests, which read the rate 12-16 % short at the default 2 s poll on 2026-11-30 (#2923), are within 2.5 % since #2946. The Switch run needed one simulator setting changed (see Switch Drivers). A simulator is not hardware, so it has no row here yet.
 
+### Open-Meteo
+
+| Source | Connection | Linux<br>(arm64) | Status |
+|--------|------------|------------------|--------|
+| Open-Meteo Forecast API | HTTPS | ✓ | [ConformU Validation](AlpacaCore/conformu/OpenMeteo/) |
+
+<details>
+<summary><strong>Open-Meteo ObservingConditions Driver Notes</strong></summary>
+
+- **Source**: the `current` values of Open-Meteo's free forecast API (`api.open-meteo.com/v1/forecast`) for a configured site: temperature, humidity, dew point, ground-level pressure, wind speed, direction and gust, cloud cover and rain rate. They come from weather models, not from a sensor at the site. The data is by [Open-Meteo.com](https://open-meteo.com/), CC BY 4.0; the free API is for non-commercial use.
+- **Configuration**: `latitude` and `longitude`, optional poll interval (default 600 s) and timeout. No account and no key.
+- **Age of the data**: the model values change every 15 minutes, and `TimeSinceLastUpdate` counts from the time they are for. In a 33 minute check on the rig the age stayed below about 17 minutes.
+- **Not served**: SkyBrightness, SkyQuality, SkyTemperature and StarFWHM.
+- **ConformU**: ConformU 4.6.0 (build 56430) on the ZWO AirPlus RK3568 (Debian 13 trixie arm64) over localhost, 2026-12-30, on a fork build of 7.0.0 with this driver: 0 errors, 0 issues, 0 timing issues, against the live service. The site coordinates are redacted in the report.
+
+</details>
+
 ### OpenWeather
 
 | Source | Connection | Linux<br>(arm64) | Status |

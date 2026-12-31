@@ -503,6 +503,12 @@ const std::vector<ConformuHost> kHosts = {
      "FakeHttpClient (a scripted WeeWX JSON feed with seven sensors, in process)", [] { return true; },
      driver_of(cu::make_weewx_observingconditions)},
 #endif
+#ifdef FAKE_CONFORMU_OPENMETEO
+    {"openmeteo", "observingconditions", "fake_http_client.h", alpacacore::DeviceType::ObservingConditions,
+     "openmeteo-fake", "Open-Meteo Observing Conditions (fake reply, test only)", "ALPACACORE_ENABLE_OPENMETEO",
+     "FakeHttpClient (a scripted Open-Meteo reply with nine sensors, in process)", [] { return true; },
+     driver_of(cu::make_openmeteo_observingconditions)},
+#endif
 #ifdef FAKE_CONFORMU_OPENWEATHER
     {"openweather", "observingconditions", "fake_http_client.h", alpacacore::DeviceType::ObservingConditions,
      "openweather-fake", "OpenWeather Observing Conditions (fake reply, test only)", "ALPACACORE_ENABLE_OPENWEATHER",

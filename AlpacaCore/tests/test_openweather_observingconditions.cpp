@@ -207,8 +207,8 @@ TEST_CASE("OpenWeather current parsing - the wind direction of calm air is 0", "
 
 // The weather array's "main" is a string and comes before the main object, so the parser skips a key whose value is
 // not an object; a reply with no main object, or one cut off inside it, is not current weather.
-// Falsified by: object_block() returning nullopt at the first key whose value is not an object (every real reply,
-// whose weather array names "main" first, is refused).
+// Falsified by: http_weather_driver.cpp json_object_block() returning nullopt at the first key whose value is not an
+// object (every real reply, whose weather array names "main" first, is refused).
 TEST_CASE("OpenWeather current parsing - the main object, not the weather array's main", "[openweather]") {
     const auto values =
         ow::parse_openweather_current(R"({"weather":[{"main":"Rain"}],"main" : {"temp" : -3.25,"humidity":90}})");
@@ -225,8 +225,8 @@ TEST_CASE("OpenWeather current parsing - the main object, not the weather array'
 
 // #3483 (the WeeWX parser's sibling): a brace inside a string in the main object does not end it, and a string that
 // never closes is a cut-off reply.
-// Falsified by: object_block() counting a brace inside a string (the main object ends at "}" in the note, so
-// Temperature reads NaN).
+// Falsified by: http_weather_driver.cpp json_object_block() counting a brace inside a string (the main object ends at
+// "}" in the note, so Temperature reads NaN).
 TEST_CASE("OpenWeather current parsing - a brace inside a string does not end the object", "[openweather]") {
     const auto values = ow::parse_openweather_current(R"({"main":{"note":"} \"{","temp":5.5,"humidity":40}})");
     REQUIRE(values.has_value());
@@ -304,8 +304,8 @@ TEST_CASE("OpenWeather ObservingConditions Driver - Unsupported actions", "[open
                                            AlpacaError::MethodNotImplemented);
 }
 
-// Falsified by: the OpenWeatherObservingConditionsDriver constructor without its api_key check (an empty key builds a
-// driver whose every fetch OpenWeather refuses).
+// Falsified by: create_openweather_observingconditions() without its api_key check (an empty key builds a driver whose
+// every fetch OpenWeather refuses).
 TEST_CASE("OpenWeather ObservingConditions Driver - an empty key or no HTTP client is refused at construction",
           "[openweather]") {
     alpacacore::test::FakeHttpClient fake{[] { return full_reply(); }};
@@ -321,7 +321,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - an empty key or no HTTP clie
 }
 
 // The Connect fetch asks for the configured site, in metric units, with the key and the configured timeout.
-// Falsified by: fetch_snapshot() passing a fixed timeout instead of config_.timeout (the request carries 5000 ms).
+// Falsified by: fetch_current() passing a fixed timeout instead of config.timeout (the request carries 5000 ms).
 TEST_CASE("OpenWeather ObservingConditions Driver - the Connect fetch asks for the configured site", "[openweather]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
     alpacacore::test::FakeHttpClient fake{[] { return full_reply(); }};
@@ -554,7 +554,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - SensorDescription answers wh
 
 // OpenWeather's refusals reach the Connect with their reason, and no message names the key (decision 0007 rule 8):
 // 401 a refused key, 429 the call limit, any other error status by number, a reply that is not current weather.
-// Falsified by: fetch_snapshot() appending the request URL to its status message (the key reaches LastConnectError).
+// Falsified by: fetch_current() appending the request URL to its status message (the key reaches LastConnectError).
 TEST_CASE("OpenWeather ObservingConditions Driver - Connect reports OpenWeather's refusal without the key",
           "[openweather]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
@@ -753,7 +753,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - a Refresh that outlives the 
 }
 
 // A poll fetch a Disconnect overtakes changes nothing: its reply is neither committed nor counted.
-// Falsified by: openweather_observingconditions_driver.cpp poll_loop() without its stop_reason() check after the
+// Falsified by: http_weather_driver.cpp poll_loop() without its stop_reason() check after the
 // fetch (the overtaken reply clears the standing fault and logs "OpenWeather feed restored").
 TEST_CASE("OpenWeather ObservingConditions Driver - a poll fetch a Disconnect overtakes changes nothing",
           "[openweather]") {
@@ -984,7 +984,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - the poll logs failures, the 
 
 // Decision 0009 rule 3: the poll that loses the feed stamps it once on the task clock, a later read of the lost feed
 // does not move the stamp, and the next Connect consumes it.
-// Falsified by: openweather_observingconditions_driver.cpp note_poll_failure() delete the link_lost_at_.note(now) call
+// Falsified by: http_weather_driver.cpp note_poll_failure() delete the link_lost_at_.note(now) call
 // (no stamp at the loss), or set_connected() not consuming the stamp on Connect (the last case finds the second
 // loss's).
 TEST_CASE(
@@ -1062,7 +1062,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - the test seams refuse anothe
 
 // #3922: a Refresh whose fetch started before a poll's and ends after it serves nothing: the poll's newer reply stays,
 // and so does a fault latched since. The poll runs inside the Refresh's fetch, so the order is fixed.
-// Falsified by: openweather_observingconditions_driver.cpp commit_snapshot_locked() without its fetch_serial check (the
+// Falsified by: http_weather_driver.cpp commit_snapshot_locked() without its fetch_serial check (the
 // Refresh puts 10 C back over 20 C and clears the fault).
 TEST_CASE("OpenWeather ObservingConditions Driver - a slow Refresh never overwrites a newer poll", "[openweather]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver

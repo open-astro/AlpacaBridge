@@ -69,6 +69,8 @@ on:
       - "AlpacaCore/include/alpacacore/vendor/remotealpaca/**"
       - "AlpacaCore/src/vendors/weewx/**"
       - "AlpacaCore/include/alpacacore/vendor/weewx/**"
+      - "AlpacaCore/src/vendors/openmeteo/**"
+      - "AlpacaCore/include/alpacacore/vendor/openmeteo/**"
       - "AlpacaCore/src/vendors/openweather/**"
       - "AlpacaCore/include/alpacacore/vendor/openweather/**"
       - "AlpacaCore/src/vendors/jackery/**"

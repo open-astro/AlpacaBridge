@@ -792,6 +792,26 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+    {
+        // case: openmeteo observingconditions settings survive the config round-trip
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "openmeteo"},
+                                           {"deviceType", "observingconditions"},
+                                           {"deviceNumber", 9963},
+                                           {"latitude", -23.5},
+                                           {"longitude", 11.25},
+                                           {"pollIntervalSeconds", 900},
+                                           {"timeoutMs", 2500}},
+                                          "ObservingConditions", 9963);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("latitude", 0.0) == -23.5);
+        EXPECT(cfg.value("longitude", 0.0) == 11.25);
+        EXPECT(cfg.value("pollIntervalSeconds", -1) == 900);
+        EXPECT(cfg.value("timeoutMs", -1) == 2500);
+        remove_device(router, "openmeteo", "observingconditions", 9963);
+    }
+#endif
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
     {
         // case: openweather observingconditions settings survive the config round-trip (issue #3916)

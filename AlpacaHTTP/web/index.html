@@ -181,6 +181,7 @@
                         <option value="playerone">Player One</option>
                         <option value="primalucelab">PrimaLuceLab</option>
                         <option value="onstep">OnStep</option>
+                        <option value="openmeteo">Open-Meteo</option>
                         <option value="openweather">OpenWeather</option>
                         <option value="qhy">QHY</option>
                         <option value="rainbowastro">Rainbow Astro</option>
@@ -2454,6 +2455,34 @@
                     <div class="form-group">
                         <label for="weewx-timeout">HTTP Timeout (ms):</label>
                         <input type="number" id="weewx-timeout" name="timeoutMs" data-config-key="timeoutMs" value="5000" min="1000" data-config-blank="omit">
+                    </div>
+                </div>
+
+                <!-- Open-Meteo ObservingConditions Configuration -->
+                <div id="openmeteo-config" data-vendor="openmeteo" data-device-type="observingconditions" class="vendor-config" style="display: none;">
+                    <h3>Open-Meteo Observing Conditions</h3>
+
+                    <p><small>Free weather for any place, with no key. The values come from weather models, not from a
+                       sensor at your site. The bridge sends the coordinates below to open-meteo.com. Free for
+                       non-commercial use. Weather data by
+                       <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0).</small></p>
+
+                    <div class="form-group">
+                        <label for="openmeteo-latitude">Latitude (degrees, north positive):</label>
+                        <input type="number" id="openmeteo-latitude" name="openmeteoLatitude" data-config-key="latitude" value="0" min="-90" max="90" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="openmeteo-longitude">Longitude (degrees, east positive):</label>
+                        <input type="number" id="openmeteo-longitude" name="openmeteoLongitude" data-config-key="longitude" value="0" min="-180" max="180" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="openmeteo-poll-interval">Poll Interval (seconds):</label>
+                        <input type="number" id="openmeteo-poll-interval" name="openmeteoPollIntervalSeconds" data-config-key="pollIntervalSeconds" value="600" min="120" max="3600" data-config-blank="omit">
+                        <small>The values change every 15 minutes at most.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="openmeteo-timeout">HTTP Timeout (ms):</label>
+                        <input type="number" id="openmeteo-timeout" name="openmeteoTimeoutMs" data-config-key="timeoutMs" value="5000" min="1" max="60000" data-config-blank="omit">
                     </div>
                 </div>
 

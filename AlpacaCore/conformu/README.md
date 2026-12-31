@@ -27,6 +27,7 @@ One folder per vendor, one subfolder per tested model. See [SUPPORTED-DRIVERS.md
 - **GPhoto** - Nikon D5300, D3200, D3300 and Canon EOS 4000D, 70D, 250D, 600D cameras (libgphoto2, USB)
 - **iOptron** - HEM27, HAE43, HAE29C, HAE16 telescopes; iCAM178M, iCAM462C, iCAM464C cameras; iEFW-15, iEFW-18 filter wheels; iEAF, iAFS2 focusers; iMate PowerBox switch
 - **OnStep** - TeSeek HM-17 telescope; a DIY OnStepX controller (CNC Shield V3, ESP32): telescope over USB, focuser, rotator and switch (`DIY OnStepX CNC3 ESP32/`, `DIY OnStepX CNC3 ESP32 Focuser/`, `… Rotator/`, `… Switch/`)
+- **Open-Meteo** - forecast API (ObservingConditions); site coordinates redacted
 - **Pegasus Astro** - Falcon Rotator v2 (Rotator)
 - **Player One** - Ceres 462M, Uranus-C PRO, Mars-C II cameras; PW8 filter wheel; Uranus-C PRO thermal switch
 - **PrimaLuceLab** - ESATTO 2" LP, ESATTO 2", SESTO SENSO 3 and SESTO SENSO 3 SC focusers; ARCO 2 rotator (plugged into the ESATTO, sharing its USB link); ECCO2 environmental module (ObservingConditions, its own USB port); ALTO-1 and ALTO-2 cover motors (CoverCalibrator, no calibrator)

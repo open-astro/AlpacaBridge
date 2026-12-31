@@ -29,6 +29,7 @@ option(ALPACACORE_ENABLE_SYNSCAN "Enable SynScan vendor support" OFF)
 option(ALPACACORE_ENABLE_SKYWATCHER "Enable SkyWatcher motor controller vendor support" OFF)
 option(ALPACACORE_ENABLE_ONSTEP "Enable OnStep vendor support" OFF)
 option(ALPACACORE_ENABLE_WEEWX "Enable WeeWX vendor support" OFF)
+option(ALPACACORE_ENABLE_OPENMETEO "Enable Open-Meteo vendor support" OFF)
 option(ALPACACORE_ENABLE_OPENWEATHER "Enable OpenWeather vendor support" OFF)
 option(ALPACACORE_ENABLE_ALLSKY "Enable the allsky camera cloud cover (ObservingConditions from a published JPEG)" OFF)
 option(ALPACACORE_ENABLE_REMOTEALPACA "Enable the remotealpaca upstream Alpaca client (decision 0023)" OFF)
@@ -81,6 +82,7 @@ if(ALPACACORE_ENABLE_ALL_VENDORS)
     set(ALPACACORE_ENABLE_SKYWATCHER ON)
     set(ALPACACORE_ENABLE_ONSTEP ON)
     set(ALPACACORE_ENABLE_WEEWX ON)
+    set(ALPACACORE_ENABLE_OPENMETEO ON)
     set(ALPACACORE_ENABLE_OPENWEATHER ON)
     set(ALPACACORE_ENABLE_ALLSKY ON)
     set(ALPACACORE_ENABLE_REMOTEALPACA ON)
@@ -123,6 +125,7 @@ set(ALPACACORE_CORE_SOURCES
     src/core/util/flat_number_file.cpp
     src/core/util/power_port_state_store.cpp
     src/core/util/soft_pwm_ports.cpp
+    src/core/util/http_weather_driver.cpp
     src/core/util/rotator_sync_offset_store.cpp
     src/core/util/unique_id.cpp
     src/core/util/lock_gate.cpp
@@ -153,7 +156,7 @@ add_library(AlpacaCore::alpacacore ALIAS alpacacore)
 
 # The libcurl implementation of util::HttpClient, the one outbound HTTP seam a
 # vendor uses (decision 0023, issue #1753). Its own library so alpacacore keeps
-# no curl dependency: only a vendor that speaks HTTP (WeeWX, OpenWeather) links it. Built
+# no curl dependency: only a vendor that speaks HTTP (WeeWX, OpenWeather, Open-Meteo) links it. Built
 # whenever libcurl is found; a vendor that needs it requires it.
 find_package(CURL QUIET)
 if(CURL_FOUND)
@@ -177,6 +180,7 @@ add_library(alpacacore_builtins STATIC
     src/vendors/rainbowastro/rainbowastro_schema.cpp
     src/vendors/skywatcher/skywatcher_schema.cpp
     src/vendors/weewx/weewx_schema.cpp
+    src/vendors/openmeteo/openmeteo_schema.cpp
     src/vendors/openweather/openweather_schema.cpp
     src/vendors/allsky/allsky_schema.cpp
     src/vendors/remotealpaca/remotealpaca_schema.cpp
@@ -270,6 +274,14 @@ if(ALPACACORE_ENABLE_WEEWX)
         # WeeWX factory registration behind this macro. Without it the
         # registration compiles empty even though alpacacore_weewx links fine.
         target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_WEEWX)
+    endif()
+endif()
+
+if(ALPACACORE_ENABLE_OPENMETEO)
+    add_subdirectory(src/vendors/openmeteo)
+    if(TARGET alpacacore_openmeteo)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_openmeteo)
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_OPENMETEO)
     endif()
 endif()
 
@@ -582,6 +594,14 @@ if(ALPACACORE_ENABLE_WEEWX AND TARGET alpacacore_weewx)
     )
 endif()
 
+if(ALPACACORE_ENABLE_OPENMETEO AND TARGET alpacacore_openmeteo)
+    install(TARGETS alpacacore_openmeteo
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
 if(ALPACACORE_ENABLE_OPENWEATHER AND TARGET alpacacore_openweather)
     install(TARGETS alpacacore_openweather
         EXPORT AlpacaCoreTargets
