@@ -515,6 +515,22 @@ TEST_CASE("Celestron CGX link loss - a Connect after a loss during a GoTo stops 
     CHECK(rig.mount->axis_physical_position(0x11) == 0);
 }
 
+TEST_CASE("Celestron CGX link loss - a Connect after a loss during a MoveAxis stops both axes first",
+          "[celestron][cgx][link-loss][moveaxis][mutation]") {
+    LinkLossRig rig;
+    const bool jog = GENERATE(true, false);
+    CAPTURE(jog);
+    if (jog) rig.driver->move_axis(1, 2.0);
+    // The link goes silent: no stop reaches the mount, so an axis that moved may still move.
+    static_cast<void>(rig.lose_link());
+    rig.driver->set_connected(false);
+    rig.mount.set_muted(false);
+    const auto stops = rig.mount.count_command(0x11, 0x24);
+    rig.driver->set_connected(true);
+    CHECK((rig.mount.count_command(0x11, 0x24) > stops) == jog);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 TEST_CASE("Celestron link loss - each vendor probe declines the other mount protocol",
           "[celestron][cgx][telescope][link-loss]") {
     auto handset = cgx::create_celestron_telescope(0, {});

@@ -1,0 +1,3 @@
+### Added (tests)
+
+- **Tests for the CGX MoveAxis and the SVBONY camera entries that the weekly mutation run would miss** (AlpacaCore, issue #4125). New cases check that the time limit of an ended or replaced MoveAxis does nothing, that the stop at the limit is verified on the axis that moved, that nothing is sent twice during an AbortSlew, that a Connect after a link loss during a MoveAxis stops both axes, and that a slew which replaces a MoveAxis may coast. The SVBONY cases check which name, serial number and index an entry keeps. The other survivors have a written reason in `scripts/mutation_baselines/`, and one long Celestron row of the weekly job is split in two.
