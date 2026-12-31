@@ -19,16 +19,19 @@
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <future>
 #include <memory>
 #include <numbers>
 #include <string>
 #include <utility>
 
 #include "catch2_compat.h"
+#include "connect_hold_gate.h"
 #include "driver_rig.h"
 #include "fake_ioptron_mount.h"
 #include "mount_sequence.h"
@@ -404,6 +407,70 @@ TEST_CASE("iOptron Alt/Az correction - a mount that never rests is stopped at th
     CHECK(rig.clock.now() - began < 75s);
     CHECK(rig.mount.count(":Q#") >= 1);
     CHECK(rig.mount.count(":MS1#") == 1);
+}
+
+// #3371: the wait of a synchronous slew fails it at the deadline, and the poll can sample the landed mount at that time
+// or after it, before the wait ends. Here the wait is held, so the poll comes first.
+// Falsified by: ioptron_telescope_driver.cpp correct_alt_az_landing_locked() dropping "&& async_gate" (the poll sends
+// the stop), "!overdue &&" (Slewing stays true) or "|| overdue" (the poll sends a correcting GOTO after the deadline).
+TEST_CASE("iOptron Alt/Az correction - a poll at the deadline leaves a synchronous slew to its own wait",
+          "[ioptron][telescope][unit][fake][altaz-correction][goto-safety]") {
+    alpacacore::test::Latch wait;
+    ScriptedRig rig;
+    const alpacacore::test::ReleaseLatchOnExit release_wait{wait};
+    io::set_state_poll_paused_for_testing(*rig.driver, true);
+    rig.clock.set_before_sleep([&wait] { wait.block(); });
+    std::string error;
+    std::atomic<bool> done{false};
+    auto slew = std::async(std::launch::async, [&] {
+        try {
+            rig.driver->slew_to_alt_az(kAltitude, kAzimuth);
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        done = true;
+    });
+    REQUIRE(wait.wait_entered());
+    REQUIRE(rig.mount.count(":MS1#") == 1);
+    for (int second = 0; second < 75; ++second) {  // past the slew's deadline
+        rig.clock.advance(1s);
+        io::poll_state_now_for_testing(*rig.driver);
+    }
+    REQUIRE(rig.driver->get_slewing());
+    rig.mount.set_system_status(0);
+    io::poll_state_now_for_testing(*rig.driver);
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.mount.count(":MS1#") == 1);
+    CHECK(rig.mount.count(":Q#") == 0);
+    wait.release();
+    REQUIRE(step_until(rig.clock, [&] { return done.load(); }, {.limit = 10s}));
+    slew.get();
+    rig.clock.set_before_sleep(nullptr);
+    CHECK(contains(error, "SlewToAltAz timed out"));
+    CHECK(rig.mount.count(":MS1#") == 1);
+}
+
+// #3371: the poll stops an async slew at its deadline, and a Disconnect comes while that stop is on the wire. The probe
+// ends there: it is a stopped probe, not a failed effect of a tick that is published.
+// Falsified by: ioptron_telescope_driver.cpp probe() dropping "if (poll_stop_.load()) throw;".
+TEST_CASE("iOptron Alt/Az correction - a Disconnect during the stop at the deadline ends the poll's tick",
+          "[ioptron][telescope][unit][fake][altaz-correction][goto-safety]") {
+    alpacacore::test::Latch stop;
+    const alpacacore::test::CaseLog log("iOptron");
+    ScriptedRig rig;
+    const alpacacore::test::ReleaseLatchOnExit release_stop{stop};
+    rig.mount.set_status_on_command(":MS1#", 1);
+    rig.mount.set_position_drift_per_read(400.0);
+    rig.mount.set_on_command([&stop](const std::string& command) {
+        if (command == ":Q#") stop.block();
+    });
+    rig.driver->slew_to_alt_az_async(kAltitude, kAzimuth);
+    REQUIRE(step_until(rig.clock, [&] { return stop.wait_entered(0ms); }, {.limit = 75s}));
+    auto disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    CHECK(wait_until([&] { return io::state_poll_stopping_for_testing(*rig.driver); }, 5s));
+    stop.release();
+    REQUIRE_NOTHROW(disconnect.get());
+    CHECK(log.count("A state poll effect did not complete") == 0);
 }
 
 // The mount tracks on, so a second GOTO would hide that the slew left it in the wrong state.

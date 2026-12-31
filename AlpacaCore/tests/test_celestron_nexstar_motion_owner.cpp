@@ -61,6 +61,7 @@ struct NexstarRig {
     std::atomic<alpacacore::test::Latch*> hold_dec_home{nullptr};       // keeps the next home start of Dec on the wire
     std::atomic<alpacacore::test::Latch*> hold_after_loss{nullptr};     // keeps the cancel after a lost one on the wire
     std::atomic<alpacacore::test::Latch*> hold_next_tracking{nullptr};  // keeps the next tracking write on the wire
+    std::atomic<alpacacore::test::Latch*> hold_next_goto_read{nullptr};  // keeps the next L query on the wire
     std::atomic<int> next_stop_reply_delay_ms{0};                       // real time before the next rate 0 is answered
     std::atomic<bool> dec_stop_received{false};                         // answered or not
     std::atomic<int> lose_cancels{0};                                   // this many cancels never reach the mount
@@ -93,6 +94,9 @@ struct NexstarRig {
                         hold_next_cancel = hold_after_loss.exchange(nullptr);
                         return std::string();
                     }
+                }
+                if (command == "L") {
+                    if (auto* latch = hold_next_goto_read.exchange(nullptr)) latch->block();
                 }
                 if (!command.empty() && command[0] == 'T') {
                     if (auto* latch = hold_next_tracking.exchange(nullptr)) latch->block();
@@ -1471,11 +1475,15 @@ TEST_CASE("Celestron motion owner - an AbortSlew after a Park's tracking stop gi
     CHECK_FALSE(driver.get_at_park());
 }
 
-// The mount answered the stop of the failure, so the session that a Disconnect ends there owes nothing.
-TEST_CASE("Celestron motion owner - a Disconnect during the answered stop of a failure owes no stop (#4125)",
+// A session that a Disconnect ends during the stop of a failure owes nothing when the mount answered that stop, and the
+// stop when it did not.
+// Falsified by: celestron_telescope_driver.cpp fail_park() dropping "|| !stop_error.empty()" (the lost stop is not sent
+// again).
+TEST_CASE("Celestron motion owner - a Disconnect during the stop of a failure owes a stop only if it was lost (#4125)",
           "[celestron][telescope][motion-owner][goto-safety]") {
     const bool park = GENERATE(false, true);
-    CAPTURE(park);
+    const bool lost = GENERATE(false, true);
+    CAPTURE(park, lost);
     alpacacore::test::Latch wire;
     std::atomic<bool> disconnecting{false};
     NexstarRig rig(1000, kKnownModel);
@@ -1484,6 +1492,7 @@ TEST_CASE("Celestron motion owner - a Disconnect during the answered stop of a f
     auto& seams = cel::nexstar_seams_for_testing(driver);
     rig.st->reject_goto = true;
     rig.hold_next_cancel = &wire;
+    rig.lose_cancels = lost ? 1 : 0;
     (park ? kPark : kSlewAsync)(driver);
     REQUIRE(wire.wait_entered());
     seams.slew_cancelled.set([&disconnecting] { disconnecting = true; });
@@ -1492,7 +1501,7 @@ TEST_CASE("Celestron motion owner - a Disconnect during the answered stop of a f
     wire.release();
     CHECK_NOTHROW(client.get());
     seams.slew_cancelled.set({});
-    REQUIRE(rig.st->cancel_goto_count == 1);
+    REQUIRE(rig.st->cancel_goto_count == (lost ? 0 : 1));
     REQUIRE(alpacacore::test::settle_connected(driver, true, std::chrono::seconds(10)));
     CHECK(rig.st->cancel_goto_count == 1);
 }
@@ -1949,4 +1958,172 @@ TEST_CASE("Celestron motion owner - a body that lost the mount at the send gate 
         CHECK(rig.st->goto_requests == 0);
     }
     seams.send_queued.set({});
+}
+
+// #3371: the cases below make the driver take, on every run, a branch that two of its threads reached by chance.
+
+// AbortSlew stopped a MoveAxis, so its check owes no tracking and refuses no pulse. The pulse takes the mount from the
+// check, between two of its reads or while one is on the wire, and the check reads and sends nothing more.
+// Falsified by: celestron_telescope_driver.cpp verify_abort_stop() dropping "&& !lost_locked(watch)" from owns.
+TEST_CASE("Celestron motion owner - a pulse during the check of a stopped MoveAxis ends the check (#3371)",
+          "[celestron][telescope][pulseguide][motion-owner]") {
+    const bool in_read = GENERATE(false, true);
+    CAPTURE(in_read);
+    alpacacore::test::Latch read;
+    NexstarRig rig(6000, kKnownModel);
+    const alpacacore::test::ReleaseLatchOnExit release_read{read};
+    auto& driver = *rig.driver;
+    driver.move_axis(0, 0.5);
+    const int before = rig.st->received('L');
+    if (in_read) rig.hold_next_goto_read = &read;
+    const auto check = stop_check_of(driver, [&] { driver.abort_slew(); });
+    REQUIRE(rig.clock.wait_for_waiter_thread(check, 5s));
+    std::future<int> pulse;
+    if (in_read) {
+        rig.clock.advance(alpacacore::util::kStopVerifyPollInterval);
+        REQUIRE(read.wait_entered());
+        pulse = std::async(std::launch::async, [&] { return pulse_code(driver, 0); });
+        CHECK(wait_until([&] { return driver.get_is_pulse_guiding(); }, 5s));  // it has RA, and waits for the wire
+        read.release();
+        CHECK(pulse.get() == 0);
+    } else {
+        CHECK(pulse_code(driver, 0) == 0);
+    }
+    const int goto_reads = rig.st->received('L').load();
+    CHECK(goto_reads == before + (in_read ? 1 : 0));
+    const int position_reads = rig.st->received('e').load();
+    step_virtual(rig.clock, 6s);
+    CHECK(rig.st->received('L').load() == goto_reads);
+    CHECK(rig.st->received('e').load() == position_reads);
+    CHECK(rig.st->cancel_goto_count == 1);
+}
+
+// The body of a failed slew has sent its stop. Before it starts its own check, a client's AbortSlew is sent and
+// verified, or a client's MoveAxis takes the mount: the body has nothing left to check.
+// Falsified by: celestron_telescope_driver.cpp start_stop_check() taking `watch` after the BeforeCheck seam (the older
+// check then owns the mount, and reads it again).
+TEST_CASE("Celestron motion owner - a failed slew starts no check once a client's command has the mount (#3371)",
+          "[celestron][telescope][motion-owner][goto-safety]") {
+    const bool jog = GENERATE(false, true);
+    CAPTURE(jog);
+    alpacacore::test::Latch body;
+    std::atomic<bool> first{true};
+    std::atomic<bool> body_done{false};
+    NexstarRig rig(300, kKnownModel);
+    const alpacacore::test::ReleaseLatchOnExit release_body{body};
+    auto& driver = *rig.driver;
+    auto& seams = cel::nexstar_seams_for_testing(driver);
+    seams.slew_spawn.set([&body_done](std::function<void()> run) {
+        return std::thread([run = std::move(run), &body_done] {
+            run();
+            body_done = true;
+        });
+    });
+    seams.failure_stop.set([&](cel::FailureStopStep step) {
+        if (step == cel::FailureStopStep::BeforeCheck && first.exchange(false)) body.block();
+    });
+    rig.st->reject_goto = true;
+    rig.lose_cancels = 1;  // the stop of the failure is lost, so it needs a check
+    kSlewAsync(driver);
+    REQUIRE(body.wait_entered());
+    if (jog) {
+        driver.move_axis(0, 0.5);
+    } else {
+        REQUIRE(slewing_ends(rig, stop_check_of(driver, [&] { driver.abort_slew(); })));
+    }
+    const int reads = rig.st->received('L');
+    const int stops = rig.st->cancel_goto_count;
+    body.release();
+    REQUIRE(wait_until([&] { return body_done.load(); }, 5s));
+    step_virtual(rig.clock, 3s);
+    CHECK(rig.st->received('L') == reads);
+    CHECK(rig.st->cancel_goto_count == stops);
+    CHECK(driver.get_slewing() == jog);
+    seams.failure_stop.set(nullptr);
+}
+
+// The RA jog took one axis from a GOTO, and the poll reads that the Dec motor is done with it. A FindHome starts before
+// the poll uses that answer, which is about the GOTO: the FindHome drives Dec on after a jog has taken RA from it.
+// Falsified by: celestron_telescope_driver.cpp probe_leftover_axis() dropping "&& !lost_locked(watch)".
+TEST_CASE("Celestron motion owner - an old answer of a motor does not free the axis of a newer FindHome (#3371)",
+          "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    std::atomic<bool> landed{false};
+    std::atomic<int> home_code{-1};
+    NexstarRig rig(6000, kKnownModel);
+    auto& driver = *rig.driver;
+    auto& seams = cel::nexstar_seams_for_testing(driver);
+    rig.st->goto_never_ends = true;
+    rig.st->hold_home = true;
+    kSlewAsync(driver);
+    REQUIRE(wait_until([&] { return rig.st->goto_count == 1; }, 5s));
+    driver.move_axis(0, 0.5);
+    REQUIRE(pulse_code(driver, 1) == alpacacore::AlpacaError::InvalidOperation);
+    rig.done_axis = 1;
+    seams.leftover_axis_read.set([&] {
+        if (landed.exchange(true)) return;
+        home_code = alpacacore::test::worker_code_of([&] { driver.find_home(); });
+    });
+    REQUIRE(cel::poll_status_now_for_testing(driver));
+    seams.leftover_axis_read.set(nullptr);
+    REQUIRE(home_code == 0);
+    driver.move_axis(0, 0.5);
+    CHECK(pulse_code(driver, 1) == alpacacore::AlpacaError::InvalidOperation);
+    rig.st->hold_home = false;
+    driver.abort_slew();
+}
+
+// A Park stops the running MoveAxis before its own GOTO, and an AbortSlew comes while that stop is on the wire: the
+// GOTO is not sent.
+// Falsified by: celestron_telescope_driver.cpp send_over_jogs_locked() dropping "if (!owns()) return;" after
+// stop_replaced_jogs().
+TEST_CASE("Celestron motion owner - an AbortSlew while a Park stops a MoveAxis keeps the Park's GOTO unsent (#3371)",
+          "[celestron][telescope][motion-owner][goto-safety]") {
+    alpacacore::test::Latch wire;
+    std::atomic<bool> queued{false};
+    NexstarRig rig(6000, kKnownModel);
+    const alpacacore::test::ReleaseLatchOnExit release_wire{wire};
+    auto& driver = *rig.driver;
+    auto& seams = cel::nexstar_seams_for_testing(driver);
+    driver.move_axis(0, 0.5);
+    rig.hold_next_cancel = &wire;
+    kPark(driver);
+    REQUIRE(wire.wait_entered());
+    seams.send_queued.set([&queued] { queued = true; });
+    auto client = std::async(std::launch::async, [&] { driver.abort_slew(); });
+    CHECK(wait_until([&] { return queued.load(); }, 5s));  // it has the mount, and waits for the send gate
+    wire.release();
+    CHECK_NOTHROW(client.get());
+    seams.send_queued.set({});
+    CHECK(advance_until(rig.clock, [&] { return !driver.get_slewing(); }));
+    CHECK(rig.st->goto_requests == 0);
+    CHECK(rig.st->cancel_goto_count == 2);
+    CHECK_FALSE(driver.get_at_park());
+}
+
+// The Park runs out of time, and a Disconnect comes while its stop is on the wire: no read has shown the mount still,
+// so the stop is owed although the mount answered it.
+// Falsified by: celestron_telescope_driver.cpp fail_park() dropping "verify_stop ||".
+TEST_CASE("Celestron motion owner - a Disconnect during the stop of a Park past its deadline owes the stop (#3371)",
+          "[celestron][telescope][motion-owner][goto-safety]") {
+    alpacacore::test::Latch wire;
+    std::atomic<bool> disconnecting{false};
+    NexstarRig rig(6000, kKnownModel);
+    const alpacacore::test::ReleaseLatchOnExit release_wire{wire};
+    auto& driver = *rig.driver;
+    auto& seams = cel::nexstar_seams_for_testing(driver);
+    rig.st->goto_never_ends = true;
+    kPark(driver);
+    REQUIRE(wait_until([&] { return rig.st->goto_count == 1; }, 5s));
+    rig.hold_next_cancel = &wire;
+    REQUIRE(
+        alpacacore::test::step_until(rig.clock, [&] { return wire.wait_entered(0ms); }, {.step = 1s, .limit = 400s}));
+    seams.slew_cancelled.set([&disconnecting] { disconnecting = true; });
+    auto client = std::async(std::launch::async, [&] { driver.set_connected(false); });
+    CHECK(wait_until([&] { return disconnecting.load(); }, 5s));
+    wire.release();
+    CHECK_NOTHROW(client.get());
+    seams.slew_cancelled.set({});
+    REQUIRE(rig.st->cancel_goto_count == 1);
+    REQUIRE(alpacacore::test::settle_connected(driver, true, std::chrono::seconds(10)));
+    CHECK(rig.st->cancel_goto_count == 2);
 }
