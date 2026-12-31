@@ -2091,7 +2091,11 @@ TEST_CASE("SkyWatcher async - a Dec pulse whose stop is refused three times repo
     REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(1000)));
     mount.reject_ramped_stops(2, 3);
     const int stops_before = mount.frames_seen('K');
-    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(8000)));
+    const auto pulse_code = [&] {
+        return alpacacore::test::error_code_of([&] { static_cast<void>(driver->get_is_pulse_guiding()); });
+    };
+    REQUIRE(run_clock_until(clock, [&] { return pulse_code() != 0; }, std::chrono::milliseconds(8000)));
+    CHECK(pulse_code() == alpacacore::AlpacaError::DriverException);  // #4328
     CHECK(mount.frames_seen('K') == stops_before + 3);
     CHECK(mount.axis_running(2));
     CHECK(read_slewing(*driver) == SlewingRead::True);

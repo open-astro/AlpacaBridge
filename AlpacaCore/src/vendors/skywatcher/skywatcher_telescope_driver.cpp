@@ -1001,6 +1001,9 @@ public:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
         throw_if_link_faulted_locked();  // open-astro#882: commanded state, not a wire read
+        for (const std::string& error : pulse_errors_) {
+            if (!error.empty()) throw AlpacaException(error, AlpacaError::DriverException);
+        }
         const auto now = clock_.now();
         for (int i = 0; i < 2; ++i) {
             if (pulse_axis_active_[i] && !pulse_hold_[i].active(now)) {
@@ -2019,6 +2022,8 @@ public:
             pulse_axis_active_[ai] = true;
             pulse_axis_in_motion_[ai] = true;
             my_seq = ++pulse_seq_[ai];
+            pulse_errors_[ai].clear();
+            end_pulse_ran_on_locked(ai);  // #4328: accepted here with no rate commanded; the new pulse has the axis
             pulse_hold_[ai].arm(now, std::chrono::milliseconds(duration) + kPulseGuideCompletionDelay);
             invalidate_position_cache_locked(false);
         }
@@ -2033,8 +2038,11 @@ public:
         const double dec_rate = dec_rate_deg_per_sec;
         const double ra_pulse_rate = ra_pulse_rate_deg_per_sec;
         const bool pulse_restart = ra_pulse_restart;
+        // `ran_on` is what this pulse leaves when it cannot stop its axis (#4328): the time limit, which starts once
+        // the body has let go of the pulse and of the locks.
         const auto pulse_body = [this, axis, ai, duration, restore_tracking, direction, dec_rate, ra_pulse_rate,
-                                 ra_restore_rate_deg_per_sec, pulse_restart, my_seq](util::OperationContext& ctx) {
+                                 ra_restore_rate_deg_per_sec, pulse_restart,
+                                 my_seq](util::OperationContext& ctx, std::optional<PulseRunOn>& ran_on) {
             // A body that was cancelled (a reaper, disconnect) or replaced
             // leaves the hardware to whoever stopped it: the reaper stops or
             // re-commands the axes itself.
@@ -2063,6 +2071,9 @@ public:
                 bool running = false;
             };
             std::optional<DecRestore> dec_restore;
+            // Why RA may still run at the guide rate after a failed dispatch (#4328). The release tries the drive once
+            // more; what is left then is kept for IsPulseGuiding. Tracking is on, so RA needs no time limit.
+            std::string restore_error;
             // The pulse owns its axis until it lets go here, and the setters
             // skip a busy axis: set_site_latitude() and set_right_ascension_rate()
             // a busy RA axis, set_declination_rate() a busy Dec axis. They
@@ -2076,8 +2087,8 @@ public:
             // applier, a bounded number of passes. Not for a cancelled pulse
             // (its reaper owns the axes) or a failed stop (nothing was
             // restored).
-            auto release_pulse_locked = [this, axis, ai, my_seq, &stopped_by_other, &end_pulse_locked,
-                                         &dec_restore](StateLock& lock) {
+            auto release_pulse_locked = [this, axis, ai, my_seq, &stopped_by_other, &end_pulse_locked, &dec_restore,
+                                         &restore_error](StateLock& lock) {
                 constexpr int kMaxPasses = 4;
                 // Owns its axis, and may start motion on it: on a faulted link or a restarted board the release,
                 // like the restore, starts nothing (the restore's `faulted` gate).
@@ -2111,6 +2122,7 @@ public:
                             apply_ra_tracking_rate_locked(lock,
                                                           ra_duty_rate_deg_s_ != 0.0 ? ra_duty_rate_deg_s_ : running);
                         }
+                        restore_error.clear();
                     } catch (const std::exception& e) {
                         if (!lock.owns_lock()) {
                             lock.lock();
@@ -2146,6 +2158,9 @@ public:
                         running = dec_offset_running_;
                     }
                 }
+                if (!restore_error.empty() && pulse_seq_[ai] == my_seq && connected_ && !stopped_by_other()) {
+                    pulse_errors_[ai] = restore_error;
+                }
                 end_pulse_locked();
             };
             // PulseGuide is an asynchronous initiator (ITelescopeV4): the axis
@@ -2162,12 +2177,20 @@ public:
             // drive rate. Give the drive-rate restore the same retried care
             // as the end-of-pulse stop (#249 review).
             bool ra_live_write_sent = false;
+            // A later stop of this body that lands ends what an earlier one left (#4328). Caller holds mutex_.
+            const auto axis_stopped_locked = [this, ai, &ran_on] {
+                if (ran_on) {
+                    ran_on.reset();
+                    pulse_errors_[ai].clear();
+                    end_pulse_ran_on_locked(ai);
+                }
+            };
             // open-astro#770: Tracking=false landed while a rate check below
             // was sampling RA; the check read the stopped axis as "did not
             // take" and resent ":I"+":J". Stop RA again, unless a reaper owns
             // the axis now. Called with mutex_ held. Same three attempts as
             // the pulse stop below, and the same runaway flag if all fail.
-            auto stop_ra_if_tracking_off_locked = [this, &stopped_by_other]() {
+            auto stop_ra_if_tracking_off_locked = [this, &stopped_by_other, &axis_stopped_locked, &ran_on]() {
                 if (tracking_effectively_on_locked() || !connected_ || stopped_by_other()) {
                     return;
                 }
@@ -2178,6 +2201,7 @@ public:
                         wire().stop_motion(kAxisRa);
                         cmd_axis_rate_deg_s_[0] = 0.0;
                         invalidate_position_cache_locked(false);
+                        axis_stopped_locked();
                         return;
                     } catch (const std::exception& e) {
                         last_error = e.what();
@@ -2186,12 +2210,14 @@ public:
                 ALPACA_LOG_ERROR("SkyWatcher", "Pulse: failed to stop RA after Tracking=false (" +
                                                    std::to_string(kAttempts) +
                                                    " attempts) -- axis may still be moving: " + last_error);
-                manual_axis_slewing_[0] = true;
+                ran_on = note_pulse_ran_on_locked(
+                    0,
+                    "PulseGuide could not stop RA after Tracking=false; the axis may still be moving: " + last_error);
             };
             // Same re-derivation as stop_axis() below, for the same reason:
             // this runs after the pulse, so a SiteLatitude write during it
             // must be honoured rather than the dispatch-time snapshot.
-            auto recover_ra_drive_rate = [this, &ra_live_write_sent, &superseded_locked,
+            auto recover_ra_drive_rate = [this, &ra_live_write_sent, &superseded_locked, &restore_error,
                                           &stop_ra_if_tracking_off_locked]() {
                 if (!ra_live_write_sent) {
                     return;
@@ -2245,6 +2271,9 @@ public:
                                  "the drive-rate restore failed " +
                                      std::to_string(kRestoreAttempts) +
                                      " times: RA may be running at the guide rate: " + last_error);
+                restore_error =
+                    "PulseGuide failed and could not restore the RA drive rate; RA may still run at the guide rate: " +
+                    last_error;
             };
             try {
                 StateLock lock(lock_gate_);
@@ -2366,7 +2395,7 @@ public:
             bool lost_axis = false;
             auto stop_axis = [this, axis, restore_tracking, pulse_restart, &applied_ra_restore_rate,
                               &restore_still_wanted, &restored_by_drive_applier, &stop_ra_if_tracking_off_locked,
-                              &superseded_locked, &lost_axis, &dec_restore]() {
+                              &superseded_locked, &lost_axis, &dec_restore, &axis_stopped_locked]() {
                 restored_by_drive_applier = false;  // a retried stop decides afresh
                 // Every exchange below runs under a lock that first checks the pulse still owns its axis.
                 const auto lost_locked = [&] { return lost_axis = superseded_locked(); };
@@ -2502,6 +2531,7 @@ public:
                     advance_model_anchor_locked();
                     cmd_axis_rate_deg_s_[axis - 1] = 0.0;
                     invalidate_position_cache_locked(false);
+                    axis_stopped_locked();
                     // A Dec pulse pre-empted any DeclinationRate offset
                     // motion: re-apply it so guiding corrections don't
                     // silently cancel comet/satellite tracking.
@@ -2612,12 +2642,20 @@ public:
                                                    " — axis may still be moving (mount runaway risk): " + last_error);
                 end_pulse_locked();
                 if (connected_) {
-                    manual_axis_slewing_[axis - 1] = true;
+                    ran_on = note_pulse_ran_on_locked(ai, "PulseGuide on axis " + std::to_string(ai) +
+                                                              " could not be stopped after " +
+                                                              std::to_string(kStopAttempts) +
+                                                              " attempts; the axis may still be moving: " + last_error);
                 }
             }
         };
+        const auto bounded_body = [this, pulse_body](util::OperationContext& ctx) {
+            std::optional<PulseRunOn> ran_on;
+            pulse_body(ctx, ran_on);
+            if (ran_on) start_pulse_ran_on_limit(*ran_on);
+        };
         try {
-            pulse_ops_[ai].start(pulse_body);
+            pulse_ops_[ai].start(bounded_body);
         } catch (...) {
             // Nothing was dispatched: release the property the dispatch lock
             // published, unless a newer pulse owns it.
@@ -3455,6 +3493,7 @@ public:
         // slew failure -- the client acted on the error, so the next Slewing
         // read must answer normally again.
         clear_last_slew_error_locked();
+        pulse_errors_ = {};
         slew_hold_.clear();
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
@@ -3858,6 +3897,7 @@ private:
         pulse_axis_in_motion_[1] = false;
         set_slewing_cached_false_locked();
         clear_last_slew_error_locked();  // open-astro#575: a reconnect starts clean
+        pulse_errors_ = {};
         slew_hold_.clear();
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
@@ -5788,6 +5828,7 @@ private:
                                             util::StopReason::Superseded);
             }
         }
+        end_pulse_ran_on_locked(0);
         const bool was_tracking = std::exchange(tracking_, true);
         const util::MotionClaim ra = motion_owner_.observe(util::MotionOwner::kPrimaryAxis);
         try {
@@ -5844,6 +5885,7 @@ private:
             // Tracking is off from here, before the wait for Dec: a DeclinationRate write in that wait starts no
             // offset, and a Tracking=true in it is a new start, which nothing below overwrites (open-astro#4048).
             tracking_ = false;
+            end_pulse_ran_on_locked(0);
             restore_tracking_after_slew_ = false;  // a goto still to land must not start it again (#3903)
             // Let the duty worker exit while tracking is off; re-enabling
             // tracking recomputes the duty rates and restarts it. The RA stop
@@ -7166,6 +7208,48 @@ private:
         return move_axis_cap_.arm(axis, move_axis_time_limit());
     }
 
+    // ── A guide pulse that could not stop its axis (#4328) ──
+    // The axis may run on at the guide rate, so it gets what a failed MoveAxis start gets: it reads as jogging and has
+    // a cap. No limit guard starts here. A tracking mount has one, which also stops this axis at a limit. With
+    // tracking off the cap ends the motion first, and start_limit_guard() must not run on a pulse body: its own stop
+    // joins the pulse slot.
+    struct PulseRunOn {
+        util::MoveAxisCap::Ticket cap;
+        std::uint64_t jog = 0;  // jog_serial_ of the axis, as take_over_axis_locked() left it
+    };
+
+    // `axis` 0 RA, 1 Dec. `error` is kept for IsPulseGuiding. Returns the cap to start. Caller holds mutex_, connected.
+    PulseRunOn note_pulse_ran_on_locked(int axis, const std::string& error) {
+        const std::uint64_t jog = take_over_axis_locked(axis);
+        manual_axis_slewing_[axis] = true;
+        pulse_ran_on_jog_[axis] = jog;
+        pulse_errors_[axis] = error;
+        return {move_axis_cap_.arm(axis, move_axis_time_limit()), jog};
+    }
+
+    // True while `axis` still counts as moving from a pulse that could not stop it, and no newer command has it.
+    bool pulse_ran_on_locked(int axis) const {
+        return manual_axis_slewing_[axis] && pulse_ran_on_jog_[axis] == jog_serial_[axis];
+    }
+
+    // The board answered a newer command that stopped the axis or gave it a rate of its own (a Tracking write, or a
+    // later stop of the same pulse), so the cap must not stop it.
+    void end_pulse_ran_on_locked(int axis) {
+        if (pulse_ran_on_locked(axis)) {
+            take_over_axis_locked(axis);
+            manual_axis_slewing_[axis] = false;
+        }
+    }
+
+    // With no driver lock held. A cap that cannot start stops the axis at once; it logs, since no caller waits.
+    void start_pulse_ran_on_limit(const PulseRunOn& ran_on) {
+        try {
+            start_move_axis_cap(ran_on.cap, ran_on.jog);
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN("SkyWatcher", std::string("After a failed pulse stop: ") + e.what());
+        }
+    }
+
     // What ends a jog that nobody stops: its cap, then the limit guard. With no driver lock held (decision 0006 rule
     // 4). The cap first: a guard that cannot start may fail to stop the axis. A cap that cannot start stops the axis
     // and throws, and a jog that this stop does not end still gets the guard (#3921).
@@ -7299,10 +7383,14 @@ private:
         if (!move_axis_cap_owns_locked(axis, owner, ctx)) {
             return;
         }
-        last_slew_error_ = text;
+        // #4328: no MoveAxis ran after a pulse that could not stop its axis, and IsPulseGuiding already raises why the
+        // axis ran on. A stop that is verified adds nothing to that.
+        if (outcome == util::MoveAxisCap::Outcome::StopFailed || !pulse_ran_on_locked(axis)) {
+            last_slew_error_ = text;
+        }
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
-            ALPACA_LOG_WARN("SkyWatcher", last_slew_error_);
+            ALPACA_LOG_WARN("SkyWatcher", text);
             return;
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
@@ -7313,7 +7401,7 @@ private:
         manual_axis_slewing_[axis] = false;
         note_ra_left_stopped_locked(axis);
         invalidate_position_cache_locked(false);
-        ALPACA_LOG_INFO("SkyWatcher", last_slew_error_);
+        ALPACA_LOG_INFO("SkyWatcher", text);
     }
 
     // The axes AbortSlew leaves at rest: RA unless it restored tracking, Dec unless that restore restarted a
@@ -7480,9 +7568,9 @@ private:
         duty_.cancel();
         run_slots_cancelled_hook();
         slew_.cancel_all_and_join();
-        move_axis_cap_.join();
         pulse_ops_[0].cancel_all_and_join();
         pulse_ops_[1].cancel_all_and_join();
+        move_axis_cap_.join();  // after the pulses: one whose stop failed starts a cap on its way out (#4328)
         stop_ops_[0].cancel_all_and_join();
         stop_ops_[1].cancel_all_and_join();
         rate_verify_.cancel_all_and_join();
@@ -8470,6 +8558,11 @@ private:
     // Incremented per pulse, per axis, under mutex_, so a task can tell
     // whether it has been superseded before clearing its axis's pulse state.
     std::uint64_t pulse_seq_[2] = {0, 0};
+    // #4328: per axis (0 RA, 1 Dec), why the last pulse could not stop its axis, else empty. IsPulseGuiding raises it
+    // until the next PulseGuide on that axis is accepted, both stops of an AbortSlew are answered, or a disconnect or
+    // connect. Nothing else ends it, a stop that MoveAxis(axis, 0) or the time limit has verified included. mutex_.
+    std::array<std::string, 2> pulse_errors_;
+    std::uint64_t pulse_ran_on_jog_[2] = {0, 0};  // pulse_ran_on_locked(), mutex_
     mutable std::array<util::HoldWindow, 2> pulse_hold_;
 
     mutable bool parking_ = false;
