@@ -613,15 +613,16 @@ test('editing a SVBONY camera keeps its serial until the index changes', async (
     const { inputs, submit, captureCameraEdit } = require('./catalog_submit_form.js');
     const descriptor = catalog.find(d => d.vendor === 'svbony' && d.deviceType === 'camera');
     const { fields, elements } = inputs(descriptor, 'defaults', {});
-    for (const vendor of ['svbony', 'ioptron', 'qhy', 'gphoto', 'touptek', 'altair']) {
+    for (const vendor of ['svbony', 'ioptron', 'qhy', 'gphoto', 'touptek', 'altair', 'zwo']) {
         const camera = catalog.find(d => d.vendor === vendor && d.deviceType === 'camera');
         for (const cameraIndex of [-1, 2 ** 53]) {
             const editing = { editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3',
                 cameraEdit: captureCameraEdit('camera', vendor, { cameraIndex }, camera) };
-            for (const value of ['', '0']) {
+            const manual = { zwoCameraPicker: { read: () => ({ manual: true }) }, zwoCameraIdentityFields: () => ({}) };
+            for (const value of ['', '0', '1e10', '0.1e1']) {
                 const control = inputs(camera, 'defaults', { cameraIndex: value });
-                const payload = await submit(control.fields, control.elements, {}, editing);
-                assert.equal(payload.cameraIndex, value === '' ? undefined : 0, vendor);
+                const payload = await submit(control.fields, control.elements, manual, editing);
+                assert.equal(payload.cameraIndex, value === '' ? undefined : Number(value), vendor);
                 assert.equal(payload.replaces.cameraIndex, cameraIndex, vendor);
             }
         }
