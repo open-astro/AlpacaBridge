@@ -645,6 +645,45 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_PEGASUSASTRO
+    {
+        // case: pegasusastro rotator serial port survives the config round-trip
+        // pegasusastro / rotator — connectionType and portPath persist through
+        // sanitize_device_config, and the factory builds the driver with no hardware.
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "pegasusastro"},
+                                           {"deviceType", "rotator"},
+                                           {"deviceNumber", 9781},
+                                           {"connectionType", "serial"},
+                                           {"portPath", "/dev/ttyACM3"}},
+                                          "Rotator", 9781);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("connectionType", "") == "serial");
+        EXPECT(cfg.value("portPath", "") == "/dev/ttyACM3");
+        const auto name = route_request(router, "GET", "/api/v1/rotator/9781/name");
+        EXPECT(name.status_code() == 200);
+        EXPECT(nlohmann::json::parse(name.body(), nullptr, false).value("Value", "") ==
+               "Pegasus Astro Falcon Rotator v2");
+        remove_device(router, "pegasusastro", "rotator", 9781);
+    }
+    {
+        // case: pegasusastro rotator rotatorIndex survives the config round-trip
+        // pegasusastro / rotator, auto-detect form: the by-index factory scans at
+        // connect, so the entry registers with no rotator attached and rotatorIndex survives.
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "pegasusastro"},
+                                           {"deviceType", "rotator"},
+                                           {"deviceNumber", 9782},
+                                           {"connectionType", "auto"},
+                                           {"rotatorIndex", 2}},
+                                          "Rotator", 9782);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("connectionType", "") == "auto");
+        EXPECT(cfg.value("rotatorIndex", -1) == 2);
+        remove_device(router, "pegasusastro", "rotator", 9782);
+    }
+#endif
+
 #ifdef ALPACACORE_ENABLE_ASTROASIS
     {
         // astroasis / focuser — explicit hidPath persists through
@@ -753,6 +792,26 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+    {
+        // case: openmeteo observingconditions settings survive the config round-trip
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "openmeteo"},
+                                           {"deviceType", "observingconditions"},
+                                           {"deviceNumber", 9963},
+                                           {"latitude", -23.5},
+                                           {"longitude", 11.25},
+                                           {"pollIntervalSeconds", 900},
+                                           {"timeoutMs", 2500}},
+                                          "ObservingConditions", 9963);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("latitude", 0.0) == -23.5);
+        EXPECT(cfg.value("longitude", 0.0) == 11.25);
+        EXPECT(cfg.value("pollIntervalSeconds", -1) == 900);
+        EXPECT(cfg.value("timeoutMs", -1) == 2500);
+        remove_device(router, "openmeteo", "observingconditions", 9963);
+    }
+#endif
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
     {
         // case: openweather observingconditions settings survive the config round-trip (issue #3916)

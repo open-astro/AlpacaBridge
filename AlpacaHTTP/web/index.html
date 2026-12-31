@@ -177,9 +177,11 @@
                         <option value="iguider">iOptron iGuider</option>
                         <option value="ifr">iOptron iFR</option>
                         <option value="jackery">Jackery</option>
+                        <option value="pegasusastro">Pegasus Astro</option>
                         <option value="playerone">Player One</option>
                         <option value="primalucelab">PrimaLuceLab</option>
                         <option value="onstep">OnStep</option>
+                        <option value="openmeteo">Open-Meteo</option>
                         <option value="openweather">OpenWeather</option>
                         <option value="qhy">QHY</option>
                         <option value="rainbowastro">Rainbow Astro</option>
@@ -233,6 +235,35 @@
                         <label for="deepskydad-port-path">Serial Port:</label>
                         <input type="text" id="deepskydad-port-path" name="deepskydadPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="trim" data-config-blank="default">
                         <small>The panel appears as /dev/ttyACM0 (or a /dev/serial/by-id/... path).</small>
+                    </div>
+                </div>
+
+                <!-- Pegasus Astro Falcon Rotator v2 -->
+                <div id="pegasusastro-config" data-vendor="pegasusastro" data-device-type="rotator" class="vendor-config" style="display: none;">
+                    <h3>Pegasus Astro Falcon Rotator v2</h3>
+                    <p><small>M68 rotator on its USB-C port, which also powers it. The rotator keeps its own 220 degree cable
+                       limit, so a move can go the long way round and take several minutes. Reverse and Sync are stored
+                       here and survive a restart; the rotator's own settings are never changed. Close Pegasus Astro's
+                       software before you connect.</small></p>
+
+                    <div class="form-group">
+                        <label for="pegasusastro-connection-type">Connection Type:</label>
+                        <select id="pegasusastro-connection-type" name="pegasusastroConnectionType" data-config-key="connectionType" data-config-save="dom" data-config-blank="default">
+                            <option value="auto" selected>Auto-detect (recommended)</option>
+                            <option value="serial">Serial (USB) - manual port</option>
+                        </select>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="pegasusastro-rotator-index">Rotator Index:</label>
+                        <input type="number" id="pegasusastro-rotator-index" name="pegasusastroRotatorIndex" data-config-key="rotatorIndex" value="0" min="0" data-config-save="manual">
+                        <small>0-based index if several rotators are detected. Usually 0.</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="pegasusastro-port-path">Serial Port:</label>
+                        <input type="text" id="pegasusastro-port-path" name="pegasusastroPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="trim" data-config-blank="default">
+                        <small>The rotator appears as /dev/ttyACM0 (or a /dev/serial/by-id/... path).</small>
                     </div>
                 </div>
 
@@ -2427,6 +2458,34 @@
                     </div>
                 </div>
 
+                <!-- Open-Meteo ObservingConditions Configuration -->
+                <div id="openmeteo-config" data-vendor="openmeteo" data-device-type="observingconditions" class="vendor-config" style="display: none;">
+                    <h3>Open-Meteo Observing Conditions</h3>
+
+                    <p><small>Free weather for any place, with no key. The values come from weather models, not from a
+                       sensor at your site. The bridge sends the coordinates below to open-meteo.com. Free for
+                       non-commercial use. Weather data by
+                       <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0).</small></p>
+
+                    <div class="form-group">
+                        <label for="openmeteo-latitude">Latitude (degrees, north positive):</label>
+                        <input type="number" id="openmeteo-latitude" name="openmeteoLatitude" data-config-key="latitude" value="0" min="-90" max="90" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="openmeteo-longitude">Longitude (degrees, east positive):</label>
+                        <input type="number" id="openmeteo-longitude" name="openmeteoLongitude" data-config-key="longitude" value="0" min="-180" max="180" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="openmeteo-poll-interval">Poll Interval (seconds):</label>
+                        <input type="number" id="openmeteo-poll-interval" name="openmeteoPollIntervalSeconds" data-config-key="pollIntervalSeconds" value="600" min="120" max="3600" data-config-blank="omit">
+                        <small>The values change every 15 minutes at most.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="openmeteo-timeout">HTTP Timeout (ms):</label>
+                        <input type="number" id="openmeteo-timeout" name="openmeteoTimeoutMs" data-config-key="timeoutMs" value="5000" min="1" max="60000" data-config-blank="omit">
+                    </div>
+                </div>
+
                 <!-- OpenWeather ObservingConditions Configuration (issue #3195) -->
                 <div id="openweather-config" data-vendor="openweather" data-device-type="observingconditions" class="vendor-config" style="display: none;">
                     <h3>OpenWeather Observing Conditions</h3>
@@ -2976,7 +3035,7 @@
                 </div>
 
                 <!-- WandererAstro Configuration: WandererCover V4 (CoverCalibrator) and
-                     WandererRotator Mini (Rotator) share one vendor block, with the
+                     WandererRotator (Rotator) share one vendor block, with the
                      relevant sub-section shown based on Device Type (same pattern as
                      the Gemini focuser/flat-panel config). -->
                 <div id="wandererastro-config" data-vendor="wandererastro" class="vendor-config" style="display: none;">
@@ -3017,8 +3076,8 @@
                     </div>
 
                     <div id="wandererastro-rotator-fields" data-device-type="rotator" style="display: none;">
-                        <h3>WandererAstro WandererRotator Mini</h3>
-                        <p><small>Worm-drive camera rotator (Mini V1/V2). USB serial for control; the motor
+                        <h3>WandererAstro WandererRotator Mini / Lite V2</h3>
+                        <p><small>Worm-drive camera rotator (Mini V1/V2, Lite V2). USB serial for control; the motor
                            needs the separate DC power input connected.</small></p>
 
                         <div class="form-group">

@@ -117,10 +117,11 @@ See the [Development Guide](development.md) for step-by-step implementation.
 | Celestron | Telescope (NexStar hand controller; CGX/CGX-L direct USB AUX), Focuser (focus motor on its own USB port) | Protocol wrapper | Production (CGX-L direct USB untested) |
 | OnStep | Telescope (generic DIY/retrofit mounts), Focuser (OnStepX focusers 1-6), Rotator (OnStepX), Switch (OnStepX auxiliary features), each sharing the controller's one link with the telescope | Protocol wrapper | Production |
 | Losmandy Gemini | Focuser, CoverCalibrator (Astro Flat Panel Cover Lite, Astro Automatic FlatPanel v2, Motorized Flat Panel V3), Switch (Power & Data Hubs Advanced 3) | Protocol wrapper | Production |
-| WandererAstro | CoverCalibrator (WandererCover V4), Rotator (WandererRotator Mini V1/V2), FilterWheel (SFW50/SFW50S/SFW36S), Switch (WandererBox Pro V3) | Protocol wrapper | Production |
+| WandererAstro | CoverCalibrator (WandererCover V4), Rotator (WandererRotator Mini V1/V2, Lite V2), FilterWheel (SFW50/SFW50S/SFW36S), Switch (WandererBox Pro V3) | Protocol wrapper | Production |
 | Astroasis | Focuser (Oasis Focuser) | Protocol wrapper | Production |
 | Jackery | SafetyMonitor (battery charge threshold), Switch (read-only power station gauges), both sharing one Bluetooth LE session (Explorer 1000 v2) | Protocol wrapper (BlueZ over the system D-Bus) | Production |
 | WeeWX | ObservingConditions | HTTP client | Production |
+| Open-Meteo | ObservingConditions | HTTP client | Production |
 | OpenWeather | ObservingConditions | HTTP client | Production |
 | Allsky camera (`allsky`) | ObservingConditions (CloudCover from the star count in the camera's published image) | HTTP client, JPEG decoder (stb_image) | In development |
 | Remote Alpaca (`remotealpaca`) | ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera of an upstream Alpaca server, served as proxied devices | Upstream Alpaca client over `util::HttpClient` | In development (fake evidence only) |
@@ -254,7 +255,7 @@ AlpacaBridge/
 |   |   |   +- zwo/ qhy/ ioptron/    # One directory per vendor
 |   |   |   +- synscan/ celestron/
 |   |   |   +- playerone/ svbony/ touptek/ altair/
-|   |   |   +- gemini/ wandererastro/ weewx/ openweather/ allsky/ bisque/
+|   |   |   +- gemini/ wandererastro/ weewx/ openweather/ openmeteo/ allsky/ bisque/
 |   |   |   +- gphoto/                # libgphoto2 tarball is under external/libgphoto2; libraw is a system package
 |   |   +- management/               # Device registry
 |   +- external/                      # Vendor SDKs and protocol docs

@@ -689,6 +689,7 @@ a Sync, `Position` equals `MechanicalPosition` on each of them.
 | iOptron iFR | the physical angle; Reverse does not change it | 360 - `MechanicalPosition` | the firmware |
 | WandererAstro | the mirrored angle | equal to `MechanicalPosition` | the driver |
 | PrimaLuceLab ARCO | the mirrored angle | equal to `MechanicalPosition` | the driver |
+| Pegasus Astro Falcon v2 | the mirrored angle | equal to `MechanicalPosition` | the driver |
 | OnStep | the mirrored angle | equal to `MechanicalPosition` | the driver |
 | remotealpaca | the value of the upstream server | the value of the upstream server | the upstream server |
 
@@ -697,7 +698,7 @@ a Sync, `Position` equals `MechanicalPosition` on each of them.
   thus turns a ZWO CAA or an iFR to a different physical angle than a rotator that mirrors.
 - ASCOM says that `Position` equals `MechanicalPosition` until the first Sync. With Reverse on, ZWO CAA and iFR
   do not agree with that text. This is the accepted difference, not a defect to correct.
-- WandererAstro mirrors relative to the unit's own reverse flag. A unit whose flag is on reads `Reverse` true
+- WandererAstro and Pegasus Astro mirror relative to the unit's own reverse flag. A unit whose flag is on reads `Reverse` true
   and its angle is not mirrored; there, Reverse off gives the mirrored angle.
 - A new rotator driver adds its row to this table.
 

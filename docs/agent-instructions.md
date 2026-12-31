@@ -47,11 +47,13 @@ These hold the cross-vendor rules. Read every one the task touches.
 | Bisque, Paramount, TheSkyX | [Bisque](../.github/instructions/bisque.instructions.md) |
 | Astroasis Oasis | [Astroasis](../.github/instructions/astroasis.instructions.md) |
 | Deep Sky Dad FP1/FP2 flat panels | [Deep Sky Dad](../.github/instructions/deepskydad.instructions.md) |
+| Pegasus Astro Falcon Rotator v2 | [Pegasus Astro](../.github/instructions/pegasusastro.instructions.md) |
 | PrimaLuceLab ESATTO, SESTO SENSO 3 focusers, the ARCO rotator, the ALTO cover motor and the GIOTTO flat panel | [PrimaLuceLab](../.github/instructions/primalucelab.instructions.md) |
 | Gemini focuser, covers, flat panels, PDH | [Gemini](../.github/instructions/gemini.instructions.md) |
 | Jackery Explorer power stations over Bluetooth LE (BlueZ) | [Jackery](../.github/instructions/jackery.instructions.md) |
 | WandererAstro covers, rotators, SFW wheels, boxes | [WandererAstro](../.github/instructions/wandererastro.instructions.md) |
 | WeeWX weather integration | [WeeWX](../.github/instructions/weewx.instructions.md) |
+| Open-Meteo weather service | [Open-Meteo](../.github/instructions/openmeteo.instructions.md) |
 | OpenWeather weather service | [OpenWeather](../.github/instructions/openweather.instructions.md) |
 | Allsky camera cloud cover (star count in the published allsky image) | [Allsky](../.github/instructions/allsky.instructions.md) |
 | Conditions safety monitor (rules over the bridge's ObservingConditions devices) | [Conditions](../.github/instructions/conditions.instructions.md) |

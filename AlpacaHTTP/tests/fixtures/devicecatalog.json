@@ -406,6 +406,19 @@
     ]
   },
   {
+    "vendor": "openmeteo",
+    "deviceType": "observingconditions",
+    "displayName": "Open-Meteo Observing Conditions",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_OPENMETEO",
+    "fields": [
+      {"key": "latitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -90.0, "max": 90.0}},
+      {"key": "longitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -180.0, "max": 180.0}},
+      {"key": "pollIntervalSeconds", "type": "int", "default": 600, "required": false, "secret": false, "role": "Plain", "range": {"min": 120, "max": 3600}},
+      {"key": "timeoutMs", "type": "int", "default": 5000, "required": false, "secret": false, "role": "Plain", "range": {"min": 1, "max": 60000}}
+    ]
+  },
+  {
     "vendor": "openweather",
     "deviceType": "observingconditions",
     "displayName": "OpenWeather Observing Conditions",
@@ -417,6 +430,18 @@
       {"key": "longitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -180.0, "max": 180.0}},
       {"key": "pollIntervalSeconds", "type": "int", "default": 600, "required": false, "secret": false, "role": "Plain", "range": {"min": 120, "max": 3600}},
       {"key": "timeoutMs", "type": "int", "default": 5000, "required": false, "secret": false, "role": "Plain", "range": {"min": 1, "max": 60000}}
+    ]
+  },
+  {
+    "vendor": "pegasusastro",
+    "deviceType": "rotator",
+    "displayName": "Pegasus Astro Falcon Rotator v2",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_PEGASUSASTRO",
+    "fields": [
+      {"key": "connectionType", "type": "string", "default": "auto", "required": false, "secret": false, "role": "Discriminator"},
+      {"key": "portPath", "type": "string", "default": "", "required": false, "secret": false, "role": "PortPath", "appliesWhen": {"key": "connectionType", "value": "serial"}},
+      {"key": "rotatorIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"}
     ]
   },
   {

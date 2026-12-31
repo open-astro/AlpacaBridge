@@ -703,7 +703,7 @@ function deviceReach(device) {
     const config = (device && (device.Config || device.config)) || {};
     const vendor = String((device && device.Vendor) || config.vendor || '').toLowerCase();
     if (vendor === 'jackery') return 'bluetooth';
-    if (vendor === 'openweather') return 'internet';
+    if (vendor === 'openweather' || vendor === 'openmeteo') return 'internet';
     if (config.connectionType) return config.connectionType === 'network' ? 'network' : 'cable';
     return ['host', 'upstreamHost', 'weewxUrl', 'imageUrl'].some(key => config[key]) ? 'network' : 'cable';
 }

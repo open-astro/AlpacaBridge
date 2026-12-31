@@ -35,6 +35,7 @@ Symbol: `scan_serial_ports`
 | SVBONY SV242 |  | `AlpacaCore/src/vendors/svbony/svbony_sv242_protocol_wrapper.cpp` | adopted |  |  |
 | Celestron dew heater |  | `AlpacaCore/src/vendors/celestron/celestron_dew_heater_scan.cpp` | adopted | #3580 |  |
 | Deep Sky Dad flat panel |  | `AlpacaCore/src/vendors/deepskydad/deepskydad_flatpanel_protocol_wrapper.cpp` | adopted | #3580 |  |
+| Pegasus Astro Falcon Rotator v2 |  | `AlpacaCore/src/vendors/pegasusastro/pegasusastro_falcon_protocol_wrapper.cpp` | adopted |  |  |
 | Celestron NexStar |  | `AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp` | adopted | #3580 |  |
 | SynScan |  | `AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp` | adopted | #3580 |  |
 | OnStep |  | `AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp` | adopted | #3580 |  |

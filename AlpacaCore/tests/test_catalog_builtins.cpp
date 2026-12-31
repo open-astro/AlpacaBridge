@@ -377,6 +377,7 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the WeeWX observin
 
 namespace {
 
+const DeviceKey kOpenMeteoKey{"openmeteo", DeviceType::ObservingConditions};
 const DeviceKey kOpenWeatherKey{"openweather", DeviceType::ObservingConditions};
 
 }  // namespace
@@ -406,12 +407,12 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the OpenWeather 
 
     DeviceConfig good;
     good.set("apiKey", std::string{"0123456789abcdef"});
-    good.set("latitude", 48.07);
-    good.set("longitude", 11.62);
+    good.set("latitude", 52.52);
+    good.set("longitude", 13.405);
     CHECK_FALSE(catalog.normalize(kOpenWeatherKey, good, Source::Api).rejection.has_value());
 
     DeviceConfig no_key;
-    no_key.set("latitude", 48.07);
+    no_key.set("latitude", 52.52);
     CHECK(catalog.normalize(kOpenWeatherKey, no_key, Source::Api).rejection.has_value());
 
     for (const auto& [key, value] :
@@ -447,13 +448,13 @@ TEST_CASE(
     CHECK(v->available);
     DeviceConfig config;
     config.set("apiKey", std::string{"0123456789abcdef"});
-    config.set("latitude", 48.07);
-    config.set("longitude", 11.62);
+    config.set("latitude", 52.52);
+    config.set("longitude", 13.405);
     const auto driver =
         catalog.create(kOpenWeatherKey, catalog.normalize(kOpenWeatherKey, config, Source::Api).config, 4);
     REQUIRE(driver);
     CHECK(driver->get_device_number() == 4);
-    CHECK(driver->get_description() == "OpenWeather current weather at 48.0700, 11.6200");
+    CHECK(driver->get_description() == "OpenWeather current weather at 52.5200, 13.4050");
 
     config.set("apiKey", std::string{});
     try {
@@ -6816,4 +6817,64 @@ TEST_CASE("Builtin catalog - the factory injects the saved MoveAxis cap and sync
     }
 #endif
     (void)make;
+}
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the Open-Meteo observing conditions in every build",
+          "[catalog][openmeteo][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kOpenMeteoKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Open-Meteo Observing Conditions");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_OPENMETEO");
+    CHECK_FALSE(v->available);
+    REQUIRE(v->fields.size() == 4);
+    CHECK(std::string_view(v->fields[0].key) == "latitude");
+    CHECK(std::string_view(v->fields[1].key) == "longitude");
+    CHECK(std::string_view(v->fields[2].key) == "pollIntervalSeconds");
+    CHECK(std::string_view(v->fields[3].key) == "timeoutMs");
+    for (const FieldRef& f : v->fields) {
+        INFO(f.key);
+        CHECK(f.role == Role::Plain);
+        CHECK_FALSE(f.required);
+    }
+
+    DeviceConfig good;
+    good.set("latitude", 52.52);
+    good.set("longitude", 13.405);
+    CHECK_FALSE(catalog.normalize(kOpenMeteoKey, good, Source::Api).rejection.has_value());
+    for (const auto& [key, value] :
+         std::vector<std::pair<const char*, ConfigValue>>{{"latitude", 90.5},
+                                                          {"longitude", -180.5},
+                                                          {"pollIntervalSeconds", std::int64_t{60}},
+                                                          {"timeoutMs", std::int64_t{60001}}}) {
+        INFO(key);
+        DeviceConfig bad = good;
+        bad.set(key, value);
+        CHECK(catalog.normalize(kOpenMeteoKey, bad, Source::Api).rejection.has_value());
+    }
+}
+
+TEST_CASE(
+    "Builtin catalog - register_builtin_factories makes the Open-Meteo observing conditions available only "
+    "when built",
+    "[catalog][openmeteo][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kOpenMeteoKey);
+    REQUIRE(v != nullptr);
+#ifdef ALPACACORE_ENABLE_OPENMETEO
+    CHECK(v->available);
+    DeviceConfig config;
+    config.set("latitude", 52.52);
+    config.set("longitude", 13.405);
+    const auto driver = catalog.create(kOpenMeteoKey, catalog.normalize(kOpenMeteoKey, config, Source::Api).config, 4);
+    REQUIRE(driver);
+    CHECK(driver->get_device_number() == 4);
+    CHECK(driver->get_description() == "Open-Meteo current weather at 52.5200, 13.4050");
+#else
+    CHECK_FALSE(v->available);
+    CHECK_THROWS_AS(catalog.create(kOpenMeteoKey, DeviceConfig{}, 0), std::runtime_error);
+#endif
 }

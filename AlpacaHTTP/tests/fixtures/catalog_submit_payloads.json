@@ -129,9 +129,18 @@
     "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "onstep", "connectionType": "serial", "portPath": "  Example  ", "baudRate": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
     "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "onstep", "connectionType": "network", "host": "Example", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5}
   },
+  "openmeteo/observingconditions": {
+    "defaults": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "openmeteo", "connectionType": null, "latitude": 0, "longitude": 0, "pollIntervalSeconds": 600, "timeoutMs": 5000},
+    "filled": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "openmeteo", "connectionType": null, "latitude": 27.5, "longitude": 27.5, "pollIntervalSeconds": 27.5, "timeoutMs": 27.5}
+  },
   "openweather/observingconditions": {
     "defaults": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "openweather", "connectionType": null, "apiKey": "", "latitude": 0, "longitude": 0, "pollIntervalSeconds": 600, "timeoutMs": 5000},
     "filled": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "openweather", "connectionType": null, "apiKey": "  Example  ", "latitude": 27.5, "longitude": 27.5, "pollIntervalSeconds": 27.5, "timeoutMs": 27.5}
+  },
+  "pegasusastro/rotator": {
+    "defaults": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "pegasusastro", "connectionType": "auto", "rotatorIndex": 0},
+    "filled": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "pegasusastro", "connectionType": "auto", "rotatorIndex": 27.5},
+    "connectionType=serial": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "pegasusastro", "connectionType": "serial", "portPath": "Example"}
   },
   "playerone/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "cameraIndex": 0},

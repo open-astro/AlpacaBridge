@@ -370,6 +370,60 @@ TEST_CASE("Rainbow Astro Telescope Driver - a tick asked to stop mid-way publish
     CHECK(d.get_connected());
 }
 
+// #3371: the same after each other exchange of a tick that asks everything (tick 10 on an RST). The poll is asked to
+// stop while the reply is held, so the tick ends there at every run, not where the scheduler happens to cut it.
+// Falsified by: rainbowastro_telescope_driver.cpp sample_locked() without the between() after the named exchange (the
+// next command goes out).
+TEST_CASE("Rainbow Astro Telescope Driver - a tick asked to stop ends after the exchange it is in (#3371)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    const std::string last =
+        GENERATE(":GR#", ":GD#", ":CL#", ":AT#", ":GA#", ":GZ#", ":CY#", ":Ct?#", ":GH#", ":GY#", ":CP#", ":Cv#");
+    CAPTURE(last);
+    Rig rig;
+    rig.replace_driver(rig.mount.connection_info(5000));  // longer than the reply is held
+    TelescopeDriver& d = rig.d();
+    rig.connect();
+    for (int tick = 1; tick < 10; ++tick) {
+        rig.clock.advance(1s);
+        REQUIRE(rig.clock.wait_for_woken_settled(5s));
+    }
+    REQUIRE(rig.mount.count(":GY#") == 0);  // the next tick is the first one with the diagnostics
+    const int before = rig.mount.count(last);
+    rig.mount.hold_reply(last);
+    rig.clock.advance(1s);
+    REQUIRE(rig.sent(last, before + 1));
+    rainbow::seams_for_testing(d).status_poll_stopping.set([&] { rig.mount.release_held(); });
+    rainbow::set_status_poll_paused_for_testing(d, true);  // joins the tick
+    rainbow::seams_for_testing(d).status_poll_stopping.set({});
+    CHECK(rig.mount.commands().back() == last);
+    CHECK(d.get_connected());
+}
+
+// #3371: Altitude and Azimuth are one reading. A tick that got only one of them keeps the last pair.
+// Falsified by: rainbowastro_telescope_driver.cpp sample_locked() reading `altitude || azimuth` for `altitude &&
+// azimuth` (the missing optional is read), or publishing the half that answered.
+TEST_CASE("Rainbow Astro Telescope Driver - a tick with half an Alt/Az reading keeps the last pair (#3371)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    const std::string missing = GENERATE(":GA#", ":GZ#");
+    CAPTURE(missing);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    REQUIRE(connect_paused_error(rig).empty());
+    rig.poll(2);
+    const double altitude = d.get_altitude();
+    const double azimuth = d.get_azimuth();
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 2.0, 24.0), -20.0);
+    rig.mount.go_silent(missing, 1);
+    rig.poll(4);
+    CHECK(d.get_altitude() == altitude);
+    CHECK(d.get_azimuth() == azimuth);
+    rig.poll(6);
+    CHECK(d.get_altitude() != altitude);
+    CHECK(d.get_azimuth() != azimuth);
+}
+
 // ── Client writes ───────────────────────────────────────────────────────────────────────────────────────────────
 
 // Falsified by: rainbowastro_telescope_driver.cpp set_tracking() or set_tracking_rate() reporting success for a send
@@ -2168,6 +2222,11 @@ TEST_CASE("Rainbow Astro Telescope Driver - the relink stop and preset restore a
         CHECK(contains(reconnect_error(rig), "Failed to connect to Rainbow Astro mount: "));
         CHECK(rig.sent(":Q#", 2));
     }
+    SECTION("one :CL# of the check gets no reply: the next one answers (#3371)") {
+        rig.mount.go_silent(":CL#", 1);
+        CHECK(reconnect_error(rig).empty());
+        CHECK(d.get_connected());
+    }
     SECTION("the preset restore does not go out") {
         FailingSends failing(":Cu1=", 1);
         CHECK(contains(reconnect_error(rig), "could not restore a speed preset"));
@@ -2718,4 +2777,181 @@ TEST_CASE("Rainbow Astro Telescope Driver - an Alt/Az slew's deadline comes from
           "SlewToAltAzAsync failed: the slew did not end within " + std::to_string(seconds) +
               " s; the driver stopped the mount");
     CHECK(rig.mount.protocol_violations().empty());
+}
+
+// #3371: the stop check of a GOTO past its deadline read :CL#, and an AbortSlew, a Disconnect or a lost link ends the
+// motion before the check reads the position: the body sends nothing more.
+// Falsified by: rainbowastro_telescope_driver.cpp read_motion_position() without the owns_motion_locked() check (the
+// body asks :GR# for a motion that is no longer its own).
+TEST_CASE("Rainbow Astro Telescope Driver - a GOTO's stop check ends once the motion is not its own (#3371)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    enum class Ends : std::uint8_t { AbortSlew, Disconnect, LostLink };
+    const auto by = GENERATE(Ends::AbortSlew, Ends::Disconnect, Ends::LostLink);
+    CAPTURE(by);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -50.0);
+    rig.mount.set_goto_start_delay(600s);  // the GOTO never starts, so the driver stops it
+    REQUIRE(connect_paused_error(rig).empty());
+    std::atomic<bool> taken{false};
+    std::atomic<int> asked{-1};
+    std::thread closer;
+    rainbow::seams_for_testing(d).motion.set([&](const char* where) {
+        if (std::string_view(where) != "driver_stop_read_position" || taken.exchange(true)) return;
+        if (by == Ends::LostLink) {
+            (void)rig.mount.drop_link();
+            (void)alpacacore::test::wait_until([&] { return !rainbow::poll_status_tick_for_testing(d, 1); });
+        } else if (by == Ends::Disconnect) {
+            closer = std::thread([&] { d.set_connected(false); });
+            (void)alpacacore::test::wait_until([&] { return !d.get_connected(); });
+        } else {
+            d.abort_slew();
+        }
+        asked = rig.mount.count(":GR#");
+    });
+    start_motion(rig, Motion::Goto);
+    REQUIRE(step_parked(rig, [&] { return asked.load() >= 0; }, 250ms));
+    if (closer.joinable()) closer.join();
+    rig.slots.wait_parked(rig.clock, 5s);  // the body has returned; a stop check of AbortSlew waits on the clock
+    rainbow::seams_for_testing(d).motion.set({});
+    CHECK(rig.mount.count(":GR#") == asked.load());
+    CHECK(d.get_connected() == (by == Ends::AbortSlew));
+    if (by == Ends::AbortSlew) {
+        REQUIRE(step_parked(rig, [&] { return !d.get_slewing(); }));  // no "never started" failure is kept
+    }
+}
+
+// #3371: a :CL# with no reply says nothing about the motion. One is passed over; when none answers, the stop is not
+// verified.
+// Falsified by: rainbowastro_telescope_driver.cpp read_slewing_locked() returning false for a :CL# with no reply (the
+// stop reads as verified, and Slewing raises nothing).
+TEST_CASE("Rainbow Astro Telescope Driver - a stop check takes no answer from a silent :CL# (#3371)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    const int silent = GENERATE(1, -1);
+    CAPTURE(silent);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    REQUIRE(connect_paused_error(rig).empty());
+    start_motion(rig, Motion::Goto);
+    REQUIRE(step_parked(rig, [&] { return rig.mount.goto_active(); }));
+    rig.slots.wait_parked(rig.clock, 5s);
+    rig.mount.go_silent(":CL#", silent);
+    d.abort_slew();
+    if (silent == 1) {
+        REQUIRE(step_parked(rig, [&] { return !d.get_slewing(); }));
+    } else {
+        REQUIRE(step_parked(rig, [&] { return throws([&] { return d.get_slewing(); }); }));
+    }
+    CHECK(d.get_connected());
+}
+
+// #3371: IsPulseGuiding stays true until the turn-off went out, also when the pulse's hold is over before the body
+// gets there.
+// Falsified by: rainbowastro_telescope_driver.cpp get_is_pulse_guiding() without pulse_slot_[0].running() (East) or
+// pulse_slot_[1].running() (North).
+TEST_CASE("Rainbow Astro Telescope Driver - IsPulseGuiding waits for a late turn-off (#3371)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    const int direction = GENERATE(0, 2);
+    CAPTURE(direction);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    REQUIRE(connect_paused_error(rig).empty());
+    std::atomic<bool> held{false};
+    std::atomic<bool> go{false};
+    rainbow::seams_for_testing(d).motion.set([&](const char* where) {
+        if (std::string_view(where) != "pulse_before_turn_off") return;
+        held = true;
+        (void)alpacacore::test::wait_until([&] { return go.load(); });
+    });
+    d.pulse_guide(direction, 500);
+    REQUIRE(step_parked(rig, [&] { return held.load(); }, 100ms));
+    rig.clock.advance(10s);  // well past the hold
+    CHECK(d.get_is_pulse_guiding());
+    go = true;
+    REQUIRE(step_parked(rig, [&] { return !d.get_is_pulse_guiding(); }, 100ms));
+    CHECK(rig.sent(direction == 0 ? ":Qn#" : ":Qe#"));
+}
+
+// #3371: the :AT# after a stop does not answer. After a stop of an idle mount Tracking is left as it is; after a jog
+// it is written back.
+// Falsified by: rainbowastro_telescope_driver.cpp keep_tracking_after_stop_locked() dropping `!at.ok()` (:CtA# goes
+// out on an unread mode), or restore_tracking_after_jogs_locked() dropping `at.ok()` (nothing is written back).
+TEST_CASE("Rainbow Astro Telescope Driver - Tracking after a stop whose :AT# does not answer (#3371)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    const bool jog = GENERATE(false, true);
+    CAPTURE(jog);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    REQUIRE(connect_paused_error(rig).empty());
+    if (jog) d.move_axis(1, 3.0 * kSidereal);
+    const int writes = rig.mount.count(":CtA#");
+    rig.mount.go_silent(":AT#", 1);
+    d.move_axis(1, 0.0);
+    CHECK(rig.sent_exactly(":CtA#", writes + (jog ? 1 : 0)));
+    CHECK(d.get_tracking());
+}
+
+// #3371: a poll that runs while a Park stops the running GOTO reads that GOTO's motion. The Park is not on the wire
+// yet, so the reading says nothing about it.
+// Falsified by: rainbowastro_telescope_driver.cpp note_frame_published_locked() without `dispatch_seq == 0` (the old
+// GOTO's :CL1 counts as the Park's start, and the :CL0 before the Park moves as its end).
+TEST_CASE("Rainbow Astro Telescope Driver - a poll during a Park's pre-stop does not count for the Park (#3371)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    REQUIRE(connect_paused_error(rig).empty());
+    start_motion(rig, Motion::Goto);
+    REQUIRE(step_parked(rig, [&] { return rig.mount.goto_active(); }));
+    std::atomic<bool> polled{false};
+    rainbow::seams_for_testing(d).motion.set([&](const char* where) {
+        if (std::string_view(where) != "driver_stop_read_position" || polled.exchange(true)) return;
+        rig.mount.set_cl_override(true);
+        (void)rainbow::poll_status_tick_for_testing(d, 1);
+        rig.mount.set_cl_override(std::nullopt);
+        rig.mount.set_send_goto_end(false);  // the end is then read from :CL# alone
+        rig.mount.set_goto_start_delay(1s);
+    });
+    d.park();
+    REQUIRE(step_parked(rig, [&] { return !d.get_slewing(); }));
+    rainbow::seams_for_testing(d).motion.set({});
+    REQUIRE(polled.load());
+    CHECK(d.get_at_park());
+}
+
+// #3371: a poll read :CL1 before a GOTO went out and publishes after it (B.4). The sample is older than the GOTO.
+// Falsified by: rainbowastro_telescope_driver.cpp note_frame_published_locked() without `cl_seq <= dispatch_seq` (the
+// old :CL1 counts as the GOTO's start, and the :CL0 before it moves as its end).
+TEST_CASE("Rainbow Astro Telescope Driver - a poll sampled before a GOTO does not count for it (#3371)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    rig.replace_driver(rig.mount.connection_info(5000));  // longer than the reply is held
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    rig.connect();
+    rig.mount.set_send_goto_end(false);
+    rig.mount.set_goto_start_delay(1s);
+    const int before = rig.mount.count(":CL#");
+    rig.mount.set_cl_override(true);
+    rig.mount.hold_reply(":CL#");
+    rig.clock.advance(1s);
+    REQUIRE(rig.sent(":CL#", before + 1));
+    rig.mount.set_cl_override(std::nullopt);
+    std::thread client([&] { start_motion(rig, Motion::Goto); });
+    const bool queued = alpacacore::test::wait_until([&] { return rainbow::client_io_waiting_for_testing(d) == 1; });
+    rig.mount.release_held();
+    client.join();
+    REQUIRE(queued);
+    REQUIRE(step_parked(rig, [&] { return !d.get_slewing(); }));
+    CHECK(std::abs(d.get_declination() + 55.0) < 0.1);
 }

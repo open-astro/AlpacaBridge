@@ -49,6 +49,11 @@
 
 #include "conformu_focuser_factories.h"  // primalucelab_unit(): the focuser and its ARCO share one unit
 #endif
+#ifdef FAKE_CONFORMU_PEGASUSASTRO
+#include <alpacacore/vendor/pegasusastro/pegasusastro_rotator_driver.h>
+
+#include "fake_pegasusastro_falcon.h"
+#endif
 
 namespace alpacacore::test::conformu {
 
@@ -99,6 +104,23 @@ inline std::unique_ptr<RotatorDriver> make_wandererastro_rotator(int device_numb
 #ifdef FAKE_CONFORMU_PRIMALUCELAB
 inline std::unique_ptr<RotatorDriver> make_primalucelab_rotator(int device_number) {
     return vendor::primalucelab::create_primalucelab_rotator(device_number, primalucelab_unit().slave_path());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_PEGASUSASTRO
+// Fast enough that a 270 degree turn round the cable limit stays inside ConformU's 60 s; the real unit is slower.
+inline constexpr double kFalconDegreesPerSecond = 10.0;
+inline FakePegasusFalcon& pegasusastro_falcon() {
+    static FakePegasusFalcon fake;
+    static const bool configured = [] {
+        fake.set_speed(kFalconDegreesPerSecond);
+        return true;
+    }();
+    (void)configured;
+    return fake;
+}
+inline std::unique_ptr<RotatorDriver> make_pegasusastro_rotator(int device_number) {
+    return vendor::pegasusastro::create_pegasusastro_rotator(device_number, pegasusastro_falcon().slave_path());
 }
 #endif
 

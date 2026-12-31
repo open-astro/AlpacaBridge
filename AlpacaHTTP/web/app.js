@@ -3616,6 +3616,8 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('astroasis-config').style.display = 'block';
     } else if (vendor === 'deepskydad') {
         document.getElementById('deepskydad-config').style.display = 'block';
+    } else if (vendor === 'pegasusastro') {
+        document.getElementById('pegasusastro-config').style.display = 'block';
     } else if (vendor === 'ioptron') {
         document.getElementById('ioptron-config').style.display = 'block';
         updateIoptronConfigFields();
@@ -3662,6 +3664,8 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('playerone-config').style.display = 'block';
     } else if (vendor === 'weewx') {
         document.getElementById('weewx-config').style.display = 'block';
+    } else if (vendor === 'openmeteo') {
+        document.getElementById('openmeteo-config').style.display = 'block';
     } else if (vendor === 'openweather') {
         document.getElementById('openweather-config').style.display = 'block';
     } else if (vendor === 'conditions') {
@@ -3742,7 +3746,7 @@ function updateGeminiFlatPanelModelFields() {
 }
 
 // WandererAstro covers three device types from one vendor config block: the
-// WandererCover V4 (covercalibrator), the WandererRotator Mini (rotator) and
+// WandererCover V4 (covercalibrator), the WandererRotator (rotator) and
 // the SFW filter wheels (filterwheel). Show the relevant sub-section based on
 // the selected device type.
 function updateWandererastroConfigFields() {
@@ -5376,6 +5380,11 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (deviceData.connectionType !== 'serial') {
             const panelIndex = readOptionalNumber(formData, 'deepskydadPanelIndex');
             deviceData.panelIndex = panelIndex !== null ? panelIndex : 0;
+        }
+    } else if (deviceData.vendor === 'pegasusastro') {
+        if (deviceData.connectionType !== 'serial') {
+            const rotatorIndex = readOptionalNumber(formData, 'pegasusastroRotatorIndex');
+            deviceData.rotatorIndex = rotatorIndex !== null ? rotatorIndex : 0;
         }
     } else if (deviceData.vendor === 'astroasis') {
         if (!deviceData.hidPath) {

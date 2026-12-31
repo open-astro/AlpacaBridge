@@ -323,6 +323,15 @@ DELEGATING_FACTORIES = {
         "camera",
         "create_altair_camera() builds the ToupTek camera driver class "
         "(touptek_camera_driver.cpp) over the Altair SDK with Altair identity strings"),
+    # The polled HTTP weather services share util::make_http_weather_driver().
+    "AlpacaCore/src/vendors/openmeteo/openmeteo_observingconditions_driver.cpp": (
+        "observingconditions",
+        "create_openmeteo_observingconditions() builds the util::make_http_weather_driver() class "
+        "(alpacacore/util/http_weather_driver.h) over the Open-Meteo forecast API"),
+    "AlpacaCore/src/vendors/openweather/openweather_observingconditions_driver.cpp": (
+        "observingconditions",
+        "create_openweather_observingconditions() builds the util::make_http_weather_driver() class "
+        "(alpacacore/util/http_weather_driver.h) over the OpenWeather Current Weather API"),
     # The GPIO power-port switches share util::PowerPortSwitchDriver (#2264).
     "AlpacaCore/src/vendors/ioptron/ioptron_switch_driver.cpp": (
         "switch",

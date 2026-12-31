@@ -19,7 +19,7 @@ FAKE REPORT: ConformU against FakeHttpClient (a scripted OpenWeather Current Wea
 17:01:37.961 Common Driver Methods                        
 17:01:37.961 InterfaceVersion                    OK       2
 17:01:37.961 Connected                           OK       True
-17:01:37.964 Description                         OK       OpenWeather current weather at 48.0700, 11.6200
+17:01:37.964 Description                         OK       OpenWeather current weather at 52.5200, 13.4050
 17:01:37.965 DriverInfo                          OK       AlpacaCore OpenWeather ObservingConditions Driver
 17:01:37.966 DriverVersion                       OK       5.0.2
 17:01:37.967 Name                                OK       OpenWeather Current Weather

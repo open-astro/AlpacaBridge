@@ -29,6 +29,7 @@ option(ALPACACORE_ENABLE_SYNSCAN "Enable SynScan vendor support" OFF)
 option(ALPACACORE_ENABLE_SKYWATCHER "Enable SkyWatcher motor controller vendor support" OFF)
 option(ALPACACORE_ENABLE_ONSTEP "Enable OnStep vendor support" OFF)
 option(ALPACACORE_ENABLE_WEEWX "Enable WeeWX vendor support" OFF)
+option(ALPACACORE_ENABLE_OPENMETEO "Enable Open-Meteo vendor support" OFF)
 option(ALPACACORE_ENABLE_OPENWEATHER "Enable OpenWeather vendor support" OFF)
 option(ALPACACORE_ENABLE_ALLSKY "Enable the allsky camera cloud cover (ObservingConditions from a published JPEG)" OFF)
 option(ALPACACORE_ENABLE_REMOTEALPACA "Enable the remotealpaca upstream Alpaca client (decision 0023)" OFF)
@@ -56,6 +57,7 @@ endif()
 option(ALPACACORE_ENABLE_WANDERERASTRO "Enable WandererAstro CoverCalibrator vendor support" OFF)
 option(ALPACACORE_ENABLE_ASTROASIS "Enable Astroasis Oasis Focuser vendor support" OFF)
 option(ALPACACORE_ENABLE_DEEPSKYDAD "Enable Deep Sky Dad flat panel (CoverCalibrator) vendor support" OFF)
+option(ALPACACORE_ENABLE_PEGASUSASTRO "Enable Pegasus Astro Falcon Rotator v2 vendor support" OFF)
 option(ALPACACORE_ENABLE_PRIMALUCELAB "Enable PrimaLuceLab ESATTO / SESTO SENSO 3 focuser and ARCO rotator support" OFF)
 option(ALPACACORE_ENABLE_RAINBOWASTRO "Enable Rainbow Astro RST/MC mount (Telescope) vendor support" OFF)
 option(ALPACACORE_ENABLE_GPHOTO "Enable libgphoto2 DSLR/mirrorless camera vendor support" OFF)
@@ -80,6 +82,7 @@ if(ALPACACORE_ENABLE_ALL_VENDORS)
     set(ALPACACORE_ENABLE_SKYWATCHER ON)
     set(ALPACACORE_ENABLE_ONSTEP ON)
     set(ALPACACORE_ENABLE_WEEWX ON)
+    set(ALPACACORE_ENABLE_OPENMETEO ON)
     set(ALPACACORE_ENABLE_OPENWEATHER ON)
     set(ALPACACORE_ENABLE_ALLSKY ON)
     set(ALPACACORE_ENABLE_REMOTEALPACA ON)
@@ -95,6 +98,7 @@ if(ALPACACORE_ENABLE_ALL_VENDORS)
     set(ALPACACORE_ENABLE_WANDERERASTRO ON)
     set(ALPACACORE_ENABLE_ASTROASIS ON)
     set(ALPACACORE_ENABLE_DEEPSKYDAD ON)
+    set(ALPACACORE_ENABLE_PEGASUSASTRO ON)
     set(ALPACACORE_ENABLE_PRIMALUCELAB ON)
     set(ALPACACORE_ENABLE_RAINBOWASTRO ON)
     set(ALPACACORE_ENABLE_GPHOTO ON)
@@ -121,6 +125,7 @@ set(ALPACACORE_CORE_SOURCES
     src/core/util/flat_number_file.cpp
     src/core/util/power_port_state_store.cpp
     src/core/util/soft_pwm_ports.cpp
+    src/core/util/http_weather_driver.cpp
     src/core/util/rotator_sync_offset_store.cpp
     src/core/util/unique_id.cpp
     src/core/util/lock_gate.cpp
@@ -151,7 +156,7 @@ add_library(AlpacaCore::alpacacore ALIAS alpacacore)
 
 # The libcurl implementation of util::HttpClient, the one outbound HTTP seam a
 # vendor uses (decision 0023, issue #1753). Its own library so alpacacore keeps
-# no curl dependency: only a vendor that speaks HTTP (WeeWX, OpenWeather) links it. Built
+# no curl dependency: only a vendor that speaks HTTP (WeeWX, OpenWeather, Open-Meteo) links it. Built
 # whenever libcurl is found; a vendor that needs it requires it.
 find_package(CURL QUIET)
 if(CURL_FOUND)
@@ -170,10 +175,12 @@ add_library(alpacacore_builtins STATIC
     src/vendors/altair/altair_schema.cpp
     src/vendors/astroasis/astroasis_schema.cpp
     src/vendors/deepskydad/deepskydad_schema.cpp
+    src/vendors/pegasusastro/pegasusastro_schema.cpp
     src/vendors/primalucelab/primalucelab_schema.cpp
     src/vendors/rainbowastro/rainbowastro_schema.cpp
     src/vendors/skywatcher/skywatcher_schema.cpp
     src/vendors/weewx/weewx_schema.cpp
+    src/vendors/openmeteo/openmeteo_schema.cpp
     src/vendors/openweather/openweather_schema.cpp
     src/vendors/allsky/allsky_schema.cpp
     src/vendors/remotealpaca/remotealpaca_schema.cpp
@@ -267,6 +274,14 @@ if(ALPACACORE_ENABLE_WEEWX)
         # WeeWX factory registration behind this macro. Without it the
         # registration compiles empty even though alpacacore_weewx links fine.
         target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_WEEWX)
+    endif()
+endif()
+
+if(ALPACACORE_ENABLE_OPENMETEO)
+    add_subdirectory(src/vendors/openmeteo)
+    if(TARGET alpacacore_openmeteo)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_openmeteo)
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_OPENMETEO)
     endif()
 endif()
 
@@ -452,6 +467,15 @@ if(ALPACACORE_ENABLE_DEEPSKYDAD)
     endif()
 endif()
 
+if(ALPACACORE_ENABLE_PEGASUSASTRO)
+    add_subdirectory(src/vendors/pegasusastro)
+    if(TARGET alpacacore_pegasusastro)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_pegasusastro)
+        # register_builtin_factories() guards its Pegasus Astro factory behind this macro.
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_PEGASUSASTRO)
+    endif()
+endif()
+
 # Custom target to clean everything including CMake cache
 # Usage: cmake --build . --target alpacacore-clean-all
 # Note: Named with project prefix to avoid conflicts when used as subdirectory
@@ -570,6 +594,14 @@ if(ALPACACORE_ENABLE_WEEWX AND TARGET alpacacore_weewx)
     )
 endif()
 
+if(ALPACACORE_ENABLE_OPENMETEO AND TARGET alpacacore_openmeteo)
+    install(TARGETS alpacacore_openmeteo
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
 if(ALPACACORE_ENABLE_OPENWEATHER AND TARGET alpacacore_openweather)
     install(TARGETS alpacacore_openweather
         EXPORT AlpacaCoreTargets
@@ -660,6 +692,15 @@ endif()
 
 if(ALPACACORE_ENABLE_DEEPSKYDAD AND TARGET alpacacore_deepskydad)
     install(TARGETS alpacacore_deepskydad
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
+if(ALPACACORE_ENABLE_PEGASUSASTRO AND TARGET alpacacore_pegasusastro)
+    install(TARGETS alpacacore_pegasusastro
         EXPORT AlpacaCoreTargets
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib

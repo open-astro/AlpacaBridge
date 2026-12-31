@@ -879,3 +879,16 @@ TEST_CASE("ZWO wrapper - a Wi-Fi probe whose serial query is never answered find
     const ZwoWifiTarget wifi{"127.0.0.1", server.port()};
     CHECK(enumerate_zwo_mounts(200, tree.roots(), wifi).empty());
 }
+
+// Falsified by: zwo_mount_protocol_wrapper.cpp exchange() without its connected_ and closing_ check (the closed wrapper
+// fails with DriverException, and the cancelled one sends the query).
+TEST_CASE("ZWO mount wrapper - a query on a closed or cancelled link is NotConnected and sends nothing",
+          "[zwo][mount][unit][interleaving]") {
+    MountRig rig;
+    REQUIRE_NOTHROW((void)rig.wrapper.get_status());
+    const int sent = rig.mount.count(":GU");
+    SECTION("closed") { rig.wrapper.disconnect(); }
+    SECTION("cancelled, with the link still open") { rig.wrapper.cancel_pending_io(); }
+    CHECK(error_code_of([&] { (void)rig.wrapper.get_status(); }) == AlpacaError::NotConnected);
+    CHECK(rig.mount.count(":GU") == sent);
+}

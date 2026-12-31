@@ -152,7 +152,7 @@ TEST_CASE("OpenWeather observing conditions - racing disconnect is never dropped
 
 // Issue #1984's loss under contention, as for WeeWX: a clock thread pushes the fake task clock a whole bound per step,
 // all but one fetch in 25 fail, and lifecycle threads connect, disconnect and read while the poll loses the feed.
-// Falsified by: openweather_observingconditions_driver.cpp lose_feed_locked() not storing connected_ false (the
+// Falsified by: http_weather_driver.cpp lose_feed_locked() not storing connected_ false (the
 // undisturbed loss leaves the driver connected).
 TEST_CASE("OpenWeather observing conditions - staleness losses race connects, disconnects and reads",
           "[openweather][observingconditions][stress]") {

@@ -708,7 +708,8 @@ TEST_CASE("WandererAstro Rotator Driver - Connection diagnostics reflect the mod
     CHECK(disconnects == 1);
 }
 
-// #2204: the step scale is the Mini's (a Lite differs), so another version is added but never moved with it.
+// #2204: the step scale differs by version (the first Lite is not the Lite V2), so an unlisted one is added but never
+// moved.
 // Falsified by: wandererastro_rotator_driver.cpp require_known_model() not refusing an unlisted model.
 TEST_CASE("WandererRotator - another rotator version refuses every move (#2204)", "[wandererastro][rotator][unit]") {
     std::mutex mutex;
@@ -2644,6 +2645,108 @@ TEST_CASE("WandererAstro Rotator Driver - a Connect past 400 degrees keeps Posit
     CHECK(std::fabs(rotator.twist() - 70.0) < kAngleTolerance);
     CHECK(rotator.moves() == 1);
     driver->set_connected(false);
+}
+
+// Falsified by: wandererastro_rotator_protocol_wrapper.cpp connect() keeping the Mini's steps_per_degree_ for a Lite
+// V2.
+TEST_CASE("WandererAstro Rotator Driver - a Lite V2 is named and moved with its own step scale",
+          "[wandererastro][rotator][unit]") {
+    const bool v2 = GENERATE(false, true);  // older firmware has not been seen on a Lite V2, so both formats must work
+    CAPTURE(v2);
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0, {.v2 = v2, .model = wanderer::kRotatorLiteV2});
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    std::atomic<int> unlisted_warnings{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("unlisted model") != std::string_view::npos)
+                                               ++unlisted_warnings;
+                                       });
+    driver->set_connected(true);
+    CHECK(unlisted_warnings == 0);
+    CHECK(driver->get_name() == "WandererAstro WandererRotator Lite V2");
+    CHECK(driver->get_description() == "WandererAstro WandererRotator Lite V2 Rotator Driver");
+    CHECK(driver->get_step_size() == 1.0 / 1199);
+
+    driver->move_absolute(90.0);
+    wait_rotator_idle(*driver);
+    CHECK(rotator.count("1107910") == 1);  // 90 * 1199 + 1000000, spelled out: the fake shares the driver's constant
+    CHECK(angle_gap(driver->get_position(), 90.0) < kAngleTolerance);
+    driver->move(-100.0);
+    wait_rotator_idle(*driver);
+    CHECK(rotator.count("880100") == 1);
+    CHECK(angle_gap(driver->get_position(), 350.0) < kAngleTolerance);
+    driver->move_mechanical(180.0);
+    wait_rotator_idle(*driver);
+    CHECK(angle_gap(driver->get_mechanical_position(), 180.0) < kAngleTolerance);
+    CHECK(std::fabs(rotator.twist()) < 185.0);
+    driver->set_connected(false);
+}
+
+// Falsified by: wandererastro_rotator_protocol_wrapper.cpp steps_to() cutting a wound-up unit's move to more than a
+// turn.
+TEST_CASE("WandererAstro Rotator Driver - a wound-up Lite V2 never gets a configuration code as a move",
+          "[wandererastro][rotator][unit]") {
+    const double sign = GENERATE(1.0, -1.0);
+    CAPTURE(sign);
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0, {.start_degrees = sign * 1000.0, .model = wanderer::kRotatorLiteV2});
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    for (int step = 1; step <= 3; ++step) {
+        driver->move_absolute(180.0 + sign * (100.0 + 10.0 * step));
+        wait_rotator_idle(*driver);
+    }
+    CHECK(rotator.moves() == 3);
+    for (const double degrees : rotator.sent_moves()) CHECK(std::fabs(degrees) <= 360.0);
+    CHECK(std::fabs(rotator.twist()) < 185.0);
+    driver->set_connected(false);
+}
+
+// Falsified by: wandererastro_rotator_protocol_wrapper.cpp rotator_travel() giving firmware 20261025 the older travel
+// (356 is sent as -4 and refused), or steps_to() without the inset (a move onto a limit is refused).
+TEST_CASE("WandererAstro Rotator Driver - firmware 20261025 is never sent past its 0..360 travel",
+          "[wandererastro][rotator][unit]") {
+    const double start = GENERATE(0.0, 96.002, 270.0, 360.0);
+    CAPTURE(start);
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0, {.limited = true, .start_degrees = start, .model = wanderer::kRotatorLiteV2});
+    std::atomic<int> warnings{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("degrees from its zero") != std::string_view::npos)
+                                               ++warnings;
+                                       });
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    CHECK(warnings == 0);  // 270 is inside this travel
+    CHECK(angle_gap(driver->get_position(), start) < 0.001);
+    for (const double target : {86.002, 356.0, 0.0, 1.0, 359.0, 33.333, 0.0, 180.0, 359.999, 0.0, 200.0, 66.667, 0.0}) {
+        CAPTURE(target);
+        driver->move_absolute(target);
+        wait_rotator_idle(*driver);  // throws when the unit refused the move
+        CHECK(angle_gap(driver->get_position(), target) < 0.005);
+        CHECK(rotator.twist() >= 0.0);
+        CHECK(rotator.twist() <= 360.0);
+        // The driver's angle is the unit's, not only near it: the report's rounding does not add up.
+        CHECK(angle_gap(driver->get_mechanical_position(), rotator.twist()) < 0.003);
+    }
+    const int moves = rotator.moves();
+    driver->move_absolute(0.0);  // there already
+    CHECK_FALSE(driver->get_is_moving());
+    CHECK(rotator.moves() == moves);
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererRotator - only the Mini and the Lite V2 have a known step scale", "[wandererastro][rotator][unit]") {
+    CHECK(wanderer::find_rotator_model("WandererRotatorMini") == &wanderer::kRotatorMini);
+    CHECK(wanderer::find_rotator_model("WandererRotatorMiniV2") == &wanderer::kRotatorMini);
+    CHECK(wanderer::find_rotator_model("WandererRotatorLiteV2") == &wanderer::kRotatorLiteV2);
+    for (const char* token :
+         {"WandererRotatorLite", "WandererRotatorProV2", "WandererRotator", "WandererCoverV4", ""}) {
+        CAPTURE(token);
+        CHECK(wanderer::find_rotator_model(token) == nullptr);
+    }
 }
 
 TEST_CASE("WandererAstro Rotator Driver - a count of several turns unwinds one turn a move",

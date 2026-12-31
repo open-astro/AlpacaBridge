@@ -1,0 +1,3 @@
+### Changed (docs)
+
+- **The instructions no longer say that the ruleset requires the PR body gates, the decision-record authorization or a code owner review** (CI docs, issue #4351). The "main protection" ruleset requires ten build and lint checks and nothing else, and no "Decision records" ruleset exists. `ci-gates.instructions.md`, the comments in `pr-body.yml`, `decision-records.yml` and `adr-merge-queue.yml`, `docs/decisions/README.md` and the `CODEOWNERS` header now say that `falsified-by`, `pr-template`, `decision-records` and `adr-authorization` hold by convention, that `merge-gate` reports and does not hold the queue yet, and that a record change needs the `ADR authorized <sha>` comment and no second review. No workflow logic changes.

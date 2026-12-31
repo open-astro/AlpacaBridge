@@ -159,6 +159,7 @@ test('the steps fit how the device is reached: no cable to push for a network de
         assert.match(first('no answer within 5000 ms', config), /same network/);
     }
     assert.match(first('no answer within 5000 ms', { apiKey: '' }, 'openweather'), /internet/);
+    assert.match(first('no answer within 5000 ms', {}, 'openmeteo'), /internet/);
     assert.match(first('the station did not answer', {}, 'jackery'), /close to this box/);
     // Auto-detect looked on USB and on the network: either can be the way in.
     assert.match(first('No Sky-Watcher motor controller found on any serial port or via Wi-Fi discovery (UDP 11880).',
