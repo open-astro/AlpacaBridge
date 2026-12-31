@@ -66,7 +66,8 @@ namespace alpacahttp::catalog_json {
 
 // Check the web form against the current stored entry before replacing its driver.
 // Carry learned fields into the candidate for normal catalog validation.
-void prepare_edit(const nlohmann::json& expected, const nlohmann::json* saved, nlohmann::json& config);
+void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohmann::json& expected,
+                  const nlohmann::json* saved, nlohmann::json& config);
 
 // Converts the declared, present, non-null keys of `json` into a DeviceConfig,
 // per the rules above. Throws alpacacore::AlpacaException(InvalidValue) on a

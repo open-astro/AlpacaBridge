@@ -800,9 +800,9 @@ int main() {
         EXPECT(original.get() == camera);
         camera->connecting = false;
         edit["replaces"]["vendor"] = "uuu";
-        edit["replaces"]["cameraIndex"] = 1;
+        edit["replaces"]["unitIndex"] = 1;
         EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
-        edit["replaces"]["cameraIndex"] = 0;
+        edit["replaces"]["unitIndex"] = 0;
         camera->finish = [&] {
             catalog::DeviceConfig learned;
             learned.set("serialNumber", std::string("SV-17"));
