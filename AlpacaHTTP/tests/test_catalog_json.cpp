@@ -115,6 +115,20 @@ int main() {
                         {"cameraIndex", 9007199254740992LL}};
             saved = expected;
             saved["cameraIndex"] = 9007199254740993LL;
+            for (const auto& invalid : nlohmann::json::array({-1, nullptr, 9007199254740992LL})) {
+                candidate = expected;
+                candidate["cameraIndex"] = invalid;
+                try {
+                    cj::prepare_edit(catalog, expected, &saved, candidate);
+                    EXPECT(false);
+                } catch (const AlpacaException& error) {
+                    EXPECT(error.error_code() == AlpacaError::InvalidValue);
+                }
+            }
+            candidate["serialNumber"] = "replacement";
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            candidate = {{"vendor", "qhy"}, {"deviceType", "camera"}};
+            cj::prepare_edit(catalog, expected, &saved, candidate);
             candidate = expected;
             candidate["cameraIndex"] = 1;
             cj::prepare_edit(catalog, expected, &saved, candidate);

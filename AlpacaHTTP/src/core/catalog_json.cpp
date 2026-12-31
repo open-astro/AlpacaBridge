@@ -394,8 +394,16 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
         const auto& seen = expected.at(field.key);
         // Compare corrupt numbers outside JavaScript's safe integer range as
         // the browser saw them. Every valid repair is a distinct, exact index.
-        if (original.is_number() && seen.is_number() && std::abs(seen.get<double>()) >= 0x1p53)
-            return original.get<double>() != seen.get<double>();
+        if (original.is_number() && seen.is_number() && std::abs(seen.get<double>()) >= 0x1p53) {
+            if (original.get<double>() != seen.get<double>()) return true;
+            // Saving the browser's rounded copy as a new index can select a different unit.
+            // Only an explicit, usable repair may keep this unbound selector.
+            if (get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == stored_vendor &&
+                get_string(config, "serialNumber").empty() && get_int(config, field.key, -1) < 0)
+                throw AlpacaException(std::string("Choose a valid camera selector for ") + field.key,
+                                      alpacacore::AlpacaError::InvalidValue);
+            return false;
+        }
         return original != seen;
     };
     if (!saved || get_string(*saved, "serialNumber") != serial ||
