@@ -42,10 +42,13 @@ inline const Field<std::int64_t> kSvbonyCameraIndex{.key = "cameraIndex",
                                                     .role = Role::EnumerationIndex,
                                                     .min = 0,
                                                     .max = std::numeric_limits<int>::max(),
-                                                    .invalid_saved_index = -1};
+                                                    .invalid_saved_value = -1};
 
-inline const Field<std::string> kSvbonySerial{.key = "serialNumber", .default_value = ""};
-inline const Field<std::string> kSvbonyName{.key = "cameraName", .default_value = ""};
+// DEL cannot occur in an SDK identity, so a damaged serial can never select a camera.
+inline const Field<std::string> kSvbonySerial{
+    .key = "serialNumber", .default_value = "", .invalid_saved_value = "Invalid serial\x7f"};
+inline const Field<std::string> kSvbonyName{
+    .key = "cameraName", .default_value = "", .invalid_saved_value = "Invalid model\x7f"};
 
 inline const std::vector<FieldRef>& svbony_camera_fields() {
     static const std::vector<FieldRef> fields{kSvbonyCameraIndex.ref(), kSvbonySerial.ref(), kSvbonyName.ref()};

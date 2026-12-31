@@ -22,6 +22,10 @@ namespace alpacacore::catalog {
 
 namespace {
 NormalizeResult check_identity(NormalizeResult result, Source source) {
+    // A pinned camera ignores its index. Avoid forcing an index edit that would clear the pin.
+    if (source == Source::Persisted && !result.config.get(kSvbonySerial).empty() &&
+        result.config.get(kSvbonyCameraIndex) == kSvbonyCameraIndex.invalid_saved_value)
+        result.config.set(kSvbonyCameraIndex.key, kSvbonyCameraIndex.default_value);
     for (const auto* field : {&kSvbonySerial, &kSvbonyName}) {
         if (vendor::svbony::valid_identity_text(result.config.get(*field))) continue;
         const auto message =

@@ -2986,6 +2986,15 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
     entry.set("serialNumber", std::string("listed-17"));
     entry.set("cameraName", std::string("First"));
 
+    SECTION("a damaged saved serial leaves the entry editable without selecting by index") {
+        entry.set("serialNumber", std::int64_t{42});
+        const auto stored = catalog.normalize(key, entry, Source::Persisted);
+        REQUIRE_FALSE(stored.warnings.empty());
+        REQUIRE(stored.config.has("serialNumber"));
+        auto camera = catalog.bind(key, stored.config, 7, {Source::Persisted, {}}).driver;
+        require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+        CHECK(sdk.call_count("open_camera") == 0);
+    }
     SECTION("a rejected stored index cannot learn camera zero") {
         DeviceConfig bad;
         bad.set("cameraIndex", std::int64_t{-2});
