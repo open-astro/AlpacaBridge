@@ -359,11 +359,25 @@ nlohmann::json describe_json(const alpacacore::catalog::DeviceCatalog& catalog) 
     return out;
 }
 
+static bool camera_selector(const FieldRef& field) {
+    using alpacacore::catalog::Role;
+    return field.role == Role::EnumerationIndex || field.role == Role::DeviceId;
+}
+
 NormalizedEntry normalize_entry(const alpacacore::catalog::DeviceCatalog& catalog,
                                 const alpacacore::catalog::DescriptorView& view, const nlohmann::json& entry,
                                 alpacacore::catalog::Source source) {
-    if (source == alpacacore::catalog::Source::Api)
-        return {catalog.normalize(view.key, config_from_json(entry, view.fields), source)};
+    if (source == alpacacore::catalog::Source::Api) {
+        auto result = catalog.normalize(view.key, config_from_json(entry, view.fields), source);
+        // Camera SDKs consume int selectors. Some older descriptors accept all
+        // int64 values, so check before the factory can narrow one to another unit.
+        if (!result.rejection && view.key.type == alpacacore::DeviceType::Camera) {
+            for (const auto& field : view.fields) {
+                if (camera_selector(field) && field.kind == FieldRef::Kind::Int) (void)get_int(entry, field.key, 0);
+            }
+        }
+        return {std::move(result)};
+    }
     std::vector<const FieldRef*> unreadable;
     const auto decoded = config_from_json_fields(entry, view.fields, "", &unreadable);
     alpacacore::catalog::SavedEntry saved(catalog, view, decoded, unreadable);
@@ -385,7 +399,7 @@ static void require_camera_repair(std::span<const FieldRef> fields, const nlohma
         if (std::string_view(field.key) == "serialNumber" ||
             (field.role == Role::DeviceId && field.kind == FieldRef::Kind::String)) {
             if (!get_string(config, field.key).empty()) selected = true;
-        } else if (field.role == Role::EnumerationIndex || field.role == Role::DeviceId) {
+        } else if (camera_selector(field)) {
             if (get_int(config, field.key, -1) >= 0) selected = true;
         }
     }
@@ -403,31 +417,35 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
     const auto view = catalog.describe(key);
     // Before the first connection the SDK ID or index selects the camera. Their
     // defaults differ by vendor, and a slot keeps its UniqueID across edits.
-    bool needs_repair = false;
-    const auto changed = [&](const alpacacore::catalog::FieldRef& field) {
-        using alpacacore::catalog::Role;
-        if ((field.role != Role::EnumerationIndex && field.role != Role::DeviceId) || !has_value(expected, field.key))
-            return false;
-        const auto original = value_or_default(*saved, field);
-        const auto& seen = expected.at(field.key);
-        if (field.kind == FieldRef::Kind::Int && original != value_to_json(field.default_value) &&
-            whole_json_int(original).value_or(-1) < 0)
-            needs_repair = true;
-        // Compare corrupt numbers outside JavaScript's safe integer range as
-        // the browser saw them. Every valid repair is a distinct, exact index.
-        if (original.is_number() && seen.is_number() && std::abs(seen.get<double>()) >= 0x1p53) {
-            return original.get<double>() != seen.get<double>();
-        }
-        return original != seen;
-    };
-    if (!saved || get_string(*saved, "serialNumber") != serial ||
-        (!id.empty() && get_string(*saved, "uniqueId") != id) || (!vendor.empty() && stored_vendor != vendor) ||
-        (serial.empty() && view && std::ranges::any_of(view->fields, changed))) {
+    const auto stale = [] {
         throw alpacacore::AlpacaException("The camera entry changed. Reopen the edit form.",
                                           alpacacore::AlpacaError::InvalidOperation);
+    };
+    if (!saved || get_string(*saved, "serialNumber") != serial ||
+        (!id.empty() && get_string(*saved, "uniqueId") != id) || (!vendor.empty() && stored_vendor != vendor))
+        stale();
+    if (serial.empty() && view) {
+        bool needs_repair = false;
+        for (const auto& field : view->fields) {
+            if (!camera_selector(field)) continue;
+            const auto original = value_or_default(*saved, field);
+            if (field.kind == FieldRef::Kind::Int && original != value_to_json(field.default_value) &&
+                whole_json_int(original).value_or(-1) < 0)
+                needs_repair = true;
+            if (!has_value(expected, field.key)) continue;
+            const auto& seen = expected.at(field.key);
+            // Compare oversized numbers as JavaScript saw them. Any repaired
+            // index is representable exactly and cannot equal the rounded one.
+            if (original.is_number() && seen.is_number() && std::abs(seen.get<double>()) >= 0x1p53) {
+                if (original.get<double>() != seen.get<double>()) stale();
+            } else if (original != seen) {
+                stale();
+            }
+        }
+        if (needs_repair && get_string(config, "deviceType") == "camera" &&
+            get_string(config, "vendor") == stored_vendor)
+            require_camera_repair(view->fields, config);
     }
-    if (needs_repair && get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == stored_vendor)
-        require_camera_repair(view->fields, config);
     const auto name = saved->find("cameraName");
     if (!serial.empty() && name != saved->end() && name->is_string() && !has_value(config, "cameraName") &&
         get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == stored_vendor &&
