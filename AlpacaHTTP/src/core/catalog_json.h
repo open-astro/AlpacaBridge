@@ -64,6 +64,17 @@
 
 namespace alpacahttp::catalog_json {
 
+// A null correction erases a saved key. Only descriptors opting into recovery
+// can change the persisted entry through this path.
+struct NormalizedEntry {
+    alpacacore::catalog::NormalizeResult result;
+    nlohmann::json corrections = nlohmann::json::object();
+};
+
+NormalizedEntry normalize_entry(const alpacacore::catalog::DeviceCatalog& catalog,
+                                const alpacacore::catalog::DescriptorView& view, const nlohmann::json& entry,
+                                alpacacore::catalog::Source source);
+
 // Check the web form against the current stored entry before replacing its driver.
 // Carry learned fields into the candidate for normal catalog validation.
 void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohmann::json& expected,

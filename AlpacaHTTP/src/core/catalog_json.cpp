@@ -362,6 +362,31 @@ nlohmann::json describe_json(const alpacacore::catalog::DeviceCatalog& catalog) 
     return out;
 }
 
+// Compare only after decoding and normalizing the entire entry. A damaged
+// serial can invalidate a sibling index even if that index was absent on disk.
+static NormalizedEntry collect_corrections(NormalizedEntry out, const nlohmann::json& entry,
+                                           std::span<const FieldRef> fields) {
+    for (const auto& field : fields) {
+        if (!field.repair_saved) continue;
+        const auto* value = out.result.config.find_value(field.key);
+        const auto corrected = value ? value_to_json(*value) : nlohmann::json(nullptr);
+        const auto original = entry.find(field.key);
+        if (original == entry.end() ? corrected.is_null() : *original == corrected) continue;
+        out.corrections[field.key] = corrected;
+        out.result.warnings.emplace_back(std::string("repaired invalid field ") + field.key);
+    }
+    return out;
+}
+
+NormalizedEntry normalize_entry(const alpacacore::catalog::DeviceCatalog& catalog,
+                                const alpacacore::catalog::DescriptorView& view, const nlohmann::json& entry,
+                                alpacacore::catalog::Source source) {
+    const auto typed = config_from_json(entry, view.fields, source);
+    if (source == alpacacore::catalog::Source::Persisted)
+        return collect_corrections({catalog.normalize(view.key, typed, source)}, entry, view.fields);
+    return {catalog.normalize(view.key, typed, source)};
+}
+
 void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohmann::json& expected,
                   const nlohmann::json* saved, nlohmann::json& config) {
     if (get_string(expected, "deviceType") != "camera" || !has_value(expected, "serialNumber")) return;
