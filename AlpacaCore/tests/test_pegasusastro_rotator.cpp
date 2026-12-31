@@ -391,6 +391,20 @@ TEST_CASE("Falcon Rotator v2 Driver - A Halt or a Disconnect cancels a move that
     CHECK(rig.unit.count("MD:") == 0);
 }
 
+TEST_CASE("Falcon Rotator v2 Driver - A Disconnect that lands just before the send cancels the move",
+          "[pegasusastro][rotator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    std::jthread disconnecting;  // closes the port only once the move gives the wire lock back
+    falcon::seams_for_testing(*rig.driver).move_before_send.set([&] {
+        disconnecting = std::jthread([&] { rig.driver->set_connected(false); });
+        CHECK(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }));
+    });
+    require_alpaca_error([&] { rig.driver->move_absolute(90.0); }, AlpacaError::NotConnected);
+    disconnecting.join();
+    CHECK(rig.unit.count("MD:") == 0);
+}
+
 TEST_CASE("Falcon Rotator v2 Driver - A move whose answer is lost throws and reads as moving",
           "[pegasusastro][rotator][fake]") {
     Rig rig;
