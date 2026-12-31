@@ -120,6 +120,14 @@ int main() {
         } catch (const AlpacaException& error) {
             EXPECT(error.error_code() == AlpacaError::InvalidValue);
         }
+        for (const auto* vendor : {"qhy", "zwo"}) {
+            expected["vendor"] = vendor;
+            saved["vendor"] = vendor;
+            candidate = expected;
+            candidate.erase("cameraIndex");
+            candidate["cameraId"] = std::string_view(vendor) == "qhy" ? nlohmann::json("QHY-17") : nlohmann::json(17);
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+        }
         for (const auto* vendor : {"touptek", "altair"}) {
             expected = {{"vendor", vendor},
                         {"deviceType", "camera"},
@@ -137,6 +145,7 @@ int main() {
                     EXPECT(error.error_code() == AlpacaError::InvalidValue);
                 }
             }
+            candidate.erase("cameraIndex");
             candidate["serialNumber"] = "replacement";
             cj::prepare_edit(catalog, expected, &saved, candidate);
             candidate = {{"vendor", "qhy"}, {"deviceType", "camera"}};

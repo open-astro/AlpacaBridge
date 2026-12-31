@@ -375,6 +375,23 @@ NormalizedEntry normalize_entry(const alpacacore::catalog::DeviceCatalog& catalo
     return {std::move(saved.result), std::move(corrections)};
 }
 
+// A repaired unpinned camera must have a usable selector declared by its
+// descriptor. Never narrow a browser-rounded index to a different camera.
+static void require_camera_repair(std::span<const FieldRef> fields, const nlohmann::json& config) {
+    using alpacacore::catalog::Role;
+    bool selected = false;
+    for (const auto& field : fields) {
+        if (!has_value(config, field.key)) continue;
+        if (std::string_view(field.key) == "serialNumber" ||
+            (field.role == Role::DeviceId && field.kind == FieldRef::Kind::String)) {
+            if (!get_string(config, field.key).empty()) selected = true;
+        } else if (field.role == Role::EnumerationIndex || field.role == Role::DeviceId) {
+            if (get_int(config, field.key, -1) >= 0) selected = true;
+        }
+    }
+    if (!selected) throw AlpacaException("Choose a valid camera selector", alpacacore::AlpacaError::InvalidValue);
+}
+
 void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohmann::json& expected,
                   const nlohmann::json* saved, nlohmann::json& config) {
     if (get_string(expected, "deviceType") != "camera" || !has_value(expected, "serialNumber")) return;
@@ -394,20 +411,8 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
         const auto& seen = expected.at(field.key);
         // Compare corrupt numbers outside JavaScript's safe integer range as
         // the browser saw them. Every valid repair is a distinct, exact index.
-        if (original.is_number() && seen.is_number() && std::abs(seen.get<double>()) >= 0x1p53) {
-            if (original.get<double>() != seen.get<double>()) return true;
-            // Saving the browser's rounded copy as a new index can select a different unit.
-            // Only an explicit, usable repair may keep this unbound selector.
-            if (get_string(config, "deviceType") != "camera" || get_string(config, "vendor") != stored_vendor)
-                return false;
-            const auto declares_serial = [](const auto& f) { return std::string_view(f.key) == "serialNumber"; };
-            if (std::ranges::any_of(view->fields, declares_serial) && !get_string(config, "serialNumber").empty())
-                return false;
-            if (get_int(config, field.key, -1) < 0)
-                throw AlpacaException(std::string("Choose a valid camera selector for ") + field.key,
-                                      alpacacore::AlpacaError::InvalidValue);
-            return false;
-        }
+        if (original.is_number() && seen.is_number() && std::abs(seen.get<double>()) >= 0x1p53)
+            return original.get<double>() != seen.get<double>();
         return original != seen;
     };
     if (!saved || get_string(*saved, "serialNumber") != serial ||
@@ -415,6 +420,16 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
         (serial.empty() && view && std::ranges::any_of(view->fields, changed))) {
         throw alpacacore::AlpacaException("The camera entry changed. Reopen the edit form.",
                                           alpacacore::AlpacaError::InvalidOperation);
+    }
+    if (serial.empty() && view && get_string(config, "deviceType") == "camera" &&
+        get_string(config, "vendor") == stored_vendor) {
+        const auto oversized = [&](const FieldRef& field) {
+            using alpacacore::catalog::Role;
+            const auto value = expected.find(field.key);
+            return (field.role == Role::EnumerationIndex || field.role == Role::DeviceId) && value != expected.end() &&
+                   value->is_number() && std::abs(value->get<double>()) >= 0x1p53;
+        };
+        if (std::ranges::any_of(view->fields, oversized)) require_camera_repair(view->fields, config);
     }
     const auto name = saved->find("cameraName");
     if (!serial.empty() && name != saved->end() && name->is_string() && !has_value(config, "cameraName") &&
