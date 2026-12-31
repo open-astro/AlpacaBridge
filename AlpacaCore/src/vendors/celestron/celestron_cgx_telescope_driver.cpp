@@ -423,19 +423,18 @@ protected:
 private:
     enum class PulseGuideStart : std::uint8_t { Acknowledged, Ambiguous };
 
-    // `supersede_motion`: a slew, Park or FindHome, which supersedes a slew, Park or FindHome in flight through its
-    // own claim (#2263), and supersedes a running pulse without a join (decision 0006 rule 3), then waits for the
-    // mount to report that pulse's guide packet inactive before it sends anything (wait_for_guide_end()). Every other
-    // initiator (Sync, Tracking, TrackingRate) refuses while a slew, Park or FindHome runs, and cancels and joins the
-    // pulse bodies, each waiting out its packet (#1156).
+    // A slew, Park or FindHome supersedes motion and waits out any active guide packet (#2263).
+    // A jog refuses while either axis guides. Only Sync, Tracking and TrackingRate join pulse bodies (#1156).
+    enum class Initiator { Slew, Jog, Write };
     class MotionTransition final {
     public:
-        explicit MotionTransition(CelestronCgxTelescopeDriver& driver, bool supersede_motion = false);
+        explicit MotionTransition(CelestronCgxTelescopeDriver& driver, Initiator kind);
         ~MotionTransition();
         MotionTransition(const MotionTransition&) = delete;
         MotionTransition& operator=(const MotionTransition&) = delete;
 
     private:
+        void drain_pulses(Initiator kind);
         CelestronCgxTelescopeDriver& driver_;
         // Own the entire handoff, including the mutex-released task joins and the wait on the mount's guide report.
         // Otherwise disconnect can see an empty slot whose body another initiator is still joining.
@@ -782,8 +781,7 @@ private:
     mutable util::PolledState<CgxFrame> polled_;
 };
 
-CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTelescopeDriver& driver,
-                                                                bool supersede_motion)
+CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTelescopeDriver& driver, Initiator kind)
     : driver_(driver), connection_lock_(driver.transition_mutex_), lock_(driver.motion_start_mutex_) {
     driver_.require_connected();
     if (driver_.motion_transition_ || driver_.disconnecting_) {
@@ -793,12 +791,26 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
         // The motion_transition_ check above excludes a stop still waiting for transition_mutex_.
         // Only publication remains. Sync, Tracking and TrackingRate may wait, never a new motion (#3621).
         // The wait holds motion_start_mutex_, so an AbortSlew or Unpark arriving meanwhile waits up to 100 ms too.
-        if (supersede_motion || !driver_.stop_slot_.wait_for_return(std::chrono::milliseconds(100)))
+        if (kind != Initiator::Write || !driver_.stop_slot_.wait_for_return(std::chrono::milliseconds(100)))
             throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
     }
-    if (!supersede_motion && driver_.motion_slot_.running()) {
+    if (kind != Initiator::Slew && driver_.motion_slot_.running()) {
         throw AlpacaException("Celestron CGX is already moving", AlpacaError::InvalidOperation);
     }
+    if (kind == Initiator::Jog) {
+        if (driver_.pulse_running())
+            throw AlpacaException("Cannot MoveAxis during PulseGuide", AlpacaError::InvalidOperation);
+    } else {
+        drain_pulses(kind);
+    }
+    if (const auto failure = driver_.pulse_failure()) {
+        driver_.motion_transition_ = false;
+        throw AlpacaException("Celestron CGX pulse guide did not finish cleanly: " + *failure,
+                              AlpacaError::DriverException);
+    }
+}
+
+void CelestronCgxTelescopeDriver::MotionTransition::drain_pulses(Initiator kind) {
     driver_.motion_transition_ = true;
     // An AUX guide packet cannot be interrupted, so the new command sends nothing while one runs (#1156).
     std::array<bool, 2> superseded_pulses{};
@@ -810,7 +822,7 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
             if (pending) pending->store(false);
         }
     } guide_end_pending;
-    if (supersede_motion) {
+    if (kind == Initiator::Slew) {
         // A slew, Park or FindHome supersedes a running pulse without a join (decision 0006 rule 3, #2263): the bump
         // under motion_start_mutex_ marks the body Superseded, so it sends its axis nothing more, the next chunk, the
         // next guide poll and the end-of-pulse read included (each re-checks under that lock), and the cancel only
@@ -835,7 +847,7 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
     lock_.unlock();
     try {
         driver_.seams_.drain();
-        if (supersede_motion) {
+        if (kind == Initiator::Slew) {
             driver_.wait_for_guide_end(superseded_pulses);
         } else {
             for (auto& slot : driver_.pulse_slots_) slot.cancel_all_and_join();
@@ -853,11 +865,6 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
         if (driver_.stop_pending_)
             throw AlpacaException("Celestron CGX motion request interrupted by AbortSlew or Unpark",
                                   AlpacaError::InvalidOperation);
-    }
-    if (const auto failure = driver_.pulse_failure()) {
-        driver_.motion_transition_ = false;
-        throw AlpacaException("Celestron CGX pulse guide did not finish cleanly: " + *failure,
-                              AlpacaError::DriverException);
     }
 }
 
@@ -1452,7 +1459,7 @@ bool CelestronCgxTelescopeDriver::get_tracking() const {
 void CelestronCgxTelescopeDriver::set_tracking(bool tracking) {
     require_connected();
     if (tracking) require_known_motor_model();
-    MotionTransition transition(*this);
+    MotionTransition transition(*this, Initiator::Write);
     std::unique_lock<std::mutex> lock(mutex_);
     set_tracking_locked(tracking, lock);
 }
@@ -1922,7 +1929,7 @@ void CelestronCgxTelescopeDriver::set_target_right_ascension(double ra) {
 void CelestronCgxTelescopeDriver::set_tracking_rate(int rate) {
     util::check_tracking_rate_arguments(kCommandLimits, rate);
     require_connected();
-    MotionTransition transition(*this);
+    MotionTransition transition(*this, Initiator::Write);
     std::unique_lock<std::mutex> lock(mutex_);
     set_tracking_rate_locked(rate, lock);
 }
@@ -2106,7 +2113,7 @@ void CelestronCgxTelescopeDriver::sync_to_coordinates(double ra, double dec) {
         require_site_locked();
         if (parked_) throw AlpacaException("Cannot sync while parked", AlpacaError::InvalidWhileParked);
     }
-    MotionTransition transition(*this);
+    MotionTransition transition(*this, Initiator::Write);
     std::unique_lock<std::mutex> lock(mutex_);
     if (parked_) throw AlpacaException("Cannot sync while parked", AlpacaError::InvalidWhileParked);
     if (jogging_locked())
@@ -2250,8 +2257,7 @@ void CelestronCgxTelescopeDriver::start_move_axis(int axis, double rate) {
     util::MoveAxisCap::Ticket ticket;
     std::exception_ptr failure;
     {
-        // Refuses while a slew, Park or FindHome runs or a stop is unfinished, and joins the pulse bodies.
-        MotionTransition transition(*this);
+        MotionTransition transition(*this, Initiator::Jog);
         std::unique_lock<std::mutex> lock(mutex_);
         if (parked_) throw AlpacaException("Cannot MoveAxis while parked", AlpacaError::InvalidWhileParked);
         if (motion_state_unverified_)
@@ -2680,7 +2686,7 @@ void CelestronCgxTelescopeDriver::start_home_operation(bool park_after) {
         require_site_locked();  // FindHome fixes the mechanical hemisphere from the latitude.
     }
     if (park_after && get_at_park()) return;
-    MotionTransition transition(*this, true);
+    MotionTransition transition(*this, Initiator::Slew);
     if (park_after && get_at_park()) return;
     if (!park_after && get_at_park())
         throw AlpacaException("Cannot FindHome while parked; Unpark first", AlpacaError::InvalidWhileParked);
@@ -2955,7 +2961,7 @@ void CelestronCgxTelescopeDriver::start_slew_operation(double ra, double dec) {
         std::lock_guard<std::mutex> lock(mutex_);
         require_site_locked();
     }
-    MotionTransition transition(*this, true);
+    MotionTransition transition(*this, Initiator::Slew);
     bool sync_correction_active;
     CgxPointingSide side;
     double lst;

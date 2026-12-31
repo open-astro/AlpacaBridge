@@ -104,6 +104,7 @@ enum class Scenario {
     PulseNeedsTracking,
     AxisRatesAreMoveAxisRates,
     BlockingSlewEndsWithSession,
+    JogDuringPulse,
 };
 
 /// Why a driver that sends the AbortSlew of a mount at rest without a stop check skips UnseenGoToStopIsOwed.
@@ -123,6 +124,8 @@ struct ScenarioTable {
     bool relink_stop_fails_connect = false;
     /// The bridge drives one mount of this vendor at a time: a second entry's Connect is refused (#3906).
     bool one_mount_per_bridge = false;
+    /// A nonzero MoveAxis refuses while a guide packet runs on either axis.
+    bool refuses_jog_during_pulse = false;
     /// When not empty, the only scenarios that run: for a second model of a mount that already runs them all.
     std::vector<Scenario> only{};
     /// Runs every `parts`th scenario from number `part`. A mount whose full set comes near run_all_tests.sh's per-test
@@ -1496,6 +1499,28 @@ private:
                  m.call([&] { m.driver().set_connected(true); });
                  REQUIRE(m.until(returned, std::chrono::minutes(3)));
                  REQUIRE(slew.get() != 0);
+             }},
+            {Scenario::JogDuringPulse, "A refused MoveAxis leaves a guide pulse running (#4316)",
+             [](MountSequence& m, const ScenarioTable& table) {
+                 m.connect();
+                 m.call([&] { m.driver().set_tracking(true); });
+                 m.pulse_guide(0);  // North, on Dec
+                 for (int axis : {0, 1}) {
+                     CAPTURE(axis);
+                     const auto rates = m.driver().get_axis_rate_ranges(axis);
+                     REQUIRE_FALSE(rates.empty());
+                     require_alpaca_error([&] { m.driver().move_axis(axis, rates.back().second * 1.5); },
+                                          AlpacaError::InvalidValue);
+                     if (table.refuses_jog_during_pulse)
+                         require_alpaca_error([&] { m.call([&] { m.driver().move_axis(axis, m.jog_rate()); }); },
+                                              AlpacaError::InvalidOperation);
+                     REQUIRE(m.driver().get_is_pulse_guiding());
+                     REQUIRE(m.state().pulse_active);
+                     REQUIRE_FALSE(m.state().axis_moving[axis]);
+                 }
+                 REQUIRE(m.until([&] { return !m.driver().get_is_pulse_guiding(); }));
+                 m.jog(0);
+                 m.abort(false);
              }},
         };
     }

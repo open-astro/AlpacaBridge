@@ -38,6 +38,7 @@
 namespace {
 using namespace std::chrono_literals;
 namespace AlpacaError = alpacacore::AlpacaError;
+using alpacacore::test::error_code_of;
 using alpacacore::test::FakeCelestronCgxMount;
 using alpacacore::test::wait_until;
 using Payload = std::vector<std::uint8_t>;
@@ -48,15 +49,6 @@ alpacacore::vendor::celestron::CelestronCgxConnectionInfo jog_info(const FakeCel
     info.site_latitude_degrees = 51.477833;
     info.site_longitude_degrees = -0.0015;
     return info;
-}
-
-int code_of(const std::function<void()>& call) {
-    try {
-        call();
-    } catch (const alpacacore::AlpacaException& error) {
-        return error.error_code();
-    }
-    return 0;
 }
 
 void connect_and_home(FakeCelestronCgxMount& mount, alpacacore::TelescopeDriver& driver) {
@@ -89,8 +81,8 @@ TEST_CASE("Celestron CGX MoveAxis - Polar Align's 3 deg/s turn moves RA, stops, 
     CHECK(driver->get_slewing());
     CHECK(driver->get_tracking());
     CHECK_FALSE(driver->get_at_home());
-    CHECK(code_of([&] { driver->set_site_latitude(-30.0); }) == AlpacaError::InvalidOperation);
-    CHECK(code_of([&] { driver->sync_to_coordinates(1.0, 45.0); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { driver->set_site_latitude(-30.0); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { driver->sync_to_coordinates(1.0, 45.0); }) == AlpacaError::InvalidOperation);
     driver->move_axis(0, -3.0);
     CHECK(mount.last_rate_command(0x10) == Payload{0x06, 0xa8, 0xc0});
 
@@ -124,23 +116,23 @@ TEST_CASE("Celestron CGX MoveAxis - refused unless homed, unparked and in range 
     FakeCelestronCgxMount mount;
     REQUIRE(mount.ok());
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount));
-    CHECK(code_of([&] { driver->move_axis(0, 4.1); }) == AlpacaError::InvalidValue);
-    CHECK(code_of([&] { driver->move_axis(2, 1.0); }) == AlpacaError::InvalidValue);
-    CHECK(code_of([&] { driver->move_axis(0, std::numeric_limits<double>::quiet_NaN()); }) ==
+    CHECK(error_code_of([&] { driver->move_axis(0, 4.1); }) == AlpacaError::InvalidValue);
+    CHECK(error_code_of([&] { driver->move_axis(2, 1.0); }) == AlpacaError::InvalidValue);
+    CHECK(error_code_of([&] { driver->move_axis(0, std::numeric_limits<double>::quiet_NaN()); }) ==
           AlpacaError::InvalidValue);
-    CHECK(code_of([&] { driver->move_axis(0, 1.0); }) == AlpacaError::NotConnected);
+    CHECK(error_code_of([&] { driver->move_axis(0, 1.0); }) == AlpacaError::NotConnected);
 
     mount.set_auto_complete_motions(true);
     driver->set_connected(true);
     const auto sent = mount.last_rate_command(0x10);
-    CHECK(code_of([&] { driver->move_axis(0, 1.0); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { driver->move_axis(0, 1.0); }) == AlpacaError::InvalidOperation);
     CHECK(mount.last_rate_command(0x10) == sent);
     CHECK_FALSE(driver->get_slewing());
 
     driver->park();
     REQUIRE(wait_until([&] { return driver->get_at_park() && !driver->get_slewing(); }));
-    CHECK(code_of([&] { driver->move_axis(0, 1.0); }) == AlpacaError::InvalidWhileParked);
-    CHECK(code_of([&] { driver->move_axis(0, 0.0); }) == AlpacaError::InvalidWhileParked);
+    CHECK(error_code_of([&] { driver->move_axis(0, 1.0); }) == AlpacaError::InvalidWhileParked);
+    CHECK(error_code_of([&] { driver->move_axis(0, 0.0); }) == AlpacaError::InvalidWhileParked);
     driver->set_connected(false);
 }
 
@@ -163,7 +155,7 @@ TEST_CASE("Celestron CGX MoveAxis - a Tracking write during a move wins and leav
 
     driver->move_axis(1, 1.0);
     const auto dec_moving = mount.last_rate_command(0x11);
-    CHECK(code_of([&] { driver->set_site_longitude(120.0); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { driver->set_site_longitude(120.0); }) == AlpacaError::InvalidOperation);
     driver->set_tracking(true);
     CHECK(mount.last_rate_command(0x11) == dec_moving);
     CHECK(mount.last_rate_command(0x10) == kSidereal);
@@ -188,7 +180,7 @@ TEST_CASE("Celestron CGX MoveAxis - stopping one of two axes leaves the other mo
     CHECK(mount.last_rate_command(0x10) == kSidereal);
     CHECK(mount.last_rate_command(0x11) == dec_moving);
     CHECK(driver->get_slewing());
-    CHECK(code_of([&] { driver->pulse_guide(0, 100); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { driver->pulse_guide(0, 100); }) == AlpacaError::InvalidOperation);
 
     driver->abort_slew();
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
@@ -245,7 +237,7 @@ TEST_CASE("Celestron CGX MoveAxis - refused while a slew or home runs, which goe
         driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() + 23.0, 24.0), 25.0);
     }
     const auto before = mount.last_rate_command(0x10);
-    CHECK(code_of([&] { driver->move_axis(0, 1.0); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { driver->move_axis(0, 1.0); }) == AlpacaError::InvalidOperation);
     CHECK(mount.last_rate_command(0x10) == before);
     CHECK(driver->get_slewing());
     driver->abort_slew();
@@ -300,7 +292,7 @@ TEST_CASE("Celestron CGX MoveAxis - the time limit stops a forgotten move and Sl
         REQUIRE(wait_until(
             [&] {
                 clock.advance(10ms);
-                return code_of([&] { static_cast<void>(driver->get_slewing()); }) == AlpacaError::DriverException;
+                return error_code_of([&] { static_cast<void>(driver->get_slewing()); }) == AlpacaError::DriverException;
             },
             20s));
     };
@@ -338,7 +330,7 @@ TEST_CASE("Celestron CGX MoveAxis - a start whose answer is lost still counts as
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount));
     connect_and_home(mount, *driver);
     mount.drop_next_reply(0x11, 0x07, true);
-    REQUIRE(code_of([&] { driver->move_axis(1, 1.0); }) == AlpacaError::DriverException);
+    REQUIRE(error_code_of([&] { driver->move_axis(1, 1.0); }) == AlpacaError::DriverException);
     // Let the held poll resynchronize the link before reading the motion flag.
     alpacacore::vendor::celestron::poll_state_now_for_testing(*driver);
     CHECK(driver->get_slewing());
@@ -387,9 +379,10 @@ private:
 
 TEST_CASE("Celestron CGX - shared motion scenarios for MoveAxis (#4316)",
           "[celestron][cgx][telescope][mount-scenarios]") {
-    MountScenarios::run(
-        [] { return std::make_unique<CgxJogSequence>(); },
-        {.only = {Scenario::AxisRatesAreMoveAxisRates, Scenario::DisconnectStopsJog, Scenario::RemovalStopsJog,
-                  Scenario::ShutdownStopsJog, Scenario::StopOneOfTwoJogs, Scenario::TrackingDuringJog}});
+    MountScenarios::run([] { return std::make_unique<CgxJogSequence>(); },
+                        {.refuses_jog_during_pulse = true,
+                         .only = {Scenario::AxisRatesAreMoveAxisRates, Scenario::DisconnectStopsJog,
+                                  Scenario::RemovalStopsJog, Scenario::ShutdownStopsJog, Scenario::StopOneOfTwoJogs,
+                                  Scenario::TrackingDuringJog, Scenario::JogDuringPulse}});
 }
 }  // namespace alpacacore::test
