@@ -1432,6 +1432,7 @@ private:
     // With no driver lock held: ends the poll body and joins it.
     void stop_status_poller() {
         poll_cancel_requested_ = true;
+        seams_.status_poll_stopping();
         polled_.stop_and_join();
         poll_cancel_requested_ = false;
     }
@@ -3515,7 +3516,10 @@ private:
                                             const std::string& who, MmeToken& mme, util::StopVerifyHooks hooks = {}) {
         hooks.send_stop = [this, &ctx, claim, who, &mme] { send_motion_stop(ctx, claim, who, mme); };
         hooks.read_status = [this, &ctx, claim, who] { return read_motion_status(ctx, claim, who); };
-        hooks.read_position = [this, &ctx, claim, who] { return read_motion_position(ctx, claim, who); };
+        hooks.read_position = [this, &ctx, claim, who] {
+            seams_.motion("driver_stop_read_position");
+            return read_motion_position(ctx, claim, who);
+        };
         hooks.resend_deferred = [this] { return initiators_waiting_.load() > 0; };
         return hooks;
     }
