@@ -262,6 +262,8 @@ function zwoPickerRig({ form, deviceNumber, devices }) {
     };
     const elements = {
         'zwo-camera-picker': select,
+        'camera-index': { value: '7' },
+        'camera-id': { value: '3' },
         'zwo-camera-picker-hint': { textContent: '' },
         'zwo-camera-picker-refresh': { addEventListener() {} },
         'zwo-camera-manual-fields': { style: {} },
@@ -278,7 +280,7 @@ function zwoPickerRig({ form, deviceNumber, devices }) {
     const names = ['normalizeDeviceType', 'extractDeviceConfig', 'extractDeviceType', 'extractVendor',
                    'createZwoCameraPicker'];
     const fns = new Function('scope', `with (scope) { ${names.map(wholeFunction).join('')} return { ${names} }; }`)(scope);
-    return { picker: fns.createZwoCameraPicker(), select, hint: elements['zwo-camera-picker-hint'], answer };
+    return { picker: fns.createZwoCameraPicker(), select, elements, hint: elements['zwo-camera-picker-hint'], answer };
 }
 
 test('the ZWO camera picker says it is listing until the listing lands, and an edit keeps its own camera', async () => {
@@ -298,4 +300,11 @@ test('the ZWO camera picker says it is listing until the listing lands, and an e
     assert.strictEqual(rig.select.value, 'sn:1a2b3c4d5e6f7081');
     assert.strictEqual(rig.select.options.find(o => o.value === 'sn:0f0e0d0c0b0a0908').disabled, true);
     assert.strictEqual(rig.hint.textContent, '');
+
+    rig.picker.reset({ cameraIndex: 7, serialNumber: [], cameraName: MM432.Name });
+    assert.equal(rig.picker.read(), null);
+    assert.equal(rig.elements['camera-index'].value, '');
+    assert.equal(rig.elements['camera-id'].value, '');
+    rig.select.value = 'sn:' + MM432.Serial;
+    assert.equal(rig.picker.read().serialNumber, MM432.Serial);
 });

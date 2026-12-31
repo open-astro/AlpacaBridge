@@ -1625,6 +1625,15 @@ function createZwoCameraPicker() {
         },
         // A new form (null) or the edited entry's config.
         reset(config) {
+            // A malformed serial must not silently fall back to a model match
+            // or a prefilled manual selector. Require a new choice.
+            if (config?.serialNumber != null && typeof config.serialNumber !== 'string') {
+                config = null;
+                for (const id of ['camera-index', 'camera-id']) {
+                    const input = document.getElementById(id);
+                    if (input) input.value = '';
+                }
+            }
             saved = config ? { cameraIndex: config.cameraIndex, cameraId: config.cameraId,
                                serialNumber: config.serialNumber, cameraName: config.cameraName } : null;
             if (select) {
@@ -1941,10 +1950,9 @@ async function startEditDevice(device) {
     }
     // #914: remember the identity the server learned for a ZWO camera, and the
     // index/id the form loaded it with, so the submit can resend it unchanged.
-    const keepZwoIdentity = vendor === 'zwo' && deviceType === 'camera';
-    if (keepZwoIdentity) {
-        zwoCameraPicker.reset(config);
-    }
+    const zwoCamera = vendor === 'zwo' && deviceType === 'camera';
+    if (zwoCamera) zwoCameraPicker.reset(config);
+    const keepZwoIdentity = zwoCamera && (config.serialNumber == null || typeof config.serialNumber === 'string');
     setFormValue('zwo-camera-serial', keepZwoIdentity ? config.serialNumber : '');
     setFormValue('zwo-camera-name', keepZwoIdentity ? config.cameraName : '');
     setFormValue('zwo-camera-loaded-index', keepZwoIdentity ? config.cameraIndex : '');
