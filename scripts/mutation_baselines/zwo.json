@@ -5579,5 +5579,1050 @@
       26,
       "= 0;"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 393,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      3,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 402,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      5,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 418,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      8,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 425,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      10,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 567,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      28,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 611,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      36,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 649,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      44,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 670,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      48,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 711,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      56,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 754,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      59,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 776,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      63,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 785,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      65,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 944,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "stop_token_ = session_.begin_stop();",
+    "classification": "skipped-gap",
+    "reason": "The session cancel that follows ends the body as well. Only the place that sends the SDK stop changes, and one is always sent.",
+    "identity": [
+      1,
+      23,
+      0,
+      44,
+      "((void)(session_), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 944,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "stop_token_ = session_.begin_stop();",
+    "classification": "skipped-gap",
+    "reason": "The session cancel that follows ends the body as well. Only the place that sends the SDK stop changes, and one is always sent.",
+    "identity": [
+      1,
+      23,
+      0,
+      44,
+      "((void)(session_), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1200,
+    "mutator": "cxx_init_const",
+    "line": "bool ended = false;",
+    "classification": "equivalent",
+    "reason": "Set under the lock before the first use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1203,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "ended = stop_token_ == c.token();",
+    "classification": "skipped-gap",
+    "reason": "The session cancel that follows ends the body as well. Only the place that sends the SDK stop changes, and one is always sent.",
+    "identity": [
+      1,
+      21,
+      0,
+      32,
+      "((void)(stop_token_), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1203,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "ended = stop_token_ == c.token();",
+    "classification": "skipped-gap",
+    "reason": "The session cancel that follows ends the body as well. Only the place that sends the SDK stop changes, and one is always sent.",
+    "identity": [
+      1,
+      36,
+      0,
+      45,
+      "((void)(c), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1203,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "ended = stop_token_ == c.token();",
+    "classification": "skipped-gap",
+    "reason": "The session cancel that follows ends the body as well. Only the place that sends the SDK stop changes, and one is always sent.",
+    "identity": [
+      1,
+      21,
+      0,
+      32,
+      "((void)(stop_token_), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1206,
+    "mutator": "cxx_assign_const",
+    "line": "sdk_running_ = false;",
+    "classification": "skipped-gap",
+    "reason": "The body then sends a second stop to an exposure that has ended, which the SDK takes.",
+    "identity": [
+      3,
+      30,
+      0,
+      31,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1223,
+    "mutator": "cxx_div_to_mul",
+    "line": "static_cast<double>(request.exposure_us) / 1'000'000.0);",
+    "classification": "skipped-gap",
+    "reason": "The value is an upper bound for the reported length, and no case ends an exposure after its own length."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1467,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (off.error.empty()) {",
+    "classification": "skipped-gap",
+    "reason": "Only the number of log lines changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1467,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (off.error.empty()) {",
+    "classification": "skipped-gap",
+    "reason": "Only the number of log lines changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1474,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!off.error.empty()) {",
+    "classification": "skipped-gap",
+    "reason": "Only the number of log lines changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1474,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!off.error.empty()) {",
+    "classification": "skipped-gap",
+    "reason": "Only the number of log lines changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1497,
+    "mutator": "cxx_init_const",
+    "line": "for (int attempt = 1;; ++attempt) {",
+    "classification": "skipped-gap",
+    "reason": "One more turn-off attempt is made on a camera that refuses them all."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1515,
+    "mutator": "cxx_remove_void_call",
+    "line": "stop_pulse_timer();",
+    "classification": "skipped-gap",
+    "reason": "The caller cancels the timer before this, so only the wait for its end is missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1525,
+    "mutator": "cxx_remove_void_call",
+    "line": "pending_offs_.clear();",
+    "classification": "skipped-gap",
+    "reason": "The link of these turn-offs is closed, so a later one is refused before it reaches the camera."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp",
+    "at": 1686,
+    "mutator": "cxx_remove_void_call",
+    "line": "pulse_failure_.clear();",
+    "classification": "skipped-gap",
+    "reason": "The next connect and the next PulseGuide clear the kept failure too."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_filterwheel_driver.cpp",
+    "at": 449,
+    "mutator": "cxx_remove_void_call",
+    "line": "move_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The wheel rests at the target, so the next reading gives the same answer until a new move sets a target.",
+    "identity": [
+      2,
+      13,
+      0,
+      26,
+      "(void)(move_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_filterwheel_driver.cpp",
+    "at": 459,
+    "mutator": "cxx_remove_void_call",
+    "line": "move_.reset();",
+    "classification": "skipped-gap",
+    "reason": "Position raises the kept failure before it judges a move again.",
+    "identity": [
+      3,
+      9,
+      0,
+      22,
+      "(void)(move_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
+    "at": 292,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!util::resolve_ipv4_endpoint(host, port, addr, deadline).empty()) return \"\";",
+    "classification": "skipped-gap",
+    "reason": "A host that does not resolve then goes on to the connect, which fails and gives the same empty answer."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
+    "at": 319,
+    "mutator": "cxx_remove_void_call",
+    "line": "spec.skip.clear();",
+    "classification": "skipped-gap",
+    "reason": "Only a reply that starts with white space differs, and the text is trimmed after the read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
+    "at": 320,
+    "mutator": "cxx_assign_const",
+    "line": "spec.max_len = 4096;  // as the serial probe: only bounds a runaway stream",
+    "classification": "skipped-gap",
+    "reason": "Only the bound on a stream without an end changes. The identity replies are shorter than both values."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
+    "at": 503,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!connected_ || link_lost_.load()) {",
+    "classification": "skipped-gap",
+    "reason": "The write on a lost link then fails and raises the same loss."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
+    "at": 516,
+    "mutator": "cxx_assign_const",
+    "line": "spec.stop = util::ReadSpec::Stop::TerminatorOrIdleGap;",
+    "classification": "skipped-gap",
+    "reason": "The read then ends at its 40 ms limit instead of at the gap, after the stop was sent."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp",
+    "at": 194,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++motion_generation_;",
+    "classification": "equivalent",
+    "reason": "Only a change of the value matters: a move compares its number with the current one."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp",
+    "at": 328,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++motion_generation_;  // a move that waits, behind a Sync or for the I/O lock, is not sent after this stop",
+    "classification": "equivalent",
+    "reason": "Only a change of the value matters: a move compares its number with the current one."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp",
+    "at": 747,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (mechanical_angle > limit + kLimitTolerance) {",
+    "classification": "equivalent",
+    "reason": "It differs only for an angle equal to the limit plus the tolerance to the last bit."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp",
+    "at": 758,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t generation = 0;",
+    "classification": "equivalent",
+    "reason": "Set under the lock before the first use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp",
+    "at": 763,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the initiator lock raises the same error.",
+    "identity": [
+      9,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp",
+    "at": 786,
+    "mutator": "cxx_init_const",
+    "line": "double sdk_angle = 0.0;",
+    "classification": "equivalent",
+    "reason": "Set under the lock before the first use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp",
+    "at": 787,
+    "mutator": "cxx_init_const",
+    "line": "bool reversed = false;",
+    "classification": "equivalent",
+    "reason": "Set under the lock before the first use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1040,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++client_tracking_writes_;",
+    "classification": "equivalent",
+    "reason": "Only a change of the count matters: the jog end compares it with the one it kept."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1043,
+    "mutator": "cxx_init_const",
+    "line": "for (int axis = 0; axis < 2; ++axis) {",
+    "classification": "skipped-gap",
+    "reason": "Only one jogging axis holds a saved state, or both hold the same one. The second loop then gives the state to axis 0.",
+    "identity": [
+      1,
+      25,
+      0,
+      26,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1044,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (manual_axis_slewing_[axis] && manual_axis_tracking_restore_[axis].has_value()) {",
+    "classification": "skipped-gap",
+    "reason": "Both jogging axes then keep the same state, and the last one to stop puts it back once."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1046,
+    "mutator": "cxx_assign_const",
+    "line": "held = true;",
+    "classification": "equivalent",
+    "reason": "Any value other than zero is true for a bool."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1079,
+    "mutator": "cxx_assign_const",
+    "line": "if (!tracking || no_op) goto_tracking_off_ = !tracking;  // turning it on counts once the mount took it",
+    "classification": "skipped-gap",
+    "reason": "A new slew during a GOTO then asks the mount for its Tracking state, which is on. The slew is refused only when the mount drops that flag while it slews."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1150,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (refused && writer == TrackingWriter::Client) note_client_tracking_write_locked(tracking);",
+    "classification": "skipped-gap",
+    "reason": "A client write that the mount took is then noted twice, with the same value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1151,
+    "mutator": "cxx_assign_const",
+    "line": "goto_tracking_off_ = !tracking;",
+    "classification": "skipped-gap",
+    "reason": "A new slew during a GOTO then asks the mount for its Tracking state, which is on. The slew is refused only when the mount drops that flag while it slews."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1544,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t client_tracking_writes = 0;",
+    "classification": "equivalent",
+    "reason": "Set before the first use.",
+    "identity": [
+      1,
+      52,
+      0,
+      53,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1548,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "end_caps(lock, util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));",
+    "classification": "skipped-gap",
+    "reason": "The jog flag is cleared in the same section, and the body of the time limit checks it before it sends a stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1548,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "end_caps(lock, util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));",
+    "classification": "skipped-gap",
+    "reason": "The jog flag is cleared in the same section, and the body of the time limit checks it before it sends a stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1576,
+    "mutator": "cxx_remove_void_call",
+    "line": "ender.reset();  // the tracking restore below can wait for a pulse",
+    "classification": "skipped-gap",
+    "reason": "The poll then waits for the end of the call before it judges a landing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1586,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t client_tracking_writes = 0;",
+    "classification": "equivalent",
+    "reason": "Set before the first use.",
+    "identity": [
+      2,
+      48,
+      0,
+      49,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1666,
+    "mutator": "cxx_sub_to_add",
+    "line": "const int other = 1 - axis;",
+    "classification": "skipped-gap",
+    "reason": "A client write during the send has already reached an other axis that jogs, so both axes keep the same state."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1667,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!(manual_axis_slewing_[other] && manual_axis_tracking_restore_[other].has_value())) {",
+    "classification": "skipped-gap",
+    "reason": "A client write during the send has already reached an other axis that jogs, so both axes keep the same state."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1667,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!(manual_axis_slewing_[other] && manual_axis_tracking_restore_[other].has_value())) {",
+    "classification": "skipped-gap",
+    "reason": "A client write during the send has already reached an other axis that jogs, so both axes keep the same state."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1748,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int axis = 0; axis < 2; ++axis) {",
+    "classification": "equivalent",
+    "reason": "The mask names no third axis.",
+    "identity": [
+      3,
+      33,
+      0,
+      34,
+      "<="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1913,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (own_goto_in_flight_locked()) return true;",
+    "classification": "skipped-gap",
+    "reason": "The frame also reads as moving while a GOTO of the driver runs."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2088,
+    "mutator": "cxx_remove_void_call",
+    "line": "home_deadline_.reset();",
+    "classification": "skipped-gap",
+    "reason": "It shows only when the first poll after the command reads a stopped mount, after an earlier FindHome that ended without its Home flag.",
+    "identity": [
+      1,
+      9,
+      0,
+      31,
+      "(void)(home_deadline_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2168,
+    "mutator": "cxx_init_const",
+    "line": "bool owed = false;",
+    "classification": "equivalent",
+    "reason": "Set before the first use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2182,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "owed = frame && frame->value.status && !frame->value.status->stop_or_tracking;",
+    "classification": "skipped-gap",
+    "reason": "The status is absent only before the first poll.",
+    "identity": [
+      1,
+      29,
+      0,
+      48,
+      "((void)(frame->value.status), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2345,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool reads_moving = reading && reading->value.status && !reading->value.parked.value_or(false) &&",
+    "classification": "skipped-gap",
+    "reason": "The status is absent only before the first poll.",
+    "identity": [
+      1,
+      50,
+      0,
+      71,
+      "((void)(reading->value.status), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2345,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool reads_moving = reading && reading->value.status && !reading->value.parked.value_or(false) &&",
+    "classification": "skipped-gap",
+    "reason": "It shows only for a parked mount whose status reads as moving.",
+    "identity": [
+      1,
+      76,
+      0,
+      113,
+      "((void)(reading->value.parked), (void)(false), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2375,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_not_parked(\"SlewToTargetAsync\");",
+    "classification": "skipped-gap",
+    "reason": "start_slew() makes the same check. Only the order of two errors changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2376,
+    "mutator": "cxx_init_const",
+    "line": "double ra = 0.0;",
+    "classification": "equivalent",
+    "reason": "Set before the first use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2377,
+    "mutator": "cxx_init_const",
+    "line": "double dec = 0.0;",
+    "classification": "equivalent",
+    "reason": "Set before the first use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2402,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!error.empty() && ctx.stop_reason() == util::StopReason::None && connected_.load()) {",
+    "classification": "skipped-gap",
+    "reason": "It shows only when a GOTO body is stopped or loses its link between a failed exchange and this check.",
+    "identity": [
+      1,
+      82,
+      0,
+      99,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2402,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!error.empty() && ctx.stop_reason() == util::StopReason::None && connected_.load()) {",
+    "classification": "skipped-gap",
+    "reason": "It shows only when a GOTO body is stopped or loses its link between a failed exchange and this check.",
+    "identity": [
+      1,
+      18,
+      0,
+      31,
+      "((void)(error), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2563,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (goto_watch_) end_goto_watch_locked();",
+    "classification": "skipped-gap",
+    "reason": "The decision and the lock already mean that a GOTO is watched."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2671,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t client_tracking_writes = 0;",
+    "classification": "equivalent",
+    "reason": "Set before the first use.",
+    "identity": [
+      3,
+      48,
+      0,
+      49,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2893,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.initiator(\"Slew start\");",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2939,
+    "mutator": "cxx_remove_void_call",
+    "line": "poll_pause_.store(false);",
+    "classification": "skipped-gap",
+    "reason": "The next connect clears the poll pause.",
+    "identity": [
+      7,
+      17,
+      0,
+      41,
+      "((void)(poll_pause_), (void)(false))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2957,
+    "mutator": "cxx_assign_const",
+    "line": "park_motion_seen_ = false;",
+    "classification": "skipped-gap",
+    "reason": "The flag is read only while a Park runs, and a Park sets it first.",
+    "identity": [
+      14,
+      31,
+      0,
+      32,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2995,
+    "mutator": "cxx_init_const",
+    "line": "bool landed = false;",
+    "classification": "skipped-gap",
+    "reason": "Only the first pass differs, and the time limit is not due then."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 3001,
+    "mutator": "cxx_remove_void_call",
+    "line": "check_connected();",
+    "classification": "skipped-gap",
+    "reason": "A disconnect also ends the claim that the wait checks next.",
+    "identity": [
+      23,
+      13,
+      0,
+      30,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 3018,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (claim <= ended_session_claim_) {",
+    "classification": "skipped-gap",
+    "reason": "Only the error of a wait that a reconnect ended changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 3447,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (frame.status && (own_goto_in_flight_locked() || park_command_active_ || manual_axis_slewing_[0] ||",
+    "classification": "skipped-gap",
+    "reason": "The status is absent only before the first poll.",
+    "identity": [
+      1,
+      17,
+      0,
+      29,
+      "((void)(frame.status), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 3447,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (frame.status && (own_goto_in_flight_locked() || park_command_active_ || manual_axis_slewing_[0] ||",
+    "classification": "skipped-gap",
+    "reason": "The start window and the poll also keep the status moving.",
+    "identity": [
+      1,
+      34,
+      0,
+      61,
+      "false"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 3681,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.stop_verify.run_noexcept(\"poll_stop\");  // test seam; the destructor comes here too",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4060,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (decide_bound_locked() != BoundAction::GotoOverdue || !goto_watch_) return;",
+    "classification": "skipped-gap",
+    "reason": "The decision and the lock already mean that a GOTO is watched."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4062,
+    "mutator": "cxx_remove_void_call",
+    "line": "goto_watch_->target.reset();",
+    "classification": "skipped-gap",
+    "reason": "The watch of this GOTO ends in the same call, right after the stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4063,
+    "mutator": "cxx_assign_const",
+    "line": "stop_unsent_ = true;",
+    "classification": "equivalent",
+    "reason": "Any value other than zero is true for a bool.",
+    "identity": [
+      2,
+      34,
+      0,
+      35,
+      "= 0;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4072,
+    "mutator": "cxx_remove_void_call",
+    "line": "relink_stop_.owe();",
+    "classification": "misreport",
+    "reason": "With the call removed by hand, a case in test_zwo_async_slew_failure.cpp fails.",
+    "identity": [
+      1,
+      21,
+      0,
+      39,
+      "(void)(relink_stop_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4077,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (goto_watch_ && goto_watch_->claim == overdue) goto_watch_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The decision and the lock already mean that a GOTO is watched."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4141,
+    "mutator": "cxx_remove_void_call",
+    "line": "relink_stop_.owe();",
+    "classification": "misreport",
+    "reason": "With the call removed by hand, a case in test_zwo_async_slew_failure.cpp fails.",
+    "identity": [
+      2,
+      9,
+      0,
+      27,
+      "(void)(relink_stop_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4219,
+    "mutator": "cxx_init_const",
+    "line": "bool stop_went_out = true;  // false: AbortSlew's \":Q\" could not be sent, so no read verifies before a resend",
+    "classification": "equivalent",
+    "reason": "Set before the first use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4228,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (relink_stop_.stop_owed() || seen_moving) relink_stop_.owe(clock_.now());  // #4029: none at rest",
+    "classification": "skipped-gap",
+    "reason": "Only the time of an owed stop is refreshed here, not the stop itself."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4315,
+    "mutator": "cxx_init_const",
+    "line": "bool jogs = false;",
+    "classification": "equivalent",
+    "reason": "Set before the first use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4377,
+    "mutator": "cxx_remove_void_call",
+    "line": "settle_.clear();",
+    "classification": "skipped-gap",
+    "reason": "Slewing is true while the GOTO runs, and its landing starts a new settle time.",
+    "identity": [
+      1,
+      9,
+      0,
+      24,
+      "(void)(settle_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4380,
+    "mutator": "cxx_remove_void_call",
+    "line": "snapshot_.write([](PolledFrame&) {});",
+    "classification": "skipped-gap",
+    "reason": "It shows only for a poll that is on the wire while the mount accepts the GOTO."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4323,
+    "mutator": "cxx_remove_void_call",
+    "line": "relink_stop_.owe();",
+    "classification": "misreport",
+    "reason": "Mull 0.39.1 does not remove a call with a by-value argument here (the std::optional of owe()). The same edit by hand fails 'ZWO telescope clock - a Disconnect after a MoveAxis limit whose stop the mount ignored owes the stop (#4029)'.",
+    "identity": [
+      3,
+      17,
+      0,
+      35,
+      "(void)(relink_stop_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 2183,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (owed) relink_stop_.owe();",
+    "classification": "misreport",
+    "reason": "Mull 0.39.1 does not remove a call with a by-value argument here (the std::optional of owe()). The same edit by hand fails 'ZWO telescope clock - an AbortSlew and a Disconnect that cannot be sent leave the stop to the next Connect'.",
+    "identity": [
+      1,
+      23,
+      0,
+      41,
+      "(void)(relink_stop_)"
+    ]
   }
 ]

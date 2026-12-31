@@ -1992,5 +1992,214 @@
       35,
       "((void)(link_lost_), false)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
+    "at": 980,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "A second ensure_connected() under the lock right after it raises the same error.",
+    "identity": [
+      44,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
+    "at": 1352,
+    "mutator": "cxx_init_const",
+    "line": "uint64_t session = 0;",
+    "classification": "equivalent",
+    "reason": "Set under the lock before the first use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
+    "at": 1741,
+    "mutator": "cxx_init_const",
+    "line": "bool stopped = false;",
+    "classification": "skipped-gap",
+    "reason": "It shows only when the wrapper throws before it asks still_wanted. The body then returns after a cancel instead of a failure, and no case drives that."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
+    "at": 2261,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++pulse_session_;",
+    "classification": "equivalent",
+    "reason": "Only a change of the value matters: a pulse compares its number with the current one."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
+    "at": 2303,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!request_lock.owns_lock()) request_lock.lock();",
+    "classification": "skipped-gap",
+    "reason": "It locks a mutex that the body already owns, which throws and ends the body the same way. Only the log differs."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
+    "at": 2304,
+    "mutator": "cxx_remove_void_call",
+    "line": "request->store(CoolerOffState::None);",
+    "classification": "skipped-gap",
+    "reason": "With the request lock held until running is false, the next CoolerOn=false finds no worker and starts its own, whatever this value is."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
+    "at": 2530,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!link_.is_open() || disconnecting_ || generation != connection_generation_ || id.empty()) {",
+    "classification": "skipped-gap",
+    "reason": "An open link always has a camera id. A watch that starts during a disconnect waits first, and then its own check ends it.",
+    "identity": [
+      1,
+      37,
+      0,
+      51,
+      "((void)(disconnecting_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
+    "at": 2530,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!link_.is_open() || disconnecting_ || generation != connection_generation_ || id.empty()) {",
+    "classification": "skipped-gap",
+    "reason": "An open link always has a camera id. A watch that starts during a disconnect waits first, and then its own check ends it.",
+    "identity": [
+      1,
+      95,
+      0,
+      105,
+      "((void)(id), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
+    "at": 2540,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!link_.is_open() || disconnecting_ || generation != connection_generation_) {",
+    "classification": "skipped-gap",
+    "reason": "The disconnect also cancels this wait and moves the connection generation on."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",
+    "at": 207,
+    "mutator": "cxx_init_const",
+    "line": "bool usb_check_due = false;",
+    "classification": "equivalent",
+    "reason": "cached_or_id() sets it whenever it returns a cached position that can need the check."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",
+    "at": 268,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "move_failure_ = pending_target_.has_value()",
+    "classification": "skipped-gap",
+    "reason": "Only the text of the error changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",
+    "at": 273,
+    "mutator": "cxx_remove_void_call",
+    "line": "pending_target_.reset();",
+    "classification": "skipped-gap",
+    "reason": "Position raises the kept failure before it reads this value, and the next move, a disconnect or a connect sets it.",
+    "identity": [
+      1,
+      13,
+      0,
+      36,
+      "(void)(pending_target_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",
+    "at": 274,
+    "mutator": "cxx_remove_void_call",
+    "line": "rest_candidate_.reset();",
+    "classification": "skipped-gap",
+    "reason": "Position raises the kept failure before it reads this value, and the next move, a disconnect or a connect sets it.",
+    "identity": [
+      1,
+      13,
+      0,
+      36,
+      "(void)(rest_candidate_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",
+    "at": 506,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!io.owns_lock()) {",
+    "classification": "skipped-gap",
+    "reason": "The check then runs during a move too. It reads sysfs only, and a loss found there is the same loss."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_focuser_driver.cpp",
+    "at": 359,
+    "mutator": "cxx_assign_const",
+    "line": "frame.commanded = true;",
+    "classification": "equivalent",
+    "reason": "Any value other than zero is true for a bool.",
+    "identity": [
+      2,
+      33,
+      0,
+      34,
+      "= 0;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 297,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!libusb.complete()) {",
+    "classification": "skipped-gap",
+    "reason": "The case of the loaded library asks loaded_libusb() directly. All others put in the functions of the fake."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 304,
+    "mutator": "cxx_init_const",
+    "line": "libusb_hotplug_callback_handle handle = 0;",
+    "classification": "equivalent",
+    "reason": "libusb writes the handle on success, and a refused registration never reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 421,
+    "mutator": "cxx_init_const",
+    "line": "std::size_t open_handles = 0;",
+    "classification": "equivalent",
+    "reason": "Set under the lock before the first use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 828,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (ret != QHYCCD_SUCCESS) {",
+    "classification": "skipped-gap",
+    "reason": "Only a debug log line changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",
+    "at": 845,
+    "mutator": "cxx_remove_void_call",
+    "line": "dynamic_cast<QHYFilterWheelDriver&>(driver).set_release_spawn_for_testing(std::move(spawn));",
+    "classification": "misreport",
+    "reason": "Mull 0.39.1 does not remove a call with a by-value argument here (the std::function). The same edit by hand fails 'QHY Filter Wheel Driver - A refused release thread leaves the close to Disconnect (#3526)'.",
+    "identity": [
+      1,
+      5,
+      0,
+      96,
+      "((void)(dynamic_cast<QHYFilterWheelDriver&>(driver)), (void)(std::move(spawn)))"
+    ]
   }
 ]
