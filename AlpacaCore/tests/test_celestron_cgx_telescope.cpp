@@ -3200,10 +3200,9 @@ TEST_CASE("Celestron CGX USB Telescope Driver - keeps Slewing true through the c
         CHECK_FALSE(driver->get_tracking());
         CHECK(driver->get_slewing());
         driver->move_axis(0, 0.0);
-        REQUIRE(wait_until([&] {
-            clock.advance(std::chrono::milliseconds(20));
-            return stop_done(*driver);
-        }));
+        REQUIRE(
+            alpacacore::test::step_until(clock, [&] { return stop_done(*driver); },
+                                         {.step = std::chrono::milliseconds(20), .limit = std::chrono::seconds(4)}));
         CHECK_FALSE(driver->get_tracking());
     }
     alpacacore::test::set_cgx_connected(*driver, clock, false);

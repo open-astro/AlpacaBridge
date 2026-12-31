@@ -430,7 +430,7 @@ private:
     void connect() override {
         SteppedSequence::connect();
         REQUIRE_FALSE(driver().get_slewing());  // Check reconnect before FindHome takes the axes.
-        driver().set_slew_settle_time(0);  // Reconnect also runs FindHome to establish the reference.
+        driver().set_slew_settle_time(0);
         call([&] { driver().find_home(); });
         REQUIRE(until([&] { return !driver().get_slewing() && driver().get_at_home(); }));
     }
