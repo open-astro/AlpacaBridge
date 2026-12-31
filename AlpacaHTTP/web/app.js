@@ -402,11 +402,18 @@ function captureCameraEdit(deviceType, vendor, config, descriptor) {
     return { original, changed: false };
 }
 
-function applyCameraEdit(edit, device, uniqueId) {
+function applyCameraEdit(edit, device, uniqueId, fields, values) {
     Object.assign(device.replaces, edit.original, { uniqueId });
     // Text inputs strip CR/LF. Preserve the original for validation until an
     // explicit edit. ZWO's picker supplies its own selection.
-    const { vendor, serialNumber } = edit.original;
+    const { vendor, serialNumber, cameraIndex } = edit.original;
+    // Both manual and catalog controls can supply a zero default for a blank.
+    // During repair only an explicit index may select the first camera.
+    if (device.deviceType === 'camera' && device.vendor === vendor && vendor !== 'zwo' &&
+        cameraIndex !== undefined && (!Number.isInteger(cameraIndex) || cameraIndex < 0 || cameraIndex > 2147483647)) {
+        const control = fields.find(field => field.configKey === 'cameraIndex');
+        if (control && !String(values[control.id] ?? '').trim()) delete device.cameraIndex;
+    }
     if (!edit.changed && serialNumber && vendor !== 'zwo' && device.deviceType === 'camera' && vendor === device.vendor) {
         device.serialNumber = serialNumber;
     }
@@ -4984,14 +4991,6 @@ document.getElementById('device-form').addEventListener('submit', async function
             valuesById[field.id] = field.control === 'checkbox' ? formData.has(field.name) : formData.get(field.name);
         }
     }
-    // Repairing a damaged selector requires an explicit choice. A blank
-    // control must not silently turn into the default camera at index zero.
-    const original = this.cameraEdit?.original;
-    if (normalizedType === 'camera' && original?.vendor === deviceData.vendor) {
-        for (const field of fields) {
-            if (Math.abs(original[field.configKey]) >= 2 ** 53 && field.control === 'number') field.blank = null;
-        }
-    }
     Object.assign(deviceData, saveAssignments(descriptor, fields, valuesById));
 
     if (deviceData.vendor === 'ioptron' && normalizedType === 'switch') {
@@ -5471,7 +5470,7 @@ document.getElementById('device-form').addEventListener('submit', async function
                     deviceType: this.dataset.originalDeviceType || deviceData.deviceType,
                     deviceNumber: originalDeviceNumber
                 };
-                if (this.cameraEdit) applyCameraEdit(this.cameraEdit, deviceData, this.dataset.originalUniqueId);
+                if (this.cameraEdit) applyCameraEdit(this.cameraEdit, deviceData, this.dataset.originalUniqueId, fields, valuesById);
             }
         }
 

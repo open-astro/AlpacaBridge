@@ -410,10 +410,12 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
             return false;
         const auto original = value_or_default(*saved, field);
         const auto& seen = expected.at(field.key);
+        if (field.kind == FieldRef::Kind::Int && original != value_to_json(field.default_value) &&
+            whole_json_int(original).value_or(-1) < 0)
+            needs_repair = true;
         // Compare corrupt numbers outside JavaScript's safe integer range as
         // the browser saw them. Every valid repair is a distinct, exact index.
         if (original.is_number() && seen.is_number() && std::abs(seen.get<double>()) >= 0x1p53) {
-            needs_repair = true;
             return original.get<double>() != seen.get<double>();
         }
         return original != seen;
