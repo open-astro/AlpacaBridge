@@ -3830,9 +3830,9 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
 TEST_CASE("Builtin catalog - ToupTek and Player One register a camera lister only when built",
           "[catalog][touptek][playerone][unit]") {
     const DeviceCatalog catalog = builtin_catalog();
-    const auto vendors = catalog.camera_lister_vendors();
-    const auto has = [&vendors](const char* vendor) {
-        return std::find(vendors.begin(), vendors.end(), vendor) != vendors.end();
+    const auto has = [&catalog](const char* vendor) {
+        return std::ranges::any_of(catalog.camera_listers(),
+                                   [vendor](const auto& entry) { return entry.vendor == vendor && entry.list; });
     };
 #ifdef ALPACACORE_ENABLE_TOUPTEK
     CHECK(has("touptek"));

@@ -13,6 +13,7 @@
 #pragma once
 
 #include <algorithm>
+#include <string>
 #include <string_view>
 
 namespace alpacacore::vendor::playerone {
@@ -24,6 +25,10 @@ inline constexpr std::size_t kMaxCameraName = 256 + 16 + 3;
 inline bool valid_identity_text(std::string_view text, std::size_t limit = 64) {
     return text.size() <= limit &&
            std::all_of(text.begin(), text.end(), [](unsigned char ch) { return ch >= 0x20 && ch <= 0x7e; });
+}
+
+inline std::string camera_identity_name(const std::string& name) {
+    return valid_identity_text(name, kMaxCameraName) ? name : std::string{};
 }
 
 }  // namespace alpacacore::vendor::playerone

@@ -158,9 +158,6 @@ public:
     std::span<const CameraRegistration> camera_listers() const { return camera_listers_; }
     // nullopt when no lister is registered for the vendor; otherwise the lister's result.
     std::optional<std::vector<AttachedCamera>> list_cameras(std::string_view vendor) const;
-    // The vendors with a camera lister, in registration order (attacheddevices, #2312).
-    std::vector<std::string> camera_lister_vendors() const;
-
     // The attacheddevices listing (#2312). A USB identity is registered by the
     // vendor's factory file, so only a built vendor's devices are listed; an
     // identity for a key that is already registered adds its tokens as another

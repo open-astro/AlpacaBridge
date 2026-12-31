@@ -183,15 +183,6 @@ std::vector<DeviceKey> creatable_keys(const Factories& factories, std::vector<De
     return keys;
 }
 
-// The vendors with a callable lister, in registration order. By value as creatable_keys() is.
-std::vector<std::string> vendors_with_lister(std::span<const DeviceCatalog::CameraRegistration> listers,
-                                             std::vector<std::string> vendors = {}) {
-    for (const auto& entry : listers) {
-        if (entry.list) vendors.push_back(entry.vendor);
-    }
-    return vendors;
-}
-
 std::string describe_key(const DeviceKey& k) { return "'" + k.vendor + "' " + device_type_to_string(k.type); }
 
 }  // namespace
@@ -372,8 +363,6 @@ std::optional<std::vector<AttachedCamera>> DeviceCatalog::list_cameras(std::stri
     }
     return std::nullopt;
 }
-
-std::vector<std::string> DeviceCatalog::camera_lister_vendors() const { return vendors_with_lister(camera_listers_); }
 
 void DeviceCatalog::add_usb_serial_identity(UsbSerialIdentity identity) {
     usb_serial_identities_.push_back(std::move(identity));

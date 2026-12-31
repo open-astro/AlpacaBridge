@@ -35,7 +35,7 @@ std::shared_ptr<const util::CameraClaim> CameraBinding::reserve(int number, cons
 void CameraBinding::remember(std::shared_ptr<const util::CameraClaim> held, const PlayerOneCameraInfo& camera) {
     claim = std::move(held);
     if (camera.serial_number.empty()) return;
-    const auto model = valid_identity_text(camera.name, kMaxCameraName) ? camera.name : std::string{};
+    const auto model = camera_identity_name(camera.name);
     unsaved = unsaved || serial != camera.serial_number || name != model;
     serial = camera.serial_number;
     name = model;

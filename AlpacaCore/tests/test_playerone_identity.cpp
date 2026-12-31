@@ -131,6 +131,7 @@ TEST_CASE("Player One list identifies an iCAM by serial and an unbound camera by
     Cameras rig;
     test::FakeUsbSerialTree tree;
     register_playerone_camera_lister(rig.catalog, rig.sdk);
+    rig.sdk.set_camera_name("Main [é]");
     rig.sdk.set_listing(true, true);
     const std::vector<ConfiguredDevice> entries{{kIcam, 3, pin("fake-17")}, {kPlayer, 5, {}}};
     const auto list = list_attached_devices(rig.catalog, entries, tree.roots());
@@ -139,6 +140,16 @@ TEST_CASE("Player One list identifies an iCAM by serial and an unbound camera by
     CHECK(list.devices[0].configured_as[0].device_number == 5);
     REQUIRE(list.devices[1].configured_as.size() == 1);
     CHECK(list.devices[1].configured_as[0].device_number == 3);
+    REQUIRE(list.devices[1].candidates.size() == 1);
+    const auto& candidate = list.devices[1].candidates.front();
+    REQUIRE(candidate.config.has("serialNumber"));
+    CHECK_FALSE(candidate.config.has("cameraName"));
+    CHECK_FALSE(rig.catalog.normalize(candidate.key, candidate.config, Source::Api).rejection);
+    rig.sdk.set_serial("bad\xff");
+    rig.sdk.set_listing(true, false);
+    const auto filtered = list_attached_devices(rig.catalog, {}, tree.roots());
+    REQUIRE(filtered.devices.size() == 1);
+    CHECK(filtered.devices.front().camera_index == 1);
     CHECK(rig.sdk.open_count() == 0);
 }
 
