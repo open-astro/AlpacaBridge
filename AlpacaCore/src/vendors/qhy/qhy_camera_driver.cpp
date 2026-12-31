@@ -233,6 +233,7 @@ public:
         // first Connect instead of immediately. camera_info_ is populated at
         // open+init.
         seams_.pulse_spawn.bind(pulse_slot_);
+        seams_.exposure_spawn.bind(session_);
         seams_.telemetry_spawn.bind_sink([this](util::TestSpawn::Spawn spawn) {
             usb_watch_slot_.set_spawn_for_testing(spawn);  // a camera runs one of the two (#3897)
             telemetry_slot_.set_spawn_for_testing(std::move(spawn));
