@@ -3112,6 +3112,38 @@ TEST_CASE("Celestron Link - a relink stop that fails is raised by Slewing",
     driver.set_connected(false);
 }
 
+// #3921: the link of the new session works, so the driver sends that stop again itself. The stop stays owed until the
+// check has seen the mount at rest, which takes more reads: a Disconnect before them leaves it to the next Connect.
+TEST_CASE("Celestron Link - a relink stop that fails is sent again in the same session (#3921)",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+    rig.mount->unplug_on(on_command('T'));
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+    rig.replug();
+    rig.st->m_mute.store(true);
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    rig.st->m_mute.store(false);
+    const int stops = rig.st->m_count.load();
+    // The poll body and the stop check. Not a REQUIRE: without the fix there is no stop check.
+    (void)rig.clock.wait_for_waiters(2, std::chrono::seconds(5));
+    for (int i = 0; i < 80 && rig.st->m_count.load() == stops; ++i) rig.advance(std::chrono::milliseconds(250));
+    CHECK(rig.st->m_count.load() == stops + 1);
+    CHECK(alpacacore::test::alpaca_error_message([&] { (void)driver.get_slewing(); }, err::DriverException)
+              .find("the mount may still be moving") != std::string::npos);
+    driver.set_connected(false);
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    const std::string received = rig.mount->received();
+    REQUIRE_FALSE(received.empty());
+    CHECK(received.front() == 'M');
+    driver.set_connected(false);
+}
+
 // #2409 review: a relink stop the mount does not answer stays owed when a later handshake step then fails the
 // Connect, so the next Connect that opens the port sends the stops again ahead of the handshake.
 TEST_CASE("Celestron Link - a failed relink stop stays owed when the handshake then fails",

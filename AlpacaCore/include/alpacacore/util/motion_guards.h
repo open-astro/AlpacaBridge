@@ -456,6 +456,8 @@ public:
         still_.restart(sent_at.value_or(MotionTime{}));
     }
     bool stop_owed() const { return owed_; }
+    /// Owed, and no stop is known to have gone out: the motion runs on as it was.
+    bool stop_unanswered() const { return owed_ && !went_out_; }
     void stop_sent() { owed_ = false; }
 
     /// One status poll, whose reads began at `began`. The record ends when the polls after the stop show the mount at
