@@ -1640,6 +1640,7 @@ TEST_CASE("SynScan MoveAxis - the status poll stays off the line just after a st
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE(clock.wait_for_waiters(1, 5s));  // the poll: a jog's cap waits on the clock too, and would hide a late poll
     driver->move_axis(0, 4.0);
     driver->move_axis(0, 0.0);
     const int requests = st->requests.load();
@@ -1658,6 +1659,7 @@ TEST_CASE("SynScan AbortSlew - the status poll stays off the line just after a s
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE(clock.wait_for_waiters(1, 5s));  // the poll: a jog's cap waits on the clock too, and would hide a late poll
     driver->move_axis(0, 4.0);
     const auto stopped_at = clock.now();
     REQUIRE_NOTHROW(driver->abort_slew());

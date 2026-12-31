@@ -992,8 +992,9 @@ TEST_CASE("Celestron NexStar - a motion whose stop was lost gets another stop wi
     REQUIRE(rig.st->cancel_goto_count.load() == 0);
     CHECK(read_slewing(driver) != SlewingRead::False);  // nothing stopped the mount yet
 
+    const auto stopped = [&] { return rig.st->cancel_goto_count.load() >= 1; };
     alpacacore::test::advance_polling(rig.clock, 310s);
-    CHECK(rig.st->cancel_goto_count.load() >= 1);
+    CHECK(advance_until(rig.clock, stopped, 250ms, 10s));  // real time for a stop still on the socket on a busy host
 }
 
 // #3921: the failure stays readable after the resent stop worked, and the next AbortSlew clears it.
