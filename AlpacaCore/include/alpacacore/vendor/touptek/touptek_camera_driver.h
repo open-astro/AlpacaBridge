@@ -36,6 +36,7 @@ public:
     // Only a configuration edit may reserve the serial while the driver it replaces still holds it.
     // A connect always requires exclusive ownership.
     bool claim(const AlpacaDriver* owner, const std::string& serial, std::optional<int> replaces = std::nullopt);
+    bool held(const std::string& serial);
     void release(const AlpacaDriver* owner);
 
 private:

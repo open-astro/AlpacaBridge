@@ -18,6 +18,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/touptek/touptek_camera_driver.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -26,20 +27,6 @@
 #include "camera_identity_fields.h"
 
 namespace alpacacore::catalog {
-
-// Startup visits entries in stored order. Keep the first owner's serial, as the driver claims did
-// before validation. An API edit can conflict with a camera on either side of the entry.
-inline bool duplicate_toup_camera_serial(const BindContext& context, int device_number, const std::string& serial) {
-    if (serial.empty()) return false;
-    for (const auto& peer : context.peers) {
-        if (peer.device_number == device_number) {
-            if (context.source == Source::Persisted) break;
-            continue;
-        }
-        if (peer.config.get(kToupCameraSerial) == serial) return true;
-    }
-    return false;
-}
 
 // One set of connect-time claims per brand. Peers have the same vendor and device type,
 // so a thermal switch can still name its camera.
@@ -54,7 +41,13 @@ auto toup_camera_binder(const Field<std::int64_t>& index, Create create) {
         binding.serial = configured_serial;
         binding.camera_name = config.get(kToupCameraName);
         constexpr auto refusal = "Invalid value for serialNumber: another camera already uses it";
-        if (duplicate_toup_camera_serial(context, device_number, configured_serial)) {
+        // The snapshot also includes failed and not-yet-registered entries. At startup only a
+        // successfully registered peer can own the serial. An API save checks every stored peer.
+        const auto duplicate = [&](const PeerEntry& peer) {
+            return peer.device_number != device_number && peer.config.get(kToupCameraSerial) == configured_serial;
+        };
+        if (!configured_serial.empty() && std::any_of(context.peers.begin(), context.peers.end(), duplicate) &&
+            (context.source == Source::Api || claims->held(configured_serial))) {
             if (context.source == Source::Api) {
                 result.rejection = refusal;
                 return result;

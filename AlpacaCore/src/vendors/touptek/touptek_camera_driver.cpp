@@ -2250,6 +2250,12 @@ bool ToupCameraClaims::claim(const AlpacaDriver* owner, const std::string& seria
     return true;
 }
 
+bool ToupCameraClaims::held(const std::string& serial) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::any_of(serials_.begin(), serials_.end(),
+                       [&](const auto& entry) { return entry.second.serial == serial; });
+}
+
 void ToupCameraClaims::release(const AlpacaDriver* owner) {
     std::lock_guard<std::mutex> lock(mutex_);
     serials_.erase(owner);

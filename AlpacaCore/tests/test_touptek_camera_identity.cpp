@@ -361,6 +361,17 @@ TEST_CASE("ToupTek and Altair refuse another camera's serial on save and clear a
     own.driver.reset();
     CHECK(rig.catalog.bind(key, camera_config(1), 4, edit).driver != nullptr);
 
+    // An earlier malformed entry remains in the peer snapshot but never registered a driver.
+    {
+        rig.swap_order();
+        const auto survivor = rig.catalog.bind(key, duplicate, 4, {Source::Persisted, peers});
+        REQUIRE(survivor.driver);
+        CHECK(survivor.warnings.empty());
+        CHECK(survivor.erased.empty());
+        CHECK(survivor.driver->get_name().find("ATR2600M") != std::string::npos);
+        rig.swap_order();
+    }
+
     // Startup passes the whole stored list, including entries that will register later.
     const auto first = rig.catalog.bind(key, main, 3, {Source::Persisted, peers});
     REQUIRE(first.driver);
