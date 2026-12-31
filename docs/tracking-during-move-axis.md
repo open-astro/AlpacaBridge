@@ -26,6 +26,9 @@ AbortSlew, GOTO, Park and FindHome have their own rules.
 The native Celestron CGX driver (#4316) keeps the last Tracking write and leaves the
 moving motor alone. The shared TrackingDuringJog scenario checks both values on the
 fake mount, with one axis, both axes and the time limit. A disconnect stops tracking.
+Wait for a guide pulse to finish before starting a jog. The CGX refuses PulseGuide
+during a jog on either axis because a stop or tracking restore can write both motors.
+Wait for Slewing to clear before resuming guiding.
 On a bare northern CGX over USB, tracking resumed after each RA move at ±3 degrees
 per second and ten alternating RA moves at ±4 degrees per second.
 Tracking stayed off after both Dec moves at ±1 degree per second.

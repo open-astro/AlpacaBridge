@@ -1991,12 +1991,12 @@ void CelestronCgxTelescopeDriver::pulse_guide(int direction, int duration_ms) {
         "PulseGuide refused: the previous pulse on this axis started without an acknowledgement, and the driver is "
         "still waiting for the mount to report its packet inactive";
     {
-        // A slew, Park or FindHome owns both axes, so the pulse is refused (#2263). A pulse on this axis whose first
-        // packet's ACK was lost keeps it; any other pulse on this axis is superseded below, one on the other axis
-        // keeps running.
+        // A jog can end with a two-axis stop or tracking restore, even on its time limit (#4316).
+        // Refuse a pulse on either axis before the AUX packet could overlap that write. A pulse whose
+        // first ACK was lost keeps its axis, and otherwise only a pulse on the same axis is superseded.
         std::lock_guard<std::mutex> lock(mutex_);
-        if (motion_owner_.slew_running()) throw AlpacaException(kOverlapRefusal, AlpacaError::InvalidOperation);
-        motion_owner_.check_pulse_axis(static_cast<int>(index));
+        if (motion_owner_.slew_running() || jogging_locked())
+            throw AlpacaException(kOverlapRefusal, AlpacaError::InvalidOperation);
         if (pulse_start_ambiguous_[index]) throw AlpacaException(kAmbiguousRefusal, AlpacaError::InvalidOperation);
     }
     // Either axis's kept failure refuses every PulseGuide until a command clears it (#2467): IsPulseGuiding raises it,

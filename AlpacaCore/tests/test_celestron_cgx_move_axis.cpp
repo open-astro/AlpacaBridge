@@ -159,6 +159,9 @@ TEST_CASE("Celestron CGX MoveAxis - a Tracking write during a move wins and leav
     driver->set_tracking(true);
     CHECK(mount.last_rate_command(0x11) == dec_moving);
     CHECK(mount.last_rate_command(0x10) == kSidereal);
+    const auto ra_pulses = mount.count_command(0x10, 0x26);
+    alpacacore::test::require_alpaca_error([&] { driver->pulse_guide(2, 100); }, AlpacaError::InvalidOperation);
+    CHECK(mount.count_command(0x10, 0x26) == ra_pulses);
     driver->move_axis(1, 0.0);
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
     CHECK(driver->get_tracking());
@@ -343,6 +346,12 @@ TEST_CASE("Celestron CGX MoveAxis - the time limit stops a forgotten move and Sl
         CHECK(mount.last_rate_command(0x10) == kStopped);
     }
     SECTION("the stop verifies and restores tracking") {
+        // A Dec pulse started now would overlap the tracking restore when the RA cap expires.
+        const auto dec_pulses = mount.count_command(0x11, 0x26);
+        alpacacore::test::require_alpaca_error([&] { driver->pulse_guide(0, 2000); }, AlpacaError::InvalidOperation);
+        CHECK(mount.count_command(0x11, 0x26) == dec_pulses);
+        CHECK_FALSE(driver->get_is_pulse_guiding());
+        CHECK(driver->get_slewing());
         wait_for_cap_error();
         // Slewing can already report the cap while the stop worker sends the tracking restore with mutex_ free.
         REQUIRE(wait_until([&] { return mount.last_rate_command(0x10) == kSidereal; }));
