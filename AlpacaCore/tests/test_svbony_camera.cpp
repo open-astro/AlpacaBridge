@@ -3060,6 +3060,7 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
         CHECK(camera->get_name() == "SVBONY Second");
         CHECK_FALSE(saved.has("serialNumber"));
         camera->set_connected(false);
+        CHECK(camera->get_name() == "SVBONY Second");
         sdk.set_second_camera(other, false);
         camera->set_connected(true);
         CHECK(camera->get_unique_id() == "SVBONY_SN_fake-17");

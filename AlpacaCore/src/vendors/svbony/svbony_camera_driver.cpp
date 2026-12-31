@@ -410,7 +410,8 @@ public:
             // Stage both strings before committing a learned identity. A failed allocation
             // leaves the old binding and the provisional reservation untouched.
             auto learned_serial = info.serial_number;
-            auto learned_name = info.name.empty() ? binding_.name : info.name;
+            // An unbound slot may have changed cameras. Reuse a previous model only for a known serial.
+            auto learned_name = info.name.empty() && !binding_.serial.empty() ? binding_.name : info.name;
             // Before the publish: until it, a PulseGuide still meets the link check under mutex_.
             open_pulses();
             lock.lock();
@@ -437,9 +438,9 @@ public:
             binding_.reservation = reservation;
             if (!learned_serial.empty() && (binding_.serial != learned_serial || binding_.name != learned_name)) {
                 binding_.serial = std::move(learned_serial);
-                binding_.name = std::move(learned_name);
                 identity_unsaved_ = true;
             }
+            binding_.name = std::move(learned_name);
             opened_.store(true);
             link_.publish_open();
             pending.published = true;
