@@ -13,6 +13,7 @@
 #pragma once
 
 #include <alpacacore/catalog/attached_devices.h>
+#include <alpacacore/util/shared_link.h>
 
 #include <atomic>
 #include <chrono>
@@ -84,8 +85,18 @@ struct TimeInfo {
     bool dst_enabled = false;
 };
 
+/// There is one link per process. Each driver has a wrapper object of its own on it, which knows the session that its
+/// connect() opened (util::SharedLink, #3906): once another object has connected, its exchanges fail with NotConnected,
+/// its disconnect() does nothing, link_alive() is false and link_fault() keeps its own reason.
 class CelestronProtocolWrapper {
 public:
+    /// A driver's own object on the one link, with no session yet.
+    CelestronProtocolWrapper();
+    ~CelestronProtocolWrapper();
+    CelestronProtocolWrapper(const CelestronProtocolWrapper&) = delete;
+    CelestronProtocolWrapper& operator=(const CelestronProtocolWrapper&) = delete;
+
+    /// The object that acts on whatever session there is: its disconnect() closes any driver's link.
     static CelestronProtocolWrapper& instance();
 
     /// Over TCP the lookup and the connect go through util::connect_tcp() (#2712): they end within 7000 ms,
@@ -216,11 +227,10 @@ public:
     bool set_time_if_alignment_checked(const std::function<std::optional<TimeInfo>(const AlignmentAnswer&)>& prepare);
 
 private:
-    CelestronProtocolWrapper();
-    ~CelestronProtocolWrapper();
-
     class Impl;
-    std::unique_ptr<Impl> pimpl_;
+    explicit CelestronProtocolWrapper(bool any_session);
+    static const std::shared_ptr<Impl>& shared_impl();
+    util::SharedLinkHandle<Impl> pimpl_;
 };
 
 } // namespace alpacacore::vendor::celestron

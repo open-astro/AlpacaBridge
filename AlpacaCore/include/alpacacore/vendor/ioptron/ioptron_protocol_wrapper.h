@@ -13,6 +13,7 @@
 #pragma once
 
 #include <alpacacore/catalog/attached_devices.h>
+#include <alpacacore/util/shared_link.h>
 
 #include <atomic>
 #include <chrono>
@@ -193,11 +194,21 @@ struct SiteInfo {
  * This wrapper isolates the RS-232 command protocol and transport layer
  * (serial/TCP) from the driver implementation. All platform-specific code
  * is hidden using the PIMPL pattern.
+ *
+ * There is one link per process. Each driver has a wrapper object of its own on it, which knows the session that its
+ * connect() opened (util::SharedLink, #3906): once another object has connected, its exchanges fail with NotConnected,
+ * its disconnect() and lose_link() do nothing, link_alive() is false and link_fault() keeps its own reason.
  */
 class iOptronProtocolWrapper {
 public:
+    /// A driver's own object on the one link, with no session yet.
+    iOptronProtocolWrapper();
+    ~iOptronProtocolWrapper();
+    iOptronProtocolWrapper(const iOptronProtocolWrapper&) = delete;
+    iOptronProtocolWrapper& operator=(const iOptronProtocolWrapper&) = delete;
+
     /**
-     * @brief Get singleton instance.
+     * @brief The object that acts on whatever session there is: its disconnect() closes any driver's link.
      */
     static iOptronProtocolWrapper& instance();
 
@@ -212,7 +223,7 @@ public:
     bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel = nullptr);
 
     /**
-     * @brief Disconnect from the mount.
+     * @brief Disconnect from the mount. Leaves the link of another object alone.
      */
     void disconnect();
 
@@ -595,16 +606,13 @@ public:
     void flush_input();
 
 private:
-    iOptronProtocolWrapper();
-    ~iOptronProtocolWrapper();
-    iOptronProtocolWrapper(const iOptronProtocolWrapper&) = delete;
-    iOptronProtocolWrapper& operator=(const iOptronProtocolWrapper&) = delete;
-
     void apply_gut_site_fields(SiteInfo& site, const std::string& gut_response);
 
     // PIMPL pattern - hides platform-specific implementation
     class Impl;
-    std::unique_ptr<Impl> pimpl_;
+    explicit iOptronProtocolWrapper(bool any_session);
+    static const std::shared_ptr<Impl>& shared_impl();
+    util::SharedLinkHandle<Impl> pimpl_;
 };
 
 } // namespace alpacacore::vendor::ioptron

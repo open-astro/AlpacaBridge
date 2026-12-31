@@ -317,8 +317,8 @@ public:
         connection_type_ = info.type;
         connection_info_ = info;
         last_connect_error_.clear();
-        link_lost_.store(false);
-        set_fault("");
+        shared_link_.clear_fault();
+        util::SharedLink::forget();
         // A connect starts with a clear verdict on the link too; a new port opened below brings its own clear one.
         link_.clear_loss();
 
@@ -330,15 +330,19 @@ public:
         }
 
         connected_ = success;
+        if (success) shared_link_.open();
         return success;
     }
 
     void disconnect() noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
-        disconnect_locked();
-        // An explicit Disconnect forgets the link's verdict (decision 0009 rule 5); fail_link_locked(), the port
-        // release after a loss, keeps it.
-        link_.clear_loss();
+        if (shared_link_.caller_owns()) {
+            disconnect_locked();
+            // An explicit Disconnect forgets the link's verdict (decision 0009 rule 5); fail_link_locked(), the port
+            // release after a loss, keeps it.
+            link_.clear_loss();
+        }
+        util::SharedLink::release();
     }
 
     // Tear down the connection. Caller MUST already hold mutex_ (so connect()
@@ -367,12 +371,9 @@ public:
         return last_connect_error_;
     }
 
-    bool link_alive() const noexcept { return !link_lost_.load(); }
+    bool link_alive() const noexcept { return shared_link_.alive(); }
 
-    std::string link_fault() const {
-        std::lock_guard<std::mutex> lock(fault_mutex_);
-        return fault_;
-    }
+    std::string link_fault() const { return shared_link_.fault(); }
 
     std::string send_command(const std::string& command,
                              bool require_hash_terminator,
@@ -385,9 +386,7 @@ public:
     // One exchange. Caller holds mutex_.
     std::string send_command_locked(const std::string& command, bool require_hash_terminator, int timeout_ms_override,
                                     int binary_bytes) {
-        if (!connected_) {
-            throw AlpacaException("Not connected to Celestron mount");
-        }
+        require_link_locked();
 
         discard_stale_input_locked();
         if (!write_data(command)) {
@@ -404,9 +403,7 @@ public:
 
     void send_command_blind(const std::string& command) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_) {
-            throw AlpacaException("Not connected to Celestron mount");
-        }
+        require_link_locked();
         discard_stale_input_locked();  // or the drain below takes the reply before this one's
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
@@ -419,7 +416,7 @@ public:
         } catch (...) {
             // Ignore optional response drain errors for fire-and-forget commands, but not a lost link: the port is
             // already released, and the caller learns it in this call.
-            if (link_lost_.load()) throw;
+            if (shared_link_.lost()) throw;
         }
     }
 
@@ -978,7 +975,9 @@ public:
 
     void stop_axes_before_close(bool ra, bool dec, std::chrono::milliseconds budget) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_) throw AlpacaException("Not connected to Celestron mount", AlpacaError::NotConnected);
+        if (!connected_ || !shared_link_.caller_owns()) {
+            throw AlpacaException("Not connected to Celestron mount", AlpacaError::NotConnected);
+        }
         const auto deadline = std::chrono::steady_clock::now() + budget;
         bool answering = true;
         for (const int axis : {0, 1}) {
@@ -995,7 +994,7 @@ public:
                 try {
                     (void)read_response(true, static_cast<int>(std::max<std::int64_t>(left.count(), 0)));
                 } catch (const AlpacaException&) {
-                    if (link_lost_.load()) throw;
+                    if (shared_link_.lost()) throw;
                     answering = false;
                 }
             }
@@ -1196,6 +1195,17 @@ public:
     }
 
 private:
+    // Before each exchange. #3906: a command that waited for mutex_ while its driver's link was lost and another one
+    // connected must not reach that other mount.
+    void require_link_locked() const {
+        if (!connected_) {
+            throw AlpacaException("Not connected to Celestron mount");
+        }
+        if (!shared_link_.caller_owns()) {
+            throw AlpacaException("Not connected to Celestron mount", AlpacaError::NotConnected);
+        }
+    }
+
     bool connect_serial(const std::string& port_path, int baud_rate) {
         // NexStar spec: 9600 bits/sec, no parity, one stop bit
         speed_t speed = B9600;
@@ -1317,22 +1327,16 @@ private:
                    : connection_info_.host + ":" + std::to_string(connection_info_.tcp_port);
     }
 
-    // Decision 0009 rule 2a: release the port so a replugged mount can be reopened, latch link_lost_ for the driver
+    // Decision 0009 rule 2a: release the port so a replugged mount can be reopened, latch the loss for the driver
     // (its Connected getter, its poll and its connect) and fail with NotConnected. Caller holds mutex_ inside an
     // exchange, so the link is connected; the driver calls the wrapper with its own mutex_ free, so no driver lock is
     // taken under this one.
     [[noreturn]] void fail_link_locked(const std::string& reason) {
         ALPACA_LOG_ERROR("Celestron", "Mount link lost on " + location_locked() + ": " + reason +
                                           " (port released; reconnect to resume)");
-        set_fault(reason);
-        link_lost_.store(true);
+        shared_link_.lose(reason);
         disconnect_locked();
         throw AlpacaException(reason, AlpacaError::NotConnected);
-    }
-
-    void set_fault(const std::string& text) {
-        std::lock_guard<std::mutex> lock(fault_mutex_);
-        fault_ = text;
     }
 
     // The read slice of the byte-at-a-time loop: 100 ms over serial, the
@@ -1424,28 +1428,32 @@ private:
 private:
     mutable std::mutex mutex_;
     bool connected_;
-    std::atomic<bool> link_lost_{false};  // set by fail_link_locked(), cleared by the next connect()
-    // The loss reason for the driver's get_link_fault() (decision 0009 rule 5), cleared by the next connect(). Its own
-    // leaf mutex, never held across an exchange, so a getter never waits on the wire.
-    mutable std::mutex fault_mutex_;
-    std::string fault_;
+    // The session on the link, its loss (fail_link_locked(), until the next connect()) and the reason for the driver's
+    // get_link_fault() (decision 0009 rule 5). A getter reads them without the wire (#3906).
+    util::SharedLink shared_link_;
     ConnectionType connection_type_;
     ConnectionInfo connection_info_;
 
     // The serial port, and the errno verdict on it (util::SerialLink, #2262); this wrapper keeps no serial errno
-    // list. It still publishes its own link_lost_ and fault text, which the driver reads: the vendor text ("Celestron
+    // list. It still publishes its own loss and fault text, which the driver reads: the vendor text ("Celestron
     // serial link lost (write): ...") and a latch that only fail_link_locked() sets, with the port released.
     util::SerialLink link_;
     int socket_fd_;
     std::string last_connect_error_;
 };
 
-CelestronProtocolWrapper::CelestronProtocolWrapper() : pimpl_(std::make_unique<Impl>()) {}
+CelestronProtocolWrapper::CelestronProtocolWrapper() : CelestronProtocolWrapper(/*any_session=*/false) {}
+CelestronProtocolWrapper::CelestronProtocolWrapper(bool any_session) : pimpl_(shared_impl(), any_session) {}
 CelestronProtocolWrapper::~CelestronProtocolWrapper() = default;
 
 CelestronProtocolWrapper& CelestronProtocolWrapper::instance() {
-    static CelestronProtocolWrapper wrapper;
+    static CelestronProtocolWrapper wrapper(/*any_session=*/true);
     return wrapper;
+}
+
+const std::shared_ptr<CelestronProtocolWrapper::Impl>& CelestronProtocolWrapper::shared_impl() {
+    static const auto impl = std::make_shared<Impl>();
+    return impl;
 }
 
 bool CelestronProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {

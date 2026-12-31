@@ -343,9 +343,8 @@ public:
         connection_type_ = info.type;
         connection_info_ = info;
         last_connect_error_.clear();
-        link_lost_.store(false);
-        interrupt_.store(false);
-        set_fault("");
+        shared_link_.clear_fault();
+        util::SharedLink::forget();
 
         bool success = false;
         if (info.type == ConnectionType::Serial) {
@@ -355,12 +354,19 @@ public:
         }
 
         connected_ = success;
+        if (success) {
+            // An interrupt that the entry before this one raised is not for this session (#3906).
+            std::lock_guard<std::mutex> interrupt_lock(interrupt_mutex_);
+            shared_link_.open();
+            interrupt_.store(false);
+        }
         return success;
     }
 
     void disconnect() {
         std::lock_guard<std::mutex> lock(mutex_);
-        disconnect_locked();
+        if (shared_link_.caller_owns()) disconnect_locked();
+        util::SharedLink::release();
     }
 
     // Tear down the connection. Caller MUST already hold mutex_ (so connect()
@@ -389,26 +395,26 @@ public:
         return last_connect_error_;
     }
 
-    bool link_alive() const noexcept { return !link_lost_.load(); }
+    bool link_alive() const noexcept { return shared_link_.alive(); }
 
-    void set_interrupt(bool interrupt) noexcept { interrupt_.store(interrupt); }
+    // The check and the store are one step against connect(), so an entry that lost its link can neither raise the
+    // interrupt of the session opened since nor clear one that session's own Disconnect raised (#3906).
+    void set_interrupt(bool interrupt) noexcept {
+        std::lock_guard<std::mutex> lock(interrupt_mutex_);
+        if (shared_link_.caller_owns()) interrupt_.store(interrupt);
+    }
 
     void set_send_fault(std::function<int(const std::string&)> hook) {
         std::lock_guard<std::mutex> lock(send_fault_mutex_);
         send_fault_ = std::move(hook);
     }
 
-    std::string link_fault() const {
-        std::lock_guard<std::mutex> lock(fault_mutex_);
-        return fault_;
-    }
+    std::string link_fault() const { return shared_link_.fault(); }
 
     std::string send_command(const std::string& command, bool require_hash_terminator, int timeout_ms_override,
                              int binary_bytes = 0) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_) {
-            throw AlpacaException("Not connected to mount");
-        }
+        require_link_locked();
 
         discard_stale_input_locked();
         if (!write_data(command)) {
@@ -447,9 +453,7 @@ public:
 
     void send_command_blind(const std::string& command) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_) {
-            throw AlpacaException("Not connected to mount");
-        }
+        require_link_locked();
         discard_stale_input_locked();  // or the drain below takes the reply before this one's
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
@@ -463,7 +467,7 @@ public:
         } catch (...) {
             // Ignore optional response drain errors for fire-and-forget commands, but not a lost link: the port is
             // already released, and the caller learns it in this call.
-            if (link_lost_.load()) throw;
+            if (shared_link_.lost()) throw;
         }
         // Same TRACE-only wire log as send_command(): moves, pulse guides and
         // landing nudges are all blind P commands, and without this line a rig
@@ -526,6 +530,7 @@ public:
                 try {
                     // Under mutex_ like every exchange: a hangup here releases the port (fail_link_locked()).
                     std::lock_guard<std::mutex> lock(mutex_);
+                    require_link_locked();
                     reply = read_response(true, static_cast<int>(remaining.count()), 0);
                 } catch (const AlpacaException&) {
                     break;  // nothing else queued behind the stale token
@@ -687,7 +692,9 @@ public:
 
     void stop_axes_before_close(bool ra, bool dec, int tracking_mode, std::chrono::milliseconds budget) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_) throw AlpacaException("Not connected to mount", AlpacaError::NotConnected);
+        if (!connected_ || !shared_link_.caller_owns()) {
+            throw AlpacaException("Not connected to mount", AlpacaError::NotConnected);
+        }
         struct IgnoreInterrupt {
             const std::atomic<bool>*& cancel;
             const std::atomic<bool>* saved;
@@ -724,7 +731,7 @@ public:
                 try {
                     (void)read_response(true, std::min(left_ms(), kFinalStopReplyMs));
                 } catch (const AlpacaException&) {
-                    if (link_lost_.load()) throw;
+                    if (shared_link_.lost()) throw;
                     answering = false;
                 }
             }
@@ -735,7 +742,7 @@ public:
                     if (!token.empty() && token.back() == kEchoByte) return;  // a cut stale reply may stand before it
                 }
             } catch (const AlpacaException&) {
-                if (link_lost_.load() || left_ms() <= 0) throw;
+                if (shared_link_.lost() || left_ms() <= 0) throw;
             }
         }
     }
@@ -876,6 +883,17 @@ public:
     }
 
 private:
+    // Before each exchange. #3906: a command that waited for mutex_ while its driver's link was lost and another one
+    // connected must not reach that other mount.
+    void require_link_locked() const {
+        if (!connected_) {
+            throw AlpacaException("Not connected to mount");
+        }
+        if (!shared_link_.caller_owns()) {
+            throw AlpacaException("Not connected to mount", AlpacaError::NotConnected);
+        }
+    }
+
     bool connect_serial(const std::string& port_path, int baud_rate) {
         speed_t speed = B9600;
         switch (baud_rate) {
@@ -1016,15 +1034,14 @@ private:
         }
     }
 
-    // Decision 0009 rule 2a: release the port so a replugged mount can be reopened, latch link_lost_ for the driver
+    // Decision 0009 rule 2a: release the port so a replugged mount can be reopened, latch the loss for the driver
     // (its Connected getter, its poll and its connect) and fail with NotConnected. Caller holds mutex_ inside an
     // exchange, so the link is connected; the driver calls the wrapper with its own mutexes free, so no driver lock is
     // taken under this one.
     [[noreturn]] void fail_link_locked(const std::string& reason) {
         ALPACA_LOG_ERROR("SynScan", "Mount link lost on " + location_locked() + ": " + reason +
                                         " (port released; reconnect to resume)");
-        set_fault(reason);
-        link_lost_.store(true);
+        shared_link_.lose(reason);
         disconnect_locked();
         throw AlpacaException(reason, AlpacaError::NotConnected);
     }
@@ -1039,11 +1056,6 @@ private:
     // fault and not a loss. NotConnected, the code of an exchange on a closing link; no fault text, no latch.
     [[noreturn]] static void throw_interrupted() {
         throw AlpacaException("SynScan exchange interrupted: the link is closing", AlpacaError::NotConnected);
-    }
-
-    void set_fault(const std::string& text) {
-        std::lock_guard<std::mutex> lock(fault_mutex_);
-        fault_ = text;
     }
 
     // The read slice of the byte-at-a-time loop: 100 ms over serial, the
@@ -1139,15 +1151,14 @@ private:
 private:
     mutable std::mutex mutex_;
     bool connected_;
-    std::atomic<bool> link_lost_{false};  // set by fail_link_locked(), cleared by the next connect()
+    // The session on the link, its loss (fail_link_locked(), until the next connect()) and the reason for the driver's
+    // get_link_fault() (decision 0009 rule 5). A getter reads them without the wire (#3906).
+    util::SharedLink shared_link_;
     // set_interrupt(): read without mutex_ by every reply read (ReadSpec::cancel), so a disconnect ends one in flight
     // without waiting for the lock that read holds (#2070). Cleared by set_interrupt(false) and the next connect().
     std::atomic<bool> interrupt_{false};
+    std::mutex interrupt_mutex_;                          // leaf: a write of interrupt_ and the session it is for
     const std::atomic<bool>* read_cancel_ = &interrupt_;  // null while stop_axes_before_close() reads; under mutex_
-    // The loss reason for the driver's get_link_fault() (decision 0009 rule 5), cleared by the next connect(). Its own
-    // leaf mutex, never held across an exchange, so a getter never waits on the wire.
-    mutable std::mutex fault_mutex_;
-    std::string fault_;
     // set_send_fault_for_testing() (#2753); empty in production. Its own leaf mutex, never held across the hook.
     mutable std::mutex send_fault_mutex_;
     std::function<int(const std::string&)> send_fault_;
@@ -1160,12 +1171,18 @@ private:
     std::string last_connect_error_;
 };
 
-SynScanProtocolWrapper::SynScanProtocolWrapper() : pimpl_(std::make_unique<Impl>()) {}
+SynScanProtocolWrapper::SynScanProtocolWrapper() : SynScanProtocolWrapper(/*any_session=*/false) {}
+SynScanProtocolWrapper::SynScanProtocolWrapper(bool any_session) : pimpl_(shared_impl(), any_session) {}
 SynScanProtocolWrapper::~SynScanProtocolWrapper() = default;
 
 SynScanProtocolWrapper& SynScanProtocolWrapper::instance() {
-    static SynScanProtocolWrapper wrapper;
+    static SynScanProtocolWrapper wrapper(/*any_session=*/true);
     return wrapper;
+}
+
+const std::shared_ptr<SynScanProtocolWrapper::Impl>& SynScanProtocolWrapper::shared_impl() {
+    static const auto impl = std::make_shared<Impl>();
+    return impl;
 }
 
 bool SynScanProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
