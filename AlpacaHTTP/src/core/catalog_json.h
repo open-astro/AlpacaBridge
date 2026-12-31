@@ -83,9 +83,8 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
 // Converts the declared, present, non-null keys of `json` into a DeviceConfig,
 // per the rules above. Throws alpacacore::AlpacaException(InvalidValue) on a
 // JSON-kind mismatch.
-alpacacore::catalog::DeviceConfig config_from_json(
-    const nlohmann::json& json, std::span<const alpacacore::catalog::FieldRef> fields,
-    alpacacore::catalog::Source source = alpacacore::catalog::Source::Api);
+alpacacore::catalog::DeviceConfig config_from_json(const nlohmann::json& json,
+                                                   std::span<const alpacacore::catalog::FieldRef> fields);
 
 // Convenience overload forwarding schema.fields (DeviceCatalog::find_schema is
 // private, so a caller holding only a DescriptorView passes its `fields` span

@@ -14,7 +14,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { WEB, readCatalogFixture } = require('./catalog_form_fields.js');
-const { controls, inputs, samples, submit } = require('./catalog_submit_form.js');
+const { controls, inputs, samples, submit, captureCameraEdit } = require('./catalog_submit_form.js');
 const recorded = require('../fixtures/catalog_submit_payloads.json');
 const schema = require(path.join(WEB, 'catalog_schema.js'));
 const descriptors = readCatalogFixture();
@@ -67,20 +67,18 @@ test('Player One and iCAM edits keep the saved camera serial', async () => {
         const serial = changes.find(a => a.id === vendor + '-camera-serial');
         assert.equal(serial.value, saved.serialNumber);
         const { fields, elements } = inputs(camera, 'defaults', saved);
-        const body = await submit(fields, elements, {}, {
-            editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3',
-            originalCameraSerial: saved.serialNumber, originalUniqueId: 'slot-id'
-        });
-        const stale = { editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3',
-            originalCameraVendor: vendor, originalCameraSerial: 'bad\nserial' };
-        const unpinned = await submit(fields, elements, {}, {
-            ...stale, originalCameraSerial: '', originalCameraSelectors: JSON.stringify({ cameraIndex: 0 })
-        });
+        const editing = { editing: 'true', originalDeviceType: 'camera', originalDeviceNumber: '3',
+            originalUniqueId: 'slot-id' };
+        const submitEdit = cameraEdit => submit(fields, elements, {}, { ...editing, cameraEdit });
+        const capture = config => captureCameraEdit('camera', vendor, config, camera);
+        const body = await submitEdit(capture(saved));
+        const unpinned = await submitEdit(capture({}));
         assert.equal(unpinned.replaces.vendor, vendor);
         assert.equal(unpinned.replaces.cameraIndex, 0);
-        const untouched = await submit(fields, elements, {}, stale);
-        assert.equal(untouched.serialNumber, stale.originalCameraSerial);
-        const repaired = await submit(fields, elements, {}, { ...stale, cameraSelectionEdited: 'true' });
+        const stale = capture({ serialNumber: 'bad\nserial' });
+        const untouched = await submitEdit(stale);
+        assert.equal(untouched.serialNumber, stale.original.serialNumber);
+        const repaired = await submitEdit({ ...stale, changed: true });
         assert.equal(repaired.serialNumber, saved.serialNumber);
         assert.equal(body.replaces.serialNumber, saved.serialNumber);
         assert.equal(body.replaces.uniqueId, 'slot-id');

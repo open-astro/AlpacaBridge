@@ -385,6 +385,33 @@ function showTab(tabName, options) {
     }
 }
 
+// One snapshot per edit. A later connect or a save from another tab can change
+// the slot before submission, even when the slot keeps its UniqueID.
+function captureCameraEdit(deviceType, vendor, config, descriptor) {
+    if (deviceType !== 'camera' || (config.serialNumber != null && typeof config.serialNumber !== 'string')) {
+        return undefined;
+    }
+    const original = { vendor, serialNumber: config.serialNumber || '' };
+    if (!original.serialNumber) {
+        for (const field of descriptor?.fields ?? []) {
+            if (field.role === 'EnumerationIndex' || field.role === 'DeviceId') {
+                original[field.key] = config[field.key] ?? field.default;
+            }
+        }
+    }
+    return { original, changed: false };
+}
+
+function applyCameraEdit(edit, device, uniqueId) {
+    Object.assign(device.replaces, edit.original, { uniqueId });
+    // Text inputs strip CR/LF. Preserve the original for validation until an
+    // explicit edit. ZWO's picker supplies its own selection.
+    const { vendor, serialNumber } = edit.original;
+    if (!edit.changed && serialNumber && vendor !== 'zwo' && device.deviceType === 'camera' && vendor === device.vendor) {
+        device.serialNumber = serialNumber;
+    }
+}
+
 // Restore the configure form to a clean "Add Device" state: native defaults,
 // edit mode cleared, vendor sub-sections and filter-wheel slot UIs resynced.
 function resetDeviceForm() {
@@ -1670,10 +1697,7 @@ function setEditMode(isEditing, name = '') {
             delete form.dataset.originalDeviceType;
             delete form.dataset.originalDeviceNumber;
             delete form.dataset.originalUniqueId;
-            delete form.dataset.originalCameraSerial;
-            delete form.dataset.originalCameraVendor;
-            delete form.dataset.originalCameraSelectors;
-            delete form.dataset.cameraSelectionEdited;
+            delete form.cameraEdit;
             const deviceNumberInput = document.getElementById('device-number');
             if (deviceNumberInput) {
                 delete deviceNumberInput.dataset.userModified;
@@ -1985,22 +2009,7 @@ async function startEditDevice(device) {
     if (form) {
         form.dataset.originalDeviceType = deviceType;
         form.dataset.originalDeviceNumber = String(device.DeviceNumber);
-        // An edit opened before a camera first connects must not overwrite the serial it learns meanwhile.
-        delete form.dataset.originalCameraSerial;
-        delete form.dataset.originalCameraVendor;
-        delete form.dataset.originalCameraSelectors;
-        delete form.dataset.cameraSelectionEdited;
-        // A slot can be reused by a different camera vendor, including one with a serial selector.
-        if (deviceType === 'camera' && (config.serialNumber == null || typeof config.serialNumber === 'string')) {
-            form.dataset.originalCameraSerial = config.serialNumber || '';
-            form.dataset.originalCameraVendor = vendor;
-            if (!config.serialNumber && descriptor?.fields) {
-                const selectors = descriptor.fields.filter(field =>
-                    field.role === 'EnumerationIndex' || field.role === 'DeviceId');
-                form.dataset.originalCameraSelectors = JSON.stringify(Object.fromEntries(
-                    selectors.map(field => [field.key, config[field.key] ?? field.default])));
-            }
-        }
+        form.cameraEdit = captureCameraEdit(deviceType, vendor, config, descriptor);
         // Decision 0018: an edit removes the entry and adds it again, so it sends
         // the device's stored ID back to keep its UniqueID (and a rotator's offset).
         form.dataset.originalUniqueId = typeof config.uniqueId === 'string' ? config.uniqueId : '';
@@ -4329,11 +4338,10 @@ document.getElementById('device-form').addEventListener('input', event => {
         event.target.dataset.userModified = 'true';
     }
     if (event.target.dataset.clearsSerial || event.target.dataset.configKey === 'serialNumber') {
-        const form = event.currentTarget;
-        if (form.dataset.originalCameraVendor &&
-            event.target.closest('[data-vendor]')?.dataset.vendor === form.dataset.originalCameraVendor &&
+        const edit = event.currentTarget.cameraEdit;
+        if (edit && event.target.closest('[data-vendor]')?.dataset.vendor === edit.original.vendor &&
             event.target.closest('[data-device-type]')?.dataset.deviceType === 'camera') {
-            form.dataset.cameraSelectionEdited = 'true';
+            edit.changed = true;
         }
     }
     if (event.target.dataset.clearsSerial) setFormValue(event.target.dataset.clearsSerial, '');
@@ -5456,20 +5464,7 @@ document.getElementById('device-form').addEventListener('submit', async function
                     deviceType: this.dataset.originalDeviceType || deviceData.deviceType,
                     deviceNumber: originalDeviceNumber
                 };
-                if (this.dataset.originalCameraSerial !== undefined) {
-                    deviceData.replaces.serialNumber = this.dataset.originalCameraSerial;
-                    deviceData.replaces.uniqueId = this.dataset.originalUniqueId;
-                    deviceData.replaces.vendor = this.dataset.originalCameraVendor;
-                    if (this.dataset.originalCameraSelectors !== undefined) {
-                        Object.assign(deviceData.replaces, JSON.parse(this.dataset.originalCameraSelectors));
-                    }
-                    // Text controls strip CR/LF and submission trims spaces. Send the actual stored
-                    // serial for validation until the operator explicitly edits the serial or index.
-                    if (deviceData.deviceType === 'camera' && deviceData.vendor === this.dataset.originalCameraVendor &&
-                        deviceData.vendor !== 'zwo' && this.dataset.originalCameraSerial && !this.dataset.cameraSelectionEdited) {
-                        deviceData.serialNumber = this.dataset.originalCameraSerial;
-                    }
-                }
+                if (this.cameraEdit) applyCameraEdit(this.cameraEdit, deviceData, this.dataset.originalUniqueId);
             }
         }
 

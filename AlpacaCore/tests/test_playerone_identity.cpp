@@ -12,6 +12,8 @@
 
 #include <alpacacore/catalog/builtin_catalog.h>
 
+#include <string_view>
+
 #include "../src/catalog/builtin_descriptors.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -159,15 +161,19 @@ TEST_CASE("Player One refuses malformed identities and a serial that changes dur
     CHECK(rig.catalog.normalize(kPlayer, pin("bad\n"), Source::Api).rejection.has_value());
     CHECK_FALSE(rig.catalog.normalize(kIcam, pin("fake-17"), Source::Api).rejection.has_value());
     auto camera = rig.catalog.bind(kPlayer, pin("fake-17"), 0, rig.context).driver;
-    const bool failed_read = GENERATE(true, false);
+    const auto changed_at = GENERATE("open_camera", "init_camera", "failed_read");
     bool initialized = false;
+    bool configured = false;
     rig.sdk.before_call = [&](const std::string& call) {
         if (call == "init_camera") initialized = true;
-        if (failed_read && call == "get_camera_properties_by_id") throw std::runtime_error("read failed");
-        if (call == "open_camera") rig.sdk.set_serial("replacement");
+        if (call == "set_image_format") configured = true;
+        if (std::string_view(changed_at) == "failed_read" && call == "get_camera_properties_by_id")
+            throw std::runtime_error("read failed");
+        if (call == changed_at) rig.sdk.set_serial("replacement");
     };
     test::require_alpaca_error([&] { camera->set_connected(true); }, AlpacaError::NotConnected);
-    CHECK_FALSE(initialized);
+    CHECK(initialized == (std::string_view(changed_at) == "init_camera"));
+    CHECK_FALSE(configured);
     CHECK(rig.sdk.open_refs(17) == 0);
     CHECK(rig.stored.empty());
 }
