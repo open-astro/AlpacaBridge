@@ -4111,6 +4111,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - TrackingRate waits for an idle s
     clock.set_sleeps_advance(true);
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info, clock);
     alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    alpacacore::test::ReleaseLatchOnExit release{stopped};
     driver->set_connected(true);
     driver->find_home();
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
@@ -4124,17 +4125,34 @@ TEST_CASE("Celestron CGX USB Telescope Driver - TrackingRate waits for an idle s
     REQUIRE(stopped.wait_entered());
 
     const auto writes = mount.count_command(0x10, 0x06);
-    auto rate = std::async(std::launch::async, [&] { driver->set_tracking_rate(0); });
-    const bool waiting = clock.wait_for_waiters(1, 2s);
-    const auto early_writes = mount.count_command(0x10, 0x06) - writes;
-    stopped.release();
-    // The stop's return wakes TrackingRate. Stepping before it has returned would spend its 100 ms wait for it.
-    CHECK(rate.wait_for(10s) == std::future_status::ready);
-    alpacacore::test::drain_cgx_clock_task(rate, clock);
-    CHECK(waiting);
-    CHECK(early_writes == 0);
-    CHECK_NOTHROW(rate.get());
-    CHECK(driver->get_tracking_rate() == 0);
+    SECTION("MoveAxis refuses before the stop publishes, without waiting on the task clock (#4316)") {
+        const auto jog_writes = mount.count_command(0x10, 0x07);
+        auto jog = std::async(std::launch::async,
+                              [&] { return alpacacore::test::worker_code_of([&] { driver->move_axis(0, 1.0); }); });
+        const bool refused_before_release = jog.wait_for(2s) == std::future_status::ready;
+        stopped.release();
+        alpacacore::test::drain_cgx_clock_task(jog, clock);
+        CHECK(refused_before_release);
+        CHECK(jog.get() == alpacacore::AlpacaError::InvalidOperation);
+        CHECK(mount.count_command(0x10, 0x06) == writes);
+        CHECK(mount.count_command(0x10, 0x07) == jog_writes);
+        REQUIRE(wait_until([&] { return stop_done(*driver); }));
+        CHECK_NOTHROW(driver->move_axis(0, 1.0));
+        CHECK(mount.count_command(0x10, 0x07) == jog_writes + 1);
+    }
+    SECTION("TrackingRate waits for publication") {
+        auto rate = std::async(std::launch::async, [&] { driver->set_tracking_rate(0); });
+        const bool waiting = clock.wait_for_waiters(1, 2s);
+        const auto early_writes = mount.count_command(0x10, 0x06) - writes;
+        stopped.release();
+        // The stop's return wakes TrackingRate. Stepping before it has returned would spend its 100 ms wait for it.
+        CHECK(rate.wait_for(10s) == std::future_status::ready);
+        alpacacore::test::drain_cgx_clock_task(rate, clock);
+        CHECK(waiting);
+        CHECK(early_writes == 0);
+        CHECK_NOTHROW(rate.get());
+        CHECK(driver->get_tracking_rate() == 0);
+    }
     alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_completion.set({});
 }
 
