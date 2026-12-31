@@ -165,11 +165,12 @@ public:
         for (int axis : {0, 1}) {
             CAPTURE(axis);
             refuse(axis);
-            REQUIRE(m.driver().get_is_pulse_guiding());
-            REQUIRE(m.state().pulse_active);
-            REQUIRE_FALSE(m.state().axis_moving[axis]);
+            // A synchronous guide reply can retire the driver worker before the model's pulse ends.
+            const auto after = m.state();
+            REQUIRE(after.pulse_active);
+            REQUIRE_FALSE(after.axis_moving[axis]);
         }
-        REQUIRE(m.until([&] { return !m.driver().get_is_pulse_guiding(); }));
+        REQUIRE(m.until([&] { return !m.state().pulse_active && !m.driver().get_is_pulse_guiding(); }));
         m.jog(0);
         m.abort(false);
     }
