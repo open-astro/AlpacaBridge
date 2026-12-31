@@ -2240,15 +2240,17 @@ std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, To
     return std::make_unique<ToupTekCameraDriver>(device_number, std::move(binding), sdk, std::move(branding), clock);
 }
 
-bool ToupCameraClaims::claim(const void* owner, const std::string& serial) {
+bool ToupCameraClaims::claim(const AlpacaDriver* owner, const std::string& serial, std::optional<int> replaces) {
+    const int number = owner->get_device_number();
     std::lock_guard<std::mutex> lock(mutex_);
-    const bool taken = std::any_of(serials_.begin(), serials_.end(),
-                                   [&](const auto& entry) { return entry.first != owner && entry.second == serial; });
-    if (!taken) serials_[owner] = serial;
-    return !taken;
+    for (const auto& [driver, held] : serials_) {
+        if (driver != owner && held.serial == serial && held.device_number != replaces) return false;
+    }
+    serials_.insert_or_assign(owner, Claim{number, serial});
+    return true;
 }
 
-void ToupCameraClaims::release(const void* owner) {
+void ToupCameraClaims::release(const AlpacaDriver* owner) {
     std::lock_guard<std::mutex> lock(mutex_);
     serials_.erase(owner);
 }

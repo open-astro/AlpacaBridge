@@ -18,7 +18,6 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/touptek/touptek_camera_driver.h>
 
-#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -27,6 +26,20 @@
 #include "camera_identity_fields.h"
 
 namespace alpacacore::catalog {
+
+// Startup visits entries in stored order. Keep the first owner's serial, as the driver claims did
+// before validation. An API edit can conflict with a camera on either side of the entry.
+inline bool duplicate_toup_camera_serial(const BindContext& context, int device_number, const std::string& serial) {
+    if (serial.empty()) return false;
+    for (const auto& peer : context.peers) {
+        if (peer.device_number == device_number) {
+            if (context.source == Source::Persisted) break;
+            continue;
+        }
+        if (peer.config.get(kToupCameraSerial) == serial) return true;
+    }
+    return false;
+}
 
 // One set of connect-time claims per brand. Peers have the same vendor and device type,
 // so a thermal switch can still name its camera.
@@ -37,14 +50,13 @@ auto toup_camera_binder(const Field<std::int64_t>& index, Create create) {
         BindResult result;
         vendor::touptek::ToupCameraBinding binding;
         binding.camera_index = static_cast<int>(config.get(index));
-        binding.serial = config.get(kToupCameraSerial);
+        const auto configured_serial = config.get(kToupCameraSerial);
+        binding.serial = configured_serial;
         binding.camera_name = config.get(kToupCameraName);
-        const auto holds_serial = [&](const PeerEntry& peer) {
-            return peer.device_number != device_number && peer.config.get(kToupCameraSerial) == binding.serial;
-        };
-        if (!binding.serial.empty() && std::any_of(context.peers.begin(), context.peers.end(), holds_serial)) {
+        constexpr auto refusal = "Invalid value for serialNumber: another camera already uses it";
+        if (duplicate_toup_camera_serial(context, device_number, configured_serial)) {
             if (context.source == Source::Api) {
-                result.rejection = "Invalid value for serialNumber: another camera already uses it";
+                result.rejection = refusal;
                 return result;
             }
             // Forget the model too. It describes the other camera and would bias the next search.
@@ -65,7 +77,15 @@ auto toup_camera_binder(const Field<std::int64_t>& index, Create create) {
                 store(learned);
             };
         }
-        result.driver = create(device_number, std::move(binding));
+        auto driver = create(device_number, std::move(binding));
+        // Concurrent saves can see the same snapshot. Reserve the serial until this driver is destroyed,
+        // including when registration rolls back. The old driver keeps its claim until the edit commits.
+        if (context.source == Source::Api && !configured_serial.empty() &&
+            !claims->claim(driver.get(), configured_serial, context.replaces_device_number.value_or(device_number))) {
+            result.rejection = refusal;
+            return result;
+        }
+        result.driver = std::move(driver);
         return result;
     };
 }

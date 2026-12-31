@@ -63,6 +63,15 @@ struct Rig {
     }
 };
 
+DeviceKey camera_brand([[maybe_unused]] Rig& rig) {
+    DeviceKey key = kCamera;
+#ifdef ALPACACORE_ENABLE_ALTAIR
+    register_altair_camera_factory(rig.catalog, rig.fake);
+    key.vendor = GENERATE(as<std::string>{}, "touptek", "altair");
+#endif
+    return key;
+}
+
 DeviceConfig camera_config(std::int64_t index, const std::string& serial = {}, const std::string& name = {}) {
     DeviceConfig config;
     config.set("cameraIndex", index);
@@ -332,11 +341,7 @@ TEST_CASE("ToupTek thermal switch - a serial number that could not be saved is s
 TEST_CASE("ToupTek and Altair refuse another camera's serial on save and clear a stored duplicate",
           "[catalog][camera][touptek][altair][unit][fakesdk][4333]") {
     Rig rig;
-    DeviceKey key = kCamera;
-#ifdef ALPACACORE_ENABLE_ALTAIR
-    register_altair_camera_factory(rig.catalog, rig.fake);
-    key.vendor = GENERATE(as<std::string>{}, "touptek", "altair");
-#endif
+    const auto key = camera_brand(rig);
     CAPTURE(key.vendor);
     const auto main = camera_config(0, "TPMAIN22", "ATR2600M");
     const auto duplicate = camera_config(1, "TPMAIN22", "ATR2600M");
@@ -346,14 +351,22 @@ TEST_CASE("ToupTek and Altair refuse another camera's serial on save and clear a
     CHECK_FALSE(refused.driver);
     REQUIRE(refused.rejection);
     CHECK(refused.rejection->find("serialNumber") != std::string::npos);
+    CHECK(rig.catalog.bind(key, main, 3, api).rejection.has_value());  // the other owner follows this entry
 
     const std::vector<PeerEntry> edits{{3, main}, {4, camera_config(1)}};
     const BindContext edit{Source::Api, edits};
-    const auto own = rig.catalog.bind(key, main, 3, edit);
+    auto own = rig.catalog.bind(key, main, 3, edit);
     REQUIRE(own.driver);
     CHECK_FALSE(own.rejection);
+    own.driver.reset();
     CHECK(rig.catalog.bind(key, camera_config(1), 4, edit).driver != nullptr);
 
+    // Startup passes the whole stored list, including entries that will register later.
+    const auto first = rig.catalog.bind(key, main, 3, {Source::Persisted, peers});
+    REQUIRE(first.driver);
+    CHECK(first.warnings.empty());
+    CHECK(first.erased.empty());
+    CHECK(first.driver->get_name().find("ATR2600M") != std::string::npos);
     rig.swap_order();  // index 1 now points at the guide camera
     DeviceConfig learned;
     const auto saved = rig.catalog.bind(
@@ -363,8 +376,35 @@ TEST_CASE("ToupTek and Altair refuse another camera's serial on save and clear a
     REQUIRE_FALSE(saved.warnings.empty());
     CHECK(saved.warnings.front().find("serialNumber") != std::string::npos);
     CHECK(saved.erased == std::vector<std::string>{"serialNumber", "cameraName"});
+    CHECK(saved.driver->get_name().find("G3M662C") != std::string::npos);
     saved.driver->set_connected(true);
     CHECK(text(learned, "serialNumber") == "TPGUIDE1");
     CHECK(text(learned, "cameraName") == "G3M662C");
     saved.driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek and Altair reserve a serial across saves with the same peer snapshot",
+          "[catalog][camera][touptek][altair][unit][fakesdk][4333]") {
+    Rig rig;
+    const auto key = camera_brand(rig);
+    CAPTURE(key.vendor);
+    // Two requests took the same snapshot before either registered a driver.
+    const BindContext api{Source::Api, {}};
+    const auto camera = camera_config(1, "TPMAIN22");
+    auto first = rig.catalog.bind(key, camera, 3, api);
+    REQUIRE(first.driver);
+    CHECK(rig.catalog.bind(key, camera, 4, api).rejection.has_value());
+
+    auto move = api;
+    move.replaces_device_number = 3;
+    auto replacement = rig.catalog.bind(key, camera, 5, move);
+    REQUIRE(replacement.driver);
+    replacement.driver.reset();  // registration failed, so the old driver still owns the serial
+    CHECK(rig.catalog.bind(key, camera, 4, api).rejection.has_value());
+    replacement = rig.catalog.bind(key, camera, 5, move);
+    REQUIRE(replacement.driver);
+    first.driver.reset();  // registration succeeded
+    CHECK(rig.catalog.bind(key, camera, 4, api).rejection.has_value());
+    replacement.driver.reset();
+    REQUIRE(rig.catalog.bind(key, camera, 4, api).driver != nullptr);
 }
