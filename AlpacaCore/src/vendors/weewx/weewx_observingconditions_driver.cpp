@@ -27,6 +27,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <limits>
@@ -106,6 +107,7 @@ struct SensorSnapshot {
     // The feed keys whose value was read as its US unit, because the feed names no unit or one the driver does not
     // know (#3916).
     std::vector<std::string> assumed_us;
+    std::uint64_t fetch_serial{0};  // the order the fetches started in; a later one is newer
 };
 
 // Takes its copy by value and edits it in place: a local string built here would leave its exception-only cleanup on
@@ -457,7 +459,7 @@ public:
             SensorSnapshot snapshot = fetch_snapshot();
             {
                 std::lock_guard<std::mutex> lock(data_mutex_);
-                commit_snapshot_locked(snapshot);
+                (void)commit_snapshot_locked(snapshot);  // nothing else commits while disconnected
             }
             warn_assumed_units(snapshot);
             connected_.store(true);
@@ -603,8 +605,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
             require_connected_locked();  // lost or disconnected during the fetch: serve nothing
-            commit_snapshot_locked(snapshot);
-            restored = link_health_.on_reply();
+            restored = commit_snapshot_locked(snapshot) && link_health_.on_reply();
         }
         warn_assumed_units(snapshot);
         if (restored) {
@@ -687,7 +688,12 @@ private:
         property_last_update_[normalize_property_name(std::string(property))] = stamp;
     }
 
-    void commit_snapshot_locked(const SensorSnapshot& snapshot) {
+    // Returns false, and keeps what is served, when the served reading comes from a fetch that started later: a slow
+    // Refresh never puts an older reading over a newer poll's, nor the other way round (#3922).
+    bool commit_snapshot_locked(const SensorSnapshot& snapshot) {
+        if (snapshot.fetch_serial < last_snapshot_.fetch_serial) {
+            return false;
+        }
         last_snapshot_ = snapshot;
         rebuild_supported_properties_locked(snapshot);
         const auto stamp = observation_age_.on_fetch(snapshot.observed_epoch_s, snapshot.fetched, clock_.now());
@@ -698,6 +704,7 @@ private:
         update_property_timestamp_locked("pressure", snapshot.pressure_hpa, stamp);
         update_property_timestamp_locked("skyquality", snapshot.sky_quality, stamp);
         update_property_timestamp_locked("skytemperature", snapshot.sky_temperature_c, stamp);
+        return true;
     }
 
     // One WARN for each feed key, once per Connect, whose value was read as its US unit because the feed names no unit
@@ -721,13 +728,16 @@ private:
 
     // The feed through the HTTP seam (decision 0023). It bounds the body, the schemes and the call time; an
     // HTTP error status is a failed fetch here.
-    SensorSnapshot fetch_snapshot() const {
+    SensorSnapshot fetch_snapshot() {
+        const std::uint64_t serial = fetch_serial_.fetch_add(1) + 1;
         const util::HttpResponse response = http_->get(config_.url, config_.timeout);
         if (response.status >= 400) {
             throw AlpacaException("HTTP request returned status " + std::to_string(response.status),
                                   AlpacaError::DriverException);
         }
-        return parse_snapshot(response.body);
+        SensorSnapshot snapshot = parse_snapshot(response.body);
+        snapshot.fetch_serial = serial;
+        return snapshot;
     }
 
     // Decision 0006 rule 1: the poll is a slot body. set_connected() runs under
@@ -764,8 +774,7 @@ private:
         bool restored = false;
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
-            commit_snapshot_locked(snapshot);
-            restored = link_health_.on_reply();
+            restored = commit_snapshot_locked(snapshot) && link_health_.on_reply();
         }
         warn_assumed_units(snapshot);
         if (restored) {
@@ -831,6 +840,7 @@ private:
     util::TaskClock& clock_;
 
     std::atomic<bool> connected_;
+    std::atomic<std::uint64_t> fetch_serial_{0};  // fetches started, by the Connect, the poll and Refresh
 
     // A leaf: guards the snapshot, the sensor sets and link_health_; never held across a fetch.
     mutable std::mutex data_mutex_;

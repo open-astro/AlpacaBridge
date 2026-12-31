@@ -49,7 +49,8 @@ policy with the same two deltas:
 - **No HTTP failure is a loss by itself.** No reply, a status of 400 or more and a reply that is not current weather
   each count as one failed poll fetch for `util::PolledLinkHealth`; three in a row latch the fault (sensor reads and
   `TimeSinceLastUpdate` throw `DriverException` with the fault text, `Connected` stays true). A failed `Refresh` reports
-  its own error and does not count; a good one clears the fault.
+  its own error and does not count; a good one clears the fault. A reply is dropped when the served one comes from a
+  fetch that started later, so a slow `Refresh` never overwrites a newer poll (#3922).
 - **The staleness bound is `max(util::kLinkStalenessBound, 2 x poll_interval)`**, from the latch stamp on the task
   clock. With the default 600 s poll the feed latches at the third failed poll and is lost at the fifth: `Connected`
   false, every member `NotConnected`, the poll ends and the cached snapshot and sensor times are dropped. Only the

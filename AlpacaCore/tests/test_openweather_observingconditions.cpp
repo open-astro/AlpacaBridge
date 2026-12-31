@@ -1009,3 +1009,40 @@ TEST_CASE(
     connect_parked(*driver, clock);
     CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
 }
+
+// #3922: a Refresh whose fetch started before a poll's and ends after it serves nothing: the poll's newer reply stays,
+// and so does a fault latched since. The poll runs inside the Refresh's fetch, so the order is fixed.
+// Falsified by: openweather_observingconditions_driver.cpp commit_snapshot_locked() without its fetch_serial check (the
+// Refresh puts 10 C back over 20 C and clears the fault).
+TEST_CASE("OpenWeather ObservingConditions Driver - a slow Refresh never overwrites a newer poll", "[openweather]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    const auto at = [](int c) { return R"({"main":{"temp":)" + std::to_string(c) + "}}"; };
+    alpacacore::test::FakeHttpClient fake{[&] { return at(10); }};
+    auto driver = make_driver(fake, clock);
+    connect_parked(*driver, clock);
+
+    bool with_fault = false;
+    const auto slow_refresh = [&] {
+        std::atomic<bool> first{true};
+        fake.set_body_source([&] {
+            if (!first.exchange(false)) return at(20);  // the poll's fetch
+            poll_once(clock);
+            if (with_fault) {
+                fake.fail_next(3);
+                latch_fault(clock);
+            }
+            return at(10);
+        });
+        driver->refresh();
+        fake.set_body_source([&] { return at(20); });
+    };
+    slow_refresh();
+    CHECK(near(driver->get_temperature(), 20.0));
+
+    with_fault = true;
+    slow_refresh();
+    CHECK_FALSE(driver->get_link_fault().empty());
+    driver->refresh();  // one that starts now is newer than everything served
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}

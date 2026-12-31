@@ -27,6 +27,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -159,6 +160,7 @@ const Sensor& sensor(std::string_view key) {
 struct Snapshot {
     OpenWeatherCurrentValues values{kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN};
     std::chrono::system_clock::time_point fetched{};
+    std::uint64_t fetch_serial{0};  // the order the fetches started in; a later one is newer
 };
 
 class OpenWeatherObservingConditionsDriver final : public ObservingConditionsDriver,
@@ -246,7 +248,7 @@ public:
             const Snapshot snapshot = fetch_snapshot();  // a refused key fails the Connect with OpenWeather's reason
             {
                 std::lock_guard<std::mutex> lock(data_mutex_);
-                commit_snapshot_locked(snapshot);
+                (void)commit_snapshot_locked(snapshot);  // nothing else commits while disconnected
             }
             connected_.store(true);
             try {
@@ -339,8 +341,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
             require_connected_locked();  // lost or disconnected during the fetch: serve nothing
-            commit_snapshot_locked(snapshot);
-            restored = link_health_.on_reply();
+            restored = commit_snapshot_locked(snapshot) && link_health_.on_reply();
         }
         if (restored) {
             ALPACA_LOG_INFO(kDriverComponent, "OpenWeather feed restored: Refresh answered");
@@ -416,7 +417,12 @@ private:
     // Only add sensors that have had a value, never remove them: a gust that OpenWeather reports only on a windy
     // night becomes supported for good (the WeeWX rule). Each sensor's time is the OBSERVATION time OpenWeather reports
     // for its value (dt), not the fetch time: a fetch of an unchanged observation must not reset TimeSinceLastUpdate.
-    void commit_snapshot_locked(const Snapshot& snapshot) {
+    // Returns false, and keeps what is served, when the served reply comes from a fetch that started later: a slow
+    // Refresh never puts an older reply over a newer poll's, nor the other way round (#3922).
+    bool commit_snapshot_locked(const Snapshot& snapshot) {
+        if (snapshot.fetch_serial < last_snapshot_.fetch_serial) {
+            return false;
+        }
         last_snapshot_ = snapshot;
         const auto stamp = observation_age_.on_fetch(snapshot.values.observed_epoch_s, snapshot.fetched, clock_.now());
         for (const Sensor& s : kSensors) {
@@ -425,11 +431,13 @@ private:
                 property_last_update_[s.key] = stamp;
             }
         }
+        return true;
     }
 
     // The feed through the HTTP seam (decision 0023), which bounds the body, the schemes and the call time. No text
     // here names the URL: it carries the key (decision 0007 rule 8).
-    Snapshot fetch_snapshot() const {
+    Snapshot fetch_snapshot() {
+        const std::uint64_t serial = fetch_serial_.fetch_add(1) + 1;
         const util::HttpResponse response = http_->get(openweather_request_url(config_), config_.timeout);
         if (response.status == 401) {
             throw AlpacaException(
@@ -449,7 +457,7 @@ private:
         if (!values) {
             throw AlpacaException("OpenWeather reply carries no current weather", AlpacaError::DriverException);
         }
-        return Snapshot{*values, std::chrono::system_clock::now()};
+        return Snapshot{*values, std::chrono::system_clock::now(), serial};
     }
 
     // Decision 0006 rule 1: the poll is a slot body. set_connected() runs under transition_mutex_, so a start never
@@ -488,8 +496,7 @@ private:
         bool restored = false;
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
-            commit_snapshot_locked(snapshot);
-            restored = link_health_.on_reply();
+            restored = commit_snapshot_locked(snapshot) && link_health_.on_reply();
         }
         if (restored) {
             ALPACA_LOG_INFO(kDriverComponent, "OpenWeather feed restored: the poll answered again");
@@ -554,6 +561,7 @@ private:
     util::TaskClock& clock_;
 
     std::atomic<bool> connected_;
+    std::atomic<std::uint64_t> fetch_serial_{0};  // fetches started, by the Connect, the poll and Refresh
 
     // A leaf: guards the snapshot, the sensor sets and link_health_; never held across a fetch.
     mutable std::mutex data_mutex_;
