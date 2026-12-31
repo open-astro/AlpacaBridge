@@ -97,7 +97,8 @@ public:
         for (const auto& listed : listed_) cameras.push_back(listed.info);
         if (reverse_listing_) std::reverse(cameras.begin(), cameras.end());
         for (std::size_t i = 0; i < cameras.size(); ++i) cameras[i].index = static_cast<int>(i);
-        if (skip_first_slot_) return {};
+        if (skip_first_slot_)
+            throw AlpacaException("POAGetCameraProperties at slot 0: invalid camera id", AlpacaError::NotConnected);
         return cameras;
     }
     void open_camera(int camera_id) override {

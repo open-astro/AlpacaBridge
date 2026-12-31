@@ -119,7 +119,7 @@ struct PlayerOneConfigCaps {
 class PlayerOneSDK {
 public:
     virtual std::string get_sdk_version() = 0;
-    // All slots in SDK order, or an empty list if any slot could not be read.
+    // All slots in SDK order. An unreadable slot fails the scan with AlpacaException.
     virtual std::vector<PlayerOneCameraInfo> enumerate_cameras() = 0;
     virtual void open_camera(int camera_id) = 0;
     // Closes an open another device still holds when it no longer reaches the camera (issue #3922): after a pull and a
