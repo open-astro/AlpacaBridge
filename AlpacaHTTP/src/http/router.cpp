@@ -1249,7 +1249,11 @@ void Router::store_learned_config(const std::weak_ptr<const alpacacore::AlpacaDr
         merge_learned(saved, learned);
         return true;
     };
-    persisted_store_->edit_entry_of(driver, device_type, merge);
+    const auto result = persisted_store_->edit_entry_of(driver, device_type, merge);
+    if (result.changed && !result.saved) {
+        // The driver keeps the learned identity and retries the write at the next connection.
+        throw alpacacore::AlpacaException(persisted_store_->not_saved_text(), alpacacore::AlpacaError::DriverException);
+    }
 }
 
 void Router::run_motion_watchdogs(std::chrono::steady_clock::time_point now) {
@@ -3538,19 +3542,27 @@ void Router::retire_device(alpacacore::AlpacaDriver& device) {
 // number free. Its stored entry is left alone until the new one is stored.
 class Router::DeviceBeingReplaced {
 public:
-    DeviceBeingReplaced(Router& router, const PersistedKey& key) : router_(router), key_(key) {
-        for (const auto& entry : router_.persisted_store_->snapshot()) {
-            if (PersistedConfigStore::matches(entry, key_.device_type, key_.device_number)) entry_ = entry;
-        }
+    DeviceBeingReplaced(Router& router, const PersistedKey& key, const nlohmann::json& expected, nlohmann::json& config)
+        : router_(router), key_(key) {
         auto& registry = alpacacore::management::DeviceRegistry::instance();
         const auto type = router_.string_to_device_type(key_.device_type);
         driver_ = registry.get_device(type, key_.device_number);
-        if (!driver_) return;
+        if (!driver_) {
+            capture_entry(expected, config);
+            return;
+        }
         // Under the op mutex, as a removal is, so no connection op is in progress
         // on the driver when it leaves.
         const auto op_mutex =
             router_.client_ledger_->op_mutex(driver_.get(), [this] { return device_is_current(driver_); });
         std::lock_guard<std::mutex> op_lock(*op_mutex);
+        // An asynchronous connect outlives the op lock. Its learned serial could otherwise
+        // reach storage after the replacement has already bound to the old index.
+        if (type == alpacacore::DeviceType::Camera && driver_->get_connecting()) {
+            throw alpacacore::AlpacaException("Wait for the camera connection to finish before editing it",
+                                              alpacacore::AlpacaError::InvalidOperation);
+        }
+        capture_entry(expected, config);
         registry.unregister_device(type, key_.device_number);
     }
     ~DeviceBeingReplaced() {
@@ -3573,6 +3585,16 @@ public:
     }
 
 private:
+    // Snapshot only after the connection has finished. Compare with what the web form saw before
+    // unregistering the old driver, so a stale edit can never drop an identity learned meanwhile.
+    void capture_entry(const nlohmann::json& expected, nlohmann::json& config) {
+        for (const auto& entry : router_.persisted_store_->snapshot()) {
+            if (!PersistedConfigStore::matches(entry, key_.device_type, key_.device_number)) continue;
+            entry_ = entry;
+        }
+        catalog_json::prepare_edit(router_.catalog_, expected, entry(), config);
+    }
+
     Router& router_;
     const PersistedKey key_;
     std::optional<nlohmann::json> entry_;
@@ -3622,12 +3644,14 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         // An edit names the device it replaces, which may have another type or
         // number. That device stays when the new config is refused.
         std::optional<PersistedKey> replaces;
+        nlohmann::json expected;
         if (catalog_json::has_value(config, "replaces")) {
             replaces = persisted_key(config["replaces"]);
             if (!replaces || replaces->device_number < 0) {
                 return call.error(util::ErrorCode::INVALID_VALUE,
                                   "Field 'replaces' must be an object with a deviceType and a deviceNumber");
             }
+            expected = std::move(config["replaces"]);
             try {
                 (void)string_to_device_type(replaces->device_type);
             } catch (const std::exception&) {
@@ -3663,7 +3687,7 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         }
 
         std::optional<DeviceBeingReplaced> old_device;
-        if (replaces) old_device.emplace(*this, *replaces);
+        if (replaces) old_device.emplace(*this, *replaces, expected, config);
         // Issue #4033: what a client wrote since this call began, for the new driver; add_or_replace() has the rest.
         persisted_store_->apply_kept_edits(config);
 
@@ -4617,25 +4641,25 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                     if (learned_config != nullptr) (*learned_config)[dropped] = nullptr;
                 }
             }
-            const alpacacore::catalog::DeviceConfig typed = catalog_json::config_from_json(prepared, view->fields);
-            const auto result =
-                catalog_.normalize(key, typed,
-                                   source == ConfigSource::Api ? alpacacore::catalog::Source::Api
-                                                               : alpacacore::catalog::Source::Persisted);
+            const auto origin =
+                source == ConfigSource::Api ? alpacacore::catalog::Source::Api : alpacacore::catalog::Source::Persisted;
+            const auto [result, corrections] = catalog_json::normalize_entry(catalog_, *view, prepared, origin);
             if (source == ConfigSource::Api) {
                 if (result.rejection) {
                     error_message = *result.rejection;
                     return false;
                 }
             } else {
-                // ALP-271: normalize() has already substituted a usable value (the field's default, or
-                // unset), so the device is not refusing to connect over this.
+                // A descriptor may disable a damaged selector instead of falling back to a usable default.
+                const bool repairs =
+                    std::ranges::any_of(view->fields, [](const auto& field) { return field.repair_saved != nullptr; });
                 for (const auto& warning : result.warnings) {
                     util::log_warning(persisted_device_subject(vendor, device_type_str, device_number) +
                                       " config normalized: " + warning +
-                                      ". The saved value is not used: the field falls back to its default, or "
-                                      "stays unset if it has none. Registered so it stays listed and editable in "
-                                      "the web UI.");
+                                      (repairs ? ". Check the saved setting before connecting."
+                                               : ". The saved value is not used: the field falls back to its default, "
+                                                 "or stays unset if it has none.") +
+                                      " Registered so it stays listed and editable in the web UI.");
                 }
                 if (learned_config != nullptr) {
                     // #508 item 5: a saved site coordinate that the descriptor declares and
@@ -4644,6 +4668,7 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                     // write it back. A coordinate the descriptor does not declare is never in
                     // `normalized`, so it is left alone.
                     const auto normalized = catalog_json::json_from_config(result.config);
+                    for (const auto& [field, value] : corrections.items()) (*learned_config)[field] = value;
                     for (const char* key : {"siteLatitude", "siteLongitude"}) {
                         const auto original = config.find(key);
                         const bool declared =
@@ -4744,10 +4769,12 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                  [sink = learned_sink_, registered](const alpacacore::catalog::DeviceConfig& learned_at_connect) {
                      const nlohmann::json learned = catalog_json::json_from_config(learned_at_connect);
                      std::lock_guard<std::mutex> lock(sink->mutex);
-                     if (sink->router != nullptr) {
-                         sink->router->store_learned_config(registered->driver, registered->config, learned);
-                     }
+                     // A failed disk write still commits the in-memory entry. Keep its snapshot for retries.
+                     const auto previous = registered->config;
                      merge_learned(registered->config, learned);
+                     if (sink->router != nullptr) {
+                         sink->router->store_learned_config(registered->driver, previous, learned);
+                     }
                  },
                  // Decision 0023 rule 4: the listener binds the wildcard of both families, so every local and
                  // loopback address on this port is this server.

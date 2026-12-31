@@ -458,23 +458,43 @@ void run_config_file_comments_and_refusals() {
     }
 #endif
 
-    {
-        // Persisted: the wrong-type refusal is thrown before normalize() and the
-        // availability check, so the entry fails to load (listed as failed) in
-        // every build, where the deleted arm loaded 1.5 as index 1.
-        const auto persisted = persisted_attempt(
-            nlohmann::json::parse(R"({"vendor":"svbony","deviceType":"camera","deviceNumber":9269,"cameraIndex":1.5})"),
-            "Camera");
-        EXPECT(!persisted.listed);
-        EXPECT(persisted.failed_listed);
-        EXPECT(any_warning_contains(persisted.errors, "cameraIndex"));
+    // case: invalid saved SVBONY indices stay editable without selecting camera zero
+    for (const auto& index : nlohmann::json::array({"1", true, 1.5})) {
+        const nlohmann::json entry = {
+            {"vendor", "svbony"}, {"deviceType", "camera"}, {"deviceNumber", 9269}, {"cameraIndex", index}};
+        const auto saved = persisted_attempt(entry, "Camera");
+#ifdef ALPACACORE_ENABLE_SVBONY
+        EXPECT(saved.listed);
+        EXPECT(saved.config.is_object() && saved.config.at("cameraIndex") == -1);
+        EXPECT(any_warning_contains(saved.warnings, "cameraIndex"));
+        auto pinned = entry;
+        pinned["serialNumber"] = "main";
+        pinned["cameraName"] = 11;
+        const auto repaired = persisted_attempt(pinned, "Camera");
+        EXPECT(repaired.listed);
+        EXPECT(repaired.config.is_object() && repaired.config.value("cameraIndex", -1) == 0);
+        EXPECT(repaired.config.is_object() && repaired.config.value("serialNumber", "") == "main");
+        EXPECT(!repaired.config.contains("cameraName"));
+        EXPECT(any_warning_contains(repaired.warnings, "cameraName"));
+        pinned["serialNumber"] = 42;
+        pinned.erase("cameraIndex");
+        const auto malformed = persisted_attempt(pinned, "Camera");
+        EXPECT(malformed.listed);
+        EXPECT(malformed.config.is_object() && !malformed.config.contains("serialNumber"));
+        EXPECT(malformed.config.is_object() && malformed.config.at("cameraIndex") == -1);
+        EXPECT(any_warning_contains(malformed.warnings, "serialNumber"));
+#else
+        EXPECT(!saved.listed);
+        EXPECT(saved.failed_listed);
+        EXPECT(any_warning_contains(saved.warnings, "SVBONY support not enabled"));
+#endif
     }
 
 #ifdef ALPACACORE_ENABLE_SVBONY
     // The catalog's Int field refuses what the deleted arm's get<int>()
     // truncated (1.5) or coerced (true): not registered, InvalidValue.
     {
-        const char* const kBadIndexes[] = {"1.5", "true"};
+        const char* const kBadIndexes[] = {"1.5", "true", "\"1\""};
         int number = 9266;
         for (const char* bad : kBadIndexes) {
             nlohmann::json entry = nlohmann::json::parse(std::string(R"({"cameraIndex":)") + bad + "}");
