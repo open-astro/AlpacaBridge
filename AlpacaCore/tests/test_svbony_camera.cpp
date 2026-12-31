@@ -3085,6 +3085,16 @@ TEST_CASE("SVBONY camera entries follow the listing serial across reorders and r
         CHECK(sdk.call_count("restore_default_param") == 0);
         CHECK(sdk.open_count() == 0);
     }
+    SECTION("an unreadable sensor after open never publishes zero dimensions") {
+        auto camera = catalog.bind(key, entry, 7, context).driver;
+        sdk.before_call = [&](const std::string& call) {
+            if (call == "enumerate_cameras" && sdk.open_count() != 0) sdk.set_sensor_size(0, 0);
+        };
+        require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::DriverException);
+        CHECK_FALSE(camera->get_connected());
+        CHECK(sdk.call_count("restore_default_param") == 0);
+        CHECK(sdk.open_count() == 0);
+    }
     SECTION("failed persistence does not lose the live binding") {
         int attempts = 0;
         auto retry = context;

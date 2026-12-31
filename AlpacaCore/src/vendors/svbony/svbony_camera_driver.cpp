@@ -312,6 +312,10 @@ public:
                     throw AlpacaException("SVBONY camera " + printable(info.serial_number) + " changed during open",
                                           AlpacaError::NotConnected);
                 }
+                if (fresh.max_width <= 0 || fresh.max_height <= 0) {
+                    throw AlpacaException("SVBONY camera sensor dimensions unavailable after open",
+                                          AlpacaError::DriverException);
+                }
                 info = std::move(fresh);
                 // Reset any leftover state from a previous session before
                 // touching mode/controls. Some models (notably SV905C2) start in

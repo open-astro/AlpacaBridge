@@ -182,12 +182,10 @@ TEST_CASE("SVBONY C API - enumeration converts every field of each readable slot
     mono.property.SupportedVideoFormat[0] = SVB_IMG_RAW16;
     mono.property.SupportedVideoFormat[1] = SVB_IMG_END;
     add_camera(9, "SVBONY SV705C", "SN-NOPROP");
-    SECTION("an unreadable slot must not shift later cameras into its index") {
-        fs::svb().script("SVBGetCameraInfo", {SVB_ERROR_INVALID_INDEX});
-        CHECK(error_code_of([] { (void)sdk().enumerate_cameras(); }) == AlpacaError::NotConnected);
-        CHECK(fs::svb().count("SVBGetCameraInfo") == 1);
-        return;
-    }
+    // A failed enumeration returns no partial list. A retry still sees all rows, in order.
+    fs::svb().script("SVBGetCameraInfo", {SVB_ERROR_INVALID_INDEX});
+    CHECK(error_code_of([] { (void)sdk().enumerate_cameras(); }) == AlpacaError::NotConnected);
+    CHECK(fs::svb().count("SVBGetCameraInfo") == 1);
     // An unreadable property still leaves the identity intact.
 
     fs::svb().script("SVBGetCameraProperty", {fs::kPass, fs::kPass, SVB_ERROR_GENERAL_ERROR});
@@ -236,7 +234,7 @@ TEST_CASE("SVBONY C API - enumeration converts every field of each readable slot
         fs::svb().script("SVBGetNumOfConnectedCameras", {0, -1});
         CHECK(sdk().enumerate_cameras().empty());
         CHECK(sdk().enumerate_cameras().empty());
-        CHECK(fs::svb().count("SVBGetCameraInfo") == 3);  // only the three of the first enumeration
+        CHECK(fs::svb().count("SVBGetCameraInfo") == 4);  // one failed read and the three on retry
     }
 }
 
