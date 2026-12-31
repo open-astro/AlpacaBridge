@@ -17,7 +17,8 @@ WeeWX deltas ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-pol
   or more and a body that does not parse each count as one failed poll fetch for `util::PolledLinkHealth`: a web
   server restart is fixed by the next poll. Three in a row latch the fault (sensor reads and `TimeSinceLastUpdate`
   throw `DriverException` with the fault text, `Connected` stays true). Only the poll counts: a failed `Refresh`
-  reports its own error, a good one clears the fault.
+  reports its own error, a good one clears the fault. Each fetch takes a serial when it starts, and a reply is dropped
+  when the served one comes from a later fetch, so a slow `Refresh` never overwrites a newer poll (#3922).
 - **The staleness bound is `max(util::kLinkStalenessBound, 2 x poll_interval)`**, from the latch stamp on the task
   clock, checked after each failed poll. The 30 s default would lose a 15-minute feed at its first poll after the
   latch. With the default interval the feed latches at the third failed poll and is lost at the fifth: `Connected`
