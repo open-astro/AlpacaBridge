@@ -35,6 +35,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -5365,6 +5366,35 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis cap stop ends that MoveAxis in t
     driver->set_connected(false);
 }
 
+// Review of #4312: a refused renewal fails its MoveAxis, so the HTTP layer notes no stop in the lease book.
+TEST_CASE("OnStep Telescope Driver - the stop of a refused MoveAxis renewal ends that MoveAxis in the lease book",
+          "[onstep][telescope][unit][goto-safety][move-axis-lease]") {
+    MoveAxisFake fake(true);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    const bool cap = GENERATE(false, true);         // which body cannot start: the time limit's or the re-send's
+    const bool stop_fails = GENERATE(false, true);  // the axis may still move, so its entry stays
+    CAPTURE(cap, stop_fails);
+    auto& book = driver->move_axis_leases();
+    fake.guide_active->store(true);
+    fake.start_move(*driver, 0, 1.0);
+    book.note_move_axis("client-1", 0, 1.0, std::chrono::steady_clock::now(), book.generation());
+    const auto refuse = [&fake, stop_fails](const std::function<void()>&) -> std::thread {
+        if (stop_fails) (void)fake.server.drop_connections();
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    };
+    if (cap) {
+        alpacacore::vendor::onstep::set_move_axis_cap_spawn_for_testing(*driver, refuse);
+    } else {
+        alpacacore::vendor::onstep::set_move_axis_resend_spawn_for_testing(*driver, refuse);
+    }
+    require_alpaca_error([&] { driver->move_axis(0, 1.0); }, alpacacore::AlpacaError::DriverException);
+    CHECK(book.move_axis_running() == stop_fails);
+    fake.guide_active->store(false);
+    driver->set_connected(false);
+}
+
 // #2651 (decision 0006 rules 3 and 6): a MoveAxis renewal claims its axis before its rate command, so the cap of the
 // move it renews sends no stop while the renewal holds the wire, even when the first move's 60 s passes then.
 TEST_CASE("OnStep Telescope Driver - a renewal that lands as the cap fires is not stopped by the old cap",
@@ -5676,6 +5706,43 @@ TEST_CASE("OnStep Telescope Driver - an async GOTO that ends far from its target
     rig.poll_after(std::chrono::seconds(1));
     CHECK(rig.mount->count(":Q#") == 1);
     require_alpaca_error([&] { (void)rig.driver->get_slewing(); }, alpacacore::AlpacaError::DriverException);
+}
+
+// #4147: near the pole a large RA angle is a short distance on the sky: 60 arcsec at Dec 89 is 3438 arcsec of RA angle.
+// Falsified by: onstep_telescope_driver.cpp judge_landing_locked() taking util::axis_miss_arcsec().
+TEST_CASE("OnStep Telescope Driver - an async GOTO 60 arcsec off on the sky lands near the pole too (#4147)",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    const double dec = GENERATE(45.0, 89.0);
+    const double miss_arcsec = GENERATE(60.0, 700.0);
+    CAPTURE(dec, miss_arcsec);
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(2.0, dec));
+    rig.mount->set_status("pEW180#");  // the GOTO runs
+    observe_slewing(*rig.driver, *rig.mount, rig.clock);
+    const double past_minutes = miss_arcsec / 60.0 / 15.0 / std::cos(dec * std::numbers::pi / 180.0);
+    char ra[32];
+    char at_dec[32];
+    std::snprintf(ra, sizeof(ra), "02:%02d:%07.4f#", static_cast<int>(past_minutes),
+                  (past_minutes - std::floor(past_minutes)) * 60.0);
+    std::snprintf(at_dec, sizeof(at_dec), "+%02d*00:00.000#", static_cast<int>(dec));
+    rig.mount->set_position(ra, at_dec);
+    rig.mount->set_status("NpEW180#");  // it ended
+    rig.poll_after(std::chrono::seconds(1));
+    std::string message;
+    const int code = alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &message);
+    CAPTURE(message);
+    if (miss_arcsec > alpacacore::util::kLandingFarMissArcsec) {
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        const auto text = message.find("The GOTO ended ");
+        REQUIRE(text != std::string::npos);
+        CHECK(std::stod(message.substr(text + 15)) == Catch::Approx(miss_arcsec).epsilon(0.01));
+        CHECK(rig.mount->count(":Q#") == 1);
+    } else {
+        CHECK(code == 0);
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK(rig.mount->count(":Q#") == 0);  // a mount that landed gets no stop
+        CHECK(rig.driver->get_tracking());
+    }
 }
 
 namespace {

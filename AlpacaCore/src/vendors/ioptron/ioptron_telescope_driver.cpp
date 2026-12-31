@@ -2101,12 +2101,6 @@ public:
         // succeeded, so a failed read never keeps the stop off the wire.
         const bool faulted = connected_ && !polled_.fault().empty();
         check_connected(/*allow_fault=*/true);
-        // open-astro#575: AbortSlew is a valid clearing command for a stored
-        // slew failure -- the client acted on the error, so the next Slewing
-        // read must answer normally again. Clear unconditionally (a
-        // soft-failed goto never set is_slewing).
-        motion_owner_.cancel(util::MotionOwner::kBothAxes);
-        invalidate_slew_error_locked();
         end_fast_cache_grace_locked();
         // open-astro#768: the stop is sent even when the frame says the
         // mount is not slewing; that frame can lag a GOTO the mount accepted.
@@ -2119,11 +2113,28 @@ public:
             protocol.stop_slewing(owed);
         } catch (const std::exception& e) {
             throw_if_link_lost();
+            // #3921: the motion goes on, so its claim (its deadline) and a stored error stay. An earlier stop's check
+            // was joined by the reap above: start it again.
+            if (stop_unverified_locked()) {
+                stop_verify_pending_.store(true);
+            } else if (relink_stop_.stop_owed() && !slew_in_progress_ && driver_motion_ == DriverMotion::None &&
+                       !axis_move_active_primary_ && !axis_move_active_secondary_) {
+                // No deadline is left: a GOTO that failed, or that the reap above dropped unsent, had taken over the
+                // motion that still runs. The stop check sends this stop.
+                request_stop_verify_locked(std::nullopt, /*stop_went_out=*/false);
+            }
             throw AlpacaException(std::string("AbortSlew failed: ") + e.what(),
                                   AlpacaError::DriverException);
         }
-        // #3905: only once the stop is out. A cap that woke meanwhile waits for the operation lock this call holds.
+        // #3905, #3921: only once the stop is out. A cap or a deadline that woke meanwhile waits for the operation lock
+        // this call holds.
+        motion_owner_.cancel(util::MotionOwner::kBothAxes);
         move_axis_cap_.cancel_all();
+        // open-astro#575: AbortSlew is a valid clearing command for a stored
+        // slew failure -- the client acted on the error, so the next Slewing
+        // read must answer normally again. Clear unconditionally (a
+        // soft-failed goto never set is_slewing).
+        invalidate_slew_error_locked();
         const bool parked = !faulted && parked_per_successful_read_locked();
         // Issue #2000, ITelescopeV4 AbortSlew: an equatorial slew ends with Tracking on, and an aborted MoveAxis
         // returns Tracking to its state before the motion. The firmware reports tracking off for a whole GOTO and
@@ -3841,8 +3852,13 @@ private:
         }
     }
 
+    // Call with no driver lock held. stop_verify_start_mutex_ covers the request's read and the slot's start: the reap
+    // of an AbortSlew or a disconnect holds it too, so a start of the connect, the state poll or the motion bound
+    // watchdog waits for that join and is not refused by it (#4310), and a newer stop's start cannot run first and then
+    // be replaced by this older one (#4057).
     void start_pending_stop_verify() const noexcept {
         if (!stop_verify_pending_.load()) return;
+        const std::lock_guard<std::mutex> start_lock(stop_verify_start_mutex_);
         util::MotionClaim claim;
         bool stop_went_out = true;
         {
@@ -3911,7 +3927,7 @@ private:
                 motion_owner_.stop_reason(claim) == util::StopReason::None) {
                 return true;
             }
-            stop_verify_.cancel();  // ends the body at its next check; never blocks
+            stop_verify_.cancel_own(ctx);  // ends this body at its next check, never a newer stop's (#4057)
             return false;
         };
         bool first_call = true;
@@ -4817,9 +4833,12 @@ private:
     // its reapers to be serialized across the whole join.
     // open-astro#768: only the stop paths (abort, disconnect, the destructor) fence the dispatch through this; a
     // motion command supersedes it (rule 3).
-    // Also ends the stop check (#2760): an AbortSlew or a disconnect owns the mount, so no resend may follow.
+    // Also ends the stop check (#2760): an AbortSlew or a disconnect owns the mount, so no resend may follow. Its
+    // starts do not hold slew_handoff_mutex_ (the connect, the state poll and the motion bound watchdog make them too),
+    // so this join takes stop_verify_start_mutex_ against them (#4310).
     void reap_slew_dispatch() {
         slew_.cancel_all_and_join();
+        const std::lock_guard<std::mutex> start_lock(stop_verify_start_mutex_);
         stop_verify_.cancel_all_and_join();
     }
 
@@ -5151,6 +5170,9 @@ private:
     mutable bool axis_move_active_secondary_ = false;
     mutable std::optional<bool> tracking_state_before_move_{};
     mutable std::optional<bool> stop_verify_restore_tracking_{};  // under mutex_; the Tracking a bound stop restores
+    // Orders the starts of the stop check and its reap (#4057, #4310). Lock order: slew_handoff_mutex_, this, then
+    // mutex_. No stop check body and no holder of a driver lock takes it.
+    mutable std::mutex stop_verify_start_mutex_;
     // Issue #2760: a stop that went out asked for a check (request_stop_verify_locked()); the flag is read without a
     // lock, the observed claim under mutex_.
     mutable std::atomic<bool> stop_verify_pending_{false};
