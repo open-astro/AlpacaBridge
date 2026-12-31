@@ -2143,6 +2143,11 @@ TEST_CASE("Celestron CGX USB Telescope Driver - connects and homes both motor co
 
     driver->pulse_guide(0, 3000);
     CHECK(driver->get_is_pulse_guiding());
+    // A refused jog must leave the second packet scheduled as well as the active one (#4316).
+    for (int axis : {0, 1}) {
+        CAPTURE(axis);
+        require_alpaca_error([&] { driver->move_axis(axis, 1.0); }, alpacacore::AlpacaError::InvalidOperation);
+    }
     mount.complete_axis_guide(0x11);
     REQUIRE(wait_until([&] { return mount.count_command(0x11, 0x26) == 3; }));
     frames = mount.requests();
