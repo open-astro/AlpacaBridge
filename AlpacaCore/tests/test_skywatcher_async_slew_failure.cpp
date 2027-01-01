@@ -1204,9 +1204,9 @@ TEST_CASE("SkyWatcher async - an AbortSlew whose status reads fail is not confir
     driver->set_connected(false);
 }
 
-// open-astro#2407: Unpark during a Park cancels the park body and stops the axes itself. When its ":K" fails, the
-// stop is owed to the next connect. The body's own ":L" is acked but ignored here, so only Unpark's failed stop
-// can mark it, and the paused poll publishes no Slewing frame that the disconnect would also read.
+// open-astro#2407: Unpark during a Park cancels the park body and stops the axes itself. When its ":L" fails, the
+// stop is owed to the next connect. The clock stands still after the Unpark, so its stop check sends nothing before the
+// disconnect, and the paused poll publishes no Slewing frame that the disconnect would also read.
 TEST_CASE("SkyWatcher async - an Unpark stop the board refused is owed to the next connect",
           "[skywatcher][async][park][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;
@@ -1219,9 +1219,7 @@ TEST_CASE("SkyWatcher async - an Unpark stop the board refused is owed to the ne
     REQUIRE_NOTHROW(driver->park());
     REQUIRE(run_clock_until(
         clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
-    mount.ignore_instant_stops(1, 10);  // keep both axes moving until Unpark's own ramped stops
-    mount.ignore_instant_stops(2, 10);
-    mount.reject_ramped_stops(1, 10);
+    mount.reject_instant_stop(1, 10);
     driver->unpark();
     REQUIRE(mount.axis_running(1));
     CHECK_FALSE(mount.axis_running(2));
