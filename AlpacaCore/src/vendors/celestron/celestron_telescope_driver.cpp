@@ -1716,8 +1716,8 @@ public:
         const bool sent = send_motion_locked(
             lock, [this, &claim] { return connected_ && !lost_locked(claim); }, [&] { send_cap_stop(axis, axes); });
         if (sent) {
+            owe_second_limit_stop_locked(axis);          // first: gcc -O3 warns after the book's range check (0 to 2)
             move_axis_leases().note_axis_stopped(axis);  // #2856: a renewal, whose MoveAxis the book still holds
-            owe_second_limit_stop_locked(axis);
             manual_axis_slewing_[axis] = false;
             motion_owner_.cancel(axes);
             start_stop_check(lock, "MoveAxis", {});
@@ -2973,8 +2973,8 @@ public:
     // under mutex_ beside the jog flags (#2856), or an expired lease would send a stop that clears a stored failure.
     void end_stopped_motion_locked() {
         for (const int axis : {0, 1}) {
+            owe_second_limit_stop_locked(axis);  // #4396: no check at some callers; first, or gcc -O3 warns (0 to 2)
             if (manual_axis_slewing_[axis]) move_axis_leases().note_axis_stopped(axis);
-            owe_second_limit_stop_locked(axis);  // #4396: not every caller has its stop checked
         }
         clear_pulse_guiding_locked();
         homing_ = false;
