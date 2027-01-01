@@ -2230,6 +2230,14 @@ public:
                 [&] {
                     protocol.move_axis_variable_rate(axis, moving ? rate : 0.0);
                     rate_sent = true;
+                    {
+                        const std::lock_guard<std::mutex> state(mutex_);
+                        if (moving) {
+                            limit_stop_unverified_[axis] = false;  // a new motion: the old limit's stop is not for it
+                        } else {
+                            owe_limit_stop_locked(axis);
+                        }
+                    }
                     if (restore_mode > 0) {
                         protocol.set_tracking_mode(restore_mode);
                     }
@@ -2813,6 +2821,7 @@ private:
         motion_end_measured_at_.reset();
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
+        limit_stop_unverified_ = {};
         ra_stop_unconfirmed_ = false;
         clear_unverified_stops_locked();
         mode_before_motion_.reset();
@@ -2835,6 +2844,8 @@ private:
             ra = manual_axis_slewing_[0];
             dec = manual_axis_slewing_[1];
             mode = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
+            // #4408: the mount can ignore the stop below as it did that of the time limit.
+            if (limit_stop_unverified_[0] || limit_stop_unverified_[1]) relink_stop_.owe();
             if (relink_stop_.stop_owed()) relink_tracking_mode_ = mode_to_relink_locked();  // #4029: the mode of now
         }
         if (!ra && !dec) return;
@@ -3043,7 +3054,17 @@ private:
     void clear_jogs_locked() {
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
+        limit_stop_unverified_ = {};
         move_axis_cap_.cancel_all();
+    }
+
+    // Another stop went out to an axis that jogs. #4408: after a time limit whose stop was not verified, the mount can
+    // ignore this one too. It is owed until a check or the polls verify it, or the mount takes a new GOTO or Park
+    // (#4029). Caller holds mutex_.
+    void owe_limit_stop_locked(int axis) {
+        if (std::exchange(limit_stop_unverified_[axis], false) && !relink_stop_.stop_unanswered()) {
+            relink_stop_.owe(clock_.now());
+        }
     }
 
     // One cap start: the ticket and the move id its body owns.
@@ -3111,6 +3132,7 @@ private:
         if (!sent || manual_axis_move_id_[axis] != move_id) return sent;
         move_axis_leases().note_axis_stopped(axis);  // #2856: the MoveAxis throws, so no route notes this stop
         manual_axis_slewing_[axis] = false;
+        owe_limit_stop_locked(axis);
         if (!restored) note_blind_stop_locked();
         return true;
     }
@@ -3155,6 +3177,7 @@ private:
         if (mode > 0 && manual_axis_slewing_[0] && failed_pulse_move_id_[0] == manual_axis_move_id_[0] &&
             equatorial_geometry_locked()) {
             manual_axis_slewing_[0] = false;
+            limit_stop_unverified_[0] = false;
             move_axis_cap_.cancel(0);
         }
     }
@@ -3186,8 +3209,13 @@ private:
         const auto send_stop = [this, axis, move_id, &ctx] {
             std::unique_lock<std::mutex> lock(mutex_);
             const auto owns = [&] { return move_axis_cap_owns_locked(axis, move_id, ctx); };
+            const auto owns_at_turn = [&] {
+                if (!owns()) return false;
+                limit_stop_unverified_[axis] = true;  // #4408: until the check verifies the stop that goes out now
+                return true;
+            };
             bool restored = false;
-            if (owns()) (void)send_cap_stop_locked(lock, axis, move_id, owns, restored);
+            if (owns()) (void)send_cap_stop_locked(lock, axis, move_id, owns_at_turn, restored);
         };
         const auto read_status = [this]() -> std::optional<util::MotionStatusReading> {
             if (closing_.load()) return std::nullopt;  // a disconnect: no exchange
@@ -3249,6 +3277,7 @@ private:
             return;
         }
         manual_axis_slewing_[axis] = false;          // first: gcc -O2 warns after the book's range check (0 to 2)
+        limit_stop_unverified_[axis] = false;
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         if (!replaced && !manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
             set_slewing_locked(false);
@@ -5203,7 +5232,8 @@ private:
                 relink_stop_.stop_sent();  // #4029: a stop from before it is not for this motion
                 clear_unverified_stops_locked();
             }
-            if (over_jog) clear_replaced_jogs(jogs);  // an accepted GOTO drives both axes, answered stops or not
+            // An accepted GOTO drives both axes, answered stops or not.
+            if (over_jog) clear_replaced_jogs(jogs, /*by_goto=*/true);
         };
         try {
             return send_in_turn(lock, owns_at_turn, send);
@@ -5231,7 +5261,7 @@ private:
             throw AlpacaException("the running MoveAxis could not be stopped: " + stop_error,
                                   AlpacaError::DriverException);
         }
-        if (restore_mode > 0 && restore_error.empty()) clear_replaced_jogs(jogs);
+        if (restore_mode > 0 && restore_error.empty()) clear_replaced_jogs(jogs, /*by_goto=*/false);
         const std::lock_guard<std::mutex> state(mutex_);
         note_tracking_restore_locked(stop_error, restore_error, restore_mode, "MoveAxis");
         if (!owns()) return false;
@@ -5241,11 +5271,15 @@ private:
     }
 
     // Ends the jogs of `jogs`, with mutex_ free. A newer MoveAxis has a move id of its own and keeps its flag.
-    void clear_replaced_jogs(const ReplacedJogs& jogs) {
+    // `by_goto`: the mount took the GOTO, so no earlier stop is owed any more (#4029, #4408); otherwise the stops in
+    // front of it went out.
+    void clear_replaced_jogs(const ReplacedJogs& jogs, bool by_goto) {
         const std::lock_guard<std::mutex> state(mutex_);
         for (const int axis : {0, 1}) {
             if (jogs[axis] != manual_axis_move_id_[axis]) continue;
             manual_axis_slewing_[axis] = false;
+            if (by_goto) limit_stop_unverified_[axis] = false;
+            owe_limit_stop_locked(axis);
             move_axis_cap_.cancel(axis);
         }
     }
@@ -5970,6 +6004,8 @@ private:
     mutable std::optional<util::TaskClock::clock::time_point> motion_end_measured_at_;
     mutable util::TaskClock::clock::time_point position_override_until_;
     mutable bool manual_axis_slewing_[2] = {false, false};
+    // #4408: per axis, the time limit of the running jog has sent a stop that no check has verified. Under mutex_.
+    std::array<bool, 2> limit_stop_unverified_{};
     // Bumped by every MoveAxis on the axis: the cap's stop touches the axis flags after its send only while this is
     // the move it stopped (decision 0016 rule 6), so a renewal that lands during that exchange keeps its own flags.
     std::uint64_t manual_axis_move_id_[2] = {0, 0};

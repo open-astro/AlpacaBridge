@@ -9057,3 +9057,205 @@ TEST_CASE("iOptron AbortSlew - a Park or FindHome of a mount that is there ends 
     CHECK(mount.count(":Q#") == stops);
     driver->set_connected(false);
 }
+
+// #4408: the mount ignores the stop of a MoveAxis time limit and reports motion on (system status 2).
+namespace {
+
+struct IgnoredLimitRig {
+    using SendFault = alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper>;
+
+    FakeIoptronMount mount{"0012", /*landing_ra_error_arcsec=*/0.0};
+    FakeTaskClock clock;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+    MotionBoundThread cap;
+
+    IgnoredLimitRig() {
+        REQUIRE(mount.ok());
+        mount.set_system_status(1);
+        driver = hold_driver(mount, clock);
+        driver->set_move_axis_time_limit(std::chrono::seconds(5));
+        age_past_connect_grace(clock);
+        cap.attach(*driver);
+    }
+    void start(int axis) { jog(*driver, clock, cap, axis, driver->get_axis_rate_range(axis).first); }
+    void run_into_limit() {
+        start(0);
+        mount.set_system_status(2);
+        require_error("the stop failed: ");
+    }
+    void require_error(std::string_view text) {
+        for (int n = 0; n < 60 && !contains(slewing_failure(*driver), text); ++n) poll_ticks(clock, 1);
+        REQUIRE(contains(slewing_failure(*driver), text));
+    }
+    // The stops (":Q#") that a Connect sends, once the mount obeys again.
+    int stops_of_next_connect() {
+        mount.set_system_status(1);
+        const int stops = mount.count(":Q#");
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        return mount.count(":Q#") - stops;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("iOptron MoveAxis - the next Connect sends the stop of a time limit that the mount ignored (#4408)",
+          "[ioptron][telescope][unit][fake][goto-safety][motion-limits]") {
+    enum class Then : std::uint8_t {
+        DuringCheck,
+        Nothing,
+        LostRenewal,
+        OtherAxisStopped,
+        LostAbort,
+        JogOverGoto,
+        RefusedGoto,
+        LostPark,
+        LostFindHome,
+        LinkLost,
+        StopAgain,
+        StopAgainLinkLost
+    };
+    const auto then = GENERATE(Then::DuringCheck, Then::Nothing, Then::LostRenewal, Then::OtherAxisStopped,
+                               Then::LostAbort, Then::JogOverGoto, Then::RefusedGoto, Then::LostPark,
+                               Then::LostFindHome, Then::LinkLost, Then::StopAgain, Then::StopAgainLinkLost);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    if (then == Then::JogOverGoto) {  // the MoveAxis has replaced the GOTO, so its limit is to stop the mount
+        driver.slew_to_coordinates_async(12.0, 20.0);
+        REQUIRE(wait_for_goto_dispatch(rig.mount));
+    }
+    if (then == Then::DuringCheck) {
+        rig.start(0);
+        rig.mount.set_system_status(2);
+        for (int n = 0; n < 40 && rig.mount.count(":qR#") == 0; ++n) poll_ticks(rig.clock, 1);
+        REQUIRE(rig.mount.count(":qR#") == 1);
+    } else {
+        rig.run_into_limit();
+    }
+    const auto lost = [&](const std::string& sent, const std::function<void()>& call) {
+        IgnoredLimitRig::SendFault fault(EHOSTUNREACH, [&](const std::string& command) { return command == sent; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of(call) != 0);
+        CHECK(fault.failed() == 1);
+    };
+    if (then == Then::LostRenewal) lost(":mw#", [&] { driver.move_axis(0, driver.get_axis_rate_range(0).second); });
+    if (then == Then::OtherAxisStopped) {  // by its own time limit, and that stop is verified
+        rig.start(1);
+        rig.require_error("MoveAxis on axis 1 ran 5 s, the longest allowed; the driver stopped it");
+    }
+    if (then == Then::LostAbort) {  // polls of a mount at rest do not end what the lost stop owes
+        lost(":Q#", [&] { driver.abort_slew(); });
+        rig.mount.set_system_status(1);
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+        for (int n = 0; n < 12; ++n) advance_polling(rig.clock, std::chrono::seconds(1));
+    }
+    if (then == Then::RefusedGoto) {  // no stop goes out before a GOTO, so the MoveAxis is still the driver's
+        rig.mount.set_reject_goto(true);
+        REQUIRE_NOTHROW(driver.slew_to_coordinates_async(12.0, 20.0));
+        REQUIRE(wait_until([&] { return contains(slewing_failure(driver), "mount rejected the target"); }));
+    }
+    if (then == Then::LostPark) lost(":MP1#", [&] { driver.park(); });
+    if (then == Then::LostFindHome) lost(":MH#", [&] { driver.find_home(); });
+    if (then == Then::StopAgain || then == Then::StopAgainLinkLost) REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    if (then == Then::LinkLost || then == Then::StopAgainLinkLost) {
+        rig.mount.reset_link();
+        for (int n = 0; n < 40 && driver.get_connected(); ++n) poll_ticks(rig.clock, 1);
+        REQUIRE_FALSE(driver.get_connected());
+    } else {
+        driver.set_connected(false);
+    }
+    StopVerified verified;
+    REQUIRE(rig.stops_of_next_connect() == 1);
+    verified.step(rig.clock);
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
+    driver.set_connected(false);
+}
+
+// #4408: a stop owed to a mount at rest, or to a motion that is over, would end what another client started since.
+TEST_CASE("iOptron MoveAxis - the next Connect owes no stop once a time limit's stop is done with (#4408)",
+          "[ioptron][telescope][unit][fake][goto-safety][motion-limits]") {
+    enum class Then : std::uint8_t {
+        Verified,
+        StopObeyed,
+        StopParked,
+        Renewed,
+        Goto,
+        Park,
+        FindHome,
+        Aborted,
+        LimitUnderGoto,
+        NoLimit
+    };
+    const auto then = GENERATE(Then::Verified, Then::StopObeyed, Then::StopParked, Then::Renewed, Then::Goto,
+                               Then::Park, Then::FindHome, Then::Aborted, Then::LimitUnderGoto, Then::NoLimit);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    if (then == Then::Verified) {
+        rig.start(0);
+        rig.require_error("the driver stopped it");
+    } else if (then == Then::LimitUnderGoto) {  // the motion that the check sees is the GOTO's
+        rig.start(0);
+        driver.slew_to_coordinates_async(12.0, 20.0);
+        REQUIRE(wait_for_goto_dispatch(rig.mount));
+        rig.mount.set_system_status(2);
+        for (int n = 0; n < 60 && rig.mount.count(":qR#") < 3; ++n) poll_ticks(rig.clock, 1);
+        REQUIRE(rig.mount.count(":qR#") == 3);
+    } else if (then == Then::NoLimit) {  // MoveAxis(axis, 0) has no check: the command that went out is the stop
+        rig.start(0);
+        rig.mount.set_system_status(2);
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    } else {
+        rig.run_into_limit();
+        rig.mount.set_system_status(1);
+    }
+    if (then == Then::StopObeyed || then == Then::Aborted) {
+        REQUIRE_NOTHROW(then == Then::Aborted ? driver.abort_slew() : driver.move_axis(0, 0.0));
+        for (int n = 0; n < 12; ++n) advance_polling(rig.clock, std::chrono::seconds(1));  // see it at rest
+    }
+    if (then == Then::StopParked) {
+        rig.mount.set_system_status(6);
+        poll_ticks(rig.clock, 1);
+        CHECK(alpacacore::test::error_code_of([&] { driver.move_axis(0, 0.0); }) == AlpacaError::InvalidWhileParked);
+    }
+    if (then == Then::Renewed) {
+        rig.start(0);
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    }
+    if (then == Then::Goto) {
+        driver.slew_to_coordinates_async(12.0, 20.0);
+        REQUIRE(wait_for_goto_dispatch(rig.mount));
+    }
+    if (then == Then::Park) REQUIRE_NOTHROW(driver.park());
+    if (then == Then::FindHome) REQUIRE_NOTHROW(driver.find_home());
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
+    driver.set_connected(false);
+}
+
+// #4408: the altitude floor stops a jog as the time limit does, so a floor stop that the mount ignored is owed too.
+TEST_CASE("iOptron MoveAxis - the next Connect sends the stop of an altitude floor that the mount ignored (#4408)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    at_north_pole(mount, 15.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    jog(*driver, clock, cap, 1, -driver->get_axis_rate_range(1).second);
+    poll_ticks(clock, 2);
+    mount.set_position(6.0, 9.0);
+    mount.set_system_status(2);
+    poll_until_sent(clock, mount, ":qD#");
+    driver->set_connected(false);
+    mount.set_system_status(1);
+    REQUIRE(mount.count(":Q#") == 0);
+    driver->set_connected(true);
+    CHECK(mount.count(":Q#") == 1);
+    driver->set_connected(false);
+}
