@@ -4837,7 +4837,7 @@ TEST_CASE("Celestron MoveAxis - the next Connect sends the stop of a time limit 
     if (then == Then::LostRenewal || then == Then::RefusedCap) {
         if (then == Then::RefusedCap) {
             alpacacore::vendor::celestron::nexstar_seams_for_testing(driver).move_axis_cap_spawn.set(
-                [](std::function<void()>) -> std::thread {
+                [](const std::function<void()>&) -> std::thread {
                     throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
                 });
         }
@@ -4887,7 +4887,7 @@ TEST_CASE("Celestron MoveAxis - the next Connect sends the stop of a time limit 
         spawn.set(alpacacore::test::spawn_held_by(held_body));
         REQUIRE_NOTHROW(driver.slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
         REQUIRE(held_body.wait_entered());
-        spawn.set([](std::function<void()>) -> std::thread {
+        spawn.set([](const std::function<void()>&) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
         CHECK(alpacacore::test::error_code_of([&] { driver.park(); }) != 0);

@@ -7985,9 +7985,10 @@ TEST_CASE("SynScan MoveAxis - the next Connect sends the stop of a time limit th
     }
     if (then == Then::LostRenewal || then == Then::RefusedCap) {
         if (then == Then::RefusedCap) {
-            sc_bound::seams_for_testing(driver).move_axis_cap_spawn.set([](std::function<void()>) -> std::thread {
-                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-            });
+            sc_bound::seams_for_testing(driver).move_axis_cap_spawn.set(
+                [](const std::function<void()>&) -> std::thread {
+                    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+                });
         }
         IgnoredLimitRig::SendFault fault(EHOSTUNREACH, [](const std::string& command) {
             return is_variable_rate_command(command, kRaMotor) && !is_zero_rate_command(command);
