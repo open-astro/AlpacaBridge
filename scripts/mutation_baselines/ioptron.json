@@ -69,9 +69,9 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
-    "at": 117,
+    "at": 118,
     "mutator": "cxx_remove_void_call",
-    "line": "add_schema(catalog, DeviceType::Camera, \"iOptron iCAM Camera\", kIoptronCameraBuildOption, ioptron_camera_fields());",
+    "line": "add_schema(catalog, DeviceType::Camera, \"iOptron iCAM Camera\", kIoptronCameraBuildOption, playerone_camera_fields(),",
     "classification": "misreport",
     "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
   },
