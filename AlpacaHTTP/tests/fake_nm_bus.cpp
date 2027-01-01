@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,7 +39,8 @@
 using alpacahttp::test::DBusValue;
 
 struct sd_bus {
-    enum class Link { Up, Dropped, Closing, Closed };  // Dropped: the peer is gone and nothing has noticed yet
+    // Dropped: the peer is gone and nothing has noticed yet.
+    enum class Link : std::uint8_t { Up, Dropped, Closing, Closed };
     int refs = 1;
     Link link = Link::Up;
 };
