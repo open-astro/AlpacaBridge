@@ -425,10 +425,7 @@ public:
             start_pending_abort_verify();
         } else {
             const bool axis_moving = manual_axis_slewing_[0] || manual_axis_slewing_[1];
-            for (int axis = 0; axis < 2; ++axis) {
-                // #4029: the time limit's stop is not verified, so TheSkyX can ignore the one below too.
-                if (manual_axis_slewing_[axis] && move_axis_cap_.stop_begun(axis)) relink_move_stop_.owe();
-            }
+            for (int axis = 0; axis < 2; ++axis) owe_unverified_limit_stop_locked(axis);
             note_relink_stop_if_owed_locked();  // the joins below end the check or the stop with no verdict
             ++session_;
             ++pulse_request_;
@@ -1462,6 +1459,7 @@ public:
             }
         }
         jog.confirm();
+        if (!taken) owe_unverified_limit_stop_locked(axis);  // the jog before may run on, and loses its cap below
         manual_axis_slewing_[axis] = true;
         // Each nonzero MoveAxis renews the cap: the old body sends no stop from here on (decision 0006 rules 3 and
         // 6). Its stop takes initiator_mutex_, which this call holds, and checks its stop reason there. A start that
@@ -1536,8 +1534,10 @@ public:
         slewing_cached_ = false;
         slew_poll_error_.clear();
         slew_hold_.clear();
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
+        for (int axis = 0; axis < 2; ++axis) {
+            owe_unverified_limit_stop_locked(axis);
+            manual_axis_slewing_[axis] = false;
+        }
         // The cap bodies run on until the stop went out and verified: a stop that fails puts the jog back, and the
         // jog keeps its 60 s cap. A body that wakes meanwhile waits on initiator_mutex_ and finds its flag cleared.
         drop_poll_in_flight_locked();
@@ -2549,6 +2549,15 @@ private:
         }
     }
 
+    // #4029, #4408: the time limit of the jog on `axis` has begun a stop that no check has verified, so TheSkyX can
+    // ignore the DoCommand(10) that ends the jog now too. That one may get no check (before a slew, Park or FindHome
+    // that TheSkyX then refuses, or while a slew runs), or a check that the next MoveAxis ends, so the stop is owed
+    // from here on: until a DoCommand(10) verifies or TheSkyX takes a slew, Park or FindHome. Before the jog and its
+    // cap end. Under mutex_.
+    void owe_unverified_limit_stop_locked(int axis) {
+        if (manual_axis_slewing_[axis] && move_axis_cap_.stop_begun(axis)) relink_move_stop_.owe();
+    }
+
     // #2966, #4012: a stop that is not verified leaves a mount that may still move: the driver's own stop of a slew, a
     // Park or a FindHome (slew_stop_owed_), and AbortSlew's or MoveAxis(axis, 0)'s, on the wire or in its check. A lost
     // link and a client disconnect both leave that stop to the next connect (decision 0009). While a motion command is
@@ -2620,8 +2629,10 @@ private:
         if (session != session_) {
             throw AlpacaException("Not connected to TheSkyX", AlpacaError::NotConnected);
         }
-        end_jog_locked(0);
-        end_jog_locked(1);
+        for (int axis = 0; axis < 2; ++axis) {
+            owe_unverified_limit_stop_locked(axis);
+            end_jog_locked(axis);
+        }
         move_axis_cap_.cancel_all();
         resume_slew_stop_check_locked();  // TheSkyX may still refuse the command
         check_link_locked();
@@ -2650,6 +2661,7 @@ private:
         for (int axis = 0; axis < 2; ++axis) {
             if (!manual_axis_slewing_[axis]) continue;
             owed.axes[axis] = true;
+            owe_unverified_limit_stop_locked(axis);
             end_jog_locked(axis);
             move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jogs
         }
@@ -2852,7 +2864,8 @@ private:
         if (!owns_locked()) return;
         if (failure.empty()) {
             abort_verify_owed_.reset();
-            relink_move_stop_.stop_sent();
+            // Abort() alone ends no jog, and a slow one looks still: only a verified DoCommand(10) ends that record.
+            if (request.axes[0] || request.axes[1]) relink_move_stop_.stop_sent();
             if (request.slew) slew_stop_owed_ = false;  // this stop verified in the place of the driver's own
             if (request.unanswered) {  // what the failed stop left set
                 if (request.slew) slewing_cached_ = false;

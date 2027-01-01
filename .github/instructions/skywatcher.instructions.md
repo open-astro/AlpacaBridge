@@ -284,15 +284,13 @@ datagrams before each send so replies cannot get off-by-one.
     (`ra_stop_`), and the offset of the write still goes to Dec. Not over an armed duty rate, because the duty worker
     drives RA on and RA rests between its bursts. A Dec MoveAxis that ended a goto owes the start of RA, so a refused
     write under it leaves Tracking on, but not when that MoveAxis has ended before the refusal.
-  - A goto that failed, and whose stop after that failed too, sets `ra_stop_` as well: Tracking reads false once a poll
-    shows RA at rest. A Park or FindHome sets it too, but Tracking does not follow it, because the mount still counts as
-    slewing (`slewing_cached_` stays true). `Slewing` keeps raising the error, and Tracking keeps the value
-    it had before, also over RA at rest. `Tracking=true` still starts RA and `Tracking=false` stops it. A
-    `RightAscensionRate` or `DeclinationRate` write is stored and sends nothing until an AbortSlew or a new motion.
+  - A goto, Park or FindHome that failed, and whose stop after that failed too, leaves nothing in `ra_stop_` (#4395):
+    Tracking reads false at once, also while RA still turns, because the stop check sends RA the stop again (below).
   - An AbortSlew or a goto that fails and has stopped Dec ends the DeclinationRate offset
     (`end_stopped_dec_offset_locked()`), so the offset does not hold Tracking true over RA at rest. The stop stays owed
     (`dec_stop_`), because Dec may answer it and run on (#2407): `Tracking=false` and `DeclinationRate=0` stop Dec
-    again. An offset under the slow-mode floor goes on in its bursts.
+    again. An offset under the slow-mode floor goes on in its bursts after such an AbortSlew. After a failed goto
+    Tracking is off, so no burst starts (#4395).
   - Open gap: while Tracking reads false over a stop of RA that is owed (`ra_stop_`), a `DeclinationRate` write other
     than zero starts Dec, also at the same rate, and Tracking then reads true over RA at rest. `Tracking=true` starts RA.
   - No poll turns Tracking false while a DeclinationRate offset runs, because the offset ends with `Tracking=false`. An
@@ -487,10 +485,11 @@ datagrams before each send so replies cannot get off-by-one.
   sends `:K1` when the last poll read RA turning at a speed with no command that owns it.
 - **A DeclinationRate offset can outlive its session** (#4394, fakes only). After a link loss shorter than the #521
   window, or a killed service, a new session finds both axes turning, sends no stop and reads `Tracking` false and
-  `DeclinationRate` 0. The connect notes a Dec that it left turning at a speed (`dec_survived_connect_`), until a
-  stop-wait or a poll reads Dec at rest. Until then every `Tracking` write (also one of the state that already holds)
-  and `DeclinationRate = 0` go through `stop_surviving_dec_locked()`: it asks the board with one `:f2`, not the polled
-  frame, and sends `:K2` when Dec still turns at a speed and no goto, Park, FindHome, MoveAxis or pulse has it. A
+  `DeclinationRate` 0. The connect notes a Dec that it left turning at a speed (`dec_survived_`), and so does the
+  stop check of a driver motion (#4395, below), until a stop-wait or a poll reads Dec at rest. Until then every
+  `Tracking` write (also one of the state that already holds) and `DeclinationRate = 0` go through
+  `stop_surviving_dec_locked()`: it asks the board with one `:f2`, not the polled frame, and sends `:K2` when Dec still
+  turns at a speed and no goto, Park, FindHome, MoveAxis or pulse has it. A
   `Tracking=true` does so before it starts RA, so a stop that fails leaves Tracking as it was and RA alone. A refused
   `:K2` fails the call, and so does a `:f2` that fails, after which no stop is sent; the next call tries again. A Dec in
   GOTO mode is left alone. `TrackingRate` and `RightAscensionRate` writes and `MoveAxis(1, 0)` do not stop that Dec, nor
@@ -590,8 +589,9 @@ datagrams before each send so replies cannot get off-by-one.
   stop-wait (#2067)`.
 - **AbortSlew must cancel the async slew body** (`slew_.cancel()`; the slot joins
   it when the next body starts or on disconnect) or the landing refinement
-  re-slews after the abort. A cancelled body (AbortSlew, Unpark, disconnect)
-  stops the axes if it may have dispatched; a superseded one never touches them.
+  re-slews after the abort. A cancelled body (AbortSlew, disconnect)
+  stops the axes if it may have dispatched and its flag is still up; a superseded one never touches them,
+  and a Park body that Unpark cancelled sends nothing, also when Unpark's own stop was refused (below).
   AbortSlew owns the end of a Park or FindHome it cancels (#2604, the #2586 decision): it cancels under the
   operation lock, and after its own stops it drops `parking_` and `homing_` with the goto flags, so Slewing
   reads false and SiteLongitude is accepted as soon as it returns. The woken body takes the lock back after
@@ -600,10 +600,14 @@ datagrams before each send so replies cannot get off-by-one.
   but not one that a newer command took meanwhile (`stop_axes_if_cancelled_locked()`, #4018).
   Unpark during a Park cancels the body, sends `:L` to both axes and drops `parking_` in one hold of the operation lock
   (#4018), and it never joins the body. A motion that a client starts after it is accepted and runs to its end;
-  `Tracking` then reads false. Each such Unpark starts the stop check (`start_stop_check()`), because the board can
-  refuse a `:L`, or acknowledge it and drive on: `Slewing` reads true until both axes rest, and the check sends the stop
-  again. A newer command on one axis takes only that axis from the check, after an AbortSlew too (`held_axes_locked()`):
-  the lost stop of the other axis is still sent again, and never to the axis the newer command moves. A body cancelled in its settle time ends there too, and does not go on to its own stop of RA.
+  `Tracking` then reads false, so a GoTo needs a `Tracking=true` first. Each such Unpark starts the stop check
+  (`start_stop_check()`), because the board can refuse a `:L`, or acknowledge it and drive on: `Slewing` reads true
+  until both axes have stood still for 0.5 s, so for 0.75 s at least, the check sends the stop again, and `Slewing`
+  raises when the stop never verifies. A newer command on one axis takes only that axis from the check, after an
+  AbortSlew too (`held_axes_locked()`): the lost stop of the other axis is still sent again, and never to the axis the
+  newer command moves. A body cancelled in its settle time ends there too, parks nothing, also after an AbortSlew, and
+  does not go on to its own stop of RA. An Unpark with no Park under way sends nothing and leaves Tracking and Slewing
+  alone (#4407).
   An AbortSlew or Unpark that lands before the slot has started the body finds none to cancel: a slew, Park or
   FindHome body reads the cancelled claim (`cancel_body_of_stopped_claim_locked()`) or the dropped flag at its entry and
   sends no motion, and stops the axes when AbortSlew's own stop failed (#3921). It reads the cancel count, so a
@@ -613,7 +617,19 @@ datagrams before each send so replies cannot get off-by-one.
   synchronous, stops both axes before it drops Slewing (open-astro#2407), as a failed Park
   or FindHome does (`fail_async_phase_locked()`). It skips the stop when it was superseded
   or when a newer command (a MoveAxis that commands an axis, AbortSlew, a reconnect) cleared its `slew_error_epoch_`,
-  because that command owns the axes. A Park or FindHome body checks no epoch: a MoveAxis is refused while
+  because that command owns the axes. When the board refuses that stop on an axis (#4395, fakes only), Slewing raises
+  the failure and the slew flag still drops, Tracking reads false at once and the stop check sends the stop again to
+  both axes (`resend_failed_slew_stop_locked()`), exactly as after an AbortSlew that failed to stop a slew. A refused
+  start over a motion in flight does the same. The slew flag must not stay up for the axis that may still move: it keeps
+  both axes busy, so Tracking holds its value over RA at rest, `Tracking=true` is a no-op and rate writes are only
+  stored. A new GoTo is then refused until the client writes `Tracking=true`. No command has the axes while the check
+  runs or after it gave up, so `leave_axes_to_client_locked()` drops their commanded rate, and `Tracking=false` stops an
+  RA that turns at a speed (#4009), and notes Dec in `dec_survived_` for a Tracking write or `DeclinationRate = 0`
+  (#4394). It runs as the check starts (`start_stop_check()` and the check of a relink stop), not only when one gives
+  up: a Sync or a PulseGuide takes Dec from the check, and when its own stop is refused too, nothing else would stop
+  Dec; and with a rate left, the reported position goes on moving over an axis at rest. An AbortSlew whose two stops
+  were answered calls it only when its check gives up or cannot start, so a mount that obeys gets no `:f2` more. The
+  next connect still owes the stop. A Park or FindHome body checks no epoch: a MoveAxis is refused while
   parking and takes no slot claim during a FindHome, so it never supersedes either body, and a FindHome's
   failure still stops the axes, drops `homing_` and keeps its error (#2552). The rate-0 MoveAxis on an axis with no jog clears a stored failure but starts
   no epoch, since it commands nothing. Tests: `SkyWatcher async - a goto that fails after RA started
@@ -622,12 +638,15 @@ datagrams before each send so replies cannot get off-by-one.
 - **The rest of #2407's motion-safety rules** (#2396 AB-4, AB-7, AB-9; all fake-only, no Sky-Watcher hardware):
   - *Relink stop.* A GoTo, Park, FindHome or MoveAxis the driver had under way when the link dropped, or a
     failed disconnect stop (judged on the flags sampled before `cancel_async_tasks()`, since a cancelled body
-    clears them), sets `relink_stop_`. A failure stop, cancelled-body stop, Unpark stop or cap stop that did not
-    reach the board, or an AbortSlew check that ran out of stops, is no link loss and sets
+    clears them), sets `relink_stop_`. A failure stop, cancelled-body stop, Unpark stop or the stop of a
+    MoveAxis whose cap could not start that did not reach the board, or an AbortSlew check that ran out of
+    stops, is no link loss and sets
     `driver_stop_unverified_` instead (#3072 review). Both survive `reset_runtime_state_locked()`, and the next
     connect stops every axis it finds running, however short the outage, and clears both only once every such stop
     went out (a relink stop that fails stays owed); a disconnect whose two stops are
-    acked, an answered AbortSlew, or the stop check once it verifies the stop (#3921), clears both. A stop that fails, or
+    acked, an answered AbortSlew, or the stop check once it verifies the stop (#3921), clears both. The stop that a
+    MoveAxis cap sends at its time limit has its own record, which an acked stop does not clear
+    (`limit_stop_unverified_`, #4408, below). A stop that fails, or
     an axis still running after the 2 s connect budget, is handed to AbortSlew's stop check
     (`relink_stop_unverified_`, #3348): Slewing reads true until it verifies and raises when it does not. The check
     stops both axes, so it does not run beside an axis the window kept running. A GOTO-mode axis found running after a link loss is stopped too: it is never
@@ -639,12 +658,24 @@ datagrams before each send so replies cannot get off-by-one.
     `MoveAxis(axis, 0)` or AbortSlew that the board answered, ends it, a slew, Park or FindHome cancels it, and a
     disconnect joins it. A stop that failed leaves it running (#3921). It starts before the limit guard, and a cap that
     can neither start nor stop the axis leaves it to that guard (`start_jog_watches()`). A slew, Park or FindHome that
-    took over a MoveAxis (`slew_over_jog_`) and then failed, its stop included, hands both axes to the stop check
-    (`stop_jog_of_failed_slew_locked()`). On expiry the body runs
+    took over a MoveAxis and then failed, its stop included, hands both axes to the stop check
+    (`resend_failed_slew_stop_locked()`, as every such failure does, #4395). On expiry the body runs
     `util::run_motion_deadline()`: `:L` on that axis, verified by its running bit and its own axis angle, up to 3
     stops in all. A verified stop leaves RA's drive off (no tracking restore: the client that owned the jog is gone)
-    and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving, sets
-    `driver_stop_unverified_` and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
+    and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving
+    and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
+    *The owed stop* (#4408). Each `:L` of the cap to its own axis, after a MoveAxis or a pulse that could not stop
+    (#4328), records that axis in `limit_stop_unverified_` (one to a leftover GOTO axis does not), because the board can
+    answer that stop and the next one and turn on. The next connect then stops what it finds running, as for
+    `driver_stop_unverified_`. Only the axis read at rest ends the record: by the cap's check, by the stop check, by the
+    stop of a `MoveAxis(axis, 0)`, by the stop-and-wait that each start from rest and a Tracking=false or
+    DeclinationRate=0 write make (`stop_axis_and_wait_locked()`), by a connect, or by a poll that sampled it after
+    the `:L` once the MoveAxis is over. An acked `:K` does not end it, and
+    neither does a Disconnect. So a cap stop that the check could not verify is owed after a Disconnect also when the axis
+    has come to rest since (a maintainer decision): the next connect stops an axis that turns then, whoever started it.
+    A `MoveAxis(axis, 0)` that the board ignores with no cap stop before it owes nothing, and that includes the one the
+    motion limits send. Keep the record per axis, and do not set it anywhere but at the `:L` of the cap: with no record
+    the #521 window keeps healthy tracking and a Dec offset over a short link loss.
     A start the slot refuses stops the axis just started and MoveAxis throws. Seam:
     `SkyWatcherTelescopeSeams::move_axis_cap_spawn`.
   - *Non-convergence.* A landing still more than `util::kLandingFarMissArcsec` (600") off after the three re-gotos is a

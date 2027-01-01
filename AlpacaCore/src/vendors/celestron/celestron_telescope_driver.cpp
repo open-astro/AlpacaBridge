@@ -1716,6 +1716,7 @@ public:
         const bool sent = send_motion_locked(
             lock, [this, &claim] { return connected_ && !lost_locked(claim); }, [&] { send_cap_stop(axis, axes); });
         if (sent) {
+            owe_second_limit_stop_locked(axis);          // first: gcc -O3 warns after the book's range check (0 to 2)
             move_axis_leases().note_axis_stopped(axis);  // #2856: a renewal, whose MoveAxis the book still holds
             manual_axis_slewing_[axis] = false;
             motion_owner_.cancel(axes);
@@ -2833,6 +2834,7 @@ public:
                 last_slew_error_ = std::string("MoveAxis stop failed: ") + ex.what();
                 throw;
             }
+            owe_second_limit_stop_locked(axis);
             claim_slew_slot_locked();
             motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
             unstopped_axes_ &= util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, 1 - axis);
@@ -2971,6 +2973,7 @@ public:
     // under mutex_ beside the jog flags (#2856), or an expired lease would send a stop that clears a stored failure.
     void end_stopped_motion_locked() {
         for (const int axis : {0, 1}) {
+            owe_second_limit_stop_locked(axis);  // #4396: no check at some callers; first, or gcc -O3 warns (0 to 2)
             if (manual_axis_slewing_[axis]) move_axis_leases().note_axis_stopped(axis);
         }
         clear_pulse_guiding_locked();
@@ -3202,6 +3205,12 @@ private:
     // #4029: the time limit of the jog on `axis` has begun a stop that no check has verified. Under mutex_.
     bool limit_stop_unverified_locked(int axis) const {
         return manual_axis_slewing_[axis] && (limit_stop_unverified_[axis] || move_axis_cap_.stop_begun(axis));
+    }
+
+    // #4396: a stop that no check follows went out for the jog on `axis`, which ends now. A mount that ignored the stop
+    // of the time limit can ignore this one too, so it is owed (relink_stop_). Before the jog and its cap end; mutex_.
+    void owe_second_limit_stop_locked(int axis) const {
+        if (limit_stop_unverified_locked(axis) && !relink_stop_.stop_unanswered()) relink_stop_.owe(clock_.now());
     }
 
     // #3904: a MoveAxis has no end of its own, so a Disconnect and the destructor stop it before the close, with the
@@ -3685,7 +3694,7 @@ private:
                 return owns();
             },
             [&] {
-                if (jogs[0] || jogs[1]) stop_replaced_jogs(jogs);
+                const bool limit_stop_ignored = (jogs[0] || jogs[1]) && stop_replaced_jogs(jogs);
                 {
                     const std::lock_guard<std::mutex> state(mutex_);
                     if (!owns()) return;
@@ -3694,27 +3703,40 @@ private:
                     goto_is_home_ = home;
                     tracking_restore_due_ = true;
                 }
-                util::send_new_motion(fn, [this] {
+                try {
+                    util::send_new_motion(fn, [this] {
+                        const std::lock_guard<std::mutex> state(mutex_);
+                        if (!link_lost()) relink_stop_.stop_sent();  // a lost link owes a stop for this motion too
+                    });
+                } catch (const util::CommandUnanswered&) {
+                    // #4396: nothing says that the mount took it, so the axis that ignored its time limit may run on.
                     const std::lock_guard<std::mutex> state(mutex_);
-                    if (!link_lost()) relink_stop_.stop_sent();  // a lost link owes a stop for this motion too
-                });
+                    if (limit_stop_ignored && !relink_stop_.stop_owed()) relink_stop_.owe(clock_.now());
+                    throw;
+                }
                 sent = true;
             });
         return sent;
     }
 
     // With mutex_ free, inside the send gate. A newer MoveAxis waits behind the gate, so its jog is not one of these.
-    void stop_replaced_jogs(const std::array<std::optional<util::MotionClaim>, 2>& jogs) {
+    // Returns whether one of the jogs had a time limit whose stop is not verified (#4396).
+    bool stop_replaced_jogs(const std::array<std::optional<util::MotionClaim>, 2>& jogs) {
         const std::string stop_error = stop_park_slew_wire();
         if (!stop_error.empty()) {
             throw AlpacaException("the running MoveAxis could not be stopped: " + stop_error,
                                   AlpacaError::DriverException);
         }
+        bool limit_stop_ignored = false;
         const std::lock_guard<std::mutex> state(mutex_);
         for (const int axis : {0, 1}) {
             const std::optional<util::MotionClaim>& jog = jogs[axis];
-            if (jog && same_claim(*jog, move_axis_claim_[axis])) end_jog_locked(axis);
+            if (!jog || !same_claim(*jog, move_axis_claim_[axis])) continue;
+            limit_stop_ignored = limit_stop_ignored || limit_stop_unverified_locked(axis);
+            owe_second_limit_stop_locked(axis);  // until the mount takes the new motion
+            end_jog_locked(axis);
         }
+        return limit_stop_ignored;
     }
 
     // Call without mutex_ held. Starts `body` on the slew slot. The initiator claimed the slot

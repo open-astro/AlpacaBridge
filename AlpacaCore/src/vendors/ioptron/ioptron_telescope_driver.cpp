@@ -1568,6 +1568,7 @@ public:
         // under the operation lock this call holds, and checks its stop reason there, so a body that woke at its
         // deadline while the rate command was on the wire finds itself cancelled. A rate command that threw never
         // gets here, and leaves the cap that was running.
+        const bool limit_stop_unverified = limit_stop_unverified_locked(axis);  // the old cap's, before it ends
         move_axis_cap_.cancel(axis);
         std::optional<util::MoveAxisCap::Ticket> cap;
         // The operation lock keeps pulses out until the rate command has succeeded (#2522, #2503).
@@ -1581,6 +1582,7 @@ public:
                 forget_motion_tracking_locked();
                 throw AlpacaException("MoveAxis is not allowed while parked", AlpacaError::InvalidWhileParked);
             }
+            if (limit_stop_unverified) owe_second_limit_stop_locked();
             restore_tracking_when_axes_idle_locked();
         } else {
             util::MotionOwner::JogStart jog;
@@ -2118,13 +2120,13 @@ public:
                 return;
             }
 
-            stop_jogs_before_motion_locked();
+            const bool limit_stop_ignored = stop_jogs_before_motion_locked();
             const Wire protocol = wire();
             // ASCOM FindHome locates home with sensors: :MSH# on the verified zero-search models, otherwise :MH#
             // (go to zero by the position model).
             send_with_slew_hold_locked(kSlewStartGrace, [&] {
-                util::send_new_motion([&] { zero_search ? protocol.find_home() : protocol.go_to_home(); },
-                                      [this] { end_owed_stop_locked(); });
+                send_new_motion_locked([&] { zero_search ? protocol.find_home() : protocol.go_to_home(); },
+                                       limit_stop_ignored);
             });
             claim_slew_locked();
             driver_motion_ = zero_search ? DriverMotion::HomeSearch : DriverMotion::Home;
@@ -2169,12 +2171,11 @@ public:
             return false;
         }
 
-        stop_jogs_before_motion_locked();
+        const bool limit_stop_ignored = stop_jogs_before_motion_locked();
         const Wire protocol = wire();
         try {
             send_with_slew_hold_locked(kSlewStartGrace, [&] {
-                util::send_new_motion([&] { protocol.park(hae29c_quirks_active()); },
-                                      [this] { end_owed_stop_locked(); });
+                send_new_motion_locked([&] { protocol.park(hae29c_quirks_active()); }, limit_stop_ignored);
             });
         } catch (const std::exception& e) {
             throw_if_link_lost();
@@ -3339,16 +3340,44 @@ private:
 
     // #3700: the firmware starts a GOTO, Park or FindHome without ending arrow motion, so a running MoveAxis is
     // stopped first. A stop that cannot be sent throws: the command is refused and the jog keeps its flag and cap.
-    // Tracking is left as it is: :qR#/:qD# do not change it, and the new motion decides it.
-    void stop_jogs_before_motion_locked() {
+    // Tracking is left as it is: :qR#/:qD# do not change it, and the new motion decides it. Returns whether one of the
+    // jogs had a time limit whose stop is not verified; until the mount takes the new motion the stop is owed (#4408).
+    bool stop_jogs_before_motion_locked() {
         for (int axis = 0; axis < 2; ++axis) {
             if (axis_move_active_locked(axis)) wire().send_command_blind(axis == 0 ? ":qR#" : ":qD#");
         }
+        const bool limit_stop_ignored = limit_stop_unverified_locked(0) || limit_stop_unverified_locked(1);
         if (axis_move_active_primary_ || axis_move_active_secondary_) {
+            if (limit_stop_ignored) owe_second_limit_stop_locked();
             move_axis_cap_.cancel_all();
             clear_jogs_locked();
             tracking_restore_ = TrackingRestore::AbortOnly;  // for a GOTO that ran under the jog
         }
+        return limit_stop_ignored;
+    }
+
+    // Sends a Park or FindHome, which ends the record of an earlier stop (#4029). #4408: with no answer to it, nothing
+    // says that the mount took it, so an axis that ignored its time limit (`limit_stop_ignored`) may run on.
+    template <typename Send>
+    void send_new_motion_locked(Send&& send, bool limit_stop_ignored) {
+        try {
+            util::send_new_motion(send, [this] { end_owed_stop_locked(); });
+        } catch (const util::CommandUnanswered&) {
+            if (limit_stop_ignored) owe_second_limit_stop_locked();
+            throw;
+        }
+    }
+
+    // #4029: the time limit or the altitude floor of the jog on `axis` has begun a stop that no check has verified.
+    // Under mutex_, before the jog and its cap end.
+    bool limit_stop_unverified_locked(int axis) const {
+        return axis_move_active_locked(axis) && move_axis_cap_.stop_begun(axis);
+    }
+
+    // #4408: a stop that no check follows went out for a jog whose limit_stop_unverified_locked() was true. The mount
+    // can ignore this one too. Under mutex_.
+    void owe_second_limit_stop_locked() const {
+        if (!relink_stop_.stop_unanswered()) relink_stop_.owe(clock_.now());
     }
 
     // #3904: a MoveAxis has no end of its own, so a Disconnect (and the destructor, through it) stops it before the
@@ -3366,7 +3395,7 @@ private:
             error = e.what();
         }
         for (int axis = 0; axis < 2; ++axis) {
-            if (axis_move_active_locked(axis) && move_axis_cap_.stop_begun(axis)) relink_stop_.owe();
+            if (limit_stop_unverified_locked(axis)) relink_stop_.owe();
         }
         if (error.empty()) return;
         ALPACA_LOG_WARN("iOptron", "Disconnect: stopping MoveAxis failed: " + error);

@@ -1,0 +1,3 @@
+### Fixed
+
+- **ZWO cameras: the error now says to unplug a camera that fails every exposure** (AlpacaCore, issue #4393): an ASI120MM Mini can get into a state where it connects but every exposure fails, for example after a USB reset during an exposure. Reconnects and restarts do not clear it, and the error did not say what does. What you will see: from the second failed exposure after a Connect, with no image in between, the error and the log tell you to unplug the camera's USB cable, plug it in again and then connect again. The stuck state itself is not fixed. Tested with a simulated camera only.

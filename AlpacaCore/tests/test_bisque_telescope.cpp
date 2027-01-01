@@ -9950,3 +9950,196 @@ TEST_CASE("Bisque MoveAxis - rate 0 stops the axis while a communication fault i
     REQUIRE(poll_now(*rig.driver));  // TheSkyX answers again
     CHECK_FALSE(rig.driver->get_slewing());
 }
+
+// #4408: TheSkyX takes the stops of a MoveAxis time limit and the mount turns on.
+namespace {
+
+struct IgnoredLimitRig : ClockedBisque {
+    IgnoredLimitRig() { driver->set_move_axis_time_limit(std::chrono::seconds(5)); }
+    void run_into_limit() {
+        move(0, kJogRate);
+        mount.drift_ra_step_hours = 0.01;
+        REQUIRE(fails_with(*this, "the stop failed: "));
+    }
+    // The DoCommand(10) that a Connect sends before its first query, once the mount obeys again. It sends no Abort(),
+    // which would end a GOTO of another client too.
+    int stops_of_next_connect() {
+        mount.drift_ra_step_hours = 0.0;
+        const auto before = mount.ledger().size();
+        connect();
+        const auto sent = ledger_since(mount, before);
+        CHECK(std::count(sent.begin(), sent.end(), "Abort") == 0);
+        return static_cast<int>(std::find(sent.begin(), sent.end(), "IsParked") - sent.begin());
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Bisque MoveAxis - the next Connect sends the stop of a time limit that the mount ignored (#4408)",
+          "[bisque][telescope][goto-safety][moveaxis][taskclock][motion-limits][link-lost]") {
+    enum class Then : std::uint8_t {
+        DuringCheck,
+        Nothing,
+        OtherAxisStopped,
+        RefusedRenewal,
+        RefusedGoto,
+        RefusedPark,
+        RefusedHome,
+        // The rest end the MoveAxis. Until then a lost link owes its stop anyway (#2410).
+        StopAgain,
+        StopObeyed,
+        Abort,
+        AbortGoto,
+        LostRenewal,
+        RefusedCap
+    };
+    const auto then = GENERATE(Then::DuringCheck, Then::Nothing, Then::OtherAxisStopped, Then::RefusedRenewal,
+                               Then::RefusedGoto, Then::RefusedPark, Then::RefusedHome, Then::StopAgain,
+                               Then::StopObeyed, Then::Abort, Then::AbortGoto, Then::LostRenewal, Then::RefusedCap);
+    const bool link_lost = then == Then::StopAgain && GENERATE(false, true);
+    // The MoveAxis of the other axis ends the check of each of these stops (#3701).
+    const bool other_axis = !link_lost &&
+                            (then == Then::StopAgain || then == Then::Abort || then == Then::LostRenewal) &&
+                            GENERATE(false, true);
+    CAPTURE(then, link_lost, other_axis);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    if (then == Then::AbortGoto) {
+        rig.mount.slew_polls_needed = 100000;
+        REQUIRE_NOTHROW(driver.slew_to_coordinates_async(5.5, 20.0));
+    }
+    if (then == Then::DuringCheck) {
+        rig.move(0, kJogRate);
+        rig.mount.drift_ra_step_hours = 0.01;
+        REQUIRE(advance_until(rig.clock, [&] { return rig.mount.move_stops.load() == 1; }));
+    } else {
+        rig.run_into_limit();
+    }
+    if (then == Then::OtherAxisStopped) {
+        rig.move(1, kJogRate);
+        REQUIRE_NOTHROW(driver.move_axis(1, 0.0));
+    }
+    if (then == Then::RefusedRenewal) {
+        rig.set_edit([](const std::string& sent, const std::string& reply) {
+            return contains(sent, "DoCommand(9,") ? std::string("|No error. Error = 1.move refused#") : reply;
+        });
+        CHECK_THROWS(driver.move_axis(0, kJogRate));
+    }
+    if (then == Then::RefusedGoto) {
+        rig.mount.reject_slew = true;
+        CHECK_THROWS(driver.slew_to_coordinates_async(5.5, 20.0));
+    }
+    if (then == Then::RefusedPark) {
+        rig.mount.reject_park = true;
+        CHECK_THROWS(driver.park());
+    }
+    if (then == Then::RefusedHome) {
+        rig.mount.fail_find_home = 1;
+        REQUIRE_NOTHROW(driver.find_home());
+        REQUIRE(wait_real([&] { return contains(slewing_failure(driver), "FindHome failed"); }));
+    }
+    if (then == Then::StopAgain) REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    if (then == Then::StopObeyed) {  // no poll ends the record, only the check, which still waits on the clock
+        rig.mount.drift_ra_step_hours = 0.0;
+        rig.stop(0);
+        for (int n = 0; n < 4; ++n) CHECK(poll_now(driver));
+    }
+    if (then == Then::Abort) REQUIRE_NOTHROW(driver.abort_slew());
+    if (then == Then::AbortGoto) {  // the MoveAxis has ended: only an Abort() goes out, which does not stop its motion
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+        rig.mount.drift_ra_step_hours = 0.0;
+        const int stops = rig.mount.move_stops.load();
+        rig.abort();
+        rig.advance_caps(std::chrono::seconds(0));
+        REQUIRE(rig.mount.move_stops.load() == stops);
+        REQUIRE_FALSE(driver.get_slewing());  // the check of that Abort() has verified
+    }
+    if (then == Then::LostRenewal || then == Then::RefusedCap) {
+        if (then == Then::RefusedCap) {  // the stop of the lost start fails, the one of the refused limit does not
+            rig.mount.on_stop = [&, stops = rig.mount.move_stops.load()] {
+                rig.mount.fail_move_stop = rig.mount.move_stops.load() == stops + 1;
+            };
+            alpacacore::vendor::bisque::seams_for_testing(driver).move_axis_cap_spawn.set(refuse_thread);
+        }
+        const int stops = rig.mount.move_stops.load();
+        rig.set_edit([](const std::string& sent, const std::string& reply) {
+            return contains(sent, "DoCommand(9,") ? std::string() : reply;
+        });
+        require_alpaca_error([&] { driver.move_axis(0, kJogRate); }, alpacacore::AlpacaError::DriverException);
+        rig.set_edit(nullptr);
+        REQUIRE(rig.mount.move_stops.load() == stops + (then == Then::RefusedCap ? 2 : 1));
+    }
+    if (other_axis) rig.move(1, kJogRate);
+    if (link_lost) {
+        CHECK_FALSE(driver.get_slewing());  // the MoveAxis has ended
+        lose_link(rig);
+    } else {
+        driver.set_connected(false);
+    }
+    CHECK(rig.stops_of_next_connect() == 1);
+    CHECK(driver.get_slewing());  // until the check of that stop has verified it (#3348)
+    rig.advance_caps(std::chrono::seconds(0));
+    CHECK_FALSE(driver.get_slewing());
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
+}
+
+TEST_CASE("Bisque MoveAxis - the next Connect owes no stop once a time limit's stop is done with (#4408)",
+          "[bisque][telescope][goto-safety][moveaxis][park][findhome][taskclock][motion-limits]") {
+    enum class Then : std::uint8_t {
+        Verified,
+        OtherAxisVerified,
+        StopVerified,
+        Renewed,
+        Goto,
+        Park,
+        Home,
+        AbortVerified,
+        NoLimit
+    };
+    const auto then = GENERATE(Then::Verified, Then::OtherAxisVerified, Then::StopVerified, Then::Renewed, Then::Goto,
+                               Then::Park, Then::Home, Then::AbortVerified, Then::NoLimit);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.park_polls_needed = 100000;
+    if (then == Then::Verified) {
+        rig.move(0, kJogRate);
+        REQUIRE(fails_with(rig, "the driver stopped both axes"));
+    } else if (then == Then::NoLimit) {  // the stop in front of a GOTO has no check: its answer is the stop
+        rig.move(0, kJogRate);
+        rig.mount.drift_ra_step_hours = 0.01;
+        rig.mount.reject_slew = true;
+        CHECK_THROWS(driver.slew_to_coordinates_async(5.5, 20.0));
+        REQUIRE(rig.mount.move_stops.load() == 1);
+    } else {
+        if (then == Then::AbortVerified) REQUIRE_NOTHROW(driver.slew_to_coordinates_async(5.5, 20.0));
+        rig.run_into_limit();
+        rig.mount.drift_ra_step_hours = 0.0;
+    }
+    if (then == Then::OtherAxisVerified) {  // the check reads both axes, and DoCommand(10) stops both
+        rig.move(1, kJogRate);
+        REQUIRE(fails_with(rig, "MoveAxis on axis 1 ran 5 s, the longest allowed; the driver stopped both axes"));
+    }
+    if (then == Then::Renewed) rig.move(0, kJogRate);
+    if (then == Then::Renewed || then == Then::StopVerified) {
+        rig.stop(0);
+        rig.advance_caps(std::chrono::seconds(0));  // this stop is checked (#3701)
+    }
+    if (then == Then::Goto) REQUIRE_NOTHROW(driver.slew_to_coordinates_async(5.5, 20.0));
+    if (then == Then::Park) REQUIRE_NOTHROW(driver.park());
+    if (then == Then::Home) {
+        rig.mount.find_home_ms = 600000;
+        const auto waits = rig.clock.wait_count();
+        REQUIRE_NOTHROW(driver.find_home());
+        REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));  // the body has noted the send
+        REQUIRE(rig.mount.find_home_commands.load() == 1);
+    }
+    if (then == Then::AbortVerified) {
+        rig.abort();
+        rig.advance_caps(std::chrono::seconds(0));
+    }
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
+}

@@ -6496,7 +6496,10 @@ TEST_CASE("SynScan MoveAxis - a MoveAxis that was sent ends what an ignored limi
     rig.st->drift_counts.store(0);
     rig.st->drift_dec_counts.store(0);
     if (renewed) rig.start_move(axis);
-    if (!renewed) REQUIRE_NOTHROW(rig.call_parked([&] { rig.driver->move_axis(axis, 0.0); }));
+    if (!renewed) {
+        REQUIRE_NOTHROW(rig.call_parked([&] { rig.driver->move_axis(axis, 0.0); }));
+        rig.advance(std::chrono::seconds(12));  // #4408: the mount can ignore this stop too, until polls show rest
+    }
     CHECK(relink_stops_of_reconnect(rig) == 0);
 }
 
@@ -7925,4 +7928,216 @@ TEST_CASE("SynScan AbortSlew - a stop check that ends late leaves the newer Abor
     REQUIRE(advance_body_until(clock, verify, [&] { return read_slewing(*driver) != SlewingRead::True; }));
     CHECK(read_slewing(*driver) == SlewingRead::False);
     driver->set_connected(false);
+}
+
+// #4408: the handset answers the stops of a MoveAxis time limit and RA turns on (`drift_counts`).
+namespace {
+
+struct IgnoredLimitRig : MoveAxisBoundRig {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+
+    IgnoredLimitRig() { driver->set_move_axis_time_limit(5s); }
+
+    void turn_on() { st->drift_counts.store(2000); }  // about 155 arcsec per read
+    void obey() { st->drift_counts.store(0); }
+    void run_into_limit() {
+        start_move(0);
+        turn_on();
+        require_error("the stop failed: ");
+    }
+    void require_error(const std::string& text) {
+        std::string reason = "Slewing raised nothing";
+        for (int n = 0; n < 60 && reason.find(text) == std::string::npos; ++n) {
+            advance(250ms);
+            (void)read_slewing(*driver, &reason);
+        }
+        INFO(reason);
+        REQUIRE(reason.find(text) != std::string::npos);
+    }
+    // The stops ('M') that a Connect sends, once the mount obeys again. It checks an owed stop itself.
+    int stops_of_next_connect() {
+        obey();
+        const int stops = st->command_count('M');
+        alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+        REQUIRE(driver->get_connected());
+        sc_bound::set_status_poll_paused_for_testing(*driver, true);
+        return st->command_count('M') - stops;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("SynScan MoveAxis - the next Connect sends the stop of a time limit that the mount ignored (#4408)",
+          "[synscan][telescope][async][goto-safety][motion-limits][send-fault]") {
+    enum class Then : std::uint8_t {
+        DuringCheck,
+        Nothing,
+        LostRenewal,
+        OtherAxisStopped,
+        LostAbort,
+        Park,
+        // The rest end the MoveAxis. Until then a lost link owes its stop anyway (#2409).
+        StopAgain,
+        StopAgainNoTracking,
+        RefusedCap,
+        Goto,
+        UnsentGoto
+    };
+    const auto then = GENERATE(Then::DuringCheck, Then::Nothing, Then::LostRenewal, Then::OtherAxisStopped,
+                               Then::LostAbort, Then::Park, Then::StopAgain, Then::StopAgainNoTracking,
+                               Then::RefusedCap, Then::Goto, Then::UnsentGoto);
+    const bool link_lost = then >= Then::StopAgain && GENERATE(false, true);
+    CAPTURE(then, link_lost);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    if (then == Then::DuringCheck) {
+        rig.start_move(0);
+        rig.turn_on();
+        for (int n = 0; n < 40 && rig.stops(kRaMotor) == 0; ++n) rig.advance(250ms);
+        REQUIRE(rig.stops(kRaMotor) == kStopCommands);
+    } else {
+        rig.run_into_limit();
+    }
+    if (then == Then::StopAgain) REQUIRE_NOTHROW(rig.call_parked([&] { driver.move_axis(0, 0.0); }));
+    if (then == Then::StopAgainNoTracking) {  // the stop is out, and the handset refuses the tracking mode after it
+        rig.st->reject_tracking.store(true);
+        CHECK(alpacacore::test::error_code_of([&] { rig.call_parked([&] { driver.move_axis(0, 0.0); }); }) != 0);
+        rig.st->reject_tracking.store(false);
+    }
+    if (then == Then::LostRenewal || then == Then::RefusedCap) {
+        if (then == Then::RefusedCap) {
+            sc_bound::seams_for_testing(driver).move_axis_cap_spawn.set(
+                [](const std::function<void()>&) -> std::thread {
+                    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+                });
+        }
+        IgnoredLimitRig::SendFault fault(EHOSTUNREACH, [](const std::string& command) {
+            return is_variable_rate_command(command, kRaMotor) && !is_zero_rate_command(command);
+        });
+        fault.arm();
+        const int stops = rig.stops(kRaMotor);
+        CHECK(alpacacore::test::error_code_of([&] { driver.move_axis(0, 0.5); }) != 0);
+        CHECK(fault.failed() == 1);
+        CHECK(rig.stops(kRaMotor) == stops + (then == Then::RefusedCap ? kStopCommands : 0));
+    }
+    if (then == Then::OtherAxisStopped) {  // by its own time limit, and that stop is verified
+        rig.start_move(1);
+        rig.require_error("MoveAxis on axis 1 ran 5 s, the longest allowed; the driver stopped it");
+    }
+    if (then == Then::LostAbort) {  // polls that read the mount still do not end what the lost stop owes
+        IgnoredLimitRig::SendFault fault(EHOSTUNREACH, [](const std::string& command) { return command == "M"; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of([&] { rig.call_parked([&] { driver.abort_slew(); }); }) != 0);
+        fault.disarm();
+        rig.obey();
+        REQUIRE_NOTHROW(rig.call_parked([&] { driver.move_axis(0, 0.0); }));
+        rig.advance(12s);
+    }
+    if (then == Then::Goto) {  // the handset takes the stop in front of it, and does not answer the GOTO
+        rig.st->reject_goto.store(true);
+        REQUIRE_NOTHROW(driver.slew_to_coordinates_async(5.5, 20.0));
+        REQUIRE(wait_until([&] { return read_slewing(driver) == SlewingRead::Threw; }, 10s));
+        rig.st->reject_goto.store(false);
+    }
+    if (then == Then::UnsentGoto) {
+        IgnoredLimitRig::SendFault fault(EHOSTUNREACH,
+                                         [](const std::string& command) { return command.rfind('r', 0) == 0; });
+        fault.arm();
+        REQUIRE_NOTHROW(driver.slew_to_coordinates_async(5.5, 20.0));
+        REQUIRE(wait_until([&] { return read_slewing(driver) == SlewingRead::Threw; }, 10s));
+        CHECK(fault.failed() == 1);
+    }
+    if (then == Then::Park) {  // it fails as that GOTO does, and the mount ignores the three stops after it too
+        rig.st->reject_goto.store(true);
+        auto body = name_next_slew_body(driver);
+        REQUIRE_NOTHROW(driver.park());
+        REQUIRE(body.wait_for(5s) == std::future_status::ready);
+        REQUIRE(advance_body_until(rig.clock, body.get(), [&] { return read_slewing(driver) == SlewingRead::Threw; }));
+        rig.st->reject_goto.store(false);
+    }
+    if (link_lost) {
+        rig.server.reset_connections();
+        sc_bound::poll_status_now_for_testing(driver);
+        REQUIRE_FALSE(driver.get_connected());
+    } else {
+        driver.set_connected(false);
+    }
+    CHECK(rig.stops_of_next_connect() == 1);
+    CHECK(driver.get_tracking());
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
+}
+
+// #4408: a stop owed to a mount at rest, or to a motion that is over, would end what another client started since.
+TEST_CASE("SynScan MoveAxis - the next Connect owes no stop once a time limit's stop is done with (#4408)",
+          "[synscan][telescope][async][goto-safety][motion-limits][send-fault]") {
+    enum class Then : std::uint8_t {
+        Verified,
+        StopObeyed,
+        Renewed,
+        LostGoto,
+        Goto,
+        Park,
+        Aborted,
+        PulseTracking,
+        NoLimit
+    };
+    const auto then = GENERATE(Then::Verified, Then::StopObeyed, Then::Renewed, Then::LostGoto, Then::Goto, Then::Park,
+                               Then::Aborted, Then::PulseTracking, Then::NoLimit);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    if (then == Then::Verified) {
+        rig.start_move(0);
+        rig.require_error("the driver stopped it");
+    } else if (then == Then::NoLimit) {  // MoveAxis(axis, 0) has no check: its answer is the stop
+        rig.start_move(0);
+        rig.turn_on();
+        REQUIRE_NOTHROW(rig.call_parked([&] { driver.move_axis(0, 0.0); }));
+    } else if (then == Then::PulseTracking) {  // the time limit of a guide pulse whose stop failed (#3921)
+        const int spawned = rig.bound_spawns.load();
+        rig.st->reject_tracking.store(true);
+        start_ra_pulse_parked(rig.clock, driver);
+        for (int n = 0; n < 40 && rig.bound_spawns.load() == spawned; ++n) rig.advance(250ms);
+        REQUIRE(rig.bound_spawns.load() == spawned + 1);
+        REQUIRE(rig.clock.wait_for_waiter_thread(rig.bound_thread.load(), 20s));
+        rig.st->reject_tracking.store(false);
+        rig.turn_on();
+        rig.require_error("the stop failed: ");
+        rig.obey();
+        REQUIRE_NOTHROW(driver.set_tracking(true));  // ends the move (#4328)
+    } else {
+        // With Tracking off only the answer to the GOTO says that the handset took the stop in front of it.
+        if (then == Then::Park) REQUIRE_NOTHROW(driver.set_tracking(false));
+        rig.run_into_limit();
+        rig.obey();
+    }
+    if (then == Then::StopObeyed) {
+        REQUIRE_NOTHROW(rig.call_parked([&] { driver.move_axis(0, 0.0); }));
+        rig.advance(12s);  // the polls see the mount at rest
+    }
+    if (then == Then::LostGoto) {  // the same after the stop in front of a GOTO that gets no answer
+        rig.st->reject_goto.store(true);
+        REQUIRE_NOTHROW(driver.slew_to_coordinates_async(5.5, 20.0));
+        REQUIRE(wait_until([&] { return read_slewing(driver) == SlewingRead::Threw; }, 10s));
+        rig.advance(12s);
+    }
+    if (then == Then::Renewed) {
+        rig.start_move(0);
+        REQUIRE_NOTHROW(rig.call_parked([&] { driver.move_axis(0, 0.0); }));
+    }
+    if (then == Then::Goto || then == Then::Park) {  // parked on the clock: its body has the handset's answer
+        rig.st->goto_never_ends.store(true);
+        auto body = name_next_slew_body(driver);
+        REQUIRE_NOTHROW(then == Then::Park ? driver.park() : driver.slew_to_coordinates_async(5.5, 20.0));
+        REQUIRE(body.wait_for(5s) == std::future_status::ready);
+        REQUIRE(rig.clock.wait_for_waiter_thread(body.get(), 20s));
+        REQUIRE(rig.st->goto_count.load() == 1);
+    }
+    if (then == Then::Aborted) {
+        const auto verify = abort_slew_named(driver);
+        REQUIRE(advance_body_until(rig.clock, verify, [&] { return read_slewing(driver) == SlewingRead::False; }));
+    }
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
 }

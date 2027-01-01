@@ -25,6 +25,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -900,6 +901,157 @@ TEST_CASE("ZWO fake SDK - an early frame with no time left for a retake fails th
     CHECK(message.find("began before the exposure started; a retry would run past the client's exposure wait") !=
           std::string::npos);
     CHECK(error_code_of([&] { static_cast<void>(rig.camera->get_image_array()); }) == AlpacaError::DriverException);
+}
+
+namespace {
+
+constexpr std::string_view kReplugAdvice = "Unplug its USB cable, plug it in again, then connect again";
+
+// Issue #4393: a connected camera on a fake clock, and how often the log gave the replug advice.
+struct StuckCameraRig {
+    TimedExposureRig timed;
+    FakeZWOSDK& sdk = timed.sdk;
+    alpacacore::CameraDriver& camera = *timed.camera;
+    std::atomic<int> advice_logged{0};
+    alpacacore::test::CaseLogSink log{alpacacore::logging::LogLevel::Warn, [this](auto, std::string_view message) {
+                                          if (message.find(kReplugAdvice) != std::string_view::npos) ++advice_logged;
+                                      }};
+
+    // One exposure the SDK fails on every attempt; the failure ImageReady raises.
+    std::string failed_exposure() {
+        constexpr auto failed = FakeZWOSDK::ExposureStatus::Failed;
+        sdk.script_exposure_status({failed, failed, failed});
+        camera.start_exposure(0.01, true);
+        REQUIRE(alpacacore::test::wait_exposure_end(camera, timed.clock));
+        CHECK(error_code_of([&] { static_cast<void>(camera.get_image_array()); }) == AlpacaError::DriverException);
+        const std::string message = kept_failure(camera);
+        CHECK(message.find("ZWO image acquisition failed: camera exposure failed after SDK retries") == 0);
+        return message;
+    }
+    bool failure_advises() { return failed_exposure().find(kReplugAdvice) != std::string::npos; }
+};
+
+}  // namespace
+
+// Issue #4393: an ASI120MM Mini that came back from a USB reset at full speed opened and answered reads, but failed
+// every exposure until its cable was unplugged; reconnects and restarts did not help, and the error did not say so.
+TEST_CASE("ZWO fake SDK - a camera that fails every exposure since the connect advises to replug it",
+          "[zwo][camera][unit][capture-session][replug-advice]") {
+    StuckCameraRig rig;
+    CHECK_FALSE(rig.failure_advises());
+    CHECK(rig.advice_logged == 0);
+    CHECK(rig.failure_advises());
+    CHECK(rig.failure_advises());
+    CHECK(rig.advice_logged == 1);  // once per connect
+
+    rig.camera.set_connected(false);
+    rig.camera.set_connected(true);
+    CHECK_FALSE(rig.failure_advises());  // the count starts again
+    CHECK(rig.failure_advises());
+    CHECK(rig.advice_logged == 2);
+}
+
+TEST_CASE("ZWO fake SDK - a camera that delivered a frame on this connection never advises to replug it",
+          "[zwo][camera][unit][capture-session][replug-advice]") {
+    StuckCameraRig rig;
+    CHECK_FALSE(rig.failure_advises());
+    rig.camera.start_exposure(0.01, true);
+    REQUIRE(alpacacore::test::wait_exposure_end(rig.camera, rig.timed.clock));
+    REQUIRE(rig.camera.get_image_ready());
+    for (int i = 0; i < 3; ++i) CHECK_FALSE(rig.failure_advises());
+    CHECK(rig.advice_logged == 0);
+
+    // The frame belongs to its connection: after a reconnect the camera can be stuck again.
+    rig.camera.set_connected(false);
+    rig.camera.set_connected(true);
+    CHECK_FALSE(rig.failure_advises());
+    CHECK(rig.failure_advises());
+}
+
+// Issue #4393: only an exposure the SDK failed counts. Each of these ends after one counted failure, so a second
+// counted one would bring the advice.
+TEST_CASE("ZWO fake SDK - an aborted, stopped, stale or lost exposure does not count towards the replug advice",
+          "[zwo][camera][unit][capture-session][replug-advice]") {
+    StuckCameraRig rig;
+    auto& sdk = rig.sdk;
+    auto& clock = rig.timed.clock;
+    CHECK_FALSE(rig.failure_advises());
+
+    SECTION("aborted") {
+        rig.camera.start_exposure(5.0, true);
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+        rig.camera.abort_exposure();
+        REQUIRE(alpacacore::test::wait_exposure_end(rig.camera, clock));
+        CHECK(kept_failure(rig.camera).empty());
+        CHECK(rig.advice_logged == 0);
+        CHECK(rig.failure_advises());
+    }
+    SECTION("aborted while the SDK reports the failure") {
+        // The abort lands inside the status read that returns Failed, the last one the retries allow.
+        std::atomic<int> reads{0};
+        sdk.before_call = [&](const std::string& name) {
+            if (name == "get_exposure_status" && ++reads == 3) rig.camera.abort_exposure();
+        };
+        constexpr auto failed = FakeZWOSDK::ExposureStatus::Failed;
+        sdk.script_exposure_status({failed, failed, failed});
+        rig.camera.start_exposure(0.01, true);
+        REQUIRE(alpacacore::test::wait_exposure_end(rig.camera, clock));
+        REQUIRE(reads == 3);
+        CHECK(kept_failure(rig.camera).empty());
+        CHECK(rig.advice_logged == 0);
+    }
+    SECTION("stopped") {
+        // A StopExposure this early is not sent to the camera yet, and the exposure fails first.
+        std::atomic<bool> stopped{false};
+        sdk.before_call = [&](const std::string& name) {
+            if (name == "get_exposure_status" && !stopped.exchange(true)) rig.camera.stop_exposure();
+        };
+        CHECK_FALSE(rig.failure_advises());
+        REQUIRE(stopped);
+        CHECK(rig.advice_logged == 0);
+        CHECK(rig.failure_advises());
+    }
+    SECTION("stale frames") {
+        constexpr std::chrono::milliseconds early{800};
+        sdk.script_frame_ready_after({early, early, early});
+        rig.camera.start_exposure(1.0, true);
+        CHECK_FALSE(step_until_image_ready(rig.timed).has_value());
+        const std::string message = kept_failure(rig.camera);
+        CHECK(message.find("began before the exposure started after SDK retries") != std::string::npos);
+        CHECK(message.find(kReplugAdvice) == std::string::npos);
+        CHECK(rig.advice_logged == 0);
+        CHECK(rig.failure_advises());
+    }
+    SECTION("lost camera") {
+        rig.camera.start_exposure(5.0, true);
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+        sdk.removed = true;
+        clock.advance(std::chrono::milliseconds(50));
+        REQUIRE(alpacacore::test::wait_until([&] { return !rig.camera.get_connected(); }));
+        std::string message;
+        CHECK(error_code_of([&] { static_cast<void>(rig.camera.get_image_ready()); }, &message) ==
+              AlpacaError::NotConnected);
+        CHECK(message.find(kReplugAdvice) == std::string::npos);
+        rig.camera.set_connected(false);
+        CHECK(rig.advice_logged == 0);
+    }
+}
+
+// Issue #4393: the failure kept because a retry would outlast the client's wait is the one both reports show.
+TEST_CASE("ZWO fake SDK - a failure with no time left for a retry counts towards the replug advice",
+          "[zwo][camera][unit][capture-session][replug-advice][retry-budget]") {
+    StuckCameraRig rig;
+    rig.sdk.exposure_clock = nullptr;
+    rig.sdk.auto_complete_exposure = false;
+    for (const bool advises : {false, true}) {
+        rig.camera.start_exposure(30.0, true);
+        fail_exposure_after(rig.sdk, rig.timed.clock, std::chrono::seconds(15));
+        REQUIRE(alpacacore::test::wait_exposure_end(rig.camera, rig.timed.clock));
+        const std::string message = kept_failure(rig.camera);
+        CHECK(message.find("camera exposure failed; a retry would run past the client's exposure wait") !=
+              std::string::npos);
+        CHECK((message.find(kReplugAdvice) != std::string::npos) == advises);
+    }
 }
 
 TEST_CASE("ZWO fake SDK - exhausted retries never publish candidate metadata", "[zwo][camera][unit][last-exposure]") {

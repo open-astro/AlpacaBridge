@@ -2171,9 +2171,9 @@ public:
         // An 'H' that home_position_untrusted_ discounts is no reason to skip the command: FindHome homes again.
         if (const MountStatus status = frame_status_locked();
             (status.is_at_home && !home_position_untrusted_) || status.is_homing) {
-            motion_error_.reset();     // a new command: an earlier failure is not this call's
-            relink_stop_.stop_sent();  // nor an earlier stop (#4029)
-            return;                    // there, or on its way
+            motion_error_.reset();    // a new command: an earlier failure is not this call's
+            end_owed_stops_locked();  // nor an earlier stop (#4029)
+            return;                   // there, or on its way
         }
         read_home_geometry_locked();
         start_park_or_home_locked(lock, "FindHome", true);
@@ -2186,9 +2186,9 @@ public:
         begin_motion_command_locked();
         refresh_status_locked();  // a control-path read, written through (decision 0010)
         if (const MountStatus status = frame_status_locked(); status.is_parked || status.is_parking) {
-            motion_error_.reset();     // a new command: an earlier failure is not this call's
-            relink_stop_.stop_sent();  // nor an earlier stop (#4029)
-            return;                    // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
+            motion_error_.reset();    // a new command: an earlier failure is not this call's
+            end_owed_stops_locked();  // nor an earlier stop (#4029)
+            return;                   // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
         }
         start_park_or_home_locked(lock, "Park", false);
     }
@@ -2494,8 +2494,11 @@ public:
             drop_offset_model_locked();  // #2241: a frame measured after the move anchors it again
         }
 
-        manual_axis_slewing_[axis] = moving;
-        if (!moving) {
+        if (moving) {
+            manual_axis_slewing_[axis] = true;
+            limit_stop_unverified_[axis] = false;  // #4408: the new move has a time limit of its own
+        } else {
+            end_jog_locked(axis);
             if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
                 clear_manual_motion_locked();
             }
@@ -2535,15 +2538,15 @@ public:
 
     // #3904: a MoveAxis has no end of its own (the firmware's time limit apart), so a Disconnect (and the destructor,
     // through it) stops it before it lets go of the link, with the per-axis stops: a GOTO runs on. The next Connect
-    // owes a stop that failed, or that went to a mount whose poll is failing (the commands are blind), and the stop of
-    // a cap that is not verified, since the mount ignored one (#4029).
+    // owes a stop that failed, or that went to a mount whose poll is failing (the commands are blind). The stop of a
+    // cap that is not verified is owed as the jog ends (end_jog_locked(), from reset_session_state_locked(); #4029,
+    // #4408).
     void stop_jogs_before_close_locked() {
         std::string error;
         bool jogging = false;
         for (int axis = 0; axis < 2 && error.empty(); ++axis) {
             if (!manual_axis_slewing_[axis]) continue;
             jogging = true;
-            if (move_axis_cap_.stop_begun(axis)) owe_stop_locked();
             error = stop_axis_locked(axis);
         }
         if (jogging && error.empty()) error = polled_.fault();
@@ -2910,10 +2913,26 @@ private:
         }
     }
 
+    // #4408: a stop that ends a jog after an unverified time-limit stop is not checked either, so the next Connect owes
+    // it. Without a time limit before it, a MoveAxis(axis, 0) owes nothing.
+    void end_jog_locked(int axis) const {
+        manual_axis_slewing_[axis] = false;
+        if (std::exchange(limit_stop_unverified_[axis], false) && !relink_stop_.stop_unanswered()) {
+            owe_stop_locked(clock_.now());
+        }
+    }
+
+    // #4029, #4408: the mount runs a new motion, which an earlier stop is not for.
+    void end_owed_stops_locked() const {
+        relink_stop_.stop_sent();
+        limit_stop_unverified_ = {};
+    }
+
+    // Also how a Disconnect owes the stop of a time limit (reset_session_state_locked()).
     void clear_manual_motion_locked() const {
         for (int axis = 0; axis < 2; ++axis) {
             motion_owner_.set_jogging(axis, false);
-            manual_axis_slewing_[axis] = false;
+            end_jog_locked(axis);
             manual_axis_resend_[axis] = false;
         }
         move_axis_resend_.cancel();
@@ -3104,6 +3123,7 @@ private:
                     if (!move_axis_cap_owns_locked(axis, ctx)) {
                         return;
                     }
+                    limit_stop_unverified_[axis] = true;
                     const std::string stop_error = stop_axis_locked(axis);
                     if (!stop_error.empty()) {
                         throw AlpacaException(stop_error, AlpacaError::DriverException);
@@ -3165,6 +3185,7 @@ private:
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         motion_owner_.cancel_jog(axis);
         manual_axis_slewing_[axis] = false;
+        limit_stop_unverified_[axis] = false;
         ALPACA_LOG_INFO("OnStep", bound_error_);
         if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
             clear_manual_motion_locked();  // cancel() from its own body is allowed
@@ -6412,6 +6433,8 @@ private:
     // Decision 0022: Slewing reads true while it is active, kSlewForceGrace from the :MS#. Under mutex_.
     mutable util::HoldWindow slew_hold_;
     mutable std::array<bool, 2> manual_axis_slewing_{};
+    // #4408: an axis's time limit sent its stop, and no check has verified it yet. Under mutex_.
+    mutable std::array<bool, 2> limit_stop_unverified_{};
     // The running MoveAxis per axis, for the re-send (#1378). Under mutex_.
     int manual_axis_dir_[2] = {0, 0};
     double manual_axis_rate_[2] = {0.0, 0.0};

@@ -2268,6 +2268,7 @@ public:
                 ra_stop_unconfirmed_ = true;
             }
             if (!moving && was_moving && rate_sent) note_blind_stop_locked();
+            if (!moving && rate_sent && limit_stop_unverified) note_second_limit_stop_locked();
             // Not for check_connected() after an overtaken turn (nothing was sent): the helper's connected_ guard
             // returns first there.
             if (!rate_sent) {
@@ -2302,6 +2303,7 @@ public:
             if (was_moving) note_blind_stop_locked();
             hold_tracking_reads_locked();  // a Dec stop: the handset reads a moving mode while the motor settles
         }
+        if (!moving && limit_stop_unverified) note_second_limit_stop_locked();
         if (stops_moving_axis) {
             quiet_polls_after_stop_locked();
         }
@@ -3042,6 +3044,13 @@ private:
         note_stop_unverified_locked(!motion_stop_unverified_ || motion_stop_went_out_, /*of_motion=*/false);
     }
 
+    // #4408: a stop that no check follows went out for a jog whose limit_stop_unverified_locked() was true. The mount
+    // can ignore this one too, and its answer to a `T` after the stop says nothing about that. So a Disconnect owes it
+    // as well. mutex_ held.
+    void note_second_limit_stop_locked() {
+        note_stop_unverified_locked(!motion_stop_unverified_ || motion_stop_went_out_);
+    }
+
     static util::MountPosition decode_mount_position(const std::pair<uint32_t, uint32_t>& raw, bool precise) {
         const int bits = precise ? 24 : 16;
         return {decode_ra_hours(raw.first, bits), decode_angle(raw.second, bits)};
@@ -3166,6 +3175,7 @@ private:
         if (!send_cap_stop_locked(lock, axis, owns)) return false;
         if (manual_axis_move_id_[axis] != move_id) return true;
         note_blind_stop_locked();
+        if (limit_stop_unverified_locked(axis)) note_second_limit_stop_locked();
         end_stopped_jog_locked(axis);
         move_axis_leases().note_axis_stopped(axis);  // #2856: the MoveAxis throws, so no route notes this stop
         return true;
@@ -5181,11 +5191,13 @@ private:
     template <typename Owns, typename Fn>
     bool send_goto_in_turn_locked(std::unique_lock<std::mutex>& lock, Owns&& owns, Fn&& fn, bool ends_slewing) {
         ReplacedJogs jogs;
+        bool limit_stop_ignored = false;  // one of them had a time limit whose stop is not verified (#4408)
         int restore_mode = 0;
         // Named, not inline: GCC's gcov reports an argument lambda's opening line as never run.
         const auto owns_at_turn = [&] {
             for (const int axis : {0, 1}) {
                 if (manual_axis_slewing_[axis]) jogs[axis] = manual_axis_move_id_[axis];
+                limit_stop_ignored = limit_stop_ignored || limit_stop_unverified_locked(axis);
             }
             restore_mode = tracking_mode_cached_;  // read at the turn, as AbortSlew's restore
             return owns();
@@ -5201,13 +5213,15 @@ private:
                 });
             } catch (const util::CommandUnanswered&) {
                 // #3739: the mount may have taken it. Polls show its end only once a start that the handset reports
-                // late has had its time.
+                // late has had its time. #4408: it may not have, so an axis that ignored its time limit may run on.
                 const std::lock_guard<std::mutex> state(mutex_);
-                note_stop_unverified_locked(/*stop_went_out=*/true, /*of_motion=*/false, kGotoUnreportedGrace);
+                note_stop_unverified_locked(/*stop_went_out=*/true, /*of_motion=*/limit_stop_ignored,
+                                            kGotoUnreportedGrace);
                 throw;
             }
             sent = true;
-            if (over_jog) clear_replaced_jogs(jogs);  // an accepted GOTO drives both axes, answered stops or not
+            // An accepted GOTO drives both axes, answered stops or not.
+            if (over_jog) clear_replaced_jogs(jogs, /*by_goto=*/true);
         };
         try {
             (void)send_in_turn(lock, owns_at_turn, send);
@@ -5236,17 +5250,20 @@ private:
             throw AlpacaException("the running MoveAxis could not be stopped: " + stop_error,
                                   AlpacaError::DriverException);
         }
-        if (restore_mode > 0 && restore_error.empty()) clear_replaced_jogs(jogs);
+        if (restore_mode > 0 && restore_error.empty()) clear_replaced_jogs(jogs, /*by_goto=*/false);
         const std::lock_guard<std::mutex> state(mutex_);
         note_tracking_restore_locked(stop_error, restore_error, restore_mode, "MoveAxis");
         return owns();
     }
 
     // Ends the jogs of `jogs`, with mutex_ free. A newer MoveAxis has a move id of its own and keeps its flag.
-    void clear_replaced_jogs(const ReplacedJogs& jogs) {
+    // `by_goto`: the mount took the GOTO, so no earlier stop is owed any more (#4029, #4408); otherwise the stops in
+    // front of it went out.
+    void clear_replaced_jogs(const ReplacedJogs& jogs, bool by_goto) {
         const std::lock_guard<std::mutex> state(mutex_);
         for (const int axis : {0, 1}) {
             if (jogs[axis] != manual_axis_move_id_[axis]) continue;
+            if (!by_goto && limit_stop_unverified_locked(axis)) note_second_limit_stop_locked();
             set_manual_axis_locked(axis, false);
             move_axis_cap_.cancel(axis);
         }

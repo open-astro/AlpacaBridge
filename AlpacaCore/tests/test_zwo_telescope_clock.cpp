@@ -20,6 +20,7 @@
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/motion_policy.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/vendor/zwo/zwo_mount_protocol_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
 #include <sys/socket.h>
 
@@ -44,6 +45,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
 #include "fake_zwo_mount.h"
 
 namespace {
@@ -4342,8 +4344,8 @@ TEST_CASE("ZWO telescope clock - a redundant Connected=true during a poll's fail
                 rig.call([&] { rig.driver->set_connected(true); });
                 stopping.block();  // until the redundant connect has asked the poll to stop
             });
-        rig.clock.advance(250ms);  // the third failed read latches the fault
-        REQUIRE(alpacacore::test::wait_until([&] { return raced.load(); }));
+        rig.clock.advance(250ms);          // the third failed read latches the fault
+        REQUIRE(stopping.wait_entered());  // `raced` is set before the call is in rig.calls
         REQUIRE(alpacacore::test::wait_until([&] { return !rig.calls.empty() && ready(rig.calls.back()); }));
     }
     CHECK(faults.load() == 0);
@@ -4497,6 +4499,46 @@ TEST_CASE("ZWO telescope clock - a Disconnect stops a MoveAxis that was sent and
     REQUIRE(ready(disconnect, kReal));
 }
 
+// #4411: the status poll wakes while a Disconnect has ended the connection and has not stopped the MoveAxis yet. The
+// poll ends and leaves the link to the Disconnect, whose stop goes out.
+// Falsified by: zwo_telescope_driver.cpp release_lost_link() closing the link whenever Connected reads false.
+TEST_CASE("ZWO telescope - a status poll that ends during a Disconnect leaves it the link for the stop (#4411)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    Rig rig;
+    rig.hold_disconnects();
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    REQUIRE(rig.mount.jogging());
+    rig.start_disconnect();
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.advance(250ms);  // the poll wakes, sees Connected false and ends
+    rig.finish_disconnect();
+    CHECK(alpacacore::test::wait_until([&] { return !rig.mount.jogging(); }, kReal));
+    CHECK(rig.mount.count(":Qe") == 1);
+    const int stops = rig.mount.count(":Q");
+    rig.connect();
+    CHECK(rig.mount.count(":Q") == stops);  // nothing is owed
+}
+
+// #4411: a silent link is the poll's to close. Nobody sends a Disconnect, and discovery, which passes over an address
+// that a link still holds, finds the mount again.
+// Falsified by: zwo_telescope_driver.cpp start_poll_thread() without its release_lost_link().
+TEST_CASE("ZWO telescope - the status poll frees the mount when its link goes silent (#4411)",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    namespace zwo = alpacacore::vendor::zwo;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const auto found = [&] {
+        return zwo::enumerate_zwo_mounts(500, tree.roots(), {"127.0.0.1", rig.mount.port()}).size();
+    };
+    REQUIRE(found() == 0);  // the link holds the address
+    // No telemetry for longer than the loss bound: the link is lost, its socket still open.
+    rig.advance(40s);
+    REQUIRE_FALSE(rig.driver->get_connected());
+    CHECK(alpacacore::test::wait_until([&] { return found() == 1; }));
+}
+
 // Falsified by: zwo_telescope_driver.cpp stop_motion_before_close() without its owe(): the mount ignored the limit's
 // stops and can ignore the last one too.
 TEST_CASE(
@@ -4584,19 +4626,34 @@ TEST_CASE("ZWO telescope clock - a MoveAxis that cannot be sent makes no stop du
     CHECK(rig.mount.count(":Q") == stops);
 }
 
-// The next Connect sends no stop that nothing needs: a motion that another client started since would end.
-// Falsified by: zwo_telescope_driver.cpp move_axis() without "limit_stop_unverified_[axis] = false" (the renewal), or
-// stop_motion_before_close() without its jogging(axis) (the stop).
+// The next Connect sends no stop that nothing needs: a motion that another client started since would end. The mount
+// can ignore the stop of a MoveAxis(0, 0) too, so that one is owed until the polls see the mount at rest (#4396).
+// Falsified by: zwo_telescope_driver.cpp move_axis() without "limit_stop_unverified_[axis] = false" (the renewal),
+// end_jog_locked() with a plain owe(), which no poll ends (the stop), or keep_move_axis_cap_outcome() without
+// "limit_stop_unverified_[axis] = false" (the verified stop of the next time limit).
 TEST_CASE("ZWO telescope clock - a MoveAxis that was sent ends what an ignored limit stop left owed (#4029)",
           "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
-    const double rate = GENERATE(0.0, 1.0);
-    CAPTURE(rate);
+    const std::string end = GENERATE("stop", "renewal", "limit");
+    CAPTURE(end);
     Rig rig;
     run_into_ignored_limit(rig);
     fail_move_axis(rig, 0.0, ":Qe#");
     rig.mount.set_ignore_axis_stops(false);
     rig.mount.ignore_stops(0);
-    REQUIRE_NOTHROW(rig.driver->move_axis(0, rate));
+    if (end == "limit") {
+        std::string text;
+        for (int n = 0; n < 300 && text.empty(); ++n) {
+            REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll and the time limit
+            rig.advance(250ms);
+            alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &text);
+        }
+        REQUIRE(text.find("the longest allowed; the driver stopped it") != std::string::npos);
+    } else {
+        REQUIRE_NOTHROW(rig.driver->move_axis(0, end == "stop" ? 0.0 : 1.0));
+    }
+    if (end == "stop") {
+        for (int n = 0; n < 12; ++n) rig.advance(1s);
+    }
     rig.driver->set_connected(false);
     REQUIRE_FALSE(rig.mount.jogging());
     const auto stops = rig.mount.count(":Q");
