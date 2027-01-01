@@ -1909,13 +1909,23 @@ public:
 
     int sent() const { return g_lost_sends.load(); }
 
-    // MoveAxis(0, rate), whose `command` does not go out on a live link: the call fails and the jog runs on.
-    void fail_move_axis(Rig& rig, double rate, const char* command) const {
+    // `call`, whose `command` does not go out on a live link: the call fails.
+    void fail(const char* command, const std::function<void()>& call) const {
+        fail_next(command);
+        CHECK(error_code_of(call) == AlpacaError::DriverException);
+        REQUIRE(g_failing_sends.load() == 0);
+    }
+
+    // The next `command` does not go out.
+    void fail_next(const char* command) const {
         set_seam_command(g_failing_command, command);
         g_failing_errno.store(EHOSTUNREACH);
         g_failing_sends.store(1);
-        CHECK(error_code_of([&] { rig.d().move_axis(0, rate); }) == AlpacaError::DriverException);
-        REQUIRE(g_failing_sends.load() == 0);
+    }
+
+    // MoveAxis(0, rate), whose `command` does not go out: the jog runs on.
+    void fail_move_axis(Rig& rig, double rate, const char* command) const {
+        fail(command, [&] { rig.d().move_axis(0, rate); });
         REQUIRE(rig.d().get_connected());
         REQUIRE(rig.mount.jog_direction(Axis::Ra) != 0);
     }
@@ -1927,6 +1937,12 @@ void run_into_ignored_limit(Rig& rig, const IgnoredStops& stops, bool failed) {
                            250ms));
     REQUIRE(stops.sent() > 0);
     REQUIRE(rig.mount.jog_direction(Axis::Ra) != 0);
+}
+
+// Enough status polls for two of them to show the mount at rest.
+void rest_through_polls(Rig& rig) {
+    const int polls = rig.mount.count(":CL#");
+    REQUIRE(rig.step_until([&] { return rig.mount.count(":CL#") >= polls + 4; }, 250ms));
 }
 
 }  // namespace
@@ -1987,7 +2003,10 @@ TEST_CASE("Rainbow Astro Telescope Driver - no stop is owed once a MoveAxis was 
         if (then != Then::NoLimit) run_into_ignored_limit(rig, stops, true);
         stops.fail_move_axis(rig, kLimitedRate, ":Me#");
     }
-    if (then == Then::Stop) d.move_axis(0, 0.0);
+    if (then == Then::Stop) {
+        d.move_axis(0, 0.0);
+        rest_through_polls(rig);  // nothing else checks this stop (#4396)
+    }
     if (then == Then::Renewal) d.move_axis(0, kLimitedRate);
     if (then == Then::NewLimit) {
         REQUIRE(rig.step_until([&] { return throws([&] { return d.get_slewing(); }); }, 250ms));
@@ -1996,6 +2015,130 @@ TEST_CASE("Rainbow Astro Telescope Driver - no stop is owed once a MoveAxis was 
     REQUIRE(rig.mount.jog_direction(Axis::Ra) == 0);
     rig.call_stepping([&] { d.set_connected(true); });
     CHECK(rig.mount.count(":Q#") == 0);
+}
+
+// #4396: the mount ignores the stop of the time limit, and then the one that the next command sends. The jog has ended
+// for the driver, but it runs on at the mount.
+// Falsified by: rainbowastro_telescope_driver.cpp without owe_second_limit_stop_locked() in move_axis_stop_locked()
+// (Stop), take_over_axes_locked() (Goto, Park, Home) or stop_refused_cap() (CapNotStarted).
+TEST_CASE("Rainbow Astro Telescope Driver - a second ignored stop after an ignored limit stop stays owed (#4396)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    enum class Then : std::uint8_t { Stop, Goto, Park, Home, CapNotStarted };
+    const auto then = GENERATE(Then::Stop, Then::Goto, Then::Park, Then::Home, Then::CapNotStarted);
+    const bool failed = GENERATE(false, true);
+    const bool lost_link = GENERATE(false, true);
+    CAPTURE(then, failed, lost_link);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    d.set_move_axis_time_limit(std::chrono::seconds(5));
+    rig.mount.set_tracking(true);
+    rig.connect();
+    d.move_axis(0, kLimitedRate);
+    REQUIRE(rig.sent(":Me#"));
+    {
+        const IgnoredStops stops;
+        run_into_ignored_limit(rig, stops, failed);
+        const int before = stops.sent();
+        if (then == Then::Stop) d.move_axis(0, 0.0);
+        // A slew stops the axis first, and is then refused.
+        if (then == Then::Goto) {
+            stops.fail(":Sr", [&] { d.slew_to_coordinates_async(rig.mount.motion().lst_hours(), -60.0); });
+        }
+        if (then == Then::Park) {
+            stops.fail_next(":Sa");
+            d.park();  // its body sends the slew
+            REQUIRE(alpacacore::test::wait_until([] { return g_failing_sends.load() == 0; }));
+            REQUIRE(alpacacore::test::wait_until([&] { return throws([&] { return d.get_slewing(); }); }));
+        }
+        if (then == Then::Home) stops.fail(":Ch#", [&] { d.find_home(); });
+        // The jog runs on, and the driver stops it again because its new time limit does not start.
+        if (then == Then::CapNotStarted) {
+            rainbow::seams_for_testing(d).move_axis_cap_spawn.set(
+                [](std::function<void()>) -> std::thread { throw std::runtime_error("x"); });
+            stops.fail_move_axis(rig, kLimitedRate, ":Me#");
+        }
+        REQUIRE(stops.sent() > before);
+        if (lost_link) {
+            REQUIRE(rig.mount.drop_link());
+            REQUIRE(rig.step_until([&] { return !d.get_connected(); }, 250ms));
+        }
+        rig.call_stepping([&] { d.set_connected(false); });
+        REQUIRE(rig.mount.jog_direction(Axis::Ra) != 0);
+    }
+    REQUIRE(rig.mount.count(":Q#") == 0);
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == 1);
+    CHECK(rig.mount.jog_direction(Axis::Ra) == 0);
+}
+
+// #4396: what ends the record of that second stop. A MoveAxis that the client ends before its limit makes none.
+// Falsified by: rainbowastro_telescope_driver.cpp owe_second_limit_stop_locked() without the time of the stop (Rest) or
+// without limit_stop_unverified_locked() (NoLimit), abort_slew() not checking a stop that is owed (Abort), or
+// send_motion_locked() keeping the record (Goto). Jog holds the other side: a MoveAxis that went out ends no record, so
+// start_jog_locked() calling relink_stop_.stop_sent() fails it.
+TEST_CASE("Rainbow Astro Telescope Driver - a mount at rest or a new GOTO ends the owed second stop (#4396)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    enum class Then : std::uint8_t { Rest, Abort, Goto, NoLimit, Jog };
+    const auto then = GENERATE(Then::Rest, Then::Abort, Then::Goto, Then::NoLimit, Then::Jog);
+    CAPTURE(then);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    d.set_move_axis_time_limit(std::chrono::seconds(5));
+    rig.mount.set_tracking(true);
+    rig.connect();
+    d.move_axis(0, kLimitedRate);
+    REQUIRE(rig.sent(":Me#"));
+    if (then != Then::NoLimit) {
+        const IgnoredStops stops;
+        run_into_ignored_limit(rig, stops, true);
+        d.move_axis(0, 0.0);
+        REQUIRE(rig.mount.jog_direction(Axis::Ra) != 0);
+    }
+    if (then == Then::Rest || then == Then::NoLimit) d.move_axis(0, 0.0);
+    if (then == Then::Rest) rest_through_polls(rig);
+    if (then == Then::Abort) {
+        d.abort_slew();
+        CHECK(d.get_slewing());  // the stop is checked, although the driver has no motion of its own
+        REQUIRE(rig.step_until([&] { return !d.get_slewing(); }, 250ms));
+    }
+    if (then == Then::Goto) {
+        d.slew_to_coordinates_async(rig.mount.motion().lst_hours(), -60.0);
+        REQUIRE(rig.sent(":MS#"));
+    }
+    if (then == Then::Jog) {
+        d.move_axis(0, kLimitedRate);
+        d.move_axis(0, 0.0);
+    }
+    rig.call_stepping([&] { d.set_connected(false); });
+    const int stops = rig.mount.count(":Q#");
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == stops + (then == Then::Jog ? 1 : 0));
+}
+
+// No poll ends the record of a stop that did not go out (#4029), and the second stop does not change that.
+// Falsified by: rainbowastro_telescope_driver.cpp owe_second_limit_stop_locked() without its stop_owed().
+TEST_CASE("Rainbow Astro Telescope Driver - a second stop after a limit stop keeps a lost AbortSlew owed (#4396)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    d.set_move_axis_time_limit(std::chrono::seconds(5));
+    rig.connect();
+    d.move_axis(0, kLimitedRate);
+    REQUIRE(rig.sent(":Me#"));
+    {
+        const IgnoredStops stops;
+        run_into_ignored_limit(rig, stops, true);
+        stops.fail(":Q#", [&] { d.abort_slew(); });
+    }
+    d.move_axis(0, 0.0);
+    rest_through_polls(rig);
+    rig.call_stepping([&] { d.set_connected(false); });
+    REQUIRE(rig.mount.count(":Q#") == 0);
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == 1);
 }
 
 // Falsified by: rainbowastro_telescope_driver.cpp keep_move_axis_cap_outcome() clearing the jog of a cap whose stop

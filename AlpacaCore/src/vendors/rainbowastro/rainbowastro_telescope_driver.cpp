@@ -3218,6 +3218,7 @@ private:
                                                             (jog_[index] ? "MoveAxis" : "PulseGuide"));
                 }
                 pulse_turn_off_owed_[index] = false;
+                owe_second_limit_stop_locked(axis);
                 end_jog_locked(axis);
             }
             pulse_slot_[index].cancel();
@@ -4319,6 +4320,7 @@ private:
             ALPACA_LOG_INFO(kLogTag, "MoveAxis stop ended the driver's GOTO (:Q#)");
             return arm_stop_check_locked("MoveAxis", tracking_before, slew_moved);
         }
+        owe_second_limit_stop_locked(axis);
         motion_owner_.cancel(bit);
         move_axis_cap_.cancel(axis);
         pulse_slot_[index].cancel();
@@ -4400,6 +4402,12 @@ private:
     bool limit_stop_unverified_locked(int axis) const {
         const auto index = static_cast<std::size_t>(axis);
         return jog_[index] && (limit_stop_unverified_[index] || move_axis_cap_.stop_begun(axis));
+    }
+
+    // #4396: a stop that no check follows went out for the jog on `axis`, which ends now. A mount that ignored the stop
+    // of the time limit can ignore this one too, so it is owed (relink_stop_). Before the jog and its cap end; mutex_.
+    void owe_second_limit_stop_locked(int axis) {
+        if (limit_stop_unverified_locked(axis) && !relink_stop_.stop_owed()) relink_stop_.owe(clock_.now());
     }
 
     // True while the cap body's jog still owns its axis: connected, not cancelled or superseded, the axis still
@@ -4493,6 +4501,7 @@ private:
         if (!sent.ok()) {
             throw_reply_failure_locked(sent, "MoveAxis stop");
         }
+        owe_second_limit_stop_locked(axis);
         end_jog_locked(axis);
         rates_.release_axes(axis_bit(axis));
         (void)restore_written_presets_locked();
@@ -4933,8 +4942,8 @@ private:
     RateRegister rates_;
     util::MotionOwner motion_owner_;
     // The next Connect stops the mount first: a motion ran when the link was lost, or a :Q# for a motion is not
-    // verified (#4029). A verified stop, polls of a mount at rest or an accepted GOTO, Park or FindHome end it, a
-    // Disconnect does not. Under mutex_.
+    // verified (#4029), or an axis stop after an unverified one of a time limit (#4396). A verified stop, polls of a
+    // mount at rest or an accepted GOTO, Park or FindHome end it, a Disconnect does not. Under mutex_.
     util::RelinkMotionStop relink_stop_;
     std::optional<GotoWatch> goto_watch_;
     std::optional<KeptMotionError> motion_error_;
