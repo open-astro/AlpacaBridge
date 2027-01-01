@@ -1688,7 +1688,7 @@ public:
             lock, [this, &claim] { return connected_ && !lost_locked(claim); }, [&] { send_cap_stop(axis, axes); });
         if (sent) {
             move_axis_leases().note_axis_stopped(axis);  // #2856: the MoveAxis throws, so no route notes this stop
-            manual_axis_slewing_[axis] = false;
+            end_jog_locked(axis);
             motion_owner_.cancel(axes);
         }
         return sent;
@@ -1732,7 +1732,13 @@ public:
             const auto owns = [&] { return move_axis_cap_owns_locked(axis, claim, ctx); };
             if (!owns()) return;
             const std::uint8_t axes = cap_stop_axes_locked(axis);
-            send_motion_locked(lock, owns, [&] { send_cap_stop(axis, axes); });
+            send_motion_locked(lock, owns, [&] {
+                {
+                    const std::lock_guard<std::mutex> state(mutex_);
+                    limit_stop_unverified_[axis] = manual_axis_slewing_[axis];
+                }
+                send_cap_stop(axis, axes);
+            });
         };
         const auto read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
             bool hc = false;
@@ -1812,6 +1818,7 @@ public:
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         if (!replaced) motion_owner_.cancel(cap_stop_axes_locked(axis));
         leftover_.reset();  // #3306: with one, the cap's stop went to both axes
+        limit_stop_unverified_[axis] = false;
         end_jog_locked(axis);
         // #3921: the cancel above also ended the check of an AbortSlew whose stops failed, which held Slewing.
         if (!replaced && slewing_cached_ && !manual_axis_slewing_[1 - axis]) set_slewing_locked(false);
@@ -2760,16 +2767,16 @@ public:
 
         set_slewing_locked(false);
         slew_hold_.clear();
-        manual_axis_slewing_[axis] = moving;
         // A renewal or a stop ends the cap of the move it replaces (decision 0006 rules 3 and 6): its stop checks the
         // claim just taken (or the jog flag just cleared) in the send gate, so a body that woke at its deadline while
         // this command was on the wire finds itself cancelled. A rate command that throws (a timeout) may still have
         // reached the mount, so a moving MoveAxis arms its cap before the send.
         util::MoveAxisCap::Ticket cap;
         if (moving) {
+            manual_axis_slewing_[axis] = true;
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
         } else {
-            move_axis_cap_.cancel(axis);
+            end_jog_locked(axis);
         }
         // MoveAxis ends a pulse on this axis (superseded above; a stop ended it before its rate 0): the pulse's window,
         // its correction and its hold on the other axis close (decision 0022 rule 2). A moving axis also ends the hold
@@ -2782,9 +2789,11 @@ public:
         }
         if (moving) {  // a stop is on the wire already
             try {
-                send_motion_locked(
-                    lock, [this, &mine] { return !lost_locked(mine); },
-                    [&] { wrapper_.move_axis_variable_rate(axis, rate); });
+                if (send_motion_locked(
+                        lock, [this, &mine] { return !lost_locked(mine); },
+                        [&] { wrapper_.move_axis_variable_rate(axis, rate); })) {
+                    limit_stop_unverified_[axis] = false;  // a new motion: the stop of the old limit is not for it
+                }
             } catch (const std::exception&) {
                 // A rate command that threw (a timeout) may still have reached the mount, and Slewing stays true: the
                 // jog keeps its 60 s cap. A cap that cannot start leaves the original error to throw.
@@ -3095,6 +3104,8 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             ra = manual_axis_slewing_[0];
             dec = manual_axis_slewing_[1];
+            // #4396: the mount can ignore the stop below as it did that of the time limit.
+            if (limit_stop_unverified_[0] || limit_stop_unverified_[1]) relink_stop_.owe();
         }
         if (!ra && !dec) return;
         try {
@@ -3127,6 +3138,7 @@ private:
         slew_hold_.clear();
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
+        limit_stop_unverified_ = {};
         move_axis_cap_.cancel_all();
         sync_completed_this_session_ = false;
         skip_next_ra_learn_ = false;
@@ -3452,9 +3464,14 @@ private:
     }
 
     // The jog of `axis` and its cap end only once a stop is answered or the session is over (#4014). Under mutex_.
+    // #4396: after a time limit whose stop was not verified, the mount can ignore this one too. It is owed until a
+    // check or the polls verify it, or the mount takes a new GOTO, Park or FindHome (#4029).
     void end_jog_locked(int axis) const {
         manual_axis_slewing_[axis] = false;
         move_axis_cap_.cancel(axis);
+        if (std::exchange(limit_stop_unverified_[axis], false) && !relink_stop_.stop_unanswered()) {
+            relink_stop_.owe(clock_.now());
+        }
     }
     // After a stop of the whole mount, which also ends what an older GOTO or FindHome still drove (#3306).
     void end_jogs_locked() {
@@ -5143,6 +5160,8 @@ private:
     mutable int home_status_poll_failures_ = 0;
     mutable util::HoldWindow slew_hold_;  // under mutex_; Slewing's 8 s hold from a GOTO's start (decision 0022)
     mutable bool manual_axis_slewing_[2] = {false, false};
+    // #4396: per axis, the time limit of the running jog has sent a stop that no check has verified. Under mutex_.
+    mutable std::array<bool, 2> limit_stop_unverified_{};
     // #2409: a Connect or a Disconnect over a lost link (#3738) found driver motion under way; the next
     // connect_session() that opens the port sends the stops before anything else. Kept across a failed open and a
     // Disconnect, since the mount may still be moving then too, and kept when the stop fails, whether the Connect then

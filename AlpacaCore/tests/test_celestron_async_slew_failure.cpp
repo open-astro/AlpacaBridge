@@ -4590,3 +4590,176 @@ TEST_CASE("Celestron async - a Disconnect during the stop of a deadline leaves t
     CHECK(st->cancel_goto_count.load() == stops + 1);
     driver->set_connected(false);
 }
+
+// #4396: the mount answers the stops of a MoveAxis time limit and turns on. RA alone turns in this fake (`unsettled`).
+namespace {
+
+struct IgnoredLimitRig {
+    alpacacore::test::FakeTaskClock clock;
+    std::shared_ptr<FakeCelestronHandset> st = make_handset(clock);
+    std::atomic<bool> lose_rates{false};  // a rate other than 0 gets no answer
+    std::atomic<bool> lose_aborts{false};
+    alpacacore::test::FakeMountServer server{
+        [this, answer = st->responder()](const std::string& command) -> std::string {
+            const bool rate = command.size() > 5 && command[0] == 'P' && (command[3] == 6 || command[3] == 7);
+            if (lose_rates && rate && (command[4] != 0 || command[5] != 0)) return {};
+            if (lose_aborts && command == "M") return {};
+            return answer(command);
+        }};
+    std::unique_ptr<alpacacore::TelescopeDriver> driver = make_driver(server.port(), clock, 300);
+
+    IgnoredLimitRig() {
+        REQUIRE(server.ok());
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+        driver->set_move_axis_time_limit(5s);
+    }
+    void run_into_limit() {
+        start_cap(clock, [&] { REQUIRE_NOTHROW(driver->move_axis(0, 1.0)); });
+        st->unsettled.store(true);
+        REQUIRE(wait_for_slewing_error("the stop failed: "));
+    }
+    // `waiters`: the threads that wait on the clock before each step, so that none of them starts late.
+    bool wait_for_slewing_error(const std::string& text, std::size_t waiters = 1) {
+        const auto raised = [&] {
+            std::string reason;
+            return read_slewing(*driver, &reason) == SlewingRead::Threw && reason.find(text) != std::string::npos;
+        };
+        return advance_until(clock, raised, 250ms, 60s, waiters) &&
+               clock.wait_for_woken_settled(10s);  // and the body that stored it has ended
+    }
+    // The stops ('M') that a Connect sends, once the mount obeys again.
+    int stops_of_next_connect() {
+        st->unsettled.store(false);
+        const int stops = st->cancel_goto_count.load();
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+        return st->cancel_goto_count.load() - stops;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Celestron MoveAxis - the next Connect sends the stop of a time limit that the mount ignored (#4396)",
+          "[celestron][telescope][async][goto-safety][motion-limits]") {
+    enum class Then : std::uint8_t {
+        DuringCheck,
+        AtRestSince,
+        LostRenewal,
+        OtherAxisStopped,
+        LostAbort,
+        // The rest end the MoveAxis and lose the link. A lost link owes the stop of a running one anyway (#2409).
+        StopAgain,
+        RefusedCap,
+        Goto,
+        Park,
+        Home
+    };
+    const auto then = GENERATE(Then::DuringCheck, Then::AtRestSince, Then::LostRenewal, Then::OtherAxisStopped,
+                               Then::LostAbort, Then::StopAgain, Then::RefusedCap, Then::Goto, Then::Park, Then::Home);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    if (then == Then::Park) select_current_park_side(driver, *rig.st);
+    if (then == Then::DuringCheck) {
+        start_cap(rig.clock, [&] { REQUIRE_NOTHROW(driver.move_axis(0, 1.0)); });
+        const int stops = axis_stop_count(*rig.st, 0);
+        rig.st->unsettled.store(true);
+        REQUIRE(advance_until(rig.clock, [&] { return axis_stop_count(*rig.st, 0) > stops; }));
+    } else {
+        rig.run_into_limit();
+    }
+    if (then == Then::AtRestSince) {  // Slewing raises the failure all that time, and no poll ends what is owed
+        rig.st->unsettled.store(false);
+        step_virtual_fine(rig.clock, 12s);
+        CHECK(read_slewing(driver) == SlewingRead::Threw);
+    }
+    if (then == Then::StopAgain) REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    if (then == Then::LostRenewal || then == Then::RefusedCap) {
+        if (then == Then::RefusedCap) {
+            alpacacore::vendor::celestron::set_move_axis_cap_spawn_for_testing(
+                driver, [](const std::function<void()>&) -> std::thread {
+                    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+                });
+        }
+        rig.lose_rates = true;
+        CHECK(alpacacore::test::error_code_of([&] { driver.move_axis(0, 0.5); }) != 0);
+        rig.lose_rates = false;
+    }
+    if (then == Then::OtherAxisStopped) {  // by its own time limit, and that stop is verified
+        start_cap(rig.clock, [&] { REQUIRE_NOTHROW(driver.move_axis(1, 1.0)); });
+        REQUIRE(rig.wait_for_slewing_error("MoveAxis on axis 1 ran 5 s, the longest allowed; the driver stopped it"));
+    }
+    if (then == Then::LostAbort) {  // the stop of one axis does not end what the lost stop of both owes
+        driver.set_move_axis_time_limit(300s);
+        REQUIRE_NOTHROW(driver.move_axis(1, 1.0));
+        rig.lose_aborts = true;
+        CHECK(alpacacore::test::error_code_of([&] { driver.abort_slew(); }) != 0);
+        REQUIRE(rig.wait_for_slewing_error("after 3 stops", 3));  // the poll, axis 1's time limit and the stop check
+        rig.lose_aborts = false;
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+        const int stops = rig.st->cancel_goto_count.load();
+        REQUIRE_NOTHROW(driver.move_axis(1, 0.0));
+        CHECK(rig.st->cancel_goto_count.load() == stops + 1);  // so this one stops both again
+    }
+    if (then == Then::Goto || then == Then::Park) {
+        rig.st->reject_goto.store(true);
+        REQUIRE_NOTHROW(then == Then::Park ? driver.park()
+                                           : driver.slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
+        REQUIRE(wait_until([&] { return read_slewing(driver) == SlewingRead::Threw; }, 10s));
+        // Raised before the stops of the failure are out: the ones before the GOTO and these end with two Dec frames.
+        REQUIRE(wait_until([&] { return axis_stop_count(*rig.st, 1) == 4; }, 10s));
+        rig.st->reject_goto.store(false);
+    }
+    if (then == Then::Home) {
+        rig.st->reject_level_start.store(true);
+        CHECK(alpacacore::test::error_code_of([&] { driver.find_home(); }) != 0);
+        rig.st->reject_level_start.store(false);
+    }
+    if (then >= Then::StopAgain) {
+        const bool silent = then == Then::StopAgain;
+        rig.st->silent.store(silent);
+        if (!silent) rig.server.reset_connections();
+        REQUIRE(advance_until(rig.clock, [&] { return !driver.get_connected(); }, silent ? 5s : 1s));
+        rig.st->silent.store(false);
+    } else {
+        driver.set_connected(false);
+    }
+    CHECK(rig.stops_of_next_connect() == 1);
+    CHECK(driver.get_slewing());  // until the check has verified the stop
+    CHECK(advance_until(rig.clock, [&] { return read_slewing(driver) == SlewingRead::False; }));
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
+    driver.set_connected(false);
+}
+
+// #4396: a stop owed to a mount at rest, or to a motion that is over, would end what another client started since.
+TEST_CASE("Celestron MoveAxis - the next Connect owes no stop once a time limit's stop is done with (#4396)",
+          "[celestron][telescope][async][goto-safety][motion-limits]") {
+    enum class Then : std::uint8_t { Verified, StopObeyed, Renewed, Goto };
+    const auto then = GENERATE(Then::Verified, Then::StopObeyed, Then::Renewed, Then::Goto);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    if (then == Then::Verified) {
+        start_cap(rig.clock, [&] { REQUIRE_NOTHROW(driver.move_axis(0, 1.0)); });
+        REQUIRE(rig.wait_for_slewing_error("the driver stopped it"));
+    } else {
+        rig.run_into_limit();
+        rig.st->unsettled.store(false);
+    }
+    if (then == Then::StopObeyed) {
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+        step_virtual_fine(rig.clock, 12s);  // the polls see the mount at rest
+    }
+    if (then == Then::Renewed) {
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.5));
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    }
+    if (then == Then::Goto) {
+        rig.st->goto_never_ends.store(true);
+        REQUIRE_NOTHROW(driver.slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
+        REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 10s));
+    }
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
+    driver.set_connected(false);
+}
