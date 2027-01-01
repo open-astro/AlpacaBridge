@@ -535,8 +535,9 @@ datagrams before each send so replies cannot get off-by-one.
   which rests between its bursts. Tests: `[goto-safety]`.
 - **AbortSlew must cancel the async slew body** (`slew_.cancel()`; the slot joins
   it when the next body starts or on disconnect) or the landing refinement
-  re-slews after the abort. A cancelled body (AbortSlew, Unpark, disconnect)
-  stops the axes if it may have dispatched; a superseded one never touches them.
+  re-slews after the abort. A cancelled body (AbortSlew, disconnect)
+  stops the axes if it may have dispatched and its flag is still up; a superseded one never touches them,
+  and a Park body that Unpark cancelled sends nothing, also when Unpark's own stop was refused (below).
   AbortSlew owns the end of a Park or FindHome it cancels (#2604, the #2586 decision): it cancels under the
   operation lock, and after its own stops it drops `parking_` and `homing_` with the goto flags, so Slewing
   reads false and SiteLongitude is accepted as soon as it returns. The woken body takes the lock back after
