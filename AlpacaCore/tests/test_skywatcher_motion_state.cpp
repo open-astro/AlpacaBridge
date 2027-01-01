@@ -2575,6 +2575,26 @@ TEST_CASE("SkyWatcher async - DeclinationRate=0 stops a Dec offset that outlived
     rig.driver->set_connected(false);
 }
 
+// #4394: RA came to rest in the gap, so the offset on Dec is all that is left of the old session.
+TEST_CASE("SkyWatcher async - a Dec offset that outlived its session alone is stopped (#4394)",
+          "[skywatcher][async][relink][goto-safety]") {
+    const bool by_rate = GENERATE(false, true);
+    CAPTURE(by_rate);
+    Rig rig;
+    rig.mount.jump_axis_degrees(2, 20.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    rig.call([&] { rig.driver->set_declination_rate(10.0); });
+    rig.mount.set_axis_running(1, false);
+    rig.lose_link();
+    rig.reconnect();
+    rig.run_for(1s);
+    REQUIRE_FALSE(rig.mount.axis_running(1));
+    REQUIRE(rig.mount.axis_running(2));
+    rig.call([&] { by_rate ? rig.driver->set_declination_rate(0.0) : rig.driver->set_tracking(false); });
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
 // #4394: a client ends its session with both writes, faster than the next status poll. Tracking=false finds the RA that
 // outlived its session in the last poll (#4009), so the stop of Dec must leave that poll valid.
 TEST_CASE("SkyWatcher async - Tracking=false right after DeclinationRate=0 stops both leftover axes (#4394)",
@@ -3335,9 +3355,11 @@ TEST_CASE("SkyWatcher state - a pulse release that restores the RA drive reports
     failed.release();
     REQUIRE(rig.until([&] { return !pulse_error(*rig.driver).empty(); }, 5s));
     rig.run_for(1s);
-    INFO(pulse_error(*rig.driver));
-    const bool told = pulse_error(*rig.driver).find("could not restore the RA drive rate") != std::string::npos;
-    CHECK(told != rate_waits);
+    const std::string error = pulse_error(*rig.driver);
+    INFO(error);
+    CHECK((error.find("could not restore the RA drive rate") != std::string::npos) != rate_waits);
+    CHECK_FALSE(error.starts_with("; "));  // only what an earlier step kept is joined with the next one
+    CHECK_FALSE(error.ends_with("; "));
     CHECK(rig.ra_tracks());
     rig.driver->set_connected(false);
 }
@@ -3854,6 +3876,53 @@ TEST_CASE(
     rig.call([&] { rig.driver->set_tracking(true); });
     CHECK(rig.until([&] { return error_code_of([&] { rig.driver->pulse_guide(axis == 0 ? 2 : 0, 100); }) == 0; }, 5s));
     rig.run_for(2s);
+    rig.driver->set_connected(false);
+}
+
+// The same over a goto of a tracking mount: RA is one of the axes that the driver stops, so Tracking goes off at once.
+TEST_CASE("SkyWatcher state - a MoveAxis that fails on a silent link over a goto turns Tracking off (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    Rig rig;
+    rig.start_tracking_goto();
+    rig.run_for(300ms);
+    REQUIRE(rig.driver->get_tracking());
+    rig.mount.set_silent(true);
+    CHECK(error_code_of([&] { rig.driver->move_axis(axis, 0.5); }) != 0);
+    rig.mount.set_silent(false);
+    const auto at_rest = [&] { return !rig.mount.axis_running(1) && !rig.mount.axis_running(2); };
+    REQUIRE_FALSE(at_rest());
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK(rig.until(at_rest, 12s));
+    rig.run_for(2s);
+    CHECK(at_rest());
+    CHECK_FALSE(rig.driver->get_tracking());
+    // No MoveAxis is left on the axis: RA starts again, and a pulse is not refused.
+    rig.call([&] { rig.driver->set_tracking(true); });
+    CHECK(rig.ra_tracks());
+    CHECK_NOTHROW(rig.driver->pulse_guide(axis == 0 ? 2 : 0, 100));
+    rig.run_for(2s);
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    rig.driver->set_connected(false);
+}
+
+// The MoveAxis that the client renews over a FindHome is in the lease book. The renewal fails, and the check of its
+// stop ends the jog, so the lease must not stop a later motion.
+TEST_CASE("SkyWatcher state - a jog that the stop check ends leaves the lease book (#3903)",
+          "[skywatcher][async][moveaxis][move-axis-lease]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    SearchRig rig;
+    auto& book = rig.driver->move_axis_leases();
+    rig.call([&] { rig.driver->move_axis(axis, 0.5); });
+    book.note_move_axis("client-1", axis, 0.5, std::chrono::steady_clock::now(), book.generation());
+    rig.fail_jog(axis);
+    rig.mount.set_silent(false);
+    REQUIRE(book.move_axis_running());
+    CHECK(rig.until([&] { return rig.at_rest(); }, 12s));
+    CHECK(rig.until([&] { return rig.slewing_error().find("FindHome failed") != std::string::npos; }, 5s));
+    CHECK_FALSE(book.move_axis_running());
     rig.driver->set_connected(false);
 }
 
@@ -4722,6 +4791,34 @@ TEST_CASE("SkyWatcher state - a Dec rate written during a Tracking=false that fa
     rig.driver->set_connected(false);
 }
 
+// The same for a mount that the write takes from the south to the north: the offset turns round there too.
+TEST_CASE("SkyWatcher state - a latitude written north during a Tracking=false that fails turns the Dec offset (#4048)",
+          "[skywatcher][async][goto-safety]") {
+    OffsetRig rig;
+    rig.call([&] { rig.driver->set_site_latitude(-33.856784); });
+    REQUIRE(rig.offset_runs());
+    const auto dec_moved = [&] {  // degrees in 20 s
+        const double before = rig.mount.physical_degrees(2);
+        rig.run_for(20s);
+        return rig.mount.physical_degrees(2) - before;
+    };
+    const double south = dec_moved();
+    REQUIRE(std::abs(south) > 0.03);
+    rig.mount.hold_running(1, true);
+    auto off = async_on_clock(rig.clock, [&] { return error_code_of([&] { rig.driver->set_tracking(false); }); });
+    REQUIRE(off.wait_for(0s) != std::future_status::ready);
+    rig.run_for(200ms);
+    rig.call([&] { rig.driver->set_site_latitude(33.856784); });
+    REQUIRE(rig.until([&] { return off.wait_for(0s) == std::future_status::ready; }, 15s));
+    CHECK(off.get() != 0);
+    rig.run_for(3s);
+    CHECK(std::abs(dec_moved() + south) < 0.002);
+    rig.mount.hold_running(1, false);
+    rig.call([&] { rig.driver->set_tracking(false); });
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
 // A Sync lands while a Tracking=false waits for RA and takes both axes from it. The Sync is no Tracking write: it must
 // not start tracking again after the client turned it off.
 TEST_CASE("SkyWatcher state - a Sync while a Tracking=false waits for RA leaves Tracking off (#4048)",
@@ -4777,6 +4874,24 @@ TEST_CASE("SkyWatcher state - a refused rate write after the end of a Dec MoveAx
     CHECK_FALSE(rig.mount.axis_running(2));
     rig.call([&] { rig.driver->set_tracking(true); });
     CHECK(rig.ra_tracks());
+    rig.driver->set_connected(false);
+}
+
+// The board refuses both stops, and RA comes to rest by itself. Only Tracking=false stops the offset that runs on, so
+// Tracking still reads true.
+TEST_CASE("SkyWatcher state - Tracking stays true after a failed AbortSlew while the Dec offset runs (#4388)",
+          "[skywatcher][async][abort][goto-safety]") {
+    OffsetRig rig;
+    rig.mount.reject_instant_stop(1, 1);
+    rig.mount.reject_instant_stop(2, 1);
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
+    REQUIRE(rig.offset_runs());
+    rig.mount.set_axis_running(1, false);
+    rig.run_for(1s);
+    CHECK(rig.driver->get_tracking());
+    rig.call([&] { rig.driver->set_tracking(false); });
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK_FALSE(rig.driver->get_tracking());
     rig.driver->set_connected(false);
 }
 

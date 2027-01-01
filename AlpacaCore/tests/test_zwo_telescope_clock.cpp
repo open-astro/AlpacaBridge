@@ -1373,6 +1373,44 @@ TEST_CASE("ZWO telescope clock - a MoveAxis during the Tracking restore of a Mov
     CHECK(rig.mount.tracking() == !client_write);  // the state before the first MoveAxis, or the client's
 }
 
+// #3921: the saved state can also be Tracking off, and it must not start the mount after the second jog.
+TEST_CASE("ZWO telescope clock - a MoveAxis during the restore of Tracking off leaves Tracking off (#3921)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    std::atomic<int> stops{0};
+    Rig rig;
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view where) {
+        if (where == "MoveAxis restoring" && stops.fetch_add(1) == 0) rig.driver->move_axis(0, 1.0);
+    });
+    rig.mount.set_tracking(false);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.driver->move_axis(0, 0.0);
+    REQUIRE(stops.load() == 1);
+    REQUIRE(rig.mount.jogging());
+    rig.driver->move_axis(0, 0.0);
+    CHECK_FALSE(rig.mount.jogging());
+    CHECK_FALSE(rig.mount.tracking());
+}
+
+// #3921: the restore of one jog is over once it was sent. The next jog saves the Tracking that the mount has then,
+// which the hand controller can have changed.
+TEST_CASE("ZWO telescope clock - a MoveAxis after a finished Tracking restore saves the state the mount has (#3921)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.mount.set_tracking(true);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.driver->move_axis(0, 0.0);
+    REQUIRE(rig.mount.tracking());
+    rig.mount.set_tracking(false);  // from the hand controller
+    rig.await_poll_resumed();
+    rig.advance(250ms);  // a poll reads it
+    REQUIRE_FALSE(rig.driver->get_tracking());
+    rig.driver->move_axis(0, 1.0);
+    rig.driver->move_axis(0, 0.0);
+    CHECK_FALSE(rig.mount.tracking());
+}
+
 // The time limit comes due while the client's own stop waits for the wire. The client stopped the axis, so no text of
 // the time limit is kept for Slewing, and the saved Tracking state comes back.
 // Falsified by: zwo_telescope_driver.cpp move_axis() not cancelling the cap with the cancel of its axis.
@@ -4526,6 +4564,24 @@ TEST_CASE(
     rig.mount.ignore_stops(0);
     rig.connect();
     CHECK(alpacacore::test::wait_until([&] { return !rig.mount.jogging(); }, kReal));
+}
+
+// A MoveAxis that cannot be sent leaves no stop due when no time limit had begun one.
+TEST_CASE("ZWO telescope clock - a MoveAxis that cannot be sent makes no stop due at the next Connect (#4029)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    using Case = std::pair<double, const char*>;
+    const auto [rate, command] = GENERATE(Case{0.0, ":Qe#"}, Case{1.0, ":Me#"});
+    CAPTURE(rate, command);
+    Rig rig;
+    rig.connect();
+    rig.driver->set_tracking(false);
+    rig.driver->move_axis(0, 1.0);
+    fail_move_axis(rig, rate, command);
+    rig.driver->set_connected(false);
+    REQUIRE_FALSE(rig.mount.jogging());
+    const auto stops = rig.mount.count(":Q");
+    rig.connect();
+    CHECK(rig.mount.count(":Q") == stops);
 }
 
 // The next Connect sends no stop that nothing needs: a motion that another client started since would end.

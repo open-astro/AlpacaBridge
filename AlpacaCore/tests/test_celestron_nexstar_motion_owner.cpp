@@ -1634,6 +1634,23 @@ TEST_CASE("Celestron motion owner - a limit's stop that no read verified stays o
     CHECK(rig.st->cancel_goto_count == (answered ? 0 : 1));
 }
 
+// #4029: the same lost renewal with no time limit's stop before it leaves nothing for the next Connect.
+TEST_CASE("Celestron motion owner - a lost renewal of a MoveAxis that had no limit's stop owes none (#4029)",
+          "[celestron][telescope][motion-owner][motion-limits]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    NexstarRig rig(300, kKnownModel);
+    auto& driver = *rig.driver;
+    driver.move_axis(axis, 0.5);
+    rig.st->silent = true;
+    CHECK(alpacacore::test::error_code_of([&] { driver.move_axis(axis, 0.5); }) != 0);
+    rig.st->silent = false;
+    driver.set_connected(false);
+    REQUIRE(rig.st->cancel_goto_count == 0);
+    REQUIRE(alpacacore::test::settle_connected(driver, true, std::chrono::seconds(10)));
+    CHECK(rig.st->cancel_goto_count == 0);
+}
+
 // #3904: every stop is sent also when the mount answers none, and the next Connect sends them again.
 TEST_CASE("Celestron motion owner - a Disconnect sends the stops of both axes to a mount that answers none (#4125)",
           "[celestron][telescope][motion-owner][motion-limits]") {
@@ -2264,11 +2281,12 @@ TEST_CASE("Celestron motion owner - a stop the driver sends for a MoveAxis ends 
 
 namespace {
 
-// A Dec MoveAxis of the last session runs on: the mount answered no stop of that session, nor that of this Connect.
-void connect_with_unstopped_dec(NexstarRig& rig) {
+// The MoveAxis of `axis` of the last session runs on: the mount answered no stop of that session, nor that of this
+// Connect.
+void connect_with_unstopped_axis(NexstarRig& rig, int axis) {
     auto& driver = *rig.driver;
-    driver.move_axis(1, 0.5);
-    REQUIRE(rig.axis[1] == NexstarRig::Moves::Rate);
+    driver.move_axis(axis, 0.5);
+    REQUIRE(rig.axis[axis] == NexstarRig::Moves::Rate);
     rig.lose_cancels = 1000;
     rig.lose_rate_stops = 1000;
     CHECK(alpacacore::test::error_code_of([&] { driver.abort_slew(); }) == alpacacore::AlpacaError::DriverException);
@@ -2277,67 +2295,99 @@ void connect_with_unstopped_dec(NexstarRig& rig) {
     cel::set_status_poll_paused_for_testing(driver, true);
 }
 
+// The direction of a PulseGuide on `axis`: East on RA, North on Dec.
+int pulse_direction(int axis) { return axis == 0 ? 2 : 0; }
+
 }  // namespace
 
-// #3921: the client's MoveAxis on RA ends the check that would have sent the stops again, so the time limit of that
-// MoveAxis stops Dec as well.
-// Falsified by: celestron_telescope_driver.cpp cap_stop_axes_locked() without may_run_unstopped_locked() (Dec runs on).
+// #3921: the client's MoveAxis on one axis ends the check that would have sent the stops again, so the time limit
+// of that MoveAxis stops the other axis as well.
+// Falsified by: celestron_telescope_driver.cpp cap_stop_axes_locked() without may_run_unstopped_locked() (the other
+// axis runs on).
 TEST_CASE("Celestron motion owner - a MoveAxis limit stops the other axis that an unanswered stop left (#3921)",
           "[celestron][telescope][motion-owner][motion-limits][goto-safety]") {
     const bool resends_over = GENERATE(false, true);
-    CAPTURE(resends_over);
+    const int left = GENERATE(0, 1);
+    CAPTURE(resends_over, left);
     NexstarRig rig(200, kKnownModel);
     auto& driver = *rig.driver;
-    connect_with_unstopped_dec(rig);
+    connect_with_unstopped_axis(rig, left);
     if (resends_over) {
         REQUIRE(advance_until(rig.clock, [&] {
             return slewing_error(driver).find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
         }));
     }
-    REQUIRE(rig.axis[1] == NexstarRig::Moves::Rate);
+    REQUIRE(rig.axis[left] == NexstarRig::Moves::Rate);
     rig.lose_cancels = 0;
     rig.lose_rate_stops = 0;
-    const auto cap = jog_capped(rig, 0);
+    const auto cap = jog_capped(rig, 1 - left);
     CHECK(alpacacore::test::step_until(
         rig.clock,
         [&] { return slewing_error(driver).find("the longest allowed; the driver stopped it") != std::string::npos; },
         {.on_thread = cap}));
-    CHECK(rig.axis[0] == NexstarRig::Moves::Nothing);
-    CHECK(rig.axis[1] == NexstarRig::Moves::Nothing);
-    CHECK(pulse_code(driver, 1) == 0);  // the answered stop ended the record
+    CHECK(rig.axis[1 - left] == NexstarRig::Moves::Nothing);
+    CHECK(rig.axis[left] == NexstarRig::Moves::Nothing);
+    CHECK(pulse_code(driver, left) == 0);  // the answered stop ended the record
 }
 
-// #3921: a pulse does not end such a motion, so it does not keep the stop of the other axis' MoveAxis from it. Dec ran
-// on with Slewing false, and every Dec pulse was refused.
+// #3921: an AbortSlew that fails too stopped neither axis. The MoveAxis that goes on and its renewal still know of the
+// other one.
+TEST_CASE("Celestron motion owner - a second unanswered stop keeps the axis that the first one left on record (#3921)",
+          "[celestron][telescope][motion-owner][motion-limits][goto-safety]") {
+    const int left = GENERATE(0, 1);
+    CAPTURE(left);
+    NexstarRig rig(200, kKnownModel);
+    auto& driver = *rig.driver;
+    connect_with_unstopped_axis(rig, left);
+    rig.lose_cancels = 0;
+    rig.lose_rate_stops = 0;
+    REQUIRE_NOTHROW(driver.move_axis(1 - left, 0.5));
+    rig.lose_cancels = 1000;
+    rig.lose_rate_stops = 1000;
+    require_alpaca_error([&] { driver.abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    rig.lose_cancels = 0;
+    rig.lose_rate_stops = 0;
+    const auto cap = jog_capped(rig, 1 - left);  // it ends the check that would have sent the stops again
+    REQUIRE(rig.axis[left] == NexstarRig::Moves::Rate);
+    CHECK(alpacacore::test::step_until(
+        rig.clock,
+        [&] { return slewing_error(driver).find("the longest allowed; the driver stopped it") != std::string::npos; },
+        {.on_thread = cap}));
+    CHECK(rig.axis[left] == NexstarRig::Moves::Nothing);
+}
+
+// #3921: a pulse does not end such a motion, so it does not keep the stop of the other axis' MoveAxis from it. That
+// axis ran on with Slewing false, and every pulse on it was refused.
 // Falsified by: celestron_telescope_driver.cpp move_axis() without may_run_unstopped_locked() in `unstopped`.
 TEST_CASE("Celestron motion owner - a MoveAxis stop beside a pulse stops an axis that an unanswered stop left (#3921)",
           "[celestron][telescope][pulseguide][motion-owner][motion-limits][goto-safety]") {
     const bool by_limit = GENERATE(false, true);
-    CAPTURE(by_limit);
+    const int left = GENERATE(0, 1);
+    CAPTURE(by_limit, left);
     NexstarRig rig(200, kKnownModel);
     auto& driver = *rig.driver;
-    connect_with_unstopped_dec(rig);
+    connect_with_unstopped_axis(rig, left);
     REQUIRE(advance_until(rig.clock, [&] {
         return slewing_error(driver).find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
     }));
     rig.lose_cancels = 0;
     rig.lose_rate_stops = 0;
-    driver.pulse_guide(0, 10000);
+    driver.pulse_guide(pulse_direction(left), 10000);
     if (by_limit) {
-        const auto cap = jog_capped(rig, 0);
-        CHECK(alpacacore::test::step_until(rig.clock, [&] { return rig.axis[0] == NexstarRig::Moves::Nothing; },
+        const auto cap = jog_capped(rig, 1 - left);
+        CHECK(alpacacore::test::step_until(rig.clock, [&] { return rig.axis[1 - left] == NexstarRig::Moves::Nothing; },
                                            {.on_thread = cap}));
     } else {
-        REQUIRE_NOTHROW(driver.move_axis(0, 0.5));
-        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+        REQUIRE_NOTHROW(driver.move_axis(1 - left, 0.5));
+        REQUIRE_NOTHROW(driver.move_axis(1 - left, 0.0));
     }
-    CHECK(rig.axis[0] == NexstarRig::Moves::Nothing);
-    CHECK(rig.axis[1] == NexstarRig::Moves::Nothing);
+    CHECK(rig.axis[1 - left] == NexstarRig::Moves::Nothing);
+    CHECK(rig.axis[left] == NexstarRig::Moves::Nothing);
     cel::set_status_poll_paused_for_testing(driver, false);
     step_virtual(rig.clock, 15s);  // past the end of the pulse
-    CHECK(rig.axis[1] == NexstarRig::Moves::Nothing);
+    CHECK(rig.axis[left] == NexstarRig::Moves::Nothing);
     CHECK_FALSE(driver.get_is_pulse_guiding());
-    CHECK(pulse_code(driver, 1) == 0);
+    CHECK(pulse_code(driver, left) == 0);
 }
 
 // #3921: the pulse of an axis that may still run would be lost in the motion, so it is refused until a stop of that
@@ -2345,40 +2395,43 @@ TEST_CASE("Celestron motion owner - a MoveAxis stop beside a pulse stops an axis
 // Falsified by: celestron_telescope_driver.cpp pulse_guide() testing goto_axes_ alone (the first check reads 0).
 TEST_CASE("Celestron motion owner - a PulseGuide on an axis that an unanswered stop left running is refused (#3921)",
           "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    const int left = GENERATE(0, 1);
+    CAPTURE(left);
     NexstarRig rig(200, kKnownModel);
     auto& driver = *rig.driver;
-    connect_with_unstopped_dec(rig);
+    connect_with_unstopped_axis(rig, left);
     REQUIRE(advance_until(rig.clock, [&] {
         return slewing_error(driver).find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
     }));
     rig.lose_cancels = 0;
     rig.lose_rate_stops = 0;
-    driver.pulse_guide(0, 25000);  // no check runs any more, so a pulse can start before the MoveAxis
-    REQUIRE_NOTHROW(driver.move_axis(0, 0.5));
-    CHECK(pulse_code(driver, 1) == alpacacore::AlpacaError::InvalidOperation);
+    // No check runs any more, so a pulse can start before the MoveAxis.
+    driver.pulse_guide(pulse_direction(left), 25000);
+    REQUIRE_NOTHROW(driver.move_axis(1 - left, 0.5));
+    CHECK(pulse_code(driver, left) == alpacacore::AlpacaError::InvalidOperation);
     SECTION("until a MoveAxis stop of that axis") {
-        REQUIRE_NOTHROW(driver.move_axis(1, 0.0));
-        REQUIRE(rig.axis[1] == NexstarRig::Moves::Nothing);
-        CHECK(pulse_code(driver, 1) == 0);
-        REQUIRE_NOTHROW(driver.move_axis(0, 0.4));  // a renewal finds nothing new on Dec
-        CHECK(pulse_code(driver, 1) == 0);
+        REQUIRE_NOTHROW(driver.move_axis(left, 0.0));
+        REQUIRE(rig.axis[left] == NexstarRig::Moves::Nothing);
+        CHECK(pulse_code(driver, left) == 0);
+        REQUIRE_NOTHROW(driver.move_axis(1 - left, 0.4));  // a renewal finds nothing new on the other axis
+        CHECK(pulse_code(driver, left) == 0);
     }
     SECTION("until a MoveAxis takes that axis, whose limit stops it alone") {
-        const auto cap = jog_capped(rig, 1);
-        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+        const auto cap = jog_capped(rig, left);
+        REQUIRE_NOTHROW(driver.move_axis(1 - left, 0.0));
         const int cancels = rig.st->cancel_goto_count;
-        CHECK(alpacacore::test::step_until(rig.clock, [&] { return rig.axis[1] == NexstarRig::Moves::Nothing; },
+        CHECK(alpacacore::test::step_until(rig.clock, [&] { return rig.axis[left] == NexstarRig::Moves::Nothing; },
                                            {.on_thread = cap}));
         CHECK(rig.st->cancel_goto_count == cancels);
     }
     SECTION("until a stop of both axes") {
         REQUIRE_NOTHROW(driver.abort_slew());
-        REQUIRE(rig.axis[1] == NexstarRig::Moves::Nothing);
-        CHECK(pulse_code(driver, 1) == 0);
+        REQUIRE(rig.axis[left] == NexstarRig::Moves::Nothing);
+        CHECK(pulse_code(driver, left) == 0);
     }
     SECTION("until a slew takes both axes") {
         kSlewAsync(driver);
         REQUIRE(wait_until([&] { return rig.st->goto_count == 1; }, 5s));
-        CHECK(advance_until(rig.clock, [&] { return pulse_code(driver, 1) == 0; }));
+        CHECK(advance_until(rig.clock, [&] { return pulse_code(driver, left) == 0; }));
     }
 }

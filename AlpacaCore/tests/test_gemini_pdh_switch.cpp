@@ -690,6 +690,24 @@ TEST_CASE("Gemini PDH Switch Driver - a mode write drops the DEW output value wr
     driver->set_connected(false);
 }
 
+// Back in the first mode, the value from before the two mode writes is not served again.
+TEST_CASE("Gemini PDH Switch Driver - a DEW mode that is changed and changed back does not bring an old value back",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const int heater = GENERATE(0, 1);
+    CAPTURE(heater);
+    const int output = 11 + heater;
+    const int mode = 13 + heater;
+    hub.set_reply_override(">G#", "*G1111U111111A1T1D1M1D1M1B55C55S12.5H21.3V45.2P8.9D13.1C0.85B11.2#");
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);  // no frame lands after the writes
+    driver->set_switch_value(output, 80.0);
+    driver->set_switch_value(mode, 2.0);              // Switch: an on/off output
+    driver->set_switch_value(mode, 1.0);              // Manual again
+    CHECK(driver->get_switch_value(output) == 55.0);  // the frame's PWM percent
+    driver->set_connected(false);
+}
+
 TEST_CASE("Gemini PDH Switch Driver - a DEW output stays inside its range when the hub changes the mode itself",
           "[gemini][switch][unit][fake]") {
     FakeGeminiPdh hub;

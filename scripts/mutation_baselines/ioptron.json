@@ -5266,5 +5266,37 @@
       27,
       "(void)(relink_stop_)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 271,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (before_send) before_send();",
+    "classification": "equivalent",
+    "reason": "The driver always passes a callback, and the one caller without it is refused before this line."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
+    "at": 246,
+    "mutator": "cxx_assign_const",
+    "line": "armed = true;",
+    "classification": "equivalent",
+    "reason": "A move that was sent fails only when the link is lost. IsMoving then raises NotConnected, and the disconnect clears the hold."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
+    "at": 437,
+    "mutator": "cxx_assign_const",
+    "line": "armed = true;",
+    "classification": "equivalent",
+    "reason": "A move that was sent fails only when the link is lost. IsMoving then raises NotConnected, and the disconnect clears the hold."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
+    "at": 2251,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "} else if (relink_stop_.stop_owed() && !slew_in_progress_ && driver_motion_ == DriverMotion::None &&",
+    "classification": "skipped-gap",
+    "reason": "An AbortSlew of a mount at rest whose stop cannot be sent then also gets the stop check. It only sends the stop again to a mount at rest, which no case counts."
   }
 ]
