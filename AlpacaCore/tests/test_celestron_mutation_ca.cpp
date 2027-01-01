@@ -726,6 +726,30 @@ TEST_CASE("Celestron telescope - AbortSlew of a GOTO the hand controller reports
     CHECK(rig.driver->get_slewing());
 }
 
+TEST_CASE("Celestron telescope - AbortSlew of a mount at rest starts no stop check, answered or not",
+          "[celestron][telescope][mutation][abort]") {
+    Rig rig;
+    rig.build(std::nullopt, std::nullopt, std::nullopt, 200);
+    rig.connect();
+    rig.tick(2);
+    REQUIRE_FALSE(rig.driver->get_slewing());
+    const auto bodies = rig.clock.task_start_count();
+    SECTION("the mount answers the stops") {
+        REQUIRE_NOTHROW(rig.driver->abort_slew());
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("the mount leaves the stops unanswered") {
+        rig.handset->reject_stop.store(true);
+        alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); },
+                                               alpacacore::AlpacaError::DriverException);
+        rig.handset->reject_stop.store(false);
+        const int stops = rig.count('M');
+        rig.tick(5);
+        CHECK(rig.count('M') == stops);  // no stop is sent again
+    }
+    CHECK(rig.clock.task_start_count() == bodies);
+}
+
 TEST_CASE("Celestron telescope - an Unpark whose stop failed keeps its own failure through the stop check",
           "[celestron][telescope][mutation][park]") {
     Rig rig;

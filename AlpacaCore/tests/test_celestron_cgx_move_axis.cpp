@@ -17,6 +17,7 @@
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -418,10 +419,13 @@ TEST_CASE("Celestron CGX MoveAxis - during AbortSlew neither a stop of one axis 
     FakeCelestronCgxMount mount;
     REQUIRE(mount.ok());
     alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::CountedBodies caps;
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount), clock);
     alpacacore::test::CgxClockCleanup cleanup{driver, clock};
     alpacacore::test::ReleaseLatchOnExit release{latch};
     connect_and_home(mount, *driver);
+    driver->set_tracking(true);  // a limit that ended its move here would restore it, which is a send
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).move_axis_cap_spawn.set(caps.factory());
     driver->move_axis(0, 2.0);
     driver->move_axis(1, 2.0);
     REQUIRE(clock.wait_for_waiters(2, 5s));  // both limits' bodies wait out their windows
@@ -434,14 +438,15 @@ TEST_CASE("Celestron CGX MoveAxis - during AbortSlew neither a stop of one axis 
     SECTION("a stop of one axis") { driver->move_axis(0, 0.0); }
     SECTION("the time limit") {
         clock.advance(61s);
-        CHECK(clock.wait_for_woken_settled(5s));
+        REQUIRE(clock.drain_until([&] { return caps.live() == 0; }, 50ms, 10s));
     }
+    CHECK(driver->get_slewing());  // the AbortSlew is still pending
     CHECK(mount.count_command(0x10, 0x06) == stops);
     CHECK(mount.count_command(0x11, 0x06) == dec_stops);
     latch.release();
     REQUIRE(alpacacore::test::step_until(clock, [&] { return !driver->get_slewing(); },
                                          {.step = 20ms, .limit = 10s, .rendezvous = 5s}));
-    CHECK(mount.last_rate_command(0x10) == kStopped);
+    CHECK(mount.last_rate_command(0x10) == kSidereal);
     CHECK(mount.last_rate_command(0x11) == kStopped);
 }
 
@@ -525,6 +530,48 @@ TEST_CASE("Celestron CGX MoveAxis - the time limit of an ended or replaced move 
         CHECK_NOTHROW(driver->pulse_guide(2, 100));
         CHECK(mount.count_command(0x10, 0x26) == pulses + 1);
     }
+}
+
+TEST_CASE("Celestron CGX MoveAxis - an expired time limit never stops the move that replaced its own",
+          "[celestron][cgx][telescope][moveaxis][mutation]") {
+    alpacacore::test::Latch latch;
+    FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::CountedBodies caps;
+    int reads = 0;  // the clock hook uses these two until the cleanup ends
+    std::atomic<int> after_fourth_read{0};
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount), clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    alpacacore::test::ReleaseLatchOnExit release{latch};
+    connect_and_home(mount, *driver);
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).move_axis_cap_spawn.set(caps.factory());
+    const auto starts = clock.task_start_count();
+    driver->move_axis(0, 1.0);
+    REQUIRE(clock.wait_for_started_tasks(starts, 1, 5s));  // the limit's body waits out its window
+    // The encoder moves on after the first stop, so the fourth read asks for a second one. The body reads the clock
+    // for that reading, sees that no newer move has replaced its own, and reads the clock again to judge the reading.
+    // It is held there, past its last look at the supersede and before its stop.
+    reads = mount.count_command(0x10, 0x01);
+    clock.set_before_now([&, test_thread = std::this_thread::get_id()] {
+        if (std::this_thread::get_id() == test_thread || mount.count_command(0x10, 0x01) < reads + 4) return;
+        if (++after_fourth_read == 2) latch.block();
+    });
+    clock.advance(60s);
+    for (std::uint32_t step = 0; step < 4; ++step) {
+        REQUIRE(clock.wait_for_quiescent(5s));
+        mount.set_encoder_position(0x10, 0x100000 + step * 1000);  // 77 arcsec a read
+        clock.advance(250ms);
+    }
+    REQUIRE(latch.wait_entered());
+    driver->move_axis(0, 2.0);
+    const auto moving = mount.last_rate_command(0x10);
+    REQUIRE(moving != kStopped);
+    latch.release();
+    REQUIRE(caps.live_is(1));  // the replaced body has ended
+    clock.set_before_now(nullptr);
+    CHECK(mount.last_rate_command(0x10) == moving);
+    CHECK(driver->get_slewing());
 }
 
 TEST_CASE("Celestron CGX MoveAxis - the time limit's stop is verified on the encoder of the axis that moved",

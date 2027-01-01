@@ -1304,21 +1304,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
-    "at": 1855,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "motion_slot_.running() || pulse_running() || stop_slot_.running())",
-    "classification": "skipped-gap",
-    "reason": "needs a production seam: a hold between a motion body's last stage and its return. motion_slot_.running() differs from slew_in_progress_ only in the microseconds after a successful slew or home clears slew_in_progress_ and before its body returns; cancelled and failed bodies are covered by stop_pending_, motion_transition_ and slew_in_progress_.",
-    "identity": [
-      1,
-      9,
-      0,
-      31,
-      "((void)(motion_slot_), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
     "at": 1870,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (stop_pending_ || stop_slot_.running()) return true;",
