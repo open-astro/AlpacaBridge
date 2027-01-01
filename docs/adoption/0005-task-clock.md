@@ -32,6 +32,7 @@ Symbol: `TaskClock`
 | gphoto camera | `AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp` | adopted | #1282 | |
 | ZWO camera | `AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp` | adopted | #1328 | |
 | Astroasis focuser | `AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp` | adopted | #1327 | on the clock from its first slot |
+| Alnitak flat panel | `AlpacaCore/src/vendors/alnitak/alnitak_covercalibrator_driver.cpp` | adopted |  | on the clock from its first slot: state poll and the cover-move grace and time limit |
 | Deep Sky Dad flat panel | `AlpacaCore/src/vendors/deepskydad/deepskydad_covercalibrator_driver.cpp` | adopted |  | on the clock from its first slot: state poll and the flap-move grace and time limit |
 | Pegasus Astro Falcon Rotator v2 | `AlpacaCore/src/vendors/pegasusastro/pegasusastro_rotator_driver.cpp` | adopted |  | on the clock from its first slot: state poll, the move-start grace, the settle time and the link-loss stamp (decision 0009 rule 3) |
 | Gemini focuser | `AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp` | adopted | #1229 | on the clock from its first slot |

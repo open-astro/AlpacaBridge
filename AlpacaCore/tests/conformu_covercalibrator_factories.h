@@ -23,6 +23,11 @@
 #include <chrono>
 #include <memory>
 
+#ifdef FAKE_CONFORMU_ALNITAK
+#include <alpacacore/vendor/alnitak/alnitak_covercalibrator_driver.h>
+
+#include "fake_alnitak_flatpanel.h"
+#endif
 #ifdef FAKE_CONFORMU_DEEPSKYDAD
 #include <alpacacore/vendor/deepskydad/deepskydad_covercalibrator_driver.h>
 
@@ -71,6 +76,24 @@ inline std::unique_ptr<CoverCalibratorDriver> make_remotealpaca_covercalibrator(
     config.port = 32323;
     return vendor::remotealpaca::create_remotealpaca_covercalibrator(device_number, config, http.client(), {},
                                                                      util::default_task_clock());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_ALNITAK
+// The ArduinoFlatBox cover takes about 15 s at the speed its sketch sets (not measured on a unit), so it takes that
+// long here too: a move over before ConformU can see it would make it judge the cover synchronous.
+inline constexpr std::chrono::milliseconds kAlnitakCoverTravel{15000};
+inline FakeAlnitakFlatPanel& alnitak_flatpanel() {
+    static FakeAlnitakFlatPanel fake;
+    static const bool configured = [] {
+        fake.set_move_time(kAlnitakCoverTravel);
+        return true;
+    }();
+    (void)configured;
+    return fake;
+}
+inline std::unique_ptr<CoverCalibratorDriver> make_alnitak_flatpanel(int device_number) {
+    return vendor::alnitak::create_alnitak_covercalibrator(device_number, alnitak_flatpanel().slave_path());
 }
 #endif
 

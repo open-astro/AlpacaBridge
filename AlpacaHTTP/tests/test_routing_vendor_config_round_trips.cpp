@@ -692,6 +692,36 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_ALNITAK
+    {
+        // case: alnitak covercalibrator serial port survives the config round-trip
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "alnitak"},
+                                           {"deviceType", "covercalibrator"},
+                                           {"deviceNumber", 9783},
+                                           {"connectionType", "serial"},
+                                           {"portPath", "/dev/ttyACM3"}},
+                                          "CoverCalibrator", 9783);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("connectionType", "") == "serial");
+        EXPECT(cfg.value("portPath", "") == "/dev/ttyACM3");
+        remove_device(router, "alnitak", "covercalibrator", 9783);
+    }
+    {
+        // case: alnitak covercalibrator panelIndex survives the config round-trip
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "alnitak"},
+                                           {"deviceType", "covercalibrator"},
+                                           {"deviceNumber", 9784},
+                                           {"connectionType", "auto"},
+                                           {"panelIndex", 2}},
+                                          "CoverCalibrator", 9784);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("connectionType", "") == "auto");
+        EXPECT(cfg.value("panelIndex", -1) == 2);
+        remove_device(router, "alnitak", "covercalibrator", 9784);
+    }
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
     {
         // case: deepskydad covercalibrator serial port survives the config round-trip

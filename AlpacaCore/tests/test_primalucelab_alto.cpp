@@ -186,6 +186,24 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A cover at rest part-way i
     CHECK(rig.driver->get_cover_state() == CoverState::Open);
 }
 
+// Falsified by: primalucelab_alto_driver.cpp cover_state_locked() measuring the start grace on the clock and not on the
+// frame, so the frame of an early poll fails the move while later polls go unanswered.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Missed polls after an early frame do not fail the move",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.alto.set_stop_short(40);
+    rig.driver->open_cover();
+    rig.alto.finish_move();
+    rig.tick();
+    rig.alto.set_silent(true);
+    alpacacore::test::tick(rig.clock, std::chrono::seconds(3), std::chrono::seconds(10));  // one missed poll
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    rig.alto.set_silent(false);
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == CoverState::Error);
+}
+
 // Falsified by: primalucelab_alto_driver.cpp cover_state_locked() reporting a stop short of the end as Open or
 // Closed, or failing it inside the start grace.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A cover that stops short is an Error until the next command",

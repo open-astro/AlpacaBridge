@@ -98,7 +98,7 @@ test('catalogLoader surfaces a failed load and fetches again on the next call', 
 // with the Gemini switch kept (see the next case).
 const OFFERED = {
     camera: ['altair', 'gphoto', 'iguider', 'ioptron', 'playerone', 'qhy', 'remotealpaca', 'svbony', 'touptek', 'zwo'],
-    covercalibrator: ['deepskydad', 'gemini', 'primalucelab', 'remotealpaca', 'wandererastro'],
+    covercalibrator: ['alnitak', 'deepskydad', 'gemini', 'primalucelab', 'remotealpaca', 'wandererastro'],
     dome: ['remotealpaca'],
     filterwheel: ['ioptron', 'playerone', 'qhy', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
     focuser: ['astroasis', 'celestron', 'gemini', 'ifr', 'ioptron', 'onstep', 'primalucelab', 'qhy', 'remotealpaca', 'svbony', 'touptek', 'zwo'],
@@ -228,6 +228,7 @@ const INDEX_FIELDS_AT_BASE = [
     { fieldId: 'gemini-flatpanel-v2-index', vendor: 'gemini', deviceType: 'covercalibrator', configKey: 'panelIndex' },
     { fieldId: 'gemini-flatpanel-pro-index', vendor: 'gemini', deviceType: 'covercalibrator', configKey: 'panelIndex' },
     { fieldId: 'gemini-pdh-index', vendor: 'gemini', deviceType: 'switch', configKey: 'hubIndex' },
+    { fieldId: 'alnitak-panel-index', vendor: 'alnitak', deviceType: 'covercalibrator', configKey: 'panelIndex' },
     { fieldId: 'deepskydad-panel-index', vendor: 'deepskydad', deviceType: 'covercalibrator', configKey: 'panelIndex' },
     { fieldId: 'pegasusastro-rotator-index', vendor: 'pegasusastro', deviceType: 'rotator', configKey: 'rotatorIndex' },
     { fieldId: 'wandererastro-cover-index', vendor: 'wandererastro', deviceType: 'covercalibrator', configKey: 'coverIndex' },

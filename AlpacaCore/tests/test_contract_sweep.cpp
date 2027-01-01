@@ -156,6 +156,11 @@
 
 #include "fake_pegasusastro_falcon.h"
 #endif
+#ifdef ALPACACORE_ENABLE_ALNITAK
+#include <alpacacore/vendor/alnitak/alnitak_covercalibrator_driver.h>
+
+#include "fake_alnitak_flatpanel.h"
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #include <alpacacore/vendor/deepskydad/deepskydad_covercalibrator_driver.h>
 
@@ -3487,6 +3492,33 @@ Tier2Host tier2_host_pegasusastro_rotator() {
     return h;
 }
 #endif
+#ifdef ALPACACORE_ENABLE_ALNITAK
+Tier2Host tier2_host_alnitak_covercalibrator() {
+    Tier2Host h{"alnitak_covercalibrator",
+                "alnitak",
+                "covercalibrator",
+                "fake_alnitak_flatpanel.h",
+                DeviceType::CoverCalibrator,
+                "alnitak_covercalibrator",
+                {},
+                true,
+                {},
+                ""};
+    h.connectable = [](bool hold) {
+        auto fake = std::make_shared<alpacacore::test::FakeAlnitakFlatPanel>();
+        if (hold) fake->hold_next_reply(kSerialBoardHold);  // the handshake asks again after 500 ms
+        return host_over(fake, [](const alpacacore::test::FakeAlnitakFlatPanel& f) -> std::unique_ptr<AlpacaDriver> {
+            return alpacacore::vendor::alnitak::create_alnitak_covercalibrator(0, f.slave_path());
+        });
+    };
+    h.failing = []() {
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::alnitak::create_alnitak_covercalibrator(0, kAbsentPort);
+        return hosted;
+    };
+    return h;
+}
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 Tier2Host tier2_host_deepskydad_covercalibrator() {
     Tier2Host h{"deepskydad_covercalibrator",
@@ -5166,6 +5198,11 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
 #else
 #define CS2_PEGASUSASTRO(X)
 #endif
+#ifdef ALPACACORE_ENABLE_ALNITAK
+#define CS2_ALNITAK(X) X(alnitak_covercalibrator, PRB)
+#else
+#define CS2_ALNITAK(X)
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #define CS2_DEEPSKYDAD(X) X(deepskydad_covercalibrator, PRB)
 #else
@@ -5242,6 +5279,7 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
     CS2_OPENMETEO(X) \
     CS2_OPENWEATHER(X) \
     CS2_ALLSKY(X) \
+    CS2_ALNITAK(X) \
     CS2_DEEPSKYDAD(X) \
     CS2_PEGASUSASTRO(X) \
     CS2_GEMINI(X) \
@@ -6872,6 +6910,7 @@ const std::vector<std::string>& name_brands_of(const std::string& vendor) {
         {"astroasis", {"Astroasis"}},
         {"bisque", {"Bisque"}},
         {"celestron", {"Celestron"}},
+        {"alnitak", {"Alnitak"}},
         {"deepskydad", {"Deep Sky Dad"}},
         {"pegasusastro", {"Pegasus Astro"}},
         {"gemini", {"Gemini"}},
@@ -7331,6 +7370,9 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
 #endif
 #ifdef ALPACACORE_ENABLE_PEGASUSASTRO
     CS2_ENABLED("pegasusastro")
+#endif
+#ifdef ALPACACORE_ENABLE_ALNITAK
+    CS2_ENABLED("alnitak")
 #endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
     CS2_ENABLED("deepskydad")
@@ -8313,6 +8355,20 @@ std::unique_ptr<SnapshotRig> snapshot_rig_pegasusastro_rotator() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_ALNITAK
+// Recipe of test_alnitak_covercalibrator.cpp: a muted panel holds the frame (each poll waits out its reply timeout).
+std::unique_ptr<SnapshotRig> snapshot_rig_alnitak_covercalibrator() {
+    auto rig_owner = std::make_unique<SnapshotRig>();
+    SnapshotRig& rig = *rig_owner;
+    auto fake = std::make_shared<alpacacore::test::FakeAlnitakFlatPanel>();
+    rig.fake = fake;
+    rig.driver = alpacacore::vendor::alnitak::create_alnitak_covercalibrator(0, fake->slave_path(), *rig.clock);
+    rig.driver->set_connected(true);
+    rig.await_poll();
+    rig.hold_frame = [fake] { fake->set_muted(true); };
+    return rig_owner;
+}
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 // Recipe of test_deepskydad_covercalibrator.cpp: a muted panel holds the frame (each poll waits out its reply timeout).
 std::unique_ptr<SnapshotRig> snapshot_rig_deepskydad_covercalibrator() {
@@ -8822,6 +8878,11 @@ std::unique_ptr<SnapshotRig> snapshot_rig_jackery_switch() {
 #else
 #define CS3_PEGASUSASTRO(X)
 #endif
+#ifdef ALPACACORE_ENABLE_ALNITAK
+#define CS3_ALNITAK(X) X(alnitak_covercalibrator, snapshot_covercalibrator_getters())
+#else
+#define CS3_ALNITAK(X)
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #define CS3_DEEPSKYDAD(X) X(deepskydad_covercalibrator, snapshot_covercalibrator_getters())
 #else
@@ -8839,7 +8900,7 @@ std::unique_ptr<SnapshotRig> snapshot_rig_jackery_switch() {
 #endif
 #define CONTRACT_SWEEP_SNAPSHOT_ADOPTERS(X) \
     CS3_ZWO(X) CS3_SKYWATCHER(X) CS3_CELESTRON(X) CS3_BISQUE(X) CS3_SYNSCAN(X) CS3_IOPTRON(X) CS3_ONSTEP(X) CS3_GEMINI(X) CS3_QHY(X) CS3_SVBONY_FOCUSER(X) \
-        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X) CS3_PRIMALUCELAB(X) CS3_JACKERY(X) CS3_RAINBOWASTRO(X) CS3_PEGASUSASTRO(X)
+        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X) CS3_PRIMALUCELAB(X) CS3_JACKERY(X) CS3_RAINBOWASTRO(X) CS3_PEGASUSASTRO(X) CS3_ALNITAK(X)
 // clang-format on
 
 // Every getter must answer on the live link first: a getter that throws here is a setup defect of the hook,

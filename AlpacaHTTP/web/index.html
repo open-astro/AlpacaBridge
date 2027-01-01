@@ -166,6 +166,7 @@
                         <option value="bisque">Bisque (Paramount / TheSkyX)</option>
                         -->
                         <option value="allsky">Allsky camera</option>
+                        <option value="alnitak">Alnitak</option>
                         <option value="altair">Altair</option>
                         <option value="astroasis">Astroasis</option>
                         <option value="celestron">Celestron</option>
@@ -208,6 +209,39 @@
                         <option value="synscan">Hand controller (SynScan)</option>
                         <option value="skywatcher">Direct cable (EQMOD)</option>
                     </select>
+                </div>
+
+                <!-- Alnitak protocol flat panels and dust covers (CoverCalibrator) -->
+                <div id="alnitak-config" data-vendor="alnitak" data-device-type="covercalibrator" class="vendor-config" style="display: none;">
+                    <h3>Alnitak Flat Panel (ArduinoFlatBox, Flip-Flat, Flat-Man)</h3>
+                    <p><small>For a flat panel or dust cover that uses the Alnitak serial commands, such as a DIY ArduinoFlatBox.
+                       Not tested yet on a real panel, including Optec's own Flip-Flat and Flat-Man.</small></p>
+                    <p><small>Close the cover before you plug the panel in, restart this computer, restart or update Ara Alpaca, or change
+                       or remove this device. Each of these can restart the board, and an ArduinoFlatBox assumes its cover is
+                       closed whenever it starts, so an open cover would be driven past its end.</small></p>
+
+                    <div class="form-group">
+                        <label for="alnitak-connection-type">Connection Type:</label>
+                        <select id="alnitak-connection-type" name="alnitakConnectionType" data-config-key="connectionType" data-config-save="dom" data-config-blank="default">
+                            <option value="auto" selected>Auto-detect (genuine Arduino boards)</option>
+                            <option value="serial">Serial (USB) - manual port (recommended)</option>
+                        </select>
+                        <small>Auto-detect opens every genuine Arduino serial port, which can restart the board behind it. It does not find
+                           clone boards or Optec products: use a manual port for those.</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="alnitak-panel-index">Panel Index:</label>
+                        <input type="number" id="alnitak-panel-index" name="alnitakPanelIndex" data-config-key="panelIndex" value="0" min="0" data-config-save="manual">
+                        <small>0-based index if several panels are detected. Usually 0.</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="alnitak-port-path">Serial Port:</label>
+                        <input type="text" id="alnitak-port-path" name="alnitakPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="trim" data-config-blank="default" data-needed>
+                        <small>Use the /dev/serial/by-id/... path if there is one, because it stays the same after a replug. Otherwise use
+                           /dev/ttyACM0 or /dev/ttyUSB0.</small>
+                    </div>
                 </div>
 
                 <!-- Deep Sky Dad FP1/FP2 flat panel (CoverCalibrator) -->

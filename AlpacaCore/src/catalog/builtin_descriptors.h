@@ -42,6 +42,8 @@ class SVBSDK;
 
 namespace alpacacore::catalog {
 
+void register_alnitak_schema(DeviceCatalog& catalog);
+void register_alnitak_factory(DeviceCatalog& catalog);
 void register_altair_schema(DeviceCatalog& catalog);
 void register_altair_factory(DeviceCatalog& catalog);
 // The Altair camera factory over `sdk`. register_altair_factory() passes the process-wide SDK; a test passes a fake

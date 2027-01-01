@@ -18,6 +18,18 @@
     ]
   },
   {
+    "vendor": "alnitak",
+    "deviceType": "covercalibrator",
+    "displayName": "Alnitak Flat Panel (ArduinoFlatBox, Flip-Flat, Flat-Man)",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_ALNITAK",
+    "fields": [
+      {"key": "connectionType", "type": "string", "default": "auto", "required": false, "secret": false, "role": "Discriminator"},
+      {"key": "portPath", "type": "string", "default": "", "required": false, "secret": false, "role": "PortPath", "appliesWhen": {"key": "connectionType", "value": "serial"}},
+      {"key": "panelIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"}
+    ]
+  },
+  {
     "vendor": "altair",
     "deviceType": "camera",
     "displayName": "Altair Camera",

@@ -778,6 +778,18 @@ void run_config_roundtrip_table(alpacahttp::Router& router) {
             R"({"connectionType":"serial","portPath":""})", {"config normalized: " + kPortRequired},
             {"Skipping persisted device"});
 #endif
+#ifdef ALPACACORE_ENABLE_ALNITAK
+        // The #380 rule: an unknown connectionType never falls through to the scan, which restarts other boards.
+        pin("connectionType \"carrier-pigeon\" (#380/#353)", "alnitak", "covercalibrator", "CoverCalibrator",
+            R"({"connectionType":"carrier-pigeon","portPath":"/dev/ttyUSB9"})",
+            "Invalid connection type. Use 'auto' or 'serial'.", "{}", true,
+            R"({"connectionType":"carrier-pigeon","portPath":"/dev/ttyUSB9"})",
+            {"has connectionType \"carrier-pigeon\"", "treating it as \"serial\""}, {"Skipping persisted device"});
+        pin("serial with empty portPath registers and warns (#508 item 1)", "alnitak", "covercalibrator",
+            "CoverCalibrator", R"({"connectionType":"serial","portPath":""})", kPortRequired, "{}", true,
+            R"({"connectionType":"serial","portPath":""})", {"config normalized: " + kPortRequired},
+            {"Skipping persisted device"});
+#endif
 #ifdef ALPACACORE_ENABLE_WANDERERASTRO
         for (const auto& [device_type, alpaca_type] :
              {std::pair<std::string, std::string>{"covercalibrator", "CoverCalibrator"},

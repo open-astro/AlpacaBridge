@@ -151,6 +151,7 @@ cmake --build AlpacaHTTP/build --parallel
 | `ALPACACORE_ENABLE_BISQUE` | `OFF` | Bisque/Paramount (TheSkyX) telescope support |
 | `ALPACACORE_ENABLE_WANDERERASTRO` | `OFF` | WandererAstro CoverCalibrator |
 | `ALPACACORE_ENABLE_ASTROASIS` | `OFF` | Astroasis Oasis Focuser |
+| `ALPACACORE_ENABLE_ALNITAK` | `OFF` | Alnitak protocol flat panels and dust covers, such as the ArduinoFlatBox (CoverCalibrator) |
 | `ALPACACORE_ENABLE_DEEPSKYDAD` | `OFF` | Deep Sky Dad FP1/FP2 flat panel (CoverCalibrator) |
 | `ALPACACORE_ENABLE_PEGASUSASTRO` | `OFF` | Pegasus Astro Falcon Rotator v2 |
 | `ALPACACORE_ENABLE_PRIMALUCELAB` | `OFF` | PrimaLuceLab ESATTO / SESTO SENSO 3 focuser, ARCO rotator, ALTO cover motor and GIOTTO flat panel |

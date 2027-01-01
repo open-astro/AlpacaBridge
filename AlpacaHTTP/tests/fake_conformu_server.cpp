@@ -302,6 +302,12 @@ const std::vector<ConformuHost> kHosts = {
      "FakePegasusFalcon (a simulated Falcon Rotator v2 over a pseudo-terminal)",
      [] { return !cu::pegasusastro_falcon().slave_path().empty(); }, driver_of(cu::make_pegasusastro_rotator)},
 #endif
+#ifdef FAKE_CONFORMU_ALNITAK
+    {"alnitak", "covercalibrator", "fake_alnitak_flatpanel.h", alpacacore::DeviceType::CoverCalibrator, "alnitak-fake",
+     "Alnitak Flip-Flat (fake, test only)", "ALPACACORE_ENABLE_ALNITAK",
+     "FakeAlnitakFlatPanel (simulated ArduinoFlatBox firmware over a pseudo-terminal)",
+     [] { return !cu::alnitak_flatpanel().slave_path().empty(); }, driver_of(cu::make_alnitak_flatpanel)},
+#endif
 #ifdef FAKE_CONFORMU_DEEPSKYDAD
     {"deepskydad", "covercalibrator", "fake_deepskydad_flatpanel.h", alpacacore::DeviceType::CoverCalibrator,
      "deepskydad-fake", "Deep Sky Dad FP2 (fake, test only)", "ALPACACORE_ENABLE_DEEPSKYDAD",

@@ -250,6 +250,24 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A flap that stops short is an E
     CHECK(rig.driver->get_cover_state() == CoverState::Closed);
 }
 
+// Falsified by: deepskydad_covercalibrator_driver.cpp cover_state_locked() measuring the start grace on the clock and
+// not on the frame, so the frame of an early poll fails the move while later polls go unanswered.
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - Missed polls after an early frame do not fail the move",
+          "[deepskydad][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.panel.set_jam(true);
+    rig.driver->open_cover();
+    rig.panel.finish_move();
+    rig.tick();
+    rig.panel.set_muted(true);
+    alpacacore::test::tick(rig.clock, std::chrono::seconds(3), std::chrono::seconds(10));  // one missed poll
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    rig.panel.set_muted(false);
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == CoverState::Error);
+}
+
 TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A move past its time limit is an Error",
           "[deepskydad][covercalibrator][fake]") {
     Rig rig;

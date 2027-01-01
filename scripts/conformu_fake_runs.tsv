@@ -69,6 +69,7 @@ ioptron	camera	fake_playerone_sdk.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-
 playerone	switch	fake_playerone_sdk.h	run	6	AlpacaCore/conformu/Player One/Fake/Fake-switch-fake_playerone_sdk-Linux-arm64.txt	-
 gemini	covercalibrator	fake_gemini_flatpanel_rev2.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel_rev2-Linux-arm64.txt	-
 gemini	covercalibrator	fake_gemini_flatpanel_lite.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel_lite-Linux-arm64.txt	-
+alnitak	covercalibrator	fake_alnitak_flatpanel.h	run	6	AlpacaCore/conformu/Alnitak/Fake/Fake-covercalibrator-fake_alnitak_flatpanel-Linux-arm64.txt	-
 deepskydad	covercalibrator	fake_deepskydad_flatpanel.h	run	6	AlpacaCore/conformu/DeepSkyDad/Fake/Fake-covercalibrator-fake_deepskydad_flatpanel-Linux-arm64.txt	-
 pegasusastro	rotator	fake_pegasusastro_falcon.h	pending	6	-	not run yet: the first arm64 ConformU run of FakePegasusFalcon is recorded with the rig run on a Falcon Rotator v2
 primalucelab	focuser	fake_primalucelab.h	pending	6	-	not run yet: the fake rows are added with the driver, and the first arm64 ConformU run of FakePrimaLuceLab is recorded after the rig run on an ESATTO 2" LP with an ARCO 2"
