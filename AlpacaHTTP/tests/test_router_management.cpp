@@ -216,7 +216,10 @@ class ProbeDriver : public alpacacore::AlpacaDriver {
 public:
     ProbeDriver(DeviceType type, int number) : type_(type), number_(number) {}
     int get_device_number() const override { return number_; }
-    std::string get_name() const override { return "Probe"; }
+    std::string get_name() const override {
+        if (auto hook = std::exchange(on_name, nullptr)) hook();
+        return "Probe";
+    }
     DeviceType get_device_type() const override {
         if (type_read_fails) throw std::runtime_error("type read refused");
         return type_;
@@ -284,6 +287,7 @@ public:
     bool state_moves_fail = false;
     std::exception_ptr connect_error;
     mutable std::function<void()> on_connecting;
+    mutable std::function<void()> on_name;  // runs once, at the next name read
     std::vector<std::string> actions;
     std::vector<std::string> commands;
 
@@ -964,6 +968,22 @@ int main() {
               "Connect-error query failed for Probe: connect error refused"}) {
             EXPECT(sink.level_of(line) == LogLevel::Warn);
         }
+    }
+
+    {
+        // case: configureddevices still lists a device removed after the listing began, with no live state (#3371)
+        auto probe = std::make_shared<ProbeDriver>(DeviceType::Focuser, 9713);
+        const Registered registered(probe);
+        // The registry reads the name from its own copy of the device list, before the router looks the device up.
+        probe->on_name = [] { unregister(DeviceType::Focuser, 9713); };
+        alpacahttp::Router router;
+        const auto devices = json_of(route(router, "GET", "/management/v1/configureddevices"))["Value"];
+        const nlohmann::json* listed = nullptr;
+        for (const auto& device : devices) {
+            if (device.value("DeviceNumber", -1) == 9713) listed = &device;
+        }
+        EXPECT(listed != nullptr && listed->value("DeviceName", "") == "Probe");
+        EXPECT(listed != nullptr && !listed->contains("Connected") && !listed->contains("ActiveClients"));
     }
 
     {
