@@ -2020,3 +2020,31 @@ TEST_CASE("WeeWX ObservingConditions Driver - a slow Refresh never overwrites a 
     CHECK(driver->get_link_fault().empty());
     driver->set_connected(false);
 }
+
+// The same the other way round: a poll whose fetch started before a Refresh's and ends after it serves nothing.
+// Falsified by: weewx_observingconditions_driver.cpp commit_snapshot_locked() without its fetch_serial check (the poll
+// puts 10 C back over 20 C).
+TEST_CASE("WeeWX ObservingConditions Driver - a slow poll never overwrites a newer Refresh", "[weewx][issue3371]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    const auto at = [](int c) { return feed_of(R"("outTemp":{"value":)" + std::to_string(c) + R"(,"units":"C"})"); };
+    alpacacore::test::FakeHttpClient fake{[&] { return at(5); }};
+    alpacacore::test::Latch fetching;
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+    const alpacacore::test::ReleaseLatchOnExit release{fetching};
+
+    std::atomic<bool> first{true};
+    fake.set_body_source([&] {
+        if (!first.exchange(false)) return at(20);  // the Refresh's fetch
+        fetching.block();
+        return at(10);
+    });
+    clock.advance(std::chrono::seconds(1));
+    REQUIRE(fetching.wait_entered());
+    driver->refresh();
+    REQUIRE(std::abs(driver->get_temperature() - 20.0) < 1e-6);
+    fetching.release();
+    REQUIRE(clock.wait_for_woken_settled(kRendezvous));  // the poll has ended and waits for its next turn
+    CHECK(std::abs(driver->get_temperature() - 20.0) < 1e-6);
+    driver->set_connected(false);
+}

@@ -55,6 +55,8 @@
     "altair/camera/cameraName": "The server keeps the learned name on a same-serial edit.",
     "playerone/switch/cameraIndex": "Set by the thermal camera picker (playerOneThermalPicker), not a named input.",
     "playerone/switch/serialNumber": "Set by the thermal camera picker (playerOneThermalPicker), not a named input.",
+    "playerone/camera/cameraName": "The server keeps the learned name on a same-serial edit.",
+    "ioptron/camera/cameraName": "The server keeps the learned name on a same-serial edit.",
     "gemini/switch/switchType": "One model; the server reads the catalog default.",
     "wandererastro/switch/switchType": "One model; the server reads the catalog default."
   }

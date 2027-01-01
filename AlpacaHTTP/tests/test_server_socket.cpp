@@ -25,6 +25,7 @@
 #include <alpacahttp/server.h>
 #include <alpacahttp/util/logging_adapter.h>
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -454,12 +455,15 @@ bool peer_closed(int fd, int ms) {
 // management callback or a listener never sleeps or polls.
 class LogWaiter {
 public:
-    LogWaiter() {
+    // `on_line`, when given, sees each line first, on the thread that logs it, and may block there. The log sink's lock
+    // is held meanwhile, so every other thread that logs waits too.
+    explicit LogWaiter(std::function<void(std::string_view)> on_line = {}) : on_line_(std::move(on_line)) {
         alpacahttp::Config logging_config;
         logging_config.set_log_level(alpacahttp::LogLevel::INFO);
         alpacahttp::util::init_logging(logging_config);
         alpacahttp::util::set_external_log_sink(
             [this](alpacacore::logging::LogLevel, std::string_view, std::string_view message) {
+                if (on_line_) on_line_(message);
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     lines_.emplace_back(message);
@@ -508,6 +512,7 @@ private:
         }));
     }
 
+    const std::function<void(std::string_view)> on_line_;
     std::mutex mutex_;
     std::condition_variable cv_;
     std::vector<std::string> lines_;
@@ -4159,6 +4164,63 @@ int main() {
         EXPECT(logs.count("worker threads for concurrent request handling") == 0);
         EXPECT(!early_server.is_running());
         EXPECT(connect_local(early_port) < 0);
+    }
+
+    for (const bool has_pipe : {true, false}) {
+        // case: a start that ends after stop() has closed its listener closes no descriptor again (#3371)
+        Watchdog watchdog(std::chrono::seconds(20), "stop closes the listener before the start ends");
+        Gate in_listen;
+        Gate release_listen;
+        Gate stop_closed_listener;
+        std::atomic<alpacahttp::Server*> starting{nullptr};
+        std::atomic<int> listener{-1};
+        LogWaiter logs([&](std::string_view line) {
+            // stop() is past its running_ check: let the start publish its listener before stop() takes it.
+            if (line.find("Stopping HTTP server...") != std::string_view::npos) {
+                release_listen.open();
+                EXPECT(wait_for_bound_port(*starting.load(), 10000) != 0);
+            }
+            // The start has published its listener, and goes on once stop() has closed it.
+            if (line.find("Server listening on port ") != std::string_view::npos) EXPECT(stop_closed_listener.wait());
+        });
+        alpacahttp::Server::SystemCalls calls;
+        if (!has_pipe) {
+            calls.pipe = [](int*) {
+                errno = EMFILE;
+                return -1;
+            };
+        }
+        calls.listen = [&](int fd, int backlog) {
+            listener = fd;
+            in_listen.open();
+            EXPECT(release_listen.wait());
+            return ::listen(fd, backlog);
+        };
+        alpacahttp::Server late_server(lifecycle_config("TestServerStopTakesListener"), calls);
+        starting = &late_server;
+        late_server.start_async();
+        EXPECT(in_listen.wait());
+        const int null_fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+        EXPECT(null_fd >= 0);
+        {
+            alpacahttp::detail::ScopedJoinHooksForTest hooks(
+                [&](std::thread& t, const char* context) {
+                    if (std::strcmp(context, "join_server_thread") == 0) {
+                        // Another part of the process gets the number that stop() has just closed.
+                        EXPECT(::fcntl(listener.load(), F_GETFD) == -1);
+                        EXPECT(::dup2(null_fd, listener.load()) == listener.load());
+                        stop_closed_listener.open();
+                    }
+                    t.join();
+                },
+                [](std::thread& t, const char*) { t.detach(); });
+            late_server.stop();
+        }
+        EXPECT(::fcntl(listener.load(), F_GETFD) != -1);  // the start did not close it
+        EXPECT(logs.count("worker threads for concurrent request handling") == 0);
+        EXPECT(!late_server.is_running());
+        ::close(listener.load());
+        ::close(null_fd);
     }
 
     {

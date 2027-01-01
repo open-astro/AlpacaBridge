@@ -1620,6 +1620,7 @@ private:
             // False when a stop or the watchdog landed since the check: the frame is dropped, and the geometry just
             // applied is sensor fact and stays.
             (void)c.image_ready(std::make_shared<const ImageArray>(std::move(image)), exposed);
+            seams_.frame_published();  // test seam: the body returns after this
         } catch (const std::exception& e) {
             if (stopped(c)) {
                 return;  // a stop in progress is not a failure (the abort's own close may raise, #1064)

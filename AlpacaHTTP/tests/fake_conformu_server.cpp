@@ -435,7 +435,7 @@ const std::vector<ConformuHost> kHosts = {
      "Player One camera (fake SDK, test only)", "ALPACACORE_ENABLE_PLAYERONE",
      "FakePlayerOneSDK (simulated Player One camera SDK, in process)", [] { return true; },
      driver_of(cu::make_playerone_camera)},
-    // The iCAM is built by the Player One driver under the Player One option (register_ioptron_icam_factory()).
+    // The iCAM is built by the Player One driver under the Player One option (register_playerone_camera_factories()).
     {"ioptron", "camera", "fake_playerone_sdk.h", alpacacore::DeviceType::Camera, "ioptron-fake",
      "iOptron iCAM (fake Player One SDK, test only)", "ALPACACORE_ENABLE_PLAYERONE",
      "FakePlayerOneSDK (simulated iOptron iCAM178M on the Player One camera SDK, in process)", [] { return true; },

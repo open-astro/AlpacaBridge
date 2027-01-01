@@ -2969,6 +2969,46 @@ TEST_CASE("Remote Alpaca Telescope Disconnect - a write checked before it writes
     CHECK(t.get_site_latitude() == 51.5);  // what the Connect read
 }
 
+// A rate write that waited behind another command while the link was lost, and runs while the next Connect has no frame
+// yet: the re-anchor finds no frame, and the write is refused.
+// Falsified by: remotealpaca_telescope_driver.cpp reanchor_offset_model() reading the frame with `state.read().value()`
+// instead of checking it (the caller gets a bad optional access, not NotConnected).
+TEST_CASE("Remote Alpaca Telescope Connect - a rate write from before it finds no frame and is refused",
+          "[remotealpaca][telescope][unit][issue3371]") {
+    alpacacore::test::Latch first_held;
+    alpacacore::test::Latch waiting;
+    std::atomic<bool> a_held{false};
+    std::atomic<int> code{0};
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    remote::seams_for_testing(t).command.set([&] {
+        if (!a_held.exchange(true)) first_held.block();
+    });
+    remote::seams_for_testing(t).command_waiting.set([&] { waiting.block(); });
+    std::thread a([&] { t.set_tracking(true); });  // holds the command order
+    CHECK(first_held.wait_entered());
+    std::thread b([&] { code = alpacacore::test::worker_code_of([&] { t.set_right_ascension_rate(0.6); }); });
+    CHECK(waiting.wait_entered());  // checked while connected, waits for the order
+    first_held.release();
+    a.join();
+    rig.http.refuse_next(1);
+    rig.clock.advance(std::chrono::seconds(1));
+    CHECK(alpacacore::test::wait_until([&] { return !t.get_connected(); }, kRendezvous));
+
+    rig.http.stall("/interfaceversion");  // the Connect's first call, after it dropped the old frame
+    std::thread connector([&] { (void)alpacacore::test::worker_code_of([&] { t.set_connected(true); }); });
+    CHECK(alpacacore::test::wait_until([&] { return rig.http.stalled() == 1; }, kRendezvous));
+    waiting.release();
+    b.join();
+    rig.http.release_stall();
+    connector.join();
+    CHECK(code.load() == AlpacaError::NotConnected);
+    const auto puts = rig.puts_from(0);
+    CHECK(std::count(puts.begin(), puts.end(), "rightascensionrate") == 0);
+    CHECK(t.get_connected());
+}
+
 // The other axis's move is this server's too: the whole mount's Slewing reads as stopped for the axis being verified.
 TEST_CASE("Remote Alpaca Telescope MoveAxis - one axis's cap stops that axis only and verifies while the other moves",
           "[remotealpaca][telescope][goto-safety]") {

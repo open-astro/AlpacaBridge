@@ -2410,7 +2410,7 @@ TEST_CASE("Player One Camera Driver - a failed capability probe connects a camer
     driver->set_connected(false);
 }
 
-// The post-init identity refresh and the format, bin and ROI writes are best effort: a std::exception from any of
+// With no serial the identity refresh and the format, bin and ROI writes are best effort: a std::exception from any of
 // them is logged and the connect reads back the full frame. The three readbacks also survive a non-standard
 // exception.
 TEST_CASE("Player One Camera Driver - connect survives failed optional SDK writes and readbacks",
@@ -2418,6 +2418,7 @@ TEST_CASE("Player One Camera Driver - connect survives failed optional SDK write
     for (const bool non_standard : {false, true}) {
         CAPTURE(non_standard);
         FakePlayerOneSDK sdk;
+        sdk.set_serial("");
         std::atomic<bool> connecting{true};
         sdk.before_call = [&, non_standard](const std::string& call) {
             if (!connecting.load()) return;

@@ -117,10 +117,10 @@ jobs:
             shard: camera-2
             option: SVBONY
             packages: ""
-            ranges: "svbony_camera_driver.cpp:1201-999999 svbony_catalog.cpp svbony_schema.cpp svbony_sdk_wrapper.cpp svbony_fields.h"
+            ranges: "svbony_camera_driver.cpp:1201-999999 svbony_catalog.cpp svbony_schema.cpp svbony_sdk_wrapper.cpp svbony_fields.h svbony_identity_text.h svbony_camera_binding.h"
             mutant_timeout_ms: 190000
             minutes: 330
-          # Celestron (#3672) uses 31 rows of 16 workers and eight of 8 workers, each worker with a 768 MiB limit.
+          # Celestron (#3672) uses 32 rows of 16 workers and eight of 8 workers, each worker with a 768 MiB limit.
           # Run 51933180844: part-3, part-5a, part-6, part-8, part-11 and part-16 passed the 360-minute limit with 2 to 7 mutants left; two shards each.
           # Run 52025148641: part-18 passed the limit with 2 of 376 mutants left; part-19b and part-20 took 317 and 336 minutes; two shards each.
           # The ranges account for measured arm64 run times and a timeout starting last.
@@ -271,7 +271,7 @@ jobs:
             shard: part-8b
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:1-572"
+            ranges: "celestron_cgx_telescope_driver.cpp:1-576"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -282,7 +282,7 @@ jobs:
             shard: part-9a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:573-1049"
+            ranges: "celestron_cgx_telescope_driver.cpp:577-1096"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -292,7 +292,7 @@ jobs:
             shard: part-9b
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:1050-1316"
+            ranges: "celestron_cgx_telescope_driver.cpp:1097-1374"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -302,7 +302,7 @@ jobs:
             shard: part-10
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:1317-1720"
+            ranges: "celestron_cgx_telescope_driver.cpp:1375-1780"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -312,17 +312,28 @@ jobs:
             shard: part-11a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:1721-2022"
+            ranges: "celestron_cgx_telescope_driver.cpp:1781-2086"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1800000
+            minutes: 360
+          # #4323 (MoveAxis) made these lines 384 instead of 194; part-11c takes the second half.
+          - vendor: celestron
+            shard: part-11b
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_telescope_driver.cpp:2087-2270"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
             mutant_timeout_ms: 1800000
             minutes: 360
           - vendor: celestron
-            shard: part-11b
+            shard: part-11c
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:2023-2216"
+            ranges: "celestron_cgx_telescope_driver.cpp:2271-2470"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -333,7 +344,7 @@ jobs:
             shard: part-12a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:2217-2430"
+            ranges: "celestron_cgx_telescope_driver.cpp:2471-2699"
             workers: 8
             memory_max: 768M
             libstdcxx_assertions: true
@@ -343,7 +354,7 @@ jobs:
             shard: part-12b
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:2431-2605"
+            ranges: "celestron_cgx_telescope_driver.cpp:2700-2875"
             workers: 8
             memory_max: 768M
             libstdcxx_assertions: true
@@ -354,7 +365,7 @@ jobs:
             shard: part-13a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:2606-2899"
+            ranges: "celestron_cgx_telescope_driver.cpp:2876-3168"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -364,7 +375,7 @@ jobs:
             shard: part-13b
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:2900-3124"
+            ranges: "celestron_cgx_telescope_driver.cpp:3169-3365"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -375,7 +386,7 @@ jobs:
             shard: part-14a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:3125-999999 celestron_cgx_protocol_wrapper.cpp:1-236"
+            ranges: "celestron_cgx_telescope_driver.cpp:3366-999999 celestron_cgx_protocol_wrapper.cpp:1-236"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -685,7 +696,7 @@ jobs:
             minutes: 350
           - vendor: playerone
             shard: devices
-            scope: 'vendors/playerone/playerone_(filterwheel_driver|switch_driver|catalog|schema|fields)[.](cpp|h)$'
+            scope: 'vendors/playerone/(playerone_(filterwheel_driver|switch_driver|catalog|schema|fields|camera_binding)|camera_identity_text)[.](cpp|h)$'
             option: PLAYERONE
             packages: ""
             mutant_timeout_ms: 156600
@@ -1063,7 +1074,7 @@ jobs:
             minutes: 90
           - vendor: ioptron
             shard: catalog
-            scope: 'vendors/ioptron/ioptron_(catalog|schema|fields|camera_fields)[.](cpp|h)$'
+            scope: 'vendors/ioptron/ioptron_(catalog|schema|fields)[.](cpp|h)$'
             option: IOPTRON
             packages: ""
             libstdcxx_assertions: true

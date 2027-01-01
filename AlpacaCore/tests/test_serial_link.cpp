@@ -26,11 +26,13 @@
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -914,6 +916,51 @@ TEST_CASE("Serial link - a node stat that fails for another reason latches nothi
     });
     CHECK(link.note_unplugged());  // the same check reporting the node gone does latch
     CHECK(link.fault() == alpacacore::util::serial_link_unplugged_text());
+}
+
+namespace {
+
+// Installed as the node stat(): runs `step` once, on the thread that checks the node, then reports the node gone.
+std::function<void()> g_3371_stat_step;
+int step_then_gone_stat(const char*, struct stat*) {
+    if (auto step = std::exchange(g_3371_stat_step, nullptr)) step();
+    errno = ENOENT;
+    return -1;
+}
+
+}  // namespace
+
+// The node check runs without the fault lock, so a Disconnect or another getter can end the link in between.
+// Falsified by: serial_link.h note_unplugged() without its last `node_watch_ != watch || lost_` check (the closed link
+// becomes lost, and the loss that another call latched is reported twice).
+TEST_CASE("Serial link - a node check that a close or another check overtakes latches nothing",
+          "[serial][serial_link][issue3371]") {
+    using alpacacore::util::node_stat_syscall_for_testing;
+    alpacacore::test::PtyPair pty("link-node-overtaken");
+    auto link = SerialLink::open(pty.slave_path(), SerialClaimKind::Link, "Gemini flat panel", raw_9600);
+    REQUIRE(link);
+    struct RestoreStat {
+        alpacacore::util::NodeStatFn previous = node_stat_syscall_for_testing().exchange(step_then_gone_stat);
+        ~RestoreStat() {
+            node_stat_syscall_for_testing().store(previous);
+            g_3371_stat_step = nullptr;
+        }
+    } const restore;
+
+    SECTION("a close") {
+        g_3371_stat_step = [&] { link.close(); };
+        CHECK_FALSE(link.note_unplugged());
+        CHECK_FALSE(link.lost());
+        CHECK(link.fault().empty());
+    }
+    SECTION("another check") {
+        bool first = false;
+        g_3371_stat_step = [&] { first = link.note_unplugged(); };
+        CHECK_FALSE(link.note_unplugged());  // the other call set the latch, and only one may report it
+        CHECK(first);
+        CHECK(link.lost());
+        CHECK(link.fault() == alpacacore::util::serial_link_unplugged_text());
+    }
 }
 
 // Falsified by: serial_link.h take_verdict() not moving fault_unplugged_ (a lost link moved into the wrapper's member

@@ -34,6 +34,7 @@
 #include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/error_handling.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -138,33 +139,64 @@ int main() {
         }
         for (const auto& view : catalog.describe()) {
             if (view.key.type != alpacacore::DeviceType::Camera) continue;
-            for (const auto& field : view.fields) {
-                if (!field.repair_saved || std::string_view(field.key) != "serialNumber") continue;
-                const nlohmann::json minimal = {{"deviceType", "camera"}, {"deviceNumber", 17}};
-                const nlohmann::json damaged = {
-                    {"vendor", view.key.vendor}, {"deviceType", "camera"}, {"serialNumber", "bad\nserial"}};
-                nlohmann::json repair = {{"vendor", view.key.vendor}, {"deviceType", "camera"}};
+            const auto declares = [&](std::string_view key) {
+                return std::ranges::any_of(view.fields, [&](const auto& field) { return field.key == key; });
+            };
+            if (!declares("serialNumber") || !declares("cameraIndex")) continue;
+            const nlohmann::json minimal = {{"deviceType", "camera"}, {"deviceNumber", 17}};
+            const nlohmann::json damaged = {
+                {"vendor", view.key.vendor}, {"deviceType", "camera"}, {"serialNumber", "bad\nserial"}};
+            nlohmann::json repair = {{"vendor", view.key.vendor}, {"deviceType", "camera"}};
+            try {
+                cj::prepare_edit(catalog, minimal, &damaged, repair);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            repair["cameraIndex"] = 0;
+            cj::prepare_edit(catalog, minimal, &damaged, repair);
+            auto pinned = damaged;
+            pinned["serialNumber"] = "SN17";
+            cj::prepare_edit(catalog, pinned, &pinned, repair);
+            repair.erase("cameraIndex");
+            for (const auto& replaces : {minimal, pinned}) {
                 try {
-                    cj::prepare_edit(catalog, minimal, &damaged, repair);
+                    cj::prepare_edit(catalog, replaces, &pinned, repair);
                     EXPECT(false);
                 } catch (const AlpacaException& error) {
                     EXPECT(error.error_code() == AlpacaError::InvalidValue);
                 }
-                repair["cameraIndex"] = 0;
-                cj::prepare_edit(catalog, minimal, &damaged, repair);
-                auto pinned = damaged;
-                pinned["serialNumber"] = "SN17";
-                cj::prepare_edit(catalog, pinned, &pinned, repair);
-                repair.erase("cameraIndex");
-                for (const auto& replaces : {minimal, pinned}) {
-                    try {
-                        cj::prepare_edit(catalog, replaces, &pinned, repair);
-                        EXPECT(false);
-                    } catch (const AlpacaException& error) {
-                        EXPECT(error.error_code() == AlpacaError::InvalidValue);
-                    }
-                }
             }
+        }
+        for (const auto* vendor : {"playerone", "ioptron"}) {
+            const nlohmann::json pin = {{"vendor", vendor}, {"deviceType", "camera"}, {"serialNumber", "SN17"}};
+            const auto* other = std::string_view(vendor) == "playerone" ? "ioptron" : "playerone";
+            nlohmann::json change = {{"vendor", other}, {"deviceType", "camera"}};
+            try {
+                cj::prepare_edit(catalog, pin, &pin, change);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            auto inherited = pin;
+            inherited["vendor"] = "gphoto";
+            try {
+                cj::prepare_edit(catalog, pin, &pin, inherited);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            auto missing = pin;
+            missing.erase("serialNumber");
+            missing["cameraIndex"] = -1;
+            try {
+                cj::prepare_edit(catalog, missing, &missing, change);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            change["cameraIndex"] = 0;
+            cj::prepare_edit(catalog, pin, &pin, change);
         }
         for (const auto* vendor : {"qhy", "zwo"}) {
             expected["vendor"] = vendor;
@@ -202,7 +234,7 @@ int main() {
             candidate.erase("cameraIndex");
             candidate["serialNumber"] = "replacement";
             cj::prepare_edit(catalog, expected, &saved, candidate);
-            candidate = {{"vendor", "qhy"}, {"deviceType", "camera"}};
+            candidate = {{"vendor", "qhy"}, {"deviceType", "camera"}, {"cameraId", "QHY-17"}};
             cj::prepare_edit(catalog, expected, &saved, candidate);
             candidate = expected;
             candidate["cameraIndex"] = 1;
