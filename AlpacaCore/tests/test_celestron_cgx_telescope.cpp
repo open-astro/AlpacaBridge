@@ -3297,6 +3297,9 @@ TEST_CASE("Celestron CGX USB Telescope Driver - keeps Slewing true through the c
     REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(2)));
     CHECK(driver->get_tracking());
     CHECK(driver->get_slewing());
+    // The slew itself is over once the mount has landed. The body that waits out the settle still refuses a site write.
+    require_alpaca_error([&] { driver->set_site_latitude(-30.0); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->set_site_longitude(120.0); }, alpacacore::AlpacaError::InvalidOperation);
     SECTION("settle expires") {
         clock.advance(std::chrono::seconds(10));
         REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(2)));
