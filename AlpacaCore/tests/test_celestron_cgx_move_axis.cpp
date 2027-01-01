@@ -380,6 +380,198 @@ TEST_CASE("Celestron CGX MoveAxis - a start whose answer is lost still counts as
     driver->set_connected(false);
 }
 
+TEST_CASE("Celestron CGX MoveAxis - an unknown motor model or a faulted link refuses before any other check",
+          "[celestron][cgx][telescope][moveaxis][mutation]") {
+    FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    mount.set_auto_complete_motions(true);
+    std::string expected;
+    int code = 0;
+    SECTION("unknown motor model") {
+        mount.set_motor_identity(0x10, {7, 17, 0, 25}, {0x17, 0x89});
+        mount.set_motor_identity(0x11, {7, 17, 0, 25}, {0x17, 0x88});
+        expected = "unknown model";
+        code = AlpacaError::InvalidOperation;
+    }
+    SECTION("faulted link") {
+        expected = "communications compromised";
+        code = AlpacaError::DriverException;
+    }
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount));
+    driver->set_connected(true);  // Not homed: a later check would ask for FindHome instead.
+    if (code == AlpacaError::DriverException) {
+        mount.set_muted(true);
+        REQUIRE(error_code_of([&] { driver->set_tracking(false); }) == AlpacaError::DriverException);
+        mount.set_muted(false);
+    }
+    const auto sent = mount.count_command(0x10, 0x07);
+    std::string message;
+    CHECK(error_code_of([&] { driver->move_axis(0, 1.0); }, &message) == code);
+    CAPTURE(message);
+    CHECK(message.find(expected) != std::string::npos);
+    CHECK(mount.count_command(0x10, 0x07) == sent);
+}
+
+TEST_CASE("Celestron CGX MoveAxis - during AbortSlew neither a stop of one axis nor the time limit sends anything",
+          "[celestron][cgx][telescope][moveaxis][mutation]") {
+    alpacacore::test::Latch latch;
+    FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount), clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    alpacacore::test::ReleaseLatchOnExit release{latch};
+    connect_and_home(mount, *driver);
+    driver->move_axis(0, 2.0);
+    driver->move_axis(1, 2.0);
+    REQUIRE(clock.wait_for_waiters(2, 5s));  // both limits' bodies wait out their windows
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_spawn.set(
+        alpacacore::test::spawn_held_by(latch));
+    driver->abort_slew();
+    REQUIRE(latch.wait_entered());
+    const auto stops = mount.count_command(0x10, 0x06);
+    const auto dec_stops = mount.count_command(0x11, 0x06);
+    SECTION("a stop of one axis") { driver->move_axis(0, 0.0); }
+    SECTION("the time limit") {
+        clock.advance(61s);
+        CHECK(clock.wait_for_woken_settled(5s));
+    }
+    CHECK(mount.count_command(0x10, 0x06) == stops);
+    CHECK(mount.count_command(0x11, 0x06) == dec_stops);
+    latch.release();
+    REQUIRE(alpacacore::test::step_until(clock, [&] { return !driver->get_slewing(); },
+                                         {.step = 20ms, .limit = 10s, .rendezvous = 5s}));
+    CHECK(mount.last_rate_command(0x10) == kStopped);
+    CHECK(mount.last_rate_command(0x11) == kStopped);
+}
+
+TEST_CASE("Celestron CGX MoveAxis - the time limit of an ended or replaced move touches nothing",
+          "[celestron][cgx][telescope][moveaxis][mutation]") {
+    FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount), clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    connect_and_home(mount, *driver);
+    const auto slewing_fails = [&] {
+        return error_code_of([&] { static_cast<void>(driver->get_slewing()); }) == AlpacaError::DriverException;
+    };
+    const auto run_out = [&] {
+        clock.advance(59s);
+        REQUIRE(wait_until(
+            [&] {
+                clock.advance(10ms);
+                return slewing_fails();
+            },
+            20s));
+    };
+    SECTION("a move on the other axis stopped by the client") {
+        driver->move_axis(0, 2.0);
+        driver->move_axis(1, 2.0);
+        driver->move_axis(0, 0.0);
+        const auto reads = mount.count_command(0x10, 0x01);
+        run_out();  // the Dec move's own limit
+        CHECK(mount.count_command(0x10, 0x01) == reads);
+        CHECK(mount.last_rate_command(0x11) == kStopped);
+    }
+    SECTION("the only move, stopped by the client") {
+        driver->move_axis(0, 2.0);
+        driver->move_axis(0, 0.0);
+        REQUIRE(alpacacore::test::step_until(clock, [&] { return !driver->get_slewing(); },
+                                             {.step = 20ms, .limit = 10s, .rendezvous = 5s}));
+        const auto reads = mount.count_command(0x10, 0x01);
+        clock.advance(61s);
+        for (int i = 0; i < 20; ++i) {
+            CHECK(clock.wait_for_woken_settled(5s));
+            clock.advance(100ms);
+        }
+        CHECK(mount.count_command(0x10, 0x01) == reads);
+        CHECK_FALSE(driver->get_slewing());
+    }
+    SECTION("a FindHome after the limit stopped the last move clears its error") {
+        driver->move_axis(0, 2.0);
+        run_out();
+        driver->find_home();
+        CHECK_NOTHROW(driver->get_slewing());
+    }
+    SECTION("a renewal that takes the axis as the old limit runs out") {
+        driver->move_axis(0, 2.0);
+        REQUIRE(clock.wait_for_waiters(1, 5s));  // the limit's body waits out its window
+        auto& read = alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).coordinate_read;
+        read.set([&] {
+            clock.advance(61s);
+            // The old limit's body now waits for the start lock that this move holds.
+            CHECK_FALSE(clock.wait_for_woken_settled(200ms));
+        });
+        driver->move_axis(0, -3.0);
+        read.set(nullptr);
+        const Payload renewed{0x06, 0xa8, 0xc0};
+        CHECK(mount.last_rate_command(0x10) == renewed);
+        CHECK(driver->get_slewing());
+    }
+    SECTION("a new move after the limit stopped the last one clears its error") {
+        driver->move_axis(0, 2.0);
+        run_out();
+        driver->move_axis(1, 1.0);
+        CHECK(driver->get_slewing());
+    }
+    SECTION("a guide pulse after the limit stopped the move is accepted") {
+        driver->set_tracking(true);
+        driver->move_axis(0, 2.0);
+        run_out();
+        REQUIRE(wait_until([&] { return mount.last_rate_command(0x10) == kSidereal; }));
+        driver->move_axis(0, 0.0);
+        const auto pulses = mount.count_command(0x10, 0x26);
+        CHECK_NOTHROW(driver->pulse_guide(2, 100));
+        CHECK(mount.count_command(0x10, 0x26) == pulses + 1);
+    }
+}
+
+TEST_CASE("Celestron CGX MoveAxis - the time limit's stop is verified on the encoder of the axis that moved",
+          "[celestron][cgx][telescope][moveaxis][mutation]") {
+    FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, jog_info(mount), clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    connect_and_home(mount, *driver);
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    const auto address = static_cast<std::uint8_t>(axis == 0 ? 0x10 : 0x11);
+    int stops_wanted = 0;
+    std::uint32_t step = 0;
+    std::string expected;
+    SECTION("an axis that runs on fails the stop") {
+        step = 1000;  // 77 arcsec a request
+        stops_wanted = alpacacore::util::kStopResendRounds;
+        expected = "the stop failed";
+    }
+    SECTION("an encoder that moves by ten counts a request counts as still") {
+        step = 10;  // 0.8 arcsec a request
+        stops_wanted = 1;
+        expected = "the driver stopped it";
+    }
+    driver->move_axis(axis, 2.0);
+    const auto stops = mount.count_command(address, 0x06);
+    mount.set_before_request([&mount, address, step, position = std::uint32_t{0x100000}]() mutable {
+        position += step;
+        mount.set_physical_position(address, position);
+    });
+    clock.advance(59s);
+    std::string message;
+    REQUIRE(wait_until(
+        [&] {
+            clock.advance(10ms);
+            return error_code_of([&] { static_cast<void>(driver->get_slewing()); }, &message) ==
+                   AlpacaError::DriverException;
+        },
+        20s));
+    mount.set_before_request(nullptr);  // the axis stands still for the cleanup's stop
+    CAPTURE(message);
+    CHECK(message.find(expected) != std::string::npos);
+    CHECK(mount.count_command(address, 0x06) == stops + stops_wanted);
+}
+
 // The native driver needs a home reference before a jog. Its AUX bridge models encoder angles, not the
 // equatorial targets of the NexStar sequence, so run the motor-rate scenarios on that bridge directly.
 namespace alpacacore::test {
