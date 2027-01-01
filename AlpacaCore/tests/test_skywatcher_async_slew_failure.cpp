@@ -1178,23 +1178,33 @@ TEST_CASE("SkyWatcher async - an AbortSlew whose status reads fail is not confir
     auto driver = connected_driver(mount, clock);
     driver->move_axis(1, 1.0);
     REQUIRE(mount.axis_running(2));
-    // Paused, the poll reads nothing, so the check's own reads are the only ones. Only RA's status reply fails, once
-    // per poll, and the position reads between succeed, so the link latch (three failed exchanges in a row) is not
-    // reached.
+    // Paused, the poll reads nothing, so the check's own reads are the only ones. Only RA's status replies fail, and
+    // the position reads between succeed, so the link latch (three failed exchanges in a row) is not reached. They fail
+    // until the check has ended: on a busy host a reply can come after the wrapper's timeout, and the read that is then
+    // sent again must fail too.
     sw::set_status_poll_paused_for_testing(*driver, true);
-    const int stops_before = mount.stop_count(2);
+    std::atomic<int> resends{0};
+    const alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn,
+                                            [&](alpacacore::logging::LogLevel, std::string_view text) {
+                                                if (text.find("sending the stop again") != std::string_view::npos) {
+                                                    ++resends;
+                                                }
+                                            });
+    const alpacacore::test::MotionWorker check;
+    sw::set_abort_verify_spawn_for_testing(*driver, check.spawn());
     driver->abort_slew();
+    mount.fail_status_replies(1, 1000000);  // the clock stands still, so the check has not read a status yet
     REQUIRE_FALSE(mount.axis_running(2));
+    // The check by its thread: the cancelled cap of the MoveAxis can still be on the clock too.
+    REQUIRE(check.parked(clock));
     std::string message;
-    for (int poll = 0; poll < 20 && read_slewing(*driver, &message) != SlewingRead::Threw; ++poll) {
-        mount.fail_status_replies(1, 1);
-        REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // the paused poll and the check
-        clock.advance(std::chrono::milliseconds(250));
-        REQUIRE(clock.wait_for_woken_settled(kRendezvous));
-    }
-    REQUIRE(read_slewing(*driver, &message) == SlewingRead::Threw);
+    REQUIRE(alpacacore::test::advance_verify_until(
+        clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; }, std::chrono::seconds(5)));
     CHECK(message == alpacacore::util::kStopNotVerifiedText);
-    CHECK(mount.stop_count(2) - stops_before == alpacacore::util::kStopResendRounds);
+    // The driver's own stops, AbortSlew's first one and the resends: the mount also counts a stop that the wrapper
+    // sent twice after a late reply.
+    CHECK(1 + resends.load() == alpacacore::util::kStopResendRounds);
+    mount.fail_status_replies(1, 0);
     sw::set_status_poll_paused_for_testing(*driver, false);
     // Owed: Dec found running at the next connect is stopped, which a connect with no link-loss stamp otherwise
     // leaves alone.
