@@ -16,7 +16,7 @@ AlpacaBridge turns a single-board computer into a control server for your entire
 
 Flash it. Plug in your gear. Image from anywhere on your network with N.I.N.A., APT, CCDciel, Sequence Generator Pro, SharpCap, or [Ara](https://www.openastro.net).
 
-#### [7.0.0] - 2026-12-28 &middot; [Changelog](CHANGELOG.md)
+#### [7.0.1~beta1] - 2027-01-01 &middot; [Changelog](CHANGELOG.md)
 
 ## Why AlpacaBridge
 
