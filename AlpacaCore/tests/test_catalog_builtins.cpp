@@ -563,7 +563,9 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SVBONY camer
     CHECK(v->display_name.substr(0, 7) == "SVBONY ");
     CHECK(v->build_option == "ALPACACORE_ENABLE_SVBONY");
     CHECK_FALSE(v->available);
-    REQUIRE(v->fields.size() == 1);
+    REQUIRE(v->fields.size() == 3);
+    CHECK(find_field(v->fields, "serialNumber") != nullptr);
+    CHECK(find_field(v->fields, "cameraName") != nullptr);
     const FieldRef& index = v->fields[0];
     CHECK(std::string_view(index.key) == "cameraIndex");
     CHECK(index.kind == FieldRef::Kind::Int);
@@ -587,6 +589,19 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SVBONY camer
     DeviceConfig edge;
     edge.set("cameraIndex", std::int64_t{std::numeric_limits<int>::max()});
     CHECK_FALSE(catalog.normalize(kSvbonyKey, edge, Source::Api).rejection.has_value());
+
+    for (const auto* field : {"serialNumber", "cameraName"}) {
+        DeviceConfig invalid;
+        invalid.set(field, std::string(32, 'A'));
+        CHECK_FALSE(catalog.normalize(kSvbonyKey, invalid, Source::Api).rejection);
+        for (const auto& value : {std::string(33, 'A'), std::string("control\n")}) {
+            invalid.set(field, value);
+            CHECK(catalog.normalize(kSvbonyKey, invalid, Source::Api).rejection);
+            const auto stored = catalog.normalize(kSvbonyKey, invalid, Source::Persisted);
+            CHECK_FALSE(stored.warnings.empty());
+            CHECK(stored.config.has(field) == (std::string_view(field) == "serialNumber"));
+        }
+    }
 
     // Sanitize keeps cameraIndex and drops undeclared keys (cameraId).
     DeviceConfig all;
@@ -755,6 +770,7 @@ TEST_CASE("Builtin catalog - Player One index range refuses values the int cast 
         std::int64_t lowest;
     };
     const Target targets[]{{kPlayerOneCameraKey, "cameraIndex", 0},
+                           {{"ioptron", DeviceType::Camera}, "cameraIndex", 0},
                            {kPlayerOneSwitchKey, "cameraIndex", -1},
                            {kPlayerOneWheelKey, "filterwheelIndex", 0}};
     for (const auto& [key, field, lowest] : targets) {
@@ -765,10 +781,10 @@ TEST_CASE("Builtin catalog - Player One index range refuses values the int cast 
             const auto result = catalog.normalize(key, config, Source::Api);
             REQUIRE(result.rejection.has_value());
             CHECK(result.rejection->find(field) != std::string::npos);
-            // A saved out-of-range value is dropped (the default, index 0, applies), never refused.
+            // A camera must never learn the serial of camera zero from an invalid saved index.
             const auto persisted = catalog.normalize(key, config, Source::Persisted);
             CHECK_FALSE(persisted.rejection.has_value());
-            CHECK_FALSE(persisted.config.has(field));
+            CHECK(persisted.config.has(field) == (key.type == DeviceType::Camera));
             CHECK_FALSE(persisted.warnings.empty());
         }
         for (const std::int64_t good : {lowest, std::int64_t{0}, std::int64_t{std::numeric_limits<int>::max()}}) {
@@ -842,7 +858,9 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the Player One d
     }
 
     const DescriptorView* camera = find_view(views, kPlayerOneCameraKey);
-    REQUIRE(camera->fields.size() == 1);
+    REQUIRE(camera->fields.size() == 3);
+    CHECK(std::string_view(camera->fields[1].key) == "serialNumber");
+    CHECK(std::string_view(camera->fields[2].key) == "cameraName");
     check_index_field(camera->fields[0], "cameraIndex");
     // The thermal switch binds to a camera by its index (-1 is Auto) or its serial.
     const DescriptorView* sw = find_view(views, kPlayerOneSwitchKey);
@@ -904,6 +922,12 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the Player One dev
 #endif
     }
 #ifdef ALPACACORE_ENABLE_PLAYERONE
+    DeviceConfig thermal;
+    thermal.set("serialNumber", std::string("POA-17"));
+    auto sw = catalog.create(kPlayerOneSwitchKey, thermal, 3);
+    REQUIRE(sw);
+    CHECK(sw->get_device_type() == DeviceType::Switch);
+    CHECK(sw->get_device_number() == 3);
     // filterNames reaches the driver, as the deleted arm's set_names() did.
     DeviceConfig cfg;
     cfg.set("filterNames", std::vector<std::string>{"L", "R", "G"});
@@ -3827,9 +3851,9 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
 TEST_CASE("Builtin catalog - ToupTek and Player One register a camera lister only when built",
           "[catalog][touptek][playerone][unit]") {
     const DeviceCatalog catalog = builtin_catalog();
-    const auto vendors = catalog.camera_lister_vendors();
-    const auto has = [&vendors](const char* vendor) {
-        return std::find(vendors.begin(), vendors.end(), vendor) != vendors.end();
+    const auto has = [&catalog](const char* vendor) {
+        return std::ranges::any_of(catalog.camera_listers(),
+                                   [vendor](const auto& entry) { return entry.vendor == vendor && entry.list; });
     };
 #ifdef ALPACACORE_ENABLE_TOUPTEK
     CHECK(has("touptek"));
@@ -5312,9 +5336,8 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the iOptron devi
     REQUIRE(camera != nullptr);
     CHECK(camera->build_option == "ALPACACORE_ENABLE_PLAYERONE");
     CHECK_FALSE(camera->available);
-    CHECK(keys_of(camera) == std::vector<std::string>{"cameraIndex"});
-    // No range: the arm this replaces never validated the index.
-    CHECK_FALSE(find_field(camera->fields, "cameraIndex")->min.has_value());
+    CHECK(keys_of(camera) == std::vector<std::string>{"cameraIndex", "serialNumber", "cameraName"});
+    CHECK(find_field(camera->fields, "cameraIndex")->min == 0);
 
     CHECK(keys_of(find_view(views, kIoptronTelescopeKey)) ==
           std::vector<std::string>{"connectionType", "mountIndex", "portPath", "baudRate", "host", "tcpPort",

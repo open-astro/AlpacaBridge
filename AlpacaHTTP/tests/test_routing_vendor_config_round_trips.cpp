@@ -394,13 +394,41 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
 
 #ifdef ALPACACORE_ENABLE_SVBONY
     {
-        // svbony / camera
-        const auto cfg = roundtrip_config(
-            router, {{"vendor", "svbony"}, {"deviceType", "camera"}, {"deviceNumber", 9609}, {"cameraIndex", 2}},
-            "Camera", 9609);
+        // A serial stays with the camera on a renumber. A different device cannot take it.
+        nlohmann::json entry = {{"vendor", "svbony"}, {"deviceType", "camera"},  {"deviceNumber", 9609},
+                                {"cameraIndex", 2},   {"serialNumber", "SV-17"}, {"cameraName", "SV905C2"}};
+        const auto cfg = roundtrip_config(router, entry, "Camera", 9609);
         EXPECT(cfg.is_object() && !cfg.empty());
         EXPECT(cfg.value("cameraIndex", -1) == 2);
-        remove_device(router, "svbony", "camera", 9609);
+        EXPECT(cfg.value("serialNumber", "") == "SV-17");
+        EXPECT(cfg.value("cameraName", "") == "SV905C2");
+        entry["deviceNumber"] = 9709;
+        EXPECT(roundtrip_config(router, entry, "Camera", 9709).is_null());
+        entry["replaces"] = {{"deviceType", "camera"}, {"deviceNumber", 9609}, {"serialNumber", ""}};
+        auto stale = entry;
+        stale.erase("serialNumber");
+        EXPECT(roundtrip_config(router, stale, "Camera", 9709).is_null());
+        entry["replaces"]["serialNumber"] = "SV-17";
+        entry["cameraName"] = "bad\nmodel";
+        EXPECT(roundtrip_config(router, entry, "Camera", 9709).is_null());
+        entry["cameraName"] = nullptr;  // null is absent even when a connection learned the model
+        const auto edited = roundtrip_config(router, entry, "Camera", 9709);
+        EXPECT(edited.is_object() && edited.value("serialNumber", "") == "SV-17");
+        EXPECT(edited.value("cameraName", "") == "SV905C2");
+        stale["deviceNumber"] = 9609;
+        EXPECT(roundtrip_config(router, stale, "Camera", 9609).is_null());  // original was renumbered
+        remove_device(router, "svbony", "camera", 9709);
+        stale["replaces"]["deviceNumber"] = 9709;
+        EXPECT(roundtrip_config(router, stale, "Camera", 9609).is_null());  // original was removed
+        entry.erase("replaces");
+        for (const auto* serial : {"SV-17", ""}) {
+            entry["serialNumber"] = serial;
+            EXPECT(roundtrip_config(router, entry, "Camera", 9709).is_object());
+            stale["replaces"]["serialNumber"] = serial;
+            stale["replaces"]["uniqueId"] = "a-different-camera-id";
+            EXPECT(roundtrip_config(router, stale, "Camera", 9609).is_null());  // slot reused with matching serial
+            remove_device(router, "svbony", "camera", 9709);
+        }
     }
 #endif
 
@@ -468,23 +496,80 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
 
 #ifdef ALPACACORE_ENABLE_PLAYERONE
     {
+        // case: invalid saved Player One and iCAM indices stay editable without selecting camera zero
+        for (const char* vendor : {"playerone", "ioptron"}) {
+            for (const auto& index : nlohmann::json::array({"1", true, 1.5})) {
+                const nlohmann::json entry = {
+                    {"vendor", vendor}, {"deviceType", "camera"}, {"deviceNumber", 9611}, {"cameraIndex", index}};
+                const auto saved = persisted_attempt(entry, "Camera");
+                EXPECT(saved.listed);
+                EXPECT(saved.config.is_object() && saved.config.at("cameraIndex") == -1);
+                EXPECT(any_warning_contains(saved.warnings, "cameraIndex"));
+                EXPECT(roundtrip_config(router, entry, "Camera", 9611).is_null());
+                auto pinned = entry;
+                pinned["serialNumber"] = "main";
+                pinned["cameraName"] = 11;
+                const auto repaired = persisted_attempt(pinned, "Camera");
+                EXPECT(repaired.listed);
+                EXPECT(repaired.config.is_object() && repaired.config.value("cameraIndex", -1) == 0);
+                EXPECT(repaired.config.is_object() && repaired.config.value("serialNumber", "") == "main");
+                EXPECT(!repaired.config.contains("cameraName"));
+                EXPECT(any_warning_contains(repaired.warnings, "cameraName"));
+                pinned["serialNumber"] = 27;
+                pinned.erase("cameraIndex");
+                const auto invalid = persisted_attempt(pinned, "Camera");
+                EXPECT(invalid.listed);
+                EXPECT(invalid.config.is_object() && !invalid.config.contains("serialNumber"));
+                EXPECT(invalid.config.is_object() && invalid.config.at("cameraIndex") == -1);
+                EXPECT(any_warning_contains(invalid.warnings, "serialNumber"));
+                EXPECT(roundtrip_config(router, pinned, "Camera", 9611).is_null());
+            }
+        }
+    }
+    {
         // playerone / camera — full round-trip (previous test was configure-only).
-        const auto cfg = roundtrip_config(
-            router, {{"vendor", "playerone"}, {"deviceType", "camera"}, {"deviceNumber", 9611}, {"cameraIndex", 3}},
-            "Camera", 9611);
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "playerone"},
+                                           {"deviceType", "camera"},
+                                           {"deviceNumber", 9611},
+                                           {"cameraIndex", 3},
+                                           {"serialNumber", " SN-9611 "},
+                                           {"cameraName", "Player One"}},
+                                          "Camera", 9611);
         EXPECT(cfg.is_object() && !cfg.empty());
         EXPECT(cfg.value("cameraIndex", -1) == 3);
+        EXPECT(cfg.value("serialNumber", "") == " SN-9611 ");
+        EXPECT(cfg.value("cameraName", "") == "Player One");
+        nlohmann::json edit = {
+            {"vendor", "playerone"},
+            {"deviceType", "camera"},
+            {"deviceNumber", 9611},
+            {"cameraIndex", 3},
+            {"serialNumber", " SN-9611 "},
+            {"replaces", {{"deviceType", "camera"}, {"deviceNumber", 9611}, {"serialNumber", " SN-9611 "}}}};
+        const auto unchanged = roundtrip_config(router, edit, "Camera", 9611);
+        EXPECT(unchanged.is_object() && unchanged.value("cameraName", "") == "Player One");
+        edit["serialNumber"] = "replacement";
+        const auto changed = roundtrip_config(router, edit, "Camera", 9611);
+        EXPECT(changed.is_object() && !changed.contains("cameraName"));
         remove_device(router, "playerone", "camera", 9611);
     }
     {
         // ioptron / camera (iCAM178M) — rebadged Player One camera routed to
         // the Player One driver; cameraIndex must survive the sanitizer.
-        const auto cfg = roundtrip_config(
-            router, {{"vendor", "ioptron"}, {"deviceType", "camera"}, {"deviceNumber", 9624}, {"cameraIndex", 2}},
-            "Camera", 9624);
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "ioptron"},
+                                           {"deviceType", "camera"},
+                                           {"deviceNumber", 9624},
+                                           {"cameraIndex", 2},
+                                           {"serialNumber", " SN-9624 "},
+                                           {"cameraName", "iCAM"}},
+                                          "Camera", 9624);
         EXPECT(cfg.is_object() && !cfg.empty());
         EXPECT(cfg.value("vendor", "") == "ioptron");
         EXPECT(cfg.value("cameraIndex", -1) == 2);
+        EXPECT(cfg.value("serialNumber", "") == " SN-9624 ");
+        EXPECT(cfg.value("cameraName", "") == "iCAM");
         remove_device(router, "ioptron", "camera", 9624);
     }
     {

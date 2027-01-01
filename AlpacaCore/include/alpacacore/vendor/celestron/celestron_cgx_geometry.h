@@ -78,4 +78,23 @@ std::optional<std::string> cgx_encoder_target_refusal(std::uint32_t ra_encoder, 
                                                       std::uint32_t ra_home_encoder = kCgxRaHomeEncoder,
                                                       std::uint32_t dec_home_encoder = kCgxDecHomeEncoder);
 
+/// The largest MoveAxis rate, in degrees per second: what the hand controller path ran on a CGX, both axes and both
+/// directions (conformu/Celestron/CGX/Linux-arm64-nexstar.txt).
+inline constexpr double kCgxMaxMoveAxisRateDegPerSec = 4.0;
+
+/// One motor rate command: MC 0x06 (raises the encoder count) or 0x07 (lowers it) with a two-byte rate.
+struct CgxAxisRateCommand {
+    std::uint8_t command = 0x06;
+    std::uint16_t rate = 0;
+};
+
+/// The motor command of a sky-referenced MoveAxis rate (#4316): a positive rate raises RightAscension on axis 0 and
+/// Declination on axis 1, whatever the hemisphere and pointing side. The unit is a quarter arcsecond per second, as
+/// the NexStar driver sends it. The rate is a magnitude up to kCgxMaxMoveAxisRateDegPerSec, which stays clear of the
+/// tracking codes 0xfffd to 0xffff; a larger or non-finite one throws std::invalid_argument. Zero gives rate 0, and a
+/// rate below one unit gives one unit, so a move never turns into a stop.
+/// TODO: the southern signs mirror the geometry and are unverified on hardware.
+CgxAxisRateCommand cgx_move_axis_rate_command(int axis, double rate_deg_per_sec, CgxHemisphere hemisphere,
+                                              CgxPointingSide pointing_side);
+
 }  // namespace alpacacore::vendor::celestron

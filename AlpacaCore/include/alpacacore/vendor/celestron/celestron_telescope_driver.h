@@ -95,6 +95,10 @@ struct CelestronTelescopeSeams {
     util::TestHook<void()> status_poll_after_plan;
     /// Between a status poll tick's sample and its publish, with only status_poll_tick_mutex_ held.
     util::TestHook<void()> status_poll_after_sample;
+    /// In a status poll tick that asked the motor of an axis a GOTO or FindHome still drives beside a jog, between its
+    /// answer and the use of it, with only status_poll_tick_mutex_ held; a newer command that lands here keeps the axis
+    /// (#3371).
+    util::TestHook<void()> leftover_axis_read;
     /// After a slew status read or the final blocking landing read, before the result is published, with no driver
     /// lock held.
     util::TestHook<void(SlewingReadStep)> slewing_read;

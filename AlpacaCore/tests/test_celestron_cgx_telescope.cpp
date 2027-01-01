@@ -598,8 +598,8 @@ TEST_CASE("Celestron CGX USB Telescope Driver - Defaults", "[celestron][cgx][tel
     CHECK(driver->get_can_slew_async());
     CHECK(driver->get_can_pulse_guide());
     CHECK(driver->get_can_set_guide_rates());
-    CHECK_FALSE(driver->get_can_move_axis(0));
-    CHECK_FALSE(driver->get_can_move_axis(1));
+    CHECK(driver->get_can_move_axis(0));
+    CHECK(driver->get_can_move_axis(1));
     CHECK_FALSE(driver->get_can_move_axis(2));
 }
 
@@ -1949,9 +1949,10 @@ TEST_CASE("Celestron CGX USB Telescope Driver - connected capability, rate, opti
     CHECK(d.get_focal_length() == 1.5);
 
     require_alpaca_error([&] { (void)d.get_axis_rate_range(3); }, AlpacaError::InvalidValue);
-    CHECK(d.get_axis_rate_range(0) == std::pair<double, double>{0.0, 0.0});
+    CHECK(d.get_axis_rate_range(0) == std::pair<double, double>{0.0, 4.0});
     require_alpaca_error([&] { (void)d.get_axis_rate_ranges(-1); }, AlpacaError::InvalidValue);
-    CHECK(d.get_axis_rate_ranges(1).empty());
+    CHECK(d.get_axis_rate_ranges(1).size() == 1);
+    CHECK(d.get_axis_rate_ranges(2).empty());
     driver->set_connected(false);
 }
 
@@ -2142,6 +2143,11 @@ TEST_CASE("Celestron CGX USB Telescope Driver - connects and homes both motor co
 
     driver->pulse_guide(0, 3000);
     CHECK(driver->get_is_pulse_guiding());
+    // A refused jog must leave the second packet scheduled as well as the active one (#4316).
+    for (int axis : {0, 1}) {
+        CAPTURE(axis);
+        require_alpaca_error([&] { driver->move_axis(axis, 1.0); }, alpacacore::AlpacaError::InvalidOperation);
+    }
     mount.complete_axis_guide(0x11);
     REQUIRE(wait_until([&] { return mount.count_command(0x11, 0x26) == 3; }));
     frames = mount.requests();
@@ -3181,10 +3187,24 @@ TEST_CASE("Celestron CGX USB Telescope Driver - keeps Slewing true through the c
     REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(2)));
     CHECK(driver->get_tracking());
     CHECK(driver->get_slewing());
-    clock.advance(std::chrono::seconds(10));
-    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(2)));
-    REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
-    CHECK(driver->get_tracking());
+    SECTION("settle expires") {
+        clock.advance(std::chrono::seconds(10));
+        REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(2)));
+        REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
+        CHECK(driver->get_tracking());
+    }
+    SECTION("a jog ends settle before its stop") {
+        driver->move_axis(0, 1.0);
+        // A zero rate would end settle on its own. Tracking must already accept a write.
+        REQUIRE_NOTHROW(driver->set_tracking(false));
+        CHECK_FALSE(driver->get_tracking());
+        CHECK(driver->get_slewing());
+        driver->move_axis(0, 0.0);
+        REQUIRE(
+            alpacacore::test::step_until(clock, [&] { return stop_done(*driver); },
+                                         {.step = std::chrono::milliseconds(20), .limit = std::chrono::seconds(4)}));
+        CHECK_FALSE(driver->get_tracking());
+    }
     alpacacore::test::set_cgx_connected(*driver, clock, false);
 }
 
@@ -4105,6 +4125,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - TrackingRate waits for an idle s
     clock.set_sleeps_advance(true);
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info, clock);
     alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    alpacacore::test::ReleaseLatchOnExit release{stopped};
     driver->set_connected(true);
     driver->find_home();
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
@@ -4118,17 +4139,34 @@ TEST_CASE("Celestron CGX USB Telescope Driver - TrackingRate waits for an idle s
     REQUIRE(stopped.wait_entered());
 
     const auto writes = mount.count_command(0x10, 0x06);
-    auto rate = std::async(std::launch::async, [&] { driver->set_tracking_rate(0); });
-    const bool waiting = clock.wait_for_waiters(1, 2s);
-    const auto early_writes = mount.count_command(0x10, 0x06) - writes;
-    stopped.release();
-    // The stop's return wakes TrackingRate. Stepping before it has returned would spend its 100 ms wait for it.
-    CHECK(rate.wait_for(10s) == std::future_status::ready);
-    alpacacore::test::drain_cgx_clock_task(rate, clock);
-    CHECK(waiting);
-    CHECK(early_writes == 0);
-    CHECK_NOTHROW(rate.get());
-    CHECK(driver->get_tracking_rate() == 0);
+    SECTION("MoveAxis refuses before the stop publishes, without waiting on the task clock (#4316)") {
+        const auto jog_writes = mount.count_command(0x10, 0x07);
+        auto jog = std::async(std::launch::async,
+                              [&] { return alpacacore::test::worker_code_of([&] { driver->move_axis(0, 1.0); }); });
+        const bool refused_before_release = jog.wait_for(2s) == std::future_status::ready;
+        stopped.release();
+        alpacacore::test::drain_cgx_clock_task(jog, clock);
+        CHECK(refused_before_release);
+        CHECK(jog.get() == alpacacore::AlpacaError::InvalidOperation);
+        CHECK(mount.count_command(0x10, 0x06) == writes);
+        CHECK(mount.count_command(0x10, 0x07) == jog_writes);
+        REQUIRE(wait_until([&] { return stop_done(*driver); }));
+        CHECK_NOTHROW(driver->move_axis(0, 1.0));
+        CHECK(mount.count_command(0x10, 0x07) == jog_writes + 1);
+    }
+    SECTION("TrackingRate waits for publication") {
+        auto rate = std::async(std::launch::async, [&] { driver->set_tracking_rate(0); });
+        const bool waiting = clock.wait_for_waiters(1, 2s);
+        const auto early_writes = mount.count_command(0x10, 0x06) - writes;
+        stopped.release();
+        // The stop's return wakes TrackingRate. Stepping before it has returned would spend its 100 ms wait for it.
+        CHECK(rate.wait_for(10s) == std::future_status::ready);
+        alpacacore::test::drain_cgx_clock_task(rate, clock);
+        CHECK(waiting);
+        CHECK(early_writes == 0);
+        CHECK_NOTHROW(rate.get());
+        CHECK(driver->get_tracking_rate() == 0);
+    }
     alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_completion.set({});
 }
 

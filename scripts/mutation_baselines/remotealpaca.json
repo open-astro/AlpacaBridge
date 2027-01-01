@@ -1180,5 +1180,475 @@
     "line": "connected_.store(false);",
     "classification": "equivalent",
     "reason": "connect() stores false at :274 before anything can throw, and connected_.store(true) at :320 is the last statement of the try, so nothing after it throws. Other writers only store false: lose_link :525, on_lost :515. Connect is serialized by transition_mutex_. So connected_ is already false whenever the catch at :321 runs."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remote_alpaca_client.cpp",
+    "at": 65,
+    "mutator": "cxx_gt_to_ge",
+    "line": "while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) --end;",
+    "classification": "equivalent",
+    "reason": "It differs only for a text whose first 1024 bytes are all UTF-8 continuation bytes, which is not text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 227,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "++gate_.stops_;",
+    "classification": "skipped-gap",
+    "reason": "The Ticket of a reader is compared with several values, and each of the paths changes at least two of them. It differs only when a reader enters between the two changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 227,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "++gate_.stops_;",
+    "classification": "skipped-gap",
+    "reason": "The Ticket of a reader is compared with several values, and each of the paths changes at least two of them. It differs only when a reader enters between the two changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 230,
+    "mutator": "cxx_remove_void_call",
+    "line": "~Stop() { release(); }",
+    "classification": "skipped-gap",
+    "reason": "The command releases the gate itself once it has the slot. The destructor counts only for a stop whose command never ran because the camera was disconnected meanwhile."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 235,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!std::exchange(released_, true)) --gate_.stops_waiting_;",
+    "classification": "skipped-gap",
+    "reason": "The command releases the gate itself once it has the slot. The destructor counts only for a stop whose command never ran because the camera was disconnected meanwhile.",
+    "identity": [
+      1,
+      18,
+      0,
+      48,
+      "((void)(released_), (void)(true), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 247,
+    "mutator": "cxx_remove_void_call",
+    "line": "disconnecting_.store(true);",
+    "classification": "skipped-gap",
+    "reason": "The Ticket of a reader is compared with several values, and each of the paths changes at least two of them. It differs only when a reader enters between the two changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 248,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "++links_;",
+    "classification": "skipped-gap",
+    "reason": "The Ticket of a reader is compared with several values, and each of the paths changes at least two of them. It differs only when a reader enters between the two changes.",
+    "identity": [
+      1,
+      9,
+      0,
+      17,
+      "((void)(links_), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 248,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "++links_;",
+    "classification": "skipped-gap",
+    "reason": "The Ticket of a reader is compared with several values, and each of the paths changes at least two of them. It differs only when a reader enters between the two changes.",
+    "identity": [
+      1,
+      9,
+      0,
+      17,
+      "((void)(links_), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 252,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "++links_;",
+    "classification": "skipped-gap",
+    "reason": "The Ticket of a reader is compared with several values, and each of the paths changes at least two of them. It differs only when a reader enters between the two changes.",
+    "identity": [
+      2,
+      9,
+      0,
+      17,
+      "((void)(links_), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 252,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "++links_;",
+    "classification": "skipped-gap",
+    "reason": "The Ticket of a reader is compared with several values, and each of the paths changes at least two of them. It differs only when a reader enters between the two changes.",
+    "identity": [
+      2,
+      9,
+      0,
+      17,
+      "((void)(links_), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 257,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "bool link_changed(const Ticket& ticket) const { return disconnecting_.load() || links_.load() != ticket.links; }",
+    "classification": "skipped-gap",
+    "reason": "The Ticket of a reader is compared with several values, and each of the paths changes at least two of them. It differs only when a reader enters between the two changes.",
+    "identity": [
+      1,
+      60,
+      0,
+      81,
+      "((void)(disconnecting_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 559,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.command();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no driver behaviour.",
+    "identity": [
+      2,
+      13,
+      0,
+      29,
+      "(void)(seams_.command)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 622,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.command();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no driver behaviour.",
+    "identity": [
+      3,
+      13,
+      0,
+      29,
+      "(void)(seams_.command)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 735,
+    "mutator": "cxx_remove_void_call",
+    "line": "stop.release();  // this command has the slot: a reader queued behind it may download",
+    "classification": "skipped-gap",
+    "reason": "The destructor releases the gate when the stop ends. Without this earlier release a reader queued behind the stop waits for one more request."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 736,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.command();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no driver behaviour.",
+    "identity": [
+      5,
+      13,
+      0,
+      29,
+      "(void)(seams_.command)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 761,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.command();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no driver behaviour.",
+    "identity": [
+      6,
+      13,
+      0,
+      29,
+      "(void)(seams_.command)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 779,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (read_back != nullptr) (this->*read_back)(ctx);",
+    "classification": "skipped-gap",
+    "reason": "The mutant calls a null member function pointer or skips the read back, which the next poll of the settings repairs."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 789,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.command();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no driver behaviour.",
+    "identity": [
+      8,
+      13,
+      0,
+      29,
+      "(void)(seams_.command)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
+    "at": 188,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.command();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no driver behaviour.",
+    "identity": [
+      1,
+      13,
+      0,
+      29,
+      "(void)(seams_.command)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
+    "at": 190,
+    "mutator": "cxx_remove_void_call",
+    "line": "proxy_.put_stop(\"haltcover\");",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
+    "at": 261,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.command();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no driver behaviour.",
+    "identity": [
+      2,
+      13,
+      0,
+      29,
+      "(void)(seams_.command)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
+    "at": 280,
+    "mutator": "cxx_remove_void_call",
+    "line": "proxy_.checked_put(\"calibratoroff\");",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
+    "at": 359,
+    "mutator": "cxx_remove_void_call",
+    "line": "proxy_.checked_put(path);",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
+    "at": 246,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.command();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no driver behaviour.",
+    "identity": [
+      1,
+      13,
+      0,
+      29,
+      "(void)(seams_.command)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
+    "at": 247,
+    "mutator": "cxx_remove_void_call",
+    "line": "proxy_.put_stop(\"abortslew\");",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
+    "at": 192,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.command();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no driver behaviour.",
+    "identity": [
+      2,
+      13,
+      0,
+      29,
+      "(void)(seams_.command)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
+    "at": 193,
+    "mutator": "cxx_remove_void_call",
+    "line": "proxy_.put_stop(\"halt\");",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
+    "at": 265,
+    "mutator": "cxx_remove_void_call",
+    "line": "proxy_.checked_put(\"refresh\");",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
+    "at": 214,
+    "mutator": "cxx_remove_void_call",
+    "line": "proxy_.put_stop(\"halt\");",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
+    "at": 251,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.command();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no driver behaviour.",
+    "identity": [
+      3,
+      13,
+      0,
+      29,
+      "(void)(seams_.command)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
+    "at": 343,
+    "mutator": "cxx_remove_void_call",
+    "line": "seams_.command();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no driver behaviour."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 693,
+    "mutator": "cxx_remove_void_call",
+    "line": "replacing_motion(\"slewtotargetasync\");",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 724,
+    "mutator": "cxx_remove_void_call",
+    "line": "replacing_motion(\"park\");",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 732,
+    "mutator": "cxx_remove_void_call",
+    "line": "replacing_motion(\"findhome\");",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 740,
+    "mutator": "cxx_remove_void_call",
+    "line": "proxy_.checked_put(\"unpark\");",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 747,
+    "mutator": "cxx_remove_void_call",
+    "line": "run([this](util::OperationContext&) { proxy_.checked_put(\"setpark\"); });",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 772,
+    "mutator": "cxx_remove_void_call",
+    "line": "proxy_.checked_put(\"synctotarget\");",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 1083,
+    "mutator": "cxx_remove_void_call",
+    "line": "proxy_.require_sendable();",
+    "classification": "skipped-gap",
+    "reason": "The first request of the same command makes the same check. Without this one the stop of a jog goes to that check first.",
+    "identity": [
+      2,
+      9,
+      0,
+      34,
+      "(void)(proxy_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 1100,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (refused) {",
+    "classification": "equivalent",
+    "reason": "Without a refusal each jog has already ended with its cap, so the block has nothing to do.",
+    "identity": [
+      2,
+      13,
+      0,
+      20,
+      "((void)(refused), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 1211,
+    "mutator": "cxx_assign_const",
+    "line": "if (axis_moving(axis) && send_axis_stop(axis, \"at removal\", tries) == StopAnswer::NoReply) tries = 1;",
+    "classification": "equivalent",
+    "reason": "A stop is always sent once, so zero tries and one try send the same request."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 1322,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (ctx.stop_reason() != util::StopReason::None || !get_connected()) return;",
+    "classification": "skipped-gap",
+    "reason": "It differs only when the link is lost between the last read of the verified stop and this check. Slewing throws NotConnected then, and the next Connect clears the outcome."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 1476,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (taken([&] { client.put(\"abortslew\"); })) {",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails the cases that count this request at the upstream."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 1489,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (std::none_of(running.begin(), running.end(), [](bool r) { return r; })) return true;",
+    "classification": "skipped-gap",
+    "reason": "The loop below then finds no running axis. The mutant only reads AtPark once more in the Connect."
   }
 ]

@@ -103,8 +103,11 @@ struct RainbowAstroTelescopeSeams {
     /// motion body poll), "pulse_before_start", "pulse_before_turn_off", "move_axis_cap_before_start",
     /// "move_axis_cap_before_outcome", "abort_before_verify", "abort_read_status", "stop_check_before_restore" (a
     /// verified stop about to restore presets and Tracking), "driver_stop_verified" (a motion body verified its own
-    /// stop and has not noted that yet), "disconnect_before_axis_stop".
+    /// stop and has not noted that yet), "driver_stop_read_position" (a motion body's stop check read :CL# and is about
+    /// to read the position), "disconnect_before_axis_stop".
     util::TestHook<void(const char* where)> motion;
+    /// Runs once the status poll was asked to stop and before its body is joined, with no driver lock held.
+    util::TestHook<void()> status_poll_stopping;
     /// Runs at the start of each host clock re-sync body, with no driver lock held.
     util::TestHook<void()> clock_resync_before_lock;
 

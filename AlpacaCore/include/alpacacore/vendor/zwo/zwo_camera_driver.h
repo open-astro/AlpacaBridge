@@ -57,6 +57,8 @@ struct ZwoCameraSeams {
     /// The pulse-guide timer slot, to refuse an ST4 timer start after the SDK activated a guide line. Set it before the
     /// first PulseGuide.
     util::TestSpawn pulse_spawn;
+    /// The exposure body's slot (#3371). Set it while no exposure is running.
+    util::TestSpawn exposure_spawn;
 };
 
 /// The seams of a camera from any factory in this header, valid for its lifetime. Throws std::bad_cast on any other

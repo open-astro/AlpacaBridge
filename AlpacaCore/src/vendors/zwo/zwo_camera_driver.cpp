@@ -112,6 +112,7 @@ public:
           pulse_guiding_(false),
           dev_(*this) {
         seams_.pulse_spawn.bind(pulse_slot_);
+        seams_.exposure_spawn.bind(session_);
         preload_camera_info_locked();
     }
 

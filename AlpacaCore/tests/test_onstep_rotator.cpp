@@ -381,6 +381,26 @@ TEST_CASE("OnStep Rotator Driver - a move whose replies are lost reads moving un
     driver->set_connected(false);
 }
 
+// The :GE# after an unreadable reply names a refusal, so the rotator does not read moving (#3922).
+TEST_CASE("OnStep Rotator Driver - a move with an unreadable reply and an error code is refused",
+          "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    set_rotator(controller, 0.0);
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->rotator_goto_reply = "?";
+        controller.state->ge_code = "05#";
+    }
+    require_alpaca_error([&] { driver->move_mechanical(30.0); }, AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_is_moving());
+    driver->set_connected(false);
+}
+
 // A '0' is a refusal, also when the :GE# that names its reason is lost (#3922).
 TEST_CASE("OnStep Rotator Driver - a refused move whose reason is lost does not read moving",
           "[onstep][rotator][unit]") {

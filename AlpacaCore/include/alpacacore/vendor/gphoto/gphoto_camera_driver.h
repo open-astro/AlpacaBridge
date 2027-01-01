@@ -108,6 +108,9 @@ struct GPhotoCameraSeams {
     /// exposure from its body and before the body's slot is told, with neither the driver's mutex_ nor the session's
     /// lock held.
     util::TestHook<void()> cancel_gap;
+    /// On the exposure body's thread after it handed its frame to the session and before it returns, with no driver
+    /// lock held, so a case can act while ImageReady is true and the body still runs (#3371).
+    util::TestHook<void()> frame_published;
     /// The exposure body's slot. Set it while no exposure is running.
     util::TestSpawn exposure_spawn;
     /// The idle USB watcher. Set it while disconnected.

@@ -33,13 +33,19 @@ class ToupTekSDK;  // fault-injection seam (touptek_sdk_wrapper.h, issue #104)
  */
 class ToupCameraClaims {
 public:
-    /// Records that @p owner holds @p serial, in place of what it held. False, changing nothing, when another does.
-    bool claim(const void* owner, const std::string& serial);
-    void release(const void* owner);
+    // Only a configuration edit may reserve the serial while the driver it replaces still holds it.
+    // A connect always requires exclusive ownership.
+    bool claim(const AlpacaDriver* owner, const std::string& serial, std::optional<int> replaces = std::nullopt);
+    std::optional<int> owner_number(const std::string& serial);
+    void release(const AlpacaDriver* owner);
 
 private:
     std::mutex mutex_;
-    std::map<const void*, std::string> serials_;
+    struct Claim {
+        int device_number;
+        std::string serial;
+    };
+    std::map<const AlpacaDriver*, Claim> serials_;
 };
 
 /// The camera a config entry means.
