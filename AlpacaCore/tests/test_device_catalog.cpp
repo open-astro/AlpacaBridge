@@ -886,7 +886,8 @@ TEST_CASE("Registering a lister or finder again for a vendor replaces the first"
 
     CHECK(catalog.list_thermal_cameras("v")->at(0).name == "second");
     CHECK(catalog.list_cameras("v")->at(0).name == "second");
-    CHECK(catalog.camera_lister_vendors() == std::vector<std::string>{"v"});
+    REQUIRE(catalog.camera_listers().size() == 1);
+    CHECK(catalog.camera_listers().front().vendor == "v");
     REQUIRE(catalog.hid_listers().size() == 1);
     CHECK(catalog.hid_listers()[0].second().at(0).name == "second");
     CHECK(catalog.find_network_adapters("v")->at(0).host == "10.0.0.2");

@@ -426,8 +426,9 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
     const auto stored_vendor = saved ? get_string(*saved, "vendor") : std::string{};
     const alpacacore::catalog::DeviceKey key{stored_vendor, alpacacore::DeviceType::Camera};
     const auto view = catalog.describe(key);
-    const bool same_camera_vendor =
-        get_string(config, "deviceType") == "camera" && get_string(config, "vendor") == stored_vendor;
+    const bool camera = get_string(config, "deviceType") == "camera";
+    const auto vendor_now = get_string(config, "vendor");
+    const bool same_camera_vendor = camera && vendor_now == stored_vendor;
     // Before the first connection the SDK ID or index selects the camera. Their
     // defaults differ by vendor, and a slot keeps its UniqueID across edits.
     const auto stale = [] {
@@ -438,14 +439,14 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
         (snapshot && (damaged_serial || get_string(expected, "serialNumber") != serial)) ||
         (!id.empty() && get_string(*saved, "uniqueId") != id) || (!vendor.empty() && stored_vendor != vendor))
         stale();
+    bool needs_selection = damaged_serial || !serial.empty();
     if (serial.empty() && view) {
-        bool needs_repair = damaged_serial;
         for (const auto& field : view->fields) {
             if (!camera_selector(field)) continue;
             const auto original = value_or_default(*saved, field);
             if (field.kind == FieldRef::Kind::Int && original != value_to_json(field.default_value) &&
                 whole_json_int(original).value_or(-1) < 0)
-                needs_repair = true;
+                needs_selection = true;
             if (!has_value(expected, field.key)) continue;
             const auto& seen = expected.at(field.key);
             // Compare oversized numbers as JavaScript saw them. Any repaired
@@ -456,11 +457,14 @@ void prepare_edit(const alpacacore::catalog::DeviceCatalog& catalog, const nlohm
                 stale();
             }
         }
-        if (needs_repair && same_camera_vendor) require_camera_repair(view->fields, config);
     }
-    // Unpinning a camera must not silently select the first SDK slot.
-    if (!serial.empty() && view && same_camera_vendor && get_string(config, "serialNumber").empty())
-        require_camera_repair(view->fields, config);
+    // Changing brands can still use the same SDK slots (Player One and iCAM).
+    // Check the target's selectors before dropping the previous serial.
+    if (camera && needs_selection) {
+        const auto target = catalog.describe({vendor_now, alpacacore::DeviceType::Camera});
+        if (target && std::ranges::any_of(target->fields, camera_selector))
+            require_camera_repair(target->fields, config);
+    }
     const auto name = saved->find("cameraName");
     if (!serial.empty() && name != saved->end() && name->is_string() && !has_value(config, "cameraName") &&
         same_camera_vendor && get_string(config, "serialNumber") == serial) {

@@ -1552,14 +1552,17 @@ TEST_CASE("Gemini PDH Protocol Wrapper - a connect write that fails without losi
     CHECK(wrapper.link_alive());
 }
 
+// Falsified by: gemini_pdh_protocol_wrapper.cpp dispatch_frame() without its `frame[0] != '*'` check ('xy' is no longer
+// refused as malformed).
 TEST_CASE("Gemini PDH Protocol Wrapper - CR/LF, a stray reply and an unparseable status frame leave the cache alone",
           "[gemini][switch][unit][fake]") {
     std::atomic<bool> rejected_short_frame{false};
+    std::atomic<bool> rejected_unmarked_frame{false};
     using alpacacore::logging::LogLevel;
     CaseLogSink sink(LogLevel::Trace, [&](LogLevel level, std::string_view message) {
-        if (level == LogLevel::Trace && message == "Power hub: ignoring malformed frame '*'") {
-            rejected_short_frame.store(true);
-        }
+        if (level != LogLevel::Trace) return;
+        if (message == "Power hub: ignoring malformed frame '*'") rejected_short_frame.store(true);
+        if (message == "Power hub: ignoring malformed frame 'xy'") rejected_unmarked_frame.store(true);
     });
     FakeGeminiPdh hub;
     gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
@@ -1569,8 +1572,10 @@ TEST_CASE("Gemini PDH Protocol Wrapper - CR/LF, a stray reply and an unparseable
     hub.push_unsolicited("*Zack#");   // not a status frame, no request pending
     hub.push_unsolicited("*Gjunk#");  // a status frame that does not parse
     hub.push_unsolicited("x#");       // not a frame at all
+    hub.push_unsolicited("xy#");      // long enough for one, but with no start marker
     hub.push_unsolicited("*#");       // a start marker with no command letter
-    CHECK(wait_until([&] { return rejected_short_frame.load(); }, std::chrono::seconds(1)));
+    CHECK(wait_until([&] { return rejected_short_frame.load(); }, std::chrono::seconds(5)));
+    CHECK(rejected_unmarked_frame.load());
     wrapper.request_status();  // the next good frame
     CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.4; }, std::chrono::seconds(5)));
     hub.set_muted(true);  // from here only the pushed frame can carry 12.0 V: the 2 s re-polls go unanswered

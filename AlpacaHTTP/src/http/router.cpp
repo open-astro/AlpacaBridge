@@ -5078,6 +5078,7 @@ void Router::load_persisted_devices() {
     }
 
     for (const auto& entry : loaded.entries) {
+        const char* failure = "Failed to load persisted device: ";
         std::string error_message;
         try {
             nlohmann::json learned_config = nlohmann::json::object();
@@ -5093,13 +5094,14 @@ void Router::load_persisted_devices() {
                 // What the registration returned for the entry (a new UniqueID, a
                 // cleared duplicate ZWO serial) goes back into the stored entry.
                 if (const auto key = persisted_key(entry)) {  // a registered entry has one
+                    failure = "Device registered but learned configuration was not saved: ";
                     store_learned_config(alpacacore::management::DeviceRegistry::instance().get_device(
                                              string_to_device_type(key->device_type), key->device_number),
                                          entry, learned_config);
                 }
             }
         } catch (const std::exception& e) {
-            util::log_error("Failed to load persisted device: " + log_what(e));
+            util::log_error(failure + log_what(e));
         }
     }
 

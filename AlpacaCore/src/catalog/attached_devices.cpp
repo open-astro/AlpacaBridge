@@ -235,19 +235,17 @@ bool serial_entry_names_camera(const DeviceConfig& config, const std::string& se
     });
 }
 
-// Whether a configured camera entry selects `camera` (#3868). A descriptor
-// with a `serialNumber` field (ZWO, #914) binds by serial, so only a matching
-// serial names it; one without (Player One) selects its camera by the
-// enumeration index alone, so a matching index names it. In a listing that
-// reads the serials of open cameras only (ToupTek) an entry with no stored
-// serial is still bound by its index (#4124).
+// Until the first successful connect learns a serial, match the configured index.
 bool configured_entry_names_camera(const DeviceConfig& config, std::span<const ConfiguredDevice> configured,
                                    const DescriptorView& view, std::span<const AttachedCamera> cameras,
-                                   const AttachedCamera& camera) {
+                                   const AttachedCamera& camera, UnpinnedCamera unpinned) {
     if (field_named(view.fields, "serialNumber").has_value()) {
         const std::string serial = string_value(config, view.fields, "serialNumber");
-        if (!camera.serial_needs_open) return !camera.serial.empty() && serial == camera.serial;
-        if (!serial.empty()) return serial_entry_names_camera(config, serial, configured, view, cameras, camera);
+        if (!serial.empty()) {
+            if (!camera.serial_needs_open) return serial == camera.serial;
+            return serial_entry_names_camera(config, serial, configured, view, cameras, camera);
+        }
+        if (!camera.serial_needs_open && unpinned != UnpinnedCamera::ByIndex) return false;
     }
     const auto index_field = first_field(view.fields, Role::EnumerationIndex);
     if (!index_field) return false;
@@ -260,8 +258,8 @@ bool configured_entry_names_camera(const DeviceConfig& config, std::span<const C
 // when the descriptor declares them.
 // The result is a by-value parameter its callers leave at its default: a local returned by NRVO leaves its exception
 // cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
-AttachedCandidate camera_candidate(const DescriptorView& view, const AttachedCamera& camera,
-                                   AttachedCandidate candidate = {}) {
+AttachedCandidate camera_candidate(const DeviceCatalog& catalog, const DescriptorView& view,
+                                   const AttachedCamera& camera, AttachedCandidate candidate = {}) {
     candidate.key = view.key;
     if (const auto index = first_field(view.fields, Role::EnumerationIndex)) {
         candidate.config.set(index->key, static_cast<std::int64_t>(camera.index));
@@ -270,21 +268,26 @@ AttachedCandidate camera_candidate(const DescriptorView& view, const AttachedCam
         candidate.config.set("serialNumber", camera.serial);
     }
     if (!camera.name.empty() && field_named(view.fields, "cameraName").has_value()) {
+        // A display name can include a user ID the schema cannot persist.
+        // Keep the original for discovery and offer only accepted metadata.
         candidate.config.set("cameraName", camera.name);
+        if (!catalog.normalize(view.key, candidate.config, Source::Persisted).config.has("cameraName"))
+            candidate.config.erase("cameraName");
     }
     return candidate;
 }
 
 void list_cameras(const DeviceCatalog& catalog, const std::vector<ConfiguredDevice>& configured,
                   AttachedDeviceList& list) {
-    for (const std::string& vendor : catalog.camera_lister_vendors()) {
+    for (const auto& [vendor, enumerate, policy] : catalog.camera_listers()) {
+        if (!enumerate) continue;
         const DeviceKey key{vendor, DeviceType::Camera};
         const auto described = catalog.describe(key);
         if (!described) continue;
         const DescriptorView& view = *described;
-        std::optional<std::vector<AttachedCamera>> found;
+        std::vector<AttachedCamera> cameras;
         try {
-            found = catalog.list_cameras(vendor);
+            cameras = enumerate();
         } catch (const std::exception& e) {
             list.errors.push_back({vendor + " camera lister", e.what()});
             continue;
@@ -292,8 +295,6 @@ void list_cameras(const DeviceCatalog& catalog, const std::vector<ConfiguredDevi
             list.errors.push_back({vendor + " camera lister", "unknown error"});
             continue;
         }
-        if (!found) continue;
-        const std::vector<AttachedCamera>& cameras = *found;
         for (const AttachedCamera& camera : cameras) {
             if (list.devices.size() >= kMaxAttachedDevices) return;
             AttachedDevice device;
@@ -301,10 +302,12 @@ void list_cameras(const DeviceCatalog& catalog, const std::vector<ConfiguredDevi
             device.serial_number = camera.serial;
             device.camera_index = camera.index;
             device.name = camera.name;
-            device.candidates.push_back(camera_candidate(view, camera));
+            device.candidates.push_back(camera_candidate(catalog, view, camera));
             for (const ConfiguredDevice& entry : configured) {
-                if (entry.key == key &&
-                    configured_entry_names_camera(entry.config, configured, view, cameras, camera)) {
+                const bool same_listing = entry.key == key || (entry.key.type == DeviceType::Camera &&
+                                                               entry.key.vendor == policy.alternate_vendor);
+                if (same_listing &&
+                    configured_entry_names_camera(entry.config, configured, view, cameras, camera, policy.unpinned)) {
                     device.configured_as.push_back({entry.key.type, entry.device_number});
                 }
             }

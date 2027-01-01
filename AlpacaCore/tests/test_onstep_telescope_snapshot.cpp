@@ -800,15 +800,15 @@ struct PolledOnStep {
 
 // The OnStep telescope on the PolledRig: 1 s poll, a site in the config, replies bounded at 300 ms.
 struct OnStepPolledRig : alpacacore::test::PolledRig<PolledOnStep, alpacacore::TelescopeDriver> {
-    OnStepPolledRig()
-        : PolledRig({seconds(1), milliseconds(2000)}, [](PolledOnStep& fake, FakeTaskClock& clock) {
+    explicit OnStepPolledRig(int response_timeout_ms = 300)
+        : PolledRig({seconds(1), milliseconds(2000)}, [response_timeout_ms](PolledOnStep& fake, FakeTaskClock& clock) {
               REQUIRE(fake.server.ok());
               fake.mount->clock = &clock;
               onstep::ConnectionInfo info;
               info.type = onstep::ConnectionType::Network;
               info.host = "127.0.0.1";
               info.tcp_port = fake.server.port();
-              info.response_timeout_ms = 300;
+              info.response_timeout_ms = response_timeout_ms;
               return onstep::create_onstep_telescope_with_site(0, info, -33.856784, 151.215297, std::nullopt, false,
                                                                clock);
           }) {}
@@ -822,30 +822,41 @@ struct OnStepPolledRig : alpacacore::test::PolledRig<PolledOnStep, alpacacore::T
 
 }  // namespace
 
-// #2495: a getter answers from the frame while a tick waits 200 ms for each reply; three failed probes latch
+// #2495: a getter answers from the frame while a tick waits for a reply; three failed probes latch
 // the fault (Connected stays true); a frame that no probe has refreshed for util::kLinkStalenessBound is a lost link,
 // on the tick that finds it and not one tick later.
 TEST_CASE("OnStep PolledState - getters answer during a slow tick, three failed probes latch, the bound loses the link",
           "[onstep][telescope][snapshot][polledstate]") {
+    {
+        // The mount holds the tick's first reply until the getters have answered. A getter that waits for the tick
+        // can answer only after the release, so this does not depend on the speed of the host.
+        OnStepPolledRig rig(30000);
+        rig.fake().mount->hash_acks = true;
+        REQUIRE(rig.connect());
+        auto& mount = *rig.fake().mount;
+        const auto reply = std::make_shared<alpacacore::test::Latch>();
+        mount.set_on_command([reply](const std::string&) { reply->block(); });
+        std::future<void> ra;
+        std::future<void> state;
+        {
+            const alpacacore::test::ReleaseLatchOnExit release{*reply};
+            rig.clock().advance(seconds(1));
+            REQUIRE(reply->wait_entered());  // the tick is inside its first exchange
+            ra = std::async(std::launch::async, [&] { (void)rig.driver().get_right_ascension(); });
+            state = std::async(std::launch::async, [&] { (void)rig.driver().get_device_state(); });
+            CHECK(ra.wait_for(seconds(5)) == std::future_status::ready);
+            CHECK(state.wait_for(seconds(5)) == std::future_status::ready);
+        }
+        CHECK_NOTHROW(ra.get());
+        CHECK_NOTHROW(state.get());
+        REQUIRE(rig.clock().wait_for_woken_settled(seconds(5)));
+    }
+
     OnStepPolledRig rig;
     rig.fake().mount->hash_acks = true;
     REQUIRE(rig.connect());
     auto& mount = *rig.fake().mount;
-
-    mount.latency_ms = 200;
-    const int before = mount.exchanges.load();
-    rig.clock().advance(seconds(1));  // the first tick: five exchanges at 200 ms each
-    for (int i = 0; i < 2000 && mount.exchanges.load() == before; ++i) std::this_thread::sleep_for(milliseconds(1));
-    REQUIRE(mount.exchanges.load() > before);  // the tick is inside its exchanges
-    // A slow try is repeated on a busy host; one as slow as half an exchange waited for the tick and fails at once.
-    const auto answers = [](const auto& getter) {
-        return alpacacore::test::returns_within(milliseconds(20), getter, {}, milliseconds(100));
-    };
-    CHECK(answers([&] { (void)rig.driver().get_right_ascension(); }));
-    CHECK(answers([&] { (void)rig.driver().get_device_state(); }));
-    REQUIRE(rig.clock().wait_for_woken_settled(seconds(5)));
-    REQUIRE(rig.clock().wait_for_waiters(1, seconds(2)));
-    mount.latency_ms = 0;
+    rig.tick();
     const auto published_at = rig.clock().now();  // the last good frame
     const double ra = rig.driver().get_right_ascension();
 

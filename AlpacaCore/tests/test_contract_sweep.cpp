@@ -4669,7 +4669,7 @@ Tier2Host tier2_host_touptek_switch() {
 
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 // The Player One camera over FakePlayerOneSDK. The iOptron iCAM row (ioptron_camera) is the same driver behind the
-// iOptron factory (register_ioptron_icam_factory()), its fake listing the camera by the iCAM's SDK name.
+// iOptron factory (register_playerone_camera_factories()), its fake listing the camera by the iCAM's SDK name.
 Tier2Host playerone_camera_host(const char* id, const char* vendor, const char* camera_name) {
     Tier2Host h{id, vendor, "camera", "fake_playerone_sdk.h", DeviceType::Camera, id, {}, true, {}, ""};
     h.connectable = [camera_name](bool hold) {

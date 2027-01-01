@@ -13,7 +13,7 @@
 #pragma once
 
 // iOptron catalog field declarations (telescope, iMate PowerBox switch, iEAF
-// focuser, iEFW filter wheel, iGuider guide camera, iCAM camera), shared by ioptron_schema.cpp (no
+// focuser, iEFW filter wheel, iGuider guide camera), shared by ioptron_schema.cpp (no
 // vendor header) and ioptron_catalog.cpp (the factories, vendor header
 // allowed). No vendor header here either: the schema file includes this one and
 // compiles in every build (including vendors-OFF).
@@ -27,8 +27,6 @@
 #include <optional>
 #include <string>
 #include <vector>
-
-#include "ioptron_camera_fields.h"
 
 // Designated initializers of Field<T> leave most members defaulted on purpose
 // (matches AlpacaHTTP/tests/test_catalog_descriptor.h).

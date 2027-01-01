@@ -27,7 +27,7 @@ TESTS = "AlpacaCore/tests/"
 
 BUILT_BY = {"ifr": ["IOPTRON"], "iguider": ["IOPTRON"], "altair": ["TOUPTEK", "ALTAIR"]}
 # A row whose driver another vendor's option builds: the iOptron iCAM is the Player One camera driver
-# (register_ioptron_icam_factory() in playerone_catalog.cpp), so that row builds and is reached by Player One.
+# (register_playerone_camera_factories() in playerone_catalog.cpp), so that row builds and is reached by Player One.
 # The SV241 Pro power box and the SV242 focuser are their own options, apart from the SVBONY camera SDK.
 ROW_BUILT_BY = {
     ("ioptron", "camera"): ["PLAYERONE"],
