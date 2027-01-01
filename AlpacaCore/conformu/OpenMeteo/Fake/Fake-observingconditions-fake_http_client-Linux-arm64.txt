@@ -1,0 +1,165 @@
+FAKE REPORT: ConformU against FakeHttpClient (a scripted Open-Meteo reply with nine sensors, in process), not hardware. Not hardware validation.
+02:38:32.444 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+02:38:32.445                                              
+02:38:32.445 Operating system is Ubuntu 24.04.5 LTS, Processor is ARM 64bit, Application is 64bit.          
+02:38:32.445                                              
+02:38:32.445 Alpaca device:  (127.0.0.1:11111 ObservingConditions/0)          
+02:38:32.445                                              
+02:38:32.445 CreateDevice                        INFO     Creating Alpaca device: IP address: 127.0.0.1, IP Port: 11111, Alpaca device number: 0
+02:38:32.452 CreateDevice                        INFO     Alpaca device created OK
+02:38:32.452 CreateDevice                        INFO     Successfully created driver
+02:38:33.512 CreateDevice                        OK       Found a valid interface version: 2
+02:38:33.512 CreateDevice                        OK       Driver instance created successfully
+02:38:33.512                                              
+02:38:33.512 Connect to device                            
+02:38:33.595 Connected                           OK       Connected to device successfully using Connected = True
+02:38:34.148 Connected                           OK       Disconnected from device successfully using Connected = False
+02:38:34.151 Connect                             OK       Connected to device successfully using Connect()
+02:38:34.151                                              
+02:38:34.152 Common Driver Methods                        
+02:38:34.152 InterfaceVersion                    OK       2
+02:38:34.152 Connected                           OK       True
+02:38:34.155 Description                         OK       Open-Meteo current weather at 52.5200, 13.4100
+02:38:34.156 DriverInfo                          OK       AlpacaCore Open-Meteo ObservingConditions Driver
+02:38:34.156 DriverVersion                       OK       7.0.0
+02:38:34.157 Name                                OK       Open-Meteo Current Weather
+02:38:34.157                                              
+02:38:34.159 SupportedActions                    OK       Driver returned an empty action list
+02:38:34.159 Action                              INFO     Conform cannot test the Action method
+02:38:34.159                                              
+02:38:34.164 DeviceState                         OK       Received 10 operational state properties.
+02:38:34.164 DeviceState                         OK         CloudCover = 40
+02:38:34.164 DeviceState                         OK         DewPoint = 0.1
+02:38:34.164 DeviceState                         OK         Humidity = 50
+02:38:34.164 DeviceState                         OK         Pressure = 962
+02:38:34.164 DeviceState                         OK         RainRate = 0.8
+02:38:34.164 DeviceState                         OK         Temperature = 10
+02:38:34.164 DeviceState                         OK         WindDirection = 220
+02:38:34.164 DeviceState                         OK         WindGust = 7.25
+02:38:34.164 DeviceState                         OK         WindSpeed = 3.5
+02:38:34.164 DeviceState                         OK         TimeStamp = 12/31/2026 02:38:34
+02:38:34.167 DeviceState                         INFO     Operational property SkyBrightness was not included in the DeviceState response.
+02:38:34.167 DeviceState                         INFO     Operational property SkyQuality was not included in the DeviceState response.
+02:38:34.167 DeviceState                         INFO     Operational property SkyTemperature was not included in the DeviceState response.
+02:38:34.167 DeviceState                         INFO     Operational property StarFWHM was not included in the DeviceState response.
+02:38:34.167                                              
+02:38:34.167 Properties                                   
+02:38:34.170 AveragePeriod                       OK       0
+02:38:34.179 AveragePeriod Write                 OK       Invalid Value exception generated as expected on set average period < -1.0
+02:38:34.180 AveragePeriod Write                 OK       Successfully set average period to 0.0
+02:38:34.181 AveragePeriod Write                 OK       Invalid value exception thrown when average period is set to 5.0, which is permitted by the specification
+02:38:34.182 AveragePeriod Write                 OK       Successfully restored original average period: 0
+02:38:34.182 CloudCover                          OK       40
+02:38:34.183 DewPoint                            OK       0.1
+02:38:34.188 Humidity                            OK       50
+02:38:34.188 DewPoint & Humidity                 OK       Dew point and humidity are both implemented per the interface specification
+02:38:34.189 Pressure                            OK       962
+02:38:34.190 RainRate                            OK       0.8
+02:38:34.191 SkyBrightness                       OK       Optional member returned a NotImplementedException error.
+02:38:34.193 SkyQuality                          OK       Optional member returned a NotImplementedException error.
+02:38:34.194 StarFWHM                            OK       Optional member returned a NotImplementedException error.
+02:38:34.194 SkyTemperature                      OK       Optional member returned a NotImplementedException error.
+02:38:34.195 Temperature                         OK       10
+02:38:34.196 WindDirection                       OK       220
+02:38:34.197 WindGust                            OK       7.25
+02:38:34.197 WindSpeed                           OK       3.5
+02:38:34.197                                              
+02:38:34.197 Methods                                      
+02:38:34.198 TimeSinceLastUpdateLatest           OK       0.198302439
+02:38:34.199 TimeSinceLastUpdateCloudCover       OK       0.198893321
+02:38:34.199 TimeSinceLastUpdateDewPoint         OK       0.199597194
+02:38:34.200 TimeSinceLastUpdateHumidity         OK       0.200314386
+02:38:34.200 DewPoint & Humidity                 OK       Dew point and humidity are both implemented per the interface specification
+02:38:34.201 TimeSinceLastUpdatePressure         OK       0.200965059
+02:38:34.201 TimeSinceLastUpdateRainRate         OK       0.201650044
+02:38:34.202 SkyBrightness                       OK       Optional member returned a NotImplementedException error.
+02:38:34.203 SkyQuality                          OK       Optional member returned a NotImplementedException error.
+02:38:34.204 StarFWHM                            OK       Optional member returned a NotImplementedException error.
+02:38:34.205 SkyTemperature                      OK       Optional member returned a NotImplementedException error.
+02:38:34.205 TimeSinceLastUpdateTemperature      OK       0.205607098
+02:38:34.206 TimeSinceLastUpdateWindDirection    OK       0.206250092
+02:38:34.207 TimeSinceLastUpdateWindGust         OK       0.206903397
+02:38:34.207 TimeSinceLastUpdateWindSpeed        OK       0.207456793
+02:38:34.208 Refresh                             OK       Refreshed OK
+02:38:34.210 SensorDescriptionCloudCover         OK       Model total cloud cover (Open-Meteo)
+02:38:34.210 SensorDescriptionDewPoint           OK       Model dew point at 2 m (Open-Meteo)
+02:38:34.211 SensorDescriptionHumidity           OK       Model relative humidity at 2 m (Open-Meteo)
+02:38:34.211 DewPoint & Humidity                 OK       Dew point and humidity are both implemented per the interface specification
+02:38:34.212 SensorDescriptionPressure           OK       Model pressure at ground level (Open-Meteo)
+02:38:34.212 SensorDescriptionRainRate           OK       Model rain and snow rate, as water (Open-Meteo)
+02:38:34.213 SensorDescriptionSkyBrightness      OK       Optional member returned a NotImplementedException error.
+02:38:34.214 SensorDescriptionSkyQuality         OK       Optional member returned a NotImplementedException error.
+02:38:34.214 SensorDescriptionStarFwhm           OK       Optional member returned a NotImplementedException error.
+02:38:34.215 SensorDescriptionSkyTemperature     OK       Optional member returned a NotImplementedException error.
+02:38:34.216 SensorDescriptionTemperature        OK       Model air temperature at 2 m (Open-Meteo)
+02:38:34.216 SensorDescriptionWindDirection      OK       Model wind direction at 10 m (Open-Meteo)
+02:38:34.217 SensorDescriptionWindGust           OK       Model wind gust at 10 m (Open-Meteo)
+02:38:34.217 SensorDescriptionWindSpeed          OK       Model wind speed at 10 m (Open-Meteo)
+02:38:34.218 Consistency - CloudCover            OK       Sensor value, description and time since last update are all implemented as required by the specification
+02:38:34.218 Consistency - DewPoint              OK       Sensor value, description and time since last update are all implemented as required by the specification
+02:38:34.218 Consistency - Humidity              OK       Sensor value, description and time since last update are all implemented as required by the specification
+02:38:34.218 Consistency - Pressure              OK       Sensor value, description and time since last update are all implemented as required by the specification
+02:38:34.218 Consistency - RainRate              OK       Sensor value, description and time since last update are all implemented as required by the specification
+02:38:34.218 Consistency - SkyBrightness         OK       Sensor value, description and time since last update are all not implemented as required by the specification
+02:38:34.218 Consistency - SkyQuality            OK       Sensor value, description and time since last update are all not implemented as required by the specification
+02:38:34.218 Consistency - SkyTemperature        OK       Sensor value, description and time since last update are all not implemented as required by the specification
+02:38:34.218 Consistency - StarFWHM              OK       Sensor value, description and time since last update are all not implemented as required by the specification
+02:38:34.218 Consistency - Temperature           OK       Sensor value, description and time since last update are all implemented as required by the specification
+02:38:34.218 Consistency - WindDirection         OK       Sensor value, description and time since last update are all implemented as required by the specification
+02:38:34.218 Consistency - WindGust              OK       Sensor value, description and time since last update are all implemented as required by the specification
+02:38:34.218 Consistency - WindSpeed             OK       Sensor value, description and time since last update are all implemented as required by the specification
+02:38:34.218                                              
+02:38:34.218 Disconnect from device                       
+02:38:34.221 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+02:38:34.221                                              
+02:38:34.221 Conformance test has finished                
+02:38:34.221                                              
+02:38:34.221 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+02:38:34.221                                     
+02:38:34.221 Timing Summary                               See Help for further information.
+02:38:34.221 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+02:38:34.221 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+02:38:34.222 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+02:38:34.222 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+02:38:34.222                                              
+02:38:34.222 Connect                                      At 02:38:34.149 Connect                           0.001 seconds. ✓ (STANDARD)
+02:38:34.222 InterfaceVersion                             At 02:38:34.152 InterfaceVersion                  0.000 seconds. ✓ (FAST)
+02:38:34.222 Connected                                    At 02:38:34.152 Connected                         0.001 seconds. ✓ (FAST)
+02:38:34.222 Description                                  At 02:38:34.155 Description                       0.002 seconds. ✓ (FAST)
+02:38:34.222 DriverInfo                                   At 02:38:34.156 DriverInfo                        0.001 seconds. ✓ (FAST)
+02:38:34.222 DriverVersion                                At 02:38:34.156 DriverVersion                     0.001 seconds. ✓ (FAST)
+02:38:34.222 Name                                         At 02:38:34.157 Name                              0.001 seconds. ✓ (FAST)
+02:38:34.222 SupportedActions                             At 02:38:34.159 SupportedActions                  0.002 seconds. ✓ (FAST)
+02:38:34.222 DeviceState                                  At 02:38:34.163 DeviceState                       0.004 seconds. ✓ (FAST)
+02:38:34.222 AveragePeriod                                At 02:38:34.170 AveragePeriod                     0.002 seconds. ✓ (FAST)
+02:38:34.222 CloudCover                                   At 02:38:34.182 CloudCover                        0.001 seconds. ✓ (FAST)
+02:38:34.222 DewPoint                                     At 02:38:34.183 DewPoint                          0.001 seconds. ✓ (FAST)
+02:38:34.222 Humidity                                     At 02:38:34.188 Humidity                          0.005 seconds. ✓ (FAST)
+02:38:34.222 Pressure                                     At 02:38:34.189 Pressure                          0.001 seconds. ✓ (FAST)
+02:38:34.222 RainRate                                     At 02:38:34.190 RainRate                          0.001 seconds. ✓ (FAST)
+02:38:34.222 Temperature                                  At 02:38:34.195 Temperature                       0.001 seconds. ✓ (FAST)
+02:38:34.222 WindDirection                                At 02:38:34.196 WindDirection                     0.001 seconds. ✓ (FAST)
+02:38:34.222 WindGust                                     At 02:38:34.197 WindGust                          0.001 seconds. ✓ (FAST)
+02:38:34.222 WindSpeed                                    At 02:38:34.197 WindSpeed                         0.001 seconds. ✓ (FAST)
+02:38:34.222 TimeSinceLastUpdateLatest                    At 02:38:34.198 TimeSinceLastUpdateLatest         0.001 seconds. ✓ (FAST)
+02:38:34.222 TimeSinceLastUpdateCloudCover                At 02:38:34.199 TimeSinceLastUpdateCloudCover     0.001 seconds. ✓ (FAST)
+02:38:34.222 TimeSinceLastUpdateDewPoint                  At 02:38:34.199 TimeSinceLastUpdateDewPoint       0.001 seconds. ✓ (FAST)
+02:38:34.222 TimeSinceLastUpdateHumidity                  At 02:38:34.200 TimeSinceLastUpdateHumidity       0.001 seconds. ✓ (FAST)
+02:38:34.222 TimeSinceLastUpdatePressure                  At 02:38:34.201 TimeSinceLastUpdatePressure       0.001 seconds. ✓ (FAST)
+02:38:34.222 TimeSinceLastUpdateRainRate                  At 02:38:34.201 TimeSinceLastUpdateRainRate       0.001 seconds. ✓ (FAST)
+02:38:34.222 TimeSinceLastUpdateTemperature               At 02:38:34.205 TimeSinceLastUpdateTemperature    0.001 seconds. ✓ (FAST)
+02:38:34.222 TimeSinceLastUpdateWindDirection             At 02:38:34.206 TimeSinceLastUpdateWindDirection  0.001 seconds. ✓ (FAST)
+02:38:34.222 TimeSinceLastUpdateWindGust                  At 02:38:34.207 TimeSinceLastUpdateWindGust       0.001 seconds. ✓ (FAST)
+02:38:34.222 TimeSinceLastUpdateWindSpeed                 At 02:38:34.207 TimeSinceLastUpdateWindSpeed      0.001 seconds. ✓ (FAST)
+02:38:34.222 SensorDescriptionCloudCover                  At 02:38:34.210 SensorDescriptionCloudCover       0.001 seconds. ✓ (FAST)
+02:38:34.222 SensorDescriptionDewPoint                    At 02:38:34.210 SensorDescriptionDewPoint         0.001 seconds. ✓ (FAST)
+02:38:34.222 SensorDescriptionHumidity                    At 02:38:34.211 SensorDescriptionHumidity         0.001 seconds. ✓ (FAST)
+02:38:34.222 SensorDescriptionPressure                    At 02:38:34.212 SensorDescriptionPressure         0.000 seconds. ✓ (FAST)
+02:38:34.222 SensorDescriptionRainRate                    At 02:38:34.212 SensorDescriptionRainRate         0.000 seconds. ✓ (FAST)
+02:38:34.222 SensorDescriptionTemperature                 At 02:38:34.216 SensorDescriptionTemperature      0.000 seconds. ✓ (FAST)
+02:38:34.222 SensorDescriptionWindDirection               At 02:38:34.216 SensorDescriptionWindDirection    0.001 seconds. ✓ (FAST)
+02:38:34.222 SensorDescriptionWindGust                    At 02:38:34.217 SensorDescriptionWindGust         0.001 seconds. ✓ (FAST)
+02:38:34.222 SensorDescriptionWindSpeed                   At 02:38:34.217 SensorDescriptionWindSpeed        0.001 seconds. ✓ (FAST)
+02:38:34.222 Disconnect                                   At 02:38:34.220 Disconnect                        0.001 seconds. ✓ (STANDARD)
+02:38:34.222                                              
+02:38:34.222 Congratulations, all members returned within their target response times!!          
