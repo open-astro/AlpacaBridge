@@ -2249,8 +2249,8 @@ TEST_CASE("ZWO goto-safety - a MoveAxis cap stop the mount ignores is sent 3 tim
 }
 
 // #3371: the time limit of a jog passes while a Disconnect has already ended the connection and has not reached the jog
-// yet. The Disconnect owns the axis then: the cap sends no stop and keeps no outcome. Whether the Disconnect's own stop
-// goes out is not checked here, because the poll that runs meanwhile can close the link first (#4411).
+// yet. The Disconnect owns the axis then: the cap sends no stop and keeps no outcome, and the Disconnect's own stop
+// ends the jog (#4411).
 TEST_CASE("ZWO goto-safety - a MoveAxis cap that fires during a Disconnect leaves the axis to it (#3371)",
           "[zwo][telescope][async][goto-safety]") {
     std::atomic<int> outcomes{0};
@@ -2261,6 +2261,7 @@ TEST_CASE("ZWO goto-safety - a MoveAxis cap that fires during a Disconnect leave
                                        });
     alpacacore::test::Latch disconnecting;
     Rig rig;
+    std::future<void> disconnect;  // before the release, which must open the latch first
     const alpacacore::test::ReleaseLatchOnExit release{disconnecting};
     rig.connect();
     alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set([&](std::string_view where) {
@@ -2269,7 +2270,7 @@ TEST_CASE("ZWO goto-safety - a MoveAxis cap that fires during a Disconnect leave
     REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
     run_polls(rig, std::chrono::seconds(56));
     REQUIRE(rig.caps.live() == 1);
-    auto disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
     REQUIRE(disconnecting.wait_entered());  // Connected reads false, and the jog and its cap run on
     REQUIRE_FALSE(rig.driver->get_connected());
     for (int i = 0; i < 80 && rig.caps.live() != 0; ++i) {
@@ -2282,6 +2283,8 @@ TEST_CASE("ZWO goto-safety - a MoveAxis cap that fires during a Disconnect leave
     CHECK(rig.mount.jogging());
     disconnecting.release();
     REQUIRE_NOTHROW(disconnect.get());
+    CHECK(rig.mount.wait_for_count(":Qe", 1, std::chrono::seconds(5)));
+    CHECK(alpacacore::test::wait_until([&] { return !rig.mount.jogging(); }));
 }
 
 // #2651: a cap the slot cannot start fails closed: the RA axis just started is stopped east and west (":Qe", ":Qw",
