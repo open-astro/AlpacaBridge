@@ -283,5 +283,29 @@
     "line": "if (snapshot.fetch_serial < last_snapshot_.fetch_serial) {",
     "classification": "equivalent",
     "reason": "every fetch takes its own serial from 1 up and commits once, so the two are never equal"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 106,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "double observed_epoch_s{std::numeric_limits<double>::quiet_NaN()};  // NaN when the feed reports no time",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns the value before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 106,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "double observed_epoch_s{std::numeric_limits<double>::quiet_NaN()};  // NaN when the feed reports no time",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns the value before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 362,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "snapshot.observed_epoch_s = epoch.value_or(std::numeric_limits<double>::quiet_NaN());",
+    "classification": "equivalent",
+    "reason": "util::ObservationAge::on_fetch() treats 0 as it treats NaN: no observation time."
   }
 ]

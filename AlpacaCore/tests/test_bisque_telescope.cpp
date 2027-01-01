@@ -5051,6 +5051,30 @@ TEST_CASE("Bisque async slew - a complete read before the RA axis turns near the
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// #2719: early in a slew a "complete" far from the target is no landing either when the mount has left its start.
+TEST_CASE("Bisque async slew - a complete read halfway to a far target is not a landing (#2719)",
+          "[bisque][telescope][hold-window][goto-safety][taskclock]") {
+    ClockedBisque rig;  // the fake reports every slew complete at once
+    poll_now(*rig.driver);
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(8.5, 20.0));
+    rig.mount.ra_hours = 7.0;
+    for (int i = 0; i < 3; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(rig.mount.slew_complete_queries.load() >= 1);
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK(rig.driver->get_slewing());
+    rig.mount.ra_hours = 8.5;  // the mount arrives on its target
+    rig.mount.dec_degrees = 20.0;
+    for (int i = 0; i < 2; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 // #2719: nobody has recorded what IsSlewComplete reads right after an asynchronous SlewToRaDec. A "complete" while
 // the mount has not left its start position, far from its target, may come before the motion: it is not a landing,
 // so a good slew is not failed as a far miss at its start position.
@@ -7260,7 +7284,7 @@ TEST_CASE("Bisque FindHome - a refused FindHome after a finished one raises, and
 }
 
 // Mull #2959: a slew stop body that starts after the slew it was queued for lost its claim returns at once, sending
-// nothing and waiting for nothing: a lost link, or a retarget that re-armed the window.
+// nothing and waiting for nothing: a lost link, a retarget that re-armed the window, or a Disconnect (#3371).
 TEST_CASE("Bisque Telescope Driver - a queued slew stop that no longer owns the slew returns at once",
           "[bisque][telescope][unit][slew][goto-safety][taskclock]") {
     HeldSpawn hold;
@@ -7272,9 +7296,16 @@ TEST_CASE("Bisque Telescope Driver - a queued slew stop that no longer owns the 
     poll_now(*rig.driver);  // the window has passed: the stop body is queued, held by the spawn
     SECTION("the link is lost") { lose_link(rig); }
     SECTION("a retarget re-arms the window") { REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 21.0)); }
+    std::future<void> disconnect;
+    SECTION("a Disconnect ends the session") {
+        disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+        // It joins the held body, so it ends only after the release below.
+        CHECK(wait_real([&] { return !rig.driver->get_connected(); }));
+    }
     const int aborts_before = rig.mount.abort_commands.load();
     hold.release();
     CHECK(wait_real([&] { return hold.returned.load() == 1; }, std::chrono::seconds(2)));
+    if (disconnect.valid()) disconnect.get();
     CHECK(rig.mount.abort_commands.load() == aborts_before);
     rig.advance_caps(std::chrono::seconds(0));  // ends a body that did not return
 }

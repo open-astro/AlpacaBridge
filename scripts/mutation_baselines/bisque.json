@@ -1252,5 +1252,37 @@
       107,
       "(void)(relink_move_stop_)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 906,
+    "mutator": "cxx_init_const",
+    "line": "bool replaced_motion = false;",
+    "classification": "equivalent",
+    "reason": "end_replaced_slew() and the flags of the replaced body assign the value before it is read. A throw before that leaves the function."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 946,
+    "mutator": "cxx_init_const",
+    "line": "bool flag = true;  // start_motion_body()'s: the catch below clears parking_ with the error, in one hold",
+    "classification": "equivalent",
+    "reason": "start_motion_body() only clears this local flag when it fails, and nothing reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1869,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (util::axis_movement_arcsec(at, target) <= util::kStillToleranceArcsec) {",
+    "classification": "skipped-gap",
+    "reason": "No case puts the axes exactly at the still tolerance from the target."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1872,
+    "mutator": "cxx_gt_to_ge",
+    "line": "return util::landing_miss_arcsec(at, target) > util::kLandingFarMissArcsec || !slew_start_ ||",
+    "classification": "skipped-gap",
+    "reason": "No case puts the mount exactly at the far-miss distance."
   }
 ]

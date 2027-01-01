@@ -3570,6 +3570,7 @@ enum class BlindStop : std::uint8_t {
     DecPulse,
     CancelledPulse,
     RefusedPulseTimer,
+    RefusedRaPulseTimer,
     DecJog,
     RaJogRestoreFails,
     RefusedCap
@@ -3600,6 +3601,10 @@ void send_blind_stop(HandsetRig& rig, BlindStop kind) {
             seams.pulse_spawn.set(refuse);
             CHECK_THROWS(d.pulse_guide(0, 5000));
             break;
+        case BlindStop::RefusedRaPulseTimer:
+            seams.pulse_spawn.set(refuse);
+            CHECK_THROWS(d.pulse_guide(3, 5000));  // West: its tracking restore gets no answer
+            break;
         case BlindStop::DecJog:
             d.move_axis(1, 1.0);
             rig.handset.silent.store(true);
@@ -3625,7 +3630,8 @@ void send_blind_stop(HandsetRig& rig, BlindStop kind) {
 TEST_CASE("SynScan Link - an axis stop sent to a silent handset is sent again by the next Connect",
           "[synscan][telescope][unit][link-lost][goto-safety]") {
     const auto kind = GENERATE(BlindStop::DecPulse, BlindStop::CancelledPulse, BlindStop::RefusedPulseTimer,
-                               BlindStop::DecJog, BlindStop::RaJogRestoreFails, BlindStop::RefusedCap);
+                               BlindStop::RefusedRaPulseTimer, BlindStop::DecJog, BlindStop::RaJogRestoreFails,
+                               BlindStop::RefusedCap);
     CAPTURE(kind);
     HandsetRig rig;
     rig.driver->set_tracking(true);
@@ -3649,6 +3655,23 @@ TEST_CASE("SynScan Link - an axis stop that a silent handset missed sends nothin
         poll_twice(rig);
     }
     check_connect_after_silence(rig, answered ? AfterSilence::LostThenConnect : AfterSilence::WorkingLink, false);
+}
+
+// The handset answered the tracking restore after the stop, so it got the stop too.
+TEST_CASE("SynScan Link - a refused RA pulse whose tracking restore was answered owes no stop after a lost link",
+          "[synscan][telescope][unit][link-lost]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    ss::set_status_poll_paused_for_testing(d, true);
+    auto& spawn = ss::seams_for_testing(d).pulse_spawn;
+    spawn.set([](const std::function<void()>&) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK_THROWS(d.pulse_guide(3, 5000));  // West
+    spawn.set(kRealSpawn);
+    REQUIRE(d.get_tracking());
+    check_connect_after_silence(rig, AfterSilence::LostThenConnect, false);
 }
 
 // #3905: a blind axis stop does not count as the stop of a motion whose own stop never went out.

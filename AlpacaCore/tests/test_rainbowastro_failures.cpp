@@ -3046,14 +3046,15 @@ TEST_CASE("Rainbow Astro Telescope Driver - an Alt/Az slew's deadline comes from
 }
 
 // #3371: the stop check of a GOTO past its deadline read :CL#, and an AbortSlew, a Disconnect or a lost link ends the
-// motion before the check reads the position: the body sends nothing more.
+// motion before the check reads the position: the body sends nothing more. A lost link comes twice: LostLink is dead
+// but no exchange has noticed, and NotedLoss met a poll's exchange, which ended the session's work.
 // Falsified by: rainbowastro_telescope_driver.cpp read_motion_position() without the owns_motion_locked() check (the
 // body asks :GR# for a motion that is no longer its own).
 TEST_CASE("Rainbow Astro Telescope Driver - a GOTO's stop check ends once the motion is not its own (#3371)",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
-    enum class Ends : std::uint8_t { AbortSlew, Disconnect, LostLink };
-    const auto by = GENERATE(Ends::AbortSlew, Ends::Disconnect, Ends::LostLink);
+    enum class Ends : std::uint8_t { AbortSlew, Disconnect, LostLink, NotedLoss };
+    const auto by = GENERATE(Ends::AbortSlew, Ends::Disconnect, Ends::LostLink, Ends::NotedLoss);
     CAPTURE(by);
     Rig rig;
     TelescopeDriver& d = rig.d();
@@ -3068,7 +3069,10 @@ TEST_CASE("Rainbow Astro Telescope Driver - a GOTO's stop check ends once the mo
         if (std::string_view(where) != "driver_stop_read_position" || taken.exchange(true)) return;
         if (by == Ends::LostLink) {
             (void)rig.mount.drop_link();
-            (void)alpacacore::test::wait_until([&] { return !rainbow::poll_status_tick_for_testing(d, 1); });
+            (void)alpacacore::test::wait_until([&] { return !d.get_connected(); });
+        } else if (by == Ends::NotedLoss) {
+            rig.mount.hang_up_on(":");  // whatever the tick sends first
+            (void)rainbow::poll_status_tick_for_testing(d, 1);
         } else if (by == Ends::Disconnect) {
             closer = std::thread([&] { d.set_connected(false); });
             (void)alpacacore::test::wait_until([&] { return !d.get_connected(); });

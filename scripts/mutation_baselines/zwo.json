@@ -5203,13 +5203,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 3664,
+    "at": 3986,
     "mutator": "cxx_remove_void_call",
     "line": "pulse.queue.clear();",
     "classification": "equivalent",
     "reason": "The connect that follows a stop_pulse_drain() clears every queue (reset_session_state_for_connect()), and the destructor's call needs none.",
     "identity": [
-      4,
+      3,
       13,
       0,
       32,
@@ -6624,5 +6624,45 @@
       41,
       "(void)(relink_stop_)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_focuser_driver.cpp",
+    "at": 177,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++motion_generation_;",
+    "classification": "equivalent",
+    "reason": "refuse_cancelled_move() only asks whether the number changed, so counting down does the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_focuser_driver.cpp",
+    "at": 320,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++motion_generation_;  // a move that was not sent yet is not sent after this stop",
+    "classification": "equivalent",
+    "reason": "refuse_cancelled_move() only asks whether the number changed, so counting down does the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_focuser_driver.cpp",
+    "at": 329,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t generation = 0;",
+    "classification": "equivalent",
+    "reason": "The locked block below always assigns the value before it is read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 1518,
+    "mutator": "cxx_remove_void_call",
+    "line": "motion_owner_.cancel_keep_jogs(axes);",
+    "classification": "equivalent",
+    "reason": "end_pulses() also cancels the slot of the axis under the same lock, and retire_cap_locked() ends the cap. The only check of the claim is in pulse_stopped(), which already sees that cancellation."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
+    "at": 4415,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (limit_stop_unverified_locked(0) || limit_stop_unverified_locked(1)) relink_stop_.owe();",
+    "classification": "misreport",
+    "reason": "The edit does not take effect in the mutated binary. Made by hand, it fails the case \"a limit stop the mount ignored stays owed after a MoveAxis that cannot be sent (#4029)\"."
   }
 ]

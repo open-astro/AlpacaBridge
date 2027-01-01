@@ -2159,6 +2159,39 @@ TEST_CASE("Celestron CGX USB Telescope Driver - an AbortSlew whose zero rate is 
     CHECK_FALSE(rig.moves(0x10));
 }
 
+// A lost stop reply repeats both frames. The tracking ended when the first zero rate was acknowledged, so a later one
+// that gets no reply proves nothing new.
+TEST_CASE(
+    "Celestron CGX USB Telescope Driver - a repeated zero rate that is lost after an acknowledged one is no failure",
+    "[celestron][cgx][telescope][integration]") {
+    const std::uint8_t axis = GENERATE(std::uint8_t{0x10}, std::uint8_t{0x11});
+    INFO("axis " << static_cast<int>(axis));
+    TrackingStopRig rig;
+    rig.home_and_track();
+    rig.mount.drop_next_reply(axis, 0x24, true);
+    rig.mount.ack_next_with_payload(axis, 0x06, {});
+    for (int round = 0; round < 2; ++round) rig.mount.drop_next_reply(axis, 0x06, true);
+    const int rates = rig.mount.count_command(axis, 0x06);
+    CHECK_NOTHROW(rig.driver->set_connected(false));
+    CHECK(rig.mount.count_command(axis, 0x06) == rates + 3);
+    CHECK_FALSE(rig.moves(axis));
+}
+
+// The axes still slow down after both stops were acknowledged. That is a normal stop, not a motion that nobody knows.
+TEST_CASE("Celestron CGX USB Telescope Driver - AtHome and AtPark can be read while an acknowledged stop completes",
+          "[celestron][cgx][telescope][integration]") {
+    TrackingStopRig rig;
+    rig.home_and_track();
+    rig.mount.set_stop_completion_reads(40);
+    const int status_reads = rig.mount.count_command(0x10, 0x13);
+    rig.driver->abort_slew();
+    REQUIRE(wait_until([&] { return rig.mount.count_command(0x10, 0x13) > status_reads; }));
+    CHECK_NOTHROW(rig.driver->get_at_home());
+    CHECK_NOTHROW(rig.driver->get_at_park());
+    REQUIRE(rig.driver->get_slewing());  // the stop was not complete during those reads
+    REQUIRE(wait_until([&] { return stop_done(*rig.driver); }, std::chrono::seconds(10)));
+}
+
 // Two frames, two outcomes: a stop whose replies are lost is confirmed by the status, and the zero rate goes out all
 // the same.
 TEST_CASE("Celestron CGX USB Telescope Driver - lost axis-stop replies do not hold back the zero rate (#3908)",

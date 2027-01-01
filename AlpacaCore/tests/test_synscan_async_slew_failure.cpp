@@ -6503,6 +6503,27 @@ TEST_CASE("SynScan MoveAxis - a MoveAxis that was sent ends what an ignored limi
     CHECK(relink_stops_of_reconnect(rig) == 0);
 }
 
+// The time limit of RA ends after the one of Dec, whose stop the mount ignored. RA's stop lands, but Dec may still
+// move: Slewing keeps saying so.
+TEST_CASE("SynScan MoveAxis - a limit stop that lands keeps the failure of the other axis (#3921)",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.start_move(1);
+    rig.advance(std::chrono::seconds(20));
+    rig.start_move(0);
+    rig.st->drift_dec_counts.store(2000);
+    rig.advance(std::chrono::seconds(50));
+    std::string message;
+    REQUIRE(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    REQUIRE(message.find(kStopNotVerified) != std::string::npos);
+    REQUIRE(rig.stops(kRaMotor) == 0);
+    rig.advance(std::chrono::seconds(20));
+    CHECK(rig.stops(kRaMotor) == kStopCommands);
+    message.clear();
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find(kStopNotVerified) != std::string::npos);
+}
+
 // A cap whose deadline falls inside the AbortSlew's stop check stops its axis again, and leaves the outcome to the
 // check: Slewing raises nothing for a stop that lands (#3921).
 TEST_CASE("SynScan MoveAxis - a cap that ends during an AbortSlew's stop check raises nothing",
