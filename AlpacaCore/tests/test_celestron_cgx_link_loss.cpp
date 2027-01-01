@@ -552,9 +552,12 @@ TEST_CASE("Celestron CGX link loss - a Connect after a loss during a MoveAxis st
     static_cast<void>(rig.lose_link());
     rig.driver->set_connected(false);
     rig.mount.set_muted(false);
-    const auto stops = rig.mount.count_command(0x11, 0x24);
+    const auto ra_stops = rig.mount.count_command(0x10, 0x24);
+    const auto dec_stops = rig.mount.count_command(0x11, 0x24);
     rig.driver->set_connected(true);
-    CHECK((rig.mount.count_command(0x11, 0x24) > stops) == jog);
+    // Also with no MoveAxis: the mount may track, or move for another controller, since the link went (#3908).
+    CHECK(rig.mount.count_command(0x10, 0x24) > ra_stops);
+    CHECK(rig.mount.count_command(0x11, 0x24) > dec_stops);
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
