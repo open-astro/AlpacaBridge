@@ -36,6 +36,11 @@
 //   -ENXIO; exiting a container with unread items is -EBUSY and stays inside;
 //   an empty "ay" leaves the data pointer untouched; an empty variant cannot
 //   be closed (-EINVAL).
+// - The only signal is Device.StateChanged, sent for every state change the model
+//   makes. As in sd-bus (checked against libsystemd 257 on a private bus), it
+//   reaches only a connection that matched it when it was sent, waits there
+//   through any number of method calls, and runs its callback from
+//   sd_bus_process(), one signal a call; a released match gets none that waited.
 // - Never blocks: the netlink socket the manager gets is non-blocking, so a
 //   withheld answer fails recv() at once with EAGAIN instead of hanging.
 // - Single-threaded: one thread uses the fake at a time. The scan cases run the
@@ -44,8 +49,9 @@
 //   done.
 //
 // KNOWN PARITY GAPS (prefer closing one to listing it):
-// - Activation does not progress: no state walk to 100, no secret agent, no
-//   IPv4 address appears; a case sets the end state with activate_on().
+// - Activation stops at 50 (CONFIG): no state walk to 100, no secret agent, no
+//   IPv4 address appears; a case walks it on with change_state() or sets the end
+//   state with activate_on().
 // - Turning the radio off only clears WirelessEnabled; NetworkManager would
 //   also take the devices down and deactivate their connections.
 // - GetSettings lists the legacy ipv4 keys (addresses, routes) only when the test
@@ -53,7 +59,7 @@
 // - Polkit is not modelled apart from what a script() refusal says; NM's
 //   connection normalization (defaults it adds) is not modelled: GetSettings
 //   returns what was stored, minus secrets.
-// - Signals, D-Bus introspection and nl80211 dumps are not modelled; the
+// - Other signals, D-Bus introspection and nl80211 dumps are not modelled; the
 //   nl80211 side knows CTRL_CMD_GETFAMILY, NL80211_CMD_GET_INTERFACE and
 //   NL80211_CMD_REQ_SET_REG only.
 
@@ -64,6 +70,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+struct sd_bus;
 
 namespace alpacahttp::test {
 
@@ -185,7 +193,7 @@ public:
     };
 
     // Clears the model, scripts and ledger. Throws std::logic_error when a bus
-    // reference, message, error or netlink socket is still live (a leak).
+    // reference, message, error, signal match or netlink socket is still live (a leak).
     void reset();
 
     // The model. Tests edit it directly between manager calls.
@@ -197,6 +205,9 @@ public:
     std::vector<FakeActiveConnection> active;
     FakeNl80211 nl;
 
+    // ActivateConnection replies before the device changes state: the test walks it with change_state().
+    bool activation_waits = false;
+
     // Builders. Returned references are valid until the next add of the same kind.
     FakeDevice& add_device(const std::string& interface, const std::string& mac = "", std::uint32_t capabilities = 0,
                            std::uint32_t type = 2);
@@ -206,12 +217,16 @@ public:
     std::string add_connection(NmSettings settings);  // stored as given, no checks
     // A completed activation (State 100) of a stored connection on a device.
     std::string activate_on(const std::string& connection_path, const std::string& device_path);
+    // The device goes to this NMDeviceState for this NMDeviceStateReason, and says so in a StateChanged signal.
+    void change_state(const std::string& device_path, std::uint32_t state, std::uint32_t reason = 0);
+    // A failed activation: State 120, then the connection is gone and the device is at 30.
+    void fail_activation(const std::string& device_path, std::uint32_t reason);
 
     FakeDevice* device(std::string_view path);
     FakeConnection* connection(std::string_view path);
 
     // The next calls matching key fail with these negative errnos (kPass answers
-    // normally). A key is a C function ("sd_bus_default_system",
+    // normally). A key is a C function ("sd_bus_open_system",
     // "sd_bus_message_new_method_call", "socket", "send"), a D-Bus member
     // ("GetSettings"), a property read or write ("Get.Ssid", "Set.WirelessEnabled"),
     // or either at one path ("GetSettings@/org/freedesktop/NetworkManager/Settings/2").
@@ -221,15 +236,22 @@ public:
     std::size_t count(std::string_view member) const;
     const Call* last(std::string_view member) const;
 
+    // The system bus went away (dbus-daemon restarted). As in sd-bus, an open connection notices it only in its next
+    // call (-ECONNRESET, then -ENOTCONN) or sd_bus_process() (checked against libsystemd 257 and a killed dbus-daemon).
+    void drop_buses();
+
     int live_buses() const { return live_buses_; }
     int live_messages() const { return live_messages_; }
     int live_errors() const { return live_errors_; }
+    int live_slots() const { return live_slots_; }
 
     // Implementation detail of fake_nm_bus.cpp.
     int scripted(const std::string& key);
     int live_buses_ = 0;
+    std::vector<sd_bus*> buses_;
     int live_messages_ = 0;
     int live_errors_ = 0;
+    int live_slots_ = 0;
     int next_id_ = 1;
     std::map<std::string, std::vector<int>> scripts_;
 };

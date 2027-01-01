@@ -164,6 +164,28 @@ constexpr std::uint32_t kDeviceTypeWifi = 2;
 constexpr std::uint32_t kCapAp = 0x40;
 constexpr std::uint32_t kCapFreq2 = 0x200;
 constexpr std::uint32_t kCapFreq5 = 0x400;
+// NMDeviceState
+constexpr std::uint32_t kStateDisconnected = 30;
+constexpr std::uint32_t kStatePrepare = 40;
+constexpr std::uint32_t kStateActivated = 100;
+constexpr std::uint32_t kStateFailed = 120;
+
+// Why a join failed, as status() names it, from the NMDeviceStateReason of the failure.
+const char* join_failure_word(std::uint32_t reason) {
+    switch (reason) {
+        case 7:  // NO_SECRETS: mostly a wrong passphrase; an association that timed out ends here too
+            return "password";
+        case 53:  // SSID_NOT_FOUND: also a wrong WPA3 passphrase, where wpa_supplicant does the SAE exchange
+            return "not-found";
+        case 5:   // IP_CONFIG_UNAVAILABLE
+        case 15:  // DHCP_START_FAILED
+        case 16:  // DHCP_ERROR
+        case 17:  // DHCP_FAILED
+            return "no-address";
+        default:
+            return "other";
+    }
+}
 
 void throw_bus(const char* what, int r, const sd_bus_error* err = nullptr) {
     std::string msg = std::string(what) + ": " +
@@ -207,9 +229,91 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
     };
     using Reply = std::unique_ptr<sd_bus_message, Unref>;
 
+    // The last join connect_profile() asked for (issue #4415). NetworkManager
+    // keeps no record of a failed one: the device is back at disconnected, or
+    // hosts the hotspot again, before a client can ask. Its StateChanged
+    // signals wait on the connection until alive() reads them, so the next
+    // request learns the outcome and no thread has to wait for it.
+    struct Join {
+        std::string uuid;
+        bool started = false;
+        bool accepted = false;  // at least every signal sent before NetworkManager's reply has been read
+    };
+    struct JoinFailure {
+        std::string uuid;
+        std::uint32_t reason = 0;
+    };
+    std::optional<Join> join;
+    std::optional<JoinFailure> join_failure;
+    sd_bus_slot* join_slot = nullptr;  // the signal match, held only while a join is open
+
     sd_bus* bus = nullptr;
     ~BusHandle() {
+        sd_bus_slot_unref(join_slot);
         if (bus) sd_bus_unref(bus);
+    }
+
+    static int on_device_state(sd_bus_message* m, void* userdata, sd_bus_error* /*error*/) {
+        auto& self = *static_cast<BusHandle*>(userdata);
+        std::uint32_t state = 0;
+        std::uint32_t previous = 0;
+        std::uint32_t reason = 0;
+        if (!self.join || sd_bus_message_read(m, "uuu", &state, &previous, &reason) <= 0) return 0;
+        if (state == kStatePrepare) {
+            self.join->started = true;
+        } else if (!self.join->accepted) {
+            // The end of the connection this join replaces, which may have been starting itself. Any other state can
+            // be this join's own, sent right after the reply.
+            if (state <= kStateDisconnected || state >= kStateActivated) self.join->started = false;
+        } else if (!self.join->started) {
+            return 0;  // the end of that connection, told after the reply
+        } else if (state == kStateFailed) {
+            log_info("wifi: joining profile " + self.join->uuid + " failed (NetworkManager device state reason " +
+                     std::to_string(reason) + ")");
+            self.join_failure = JoinFailure{self.join->uuid, reason};
+            self.join.reset();
+        } else if (state <= kStateDisconnected || state >= kStateActivated) {
+            self.join.reset();  // joined, or another connection took the device
+        }
+        return 0;
+    }
+
+    // A failed join as status() reports it; `settings` is the profile's.
+    static nlohmann::json join_failure_json(const JoinFailure& failure, const nlohmann::json& settings) {
+        const std::string ssid = settings.value("802-11-wireless", nlohmann::json::object()).value("ssid", "");
+        return {{"Uuid", failure.uuid},
+                {"Ssid", ssid},
+                {"SsidHex", ssid_to_hex(ssid)},
+                {"Reason", join_failure_word(failure.reason)}};
+    }
+
+    // Activates a client profile and follows how that ends.
+    void activate_join(const std::string& uuid, const std::string& conn_path, const std::string& device_path) {
+        join.reset();
+        sd_bus_slot_unref(join_slot);
+        join_slot = nullptr;
+        // Without the match (the bus refused it) the join still runs; only its outcome stays unknown.
+        sd_bus_match_signal(bus, &join_slot, kNmService, device_path.c_str(), kNmDeviceIface, "StateChanged",
+                            on_device_state, this);
+        activate(conn_path, device_path);
+        join_failure.reset();
+        join = Join{uuid};
+        read_signals();  // those NetworkManager sent before its reply
+        join->accepted = true;
+    }
+
+    // Runs the callbacks of the signals that wait on the connection; never blocks.
+    void read_signals() {
+        while (sd_bus_process(bus, nullptr) > 0) {
+        }
+    }
+
+    // False once the connection has dropped (the system bus restarted). sd-bus sees that only when it reads the
+    // socket, so it reads what waits there first; it never blocks.
+    bool alive() {
+        read_signals();
+        if (!join) join_slot = sd_bus_slot_unref(join_slot);  // settled: no more signals to collect
+        return sd_bus_is_open(bus) > 0;
     }
 
     // ---- property helpers -------------------------------------------------
@@ -973,10 +1077,12 @@ WifiManager::~WifiManager() { delete bus_; }
 
 void WifiManager::ensure_bus_locked() {
     if (profile_backend_) throw WifiError("operation unavailable with injected Wi-Fi profile backend");
-    if (bus_ && bus_->bus) return;
+    if (bus_ && bus_->alive()) return;
     delete bus_;
     bus_ = new BusHandle();
-    int r = sd_bus_default_system(&bus_->bus);
+    // Its own connection, not sd_bus_default_system(): that one belongs to the thread that opened it, and a request's
+    // thread ends before the connection does.
+    int r = sd_bus_open_system(&bus_->bus);
     if (r < 0) {
         delete bus_;
         bus_ = nullptr;
@@ -1104,11 +1210,11 @@ nlohmann::json WifiManager::status() {
         {"Freq2GHz", (caps & kCapFreq2) != 0}, {"Freq5GHz", (caps & kCapFreq5) != 0}, {"Ap", (caps & kCapAp) != 0}};
 
     auto state = bus_->prop_trivial(dev.c_str(), kNmDeviceIface, "State", 'u');
-    std::string state_str = state == 100  ? "connected"
-                            : state == 30 ? "disconnected"
-                            : state < 30  ? "unavailable"
-                            : state < 100 ? "connecting"
-                                          : "deactivating";
+    std::string state_str = state == kStateActivated      ? "connected"
+                            : state == kStateDisconnected ? "disconnected"
+                            : state < kStateDisconnected  ? "unavailable"
+                            : state < kStateActivated     ? "connecting"
+                                                          : "deactivating";
     out["State"] = state_str;
 
     // Active connection details on the client device.
@@ -1123,8 +1229,8 @@ nlohmann::json WifiManager::status() {
     // profile must still be recognized (PR #198 review round 5), so match
     // active uuids against ap-mode profiles rather than connection ids.
     bool ap_active = false;
+    const auto conns = bus_->wifi_connections();
     {
-        auto conns = bus_->wifi_connections();
         for (const auto& u : bus_->active_uuids()) {
             for (const auto& [cpath, cs] : conns) {
                 if (cs["connection"].value("uuid", "") == u) {
@@ -1138,6 +1244,18 @@ nlohmann::json WifiManager::status() {
         }
     }
     out["ApActive"] = ap_active;
+    // The last join failed (issue #4415), until that network is joined after all or its profile is gone.
+    if (bus_->join_failure) {
+        const auto& failure = *bus_->join_failure;
+        const auto failed = std::find_if(conns.begin(), conns.end(), [&](const auto& c) {
+            return c.second["connection"].value("uuid", "") == failure.uuid;
+        });
+        if (failed == conns.end() || (state == kStateActivated && out.value("ConnectionUuid", "") == failure.uuid)) {
+            bus_->join_failure.reset();
+        } else {
+            out["JoinFailure"] = BusHandle::join_failure_json(failure, failed->second);
+        }
+    }
     auto ap = bus_->prop_path(dev.c_str(), kNmWirelessIface, "ActiveAccessPoint");
     if (!ap.empty() && ap != "/") {
         out["Ssid"] = bus_->prop_bytes(ap.c_str(), kNmApIface, "Ssid");
@@ -1420,7 +1538,11 @@ void WifiManager::connect_profile(const std::string& uuid) {
                 backend.patch_connection(path, {{"connection", {{"interface-name", SVal::str(roles.client_if)}}}});
             }
             ensure_bus_locked();  // activation needs the real bus; refuses an injected test backend
-            bus_->activate(path, is_ap ? roles.ap_path : roles.client_path);
+            if (is_ap) {
+                bus_->activate(path, roles.ap_path);
+            } else {
+                bus_->activate_join(uuid, path, roles.client_path);
+            }
             return;
         }
     }
@@ -1450,7 +1572,7 @@ nlohmann::json WifiManager::get_ap() {
 }
 
 nlohmann::json WifiManager::set_ap(const std::string& ssid, const std::string& passphrase, const std::string& band,
-                                   std::uint32_t channel, bool enabled) {
+                                   std::uint32_t channel, bool enabled, std::optional<bool> autoconnect) {
     if (ssid.empty() || ssid.size() > 32) throw WifiError("Ssid must be 1-32 bytes");
     if (!passphrase.empty() && (passphrase.size() < 8 || passphrase.size() > 63)) {
         throw WifiError("Passphrase must be 8-63 characters");
@@ -1468,13 +1590,17 @@ nlohmann::json WifiManager::set_ap(const std::string& ssid, const std::string& p
             throw WifiError("Set the regulatory country before enabling 5 GHz");
         }
     }
+    // "Not running now" is not "never start": a device with one radio has its
+    // hotspot off whenever it is on a network (issue #4414).
+    const bool starts_itself = autoconnect.value_or(enabled);
     std::lock_guard<std::mutex> lock(mutex_);
     // An empty passphrase keeps the stored secret only on a secured profile;
-    // otherwise it would create or start an open, NAT-sharing hotspot (#1715).
+    // otherwise it would create or start an open, NAT-sharing hotspot (#1715),
+    // now or at the next boot.
     // Turning an existing open hotspot off stays allowed.
     if (passphrase.empty()) {
         const auto [profile_path, profile] = pick_ap_profile(profile_backend_locked().wifi_connections());
-        if (!profile.contains("802-11-wireless-security") && (enabled || profile_path.empty())) {
+        if (!profile.contains("802-11-wireless-security") && (enabled || starts_itself || profile_path.empty())) {
             throw WifiError("Passphrase must be 8-63 characters for a hotspot without a stored passphrase");
         }
     }
@@ -1487,7 +1613,7 @@ nlohmann::json WifiManager::set_ap(const std::string& ssid, const std::string& p
 
     Section conn{{"id", SVal::str(kApProfileId)},
                  {"type", SVal::str("802-11-wireless")},
-                 {"autoconnect", SVal::boolean(enabled)}};
+                 {"autoconnect", SVal::boolean(starts_itself)}};
     // Keep the hotspot pinned to the AP-type interface on dual-interface
     // boards so a client join can never displace it (and vice versa). On a
     // board with one device a stored pin stays only when it names that device:
@@ -1560,7 +1686,8 @@ nlohmann::json WifiManager::set_ap(const std::string& ssid, const std::string& p
         }
     }
 
-    return {{"Ssid", ssid}, {"SsidHex", ssid_to_hex(ssid)}, {"Band", band}, {"Channel", channel}, {"Enabled", enabled}};
+    return {{"Ssid", ssid},       {"SsidHex", ssid_to_hex(ssid)}, {"Band", band},
+            {"Channel", channel}, {"Enabled", enabled},           {"Autoconnect", starts_itself}};
 }
 
 nlohmann::json WifiManager::get_country() {

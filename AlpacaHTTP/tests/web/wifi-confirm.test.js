@@ -416,3 +416,250 @@ test('hotspot-only board (ApActive, no Ssid) on a LAN host: hotspot off prompts'
     assert.equal(t.prompts.length, 1);
     assert.equal(t.sent().length, 0);
 });
+
+// Issue #4414: a box with one radio has its hotspot off whenever it is on a network.
+// Falsified by: app.js wifiApplyAp, send `enabled` as Autoconnect for every edit.
+test('an edit while the hotspot is off keeps whether it starts by itself', async () => {
+    for (const stored of [true, false]) {
+        for (const edit of ['wifi-ap-ssid', 'wifi-ap-pass', 'band']) {
+            const t = await setup({ apOn: false, confirmAnswer: { value: true } });
+            t.ctx.__wifiState.ap.Autoconnect = stored;
+            if (edit === 'band') {
+                t.bands[1].handlers.click();
+            } else {
+                t.els[edit].value = 'NewValue1';
+                t.els[edit].handlers.change();
+            }
+            await flush();
+            assert.equal(t.sent().length, 1);
+            assert.equal(t.sent()[0].body.Enabled, false);
+            assert.equal(t.sent()[0].body.Autoconnect, stored);
+        }
+    }
+});
+
+// Falsified by: app.js wifiApplyAp, drop the `stored.Autoconnect = autoconnect` line.
+test('the switch changes whether the hotspot starts by itself, also for an edit right after it', async () => {
+    const t = await setup({ apOn: true, confirmAnswer: { value: true } });
+    t.ctx.__wifiState.ap.Autoconnect = true;
+    t.els['wifi-ap-toggle'].checked = false;
+    t.els['wifi-ap-toggle'].handlers.change();
+    await flush();
+    assert.equal(t.sent()[0].body.Autoconnect, false);
+    t.els['wifi-ap-ssid'].value = 'New Name';
+    t.els['wifi-ap-ssid'].handlers.change();
+    await flush();
+    assert.equal(t.sent()[1].body.Enabled, false);
+    assert.equal(t.sent()[1].body.Autoconnect, false);
+});
+
+// Falsified by: app.js wifiApplyAp, drop `|| !configured`.
+test('a new hotspot starts by itself when it is set up switched on', async () => {
+    for (const on of [true, false]) {
+        const t = await setup({ apOn: on, confirmAnswer: { value: true } });
+        t.ctx.__wifiState.ap = { Configured: false };
+        t.els['wifi-ap-pass'].value = 'password123';
+        t.els['wifi-ap-pass'].handlers.change();
+        await flush();
+        assert.equal(t.sent()[0].body.Autoconnect, on);
+    }
+});
+
+// Issue #4415. The list of networks with one saved network in range; taps it.
+async function joinSetup({ failure, typed, security = 'WPA2', lost = false, more = [] }) {
+    const t = await setup({ apOn: false, confirmAnswer: { value: true } });
+    const asked = [];
+    Object.assign(t.ctx, require('../../web/format.js'), {
+        promptDialog: async (options) => { asked.push(options); return typed; },
+    });
+    const rows = [];
+    t.ctx.escapeHtml = (text) => text;
+    t.ctx.document.createElement = () => makeEl({ appendChild() {} });
+    t.els['wifi-networks'] = makeEl({ children: [1], appendChild(row) { rows.push(row); } });
+    const saved = { Uuid: 'u1', Ssid: 'Home', SsidHex: '486f6d65', Mode: 'infrastructure', Autoconnect: false, Priority: 7 };
+    Object.assign(t.ctx.__wifiState, {
+        status: { WirelessEnabled: true, State: 'disconnected', ...(failure ? { JoinFailure: failure } : {}) },
+        profiles: [saved, ...more],
+    });
+    const networks = [{ Ssid: 'Home', SsidHex: '486F6D65', FrequencyMhz: 2412, SignalPercent: 60, Security: security }];
+    const fetched = t.ctx.fetch;
+    t.ctx.fetch = async (url, opts) => {
+        const response = await fetched(url, opts);
+        if (lost && url.endsWith('/connect')) throw new TypeError('Failed to fetch');
+        if (url.endsWith('/scan')) return { json: async () => ({ ErrorNumber: 0, Value: networks }) };
+        return url.endsWith('/profiles') && opts.method === 'GET' ? { json: async () => ({ ErrorNumber: 0, Value: [saved, ...more] }) } : response;
+    };
+    let follows = 0;
+    t.ctx.wifiFollowJoin = () => { follows++; };
+    await t.ctx.wifiRenderNetworks(false);
+    rows[0].handlers.click();
+    await flush();
+    return { ...t, asked, follows };
+}
+
+// Falsified by: app.js wifiRenderNetworks, make askAgain always false.
+test('a saved network whose last join failed asks for its password again and saves it', async () => {
+    const t = await joinSetup({ failure: { Uuid: 'u1', Ssid: 'Home', SsidHex: '486f6d65', Reason: 'password' }, typed: 'right-password' });
+    assert.equal(t.asked.length, 1);
+    assert.match(t.asked[0].body, /last try to join this network failed/);
+    const [save, connect] = t.sent();
+    assert.deepEqual({ ...save.body }, { SsidHex: '486F6D65', Passphrase: 'right-password', Autoconnect: false, Priority: 7 });
+    assert.equal(connect.body.Uuid, 'u1');
+    assert.equal(t.els['wifi-message'].textContent, 'Joining Home...');
+});
+
+// Falsified by: app.js wifiRenderNetworks, drop the wifiSsidKey comparison from askAgain.
+test('a saved network is joined without asking when another join failed, none did, or it is open', async () => {
+    const other = { Uuid: 'u2', Ssid: 'Cabin', SsidHex: '436162696e', Reason: 'password' };
+    const own = { Uuid: 'u1', Ssid: 'Home', SsidHex: '486f6d65', Reason: 'not-found' };
+    for (const options of [{}, { failure: other }, { failure: own, security: 'Open' }]) {
+        const t = await joinSetup(options);
+        assert.equal(t.asked.length, 0);
+        assert.deepEqual(t.sent().map((r) => ({ ...r.body })), [{ Uuid: 'u1' }]);
+    }
+});
+
+// Falsified by: app.js wifiStartJoin, rethrow every error.
+test('a join whose reply is lost in the network switch is followed like any other', async () => {
+    const failure = { Uuid: 'u1', Ssid: 'Home', SsidHex: '486f6d65', Reason: 'password' };
+    for (const lost of [false, true]) {
+        for (const [options, text] of [[{}, 'Connecting to Home...'], [{ failure, typed: 'right-password' }, 'Joining Home...']]) {
+            const t = await joinSetup({ ...options, lost });
+            assert.equal(t.follows, 1);
+            assert.equal(t.els['wifi-message'].textContent, text);
+            assert.equal(t.ctx.__wifiState.joinText, text);
+        }
+    }
+});
+
+// Falsified by: app.js wifiStartJoin, swallow every error.
+test('a join the box refuses is reported and not followed', async () => {
+    const t = await setup({ apOn: false, confirmAnswer: { value: true } });
+    Object.assign(t.ctx, require('../../web/format.js'));
+    t.ctx.wifiFollowJoin = () => assert.fail('followed');
+    t.ctx.fetch = async () => ({ json: async () => ({ ErrorNumber: 1, ErrorMessage: 'no such profile' }) });
+    await t.ctx.wifiConnectSaved({ Uuid: 'u1', Ssid: 'Home' }, 1);
+    assert.equal(t.els['wifi-message'].textContent, 'Could not connect: no such profile');
+});
+
+// Falsified by: app.js wifiRenderNetworks, keep the last profile of a network instead of the first.
+test('of two saved profiles for one network, the one that takes the new password is joined', async () => {
+    const second = { Uuid: 'u2', Ssid: 'Home', SsidHex: '486f6d65', Mode: 'infrastructure', Autoconnect: true, Priority: 0 };
+    assert.equal((await joinSetup({ more: [second] })).sent()[0].body.Uuid, 'u1');
+    const failure = { Uuid: 'u1', Ssid: 'Home', SsidHex: '486f6d65', Reason: 'password' };
+    const [save, connect] = (await joinSetup({ more: [second], failure, typed: 'right-password' })).sent();
+    assert.deepEqual([save.body.Autoconnect, save.body.Priority, connect.body.Uuid], [false, 7, 'u1']);
+});
+
+// Falsified by: app.js wifiForget, read only the profiles again.
+test('forgetting a network reads the status again, so its failed join goes too', async () => {
+    const t = await setup({ apOn: false, confirmAnswer: { value: true } });
+    Object.assign(t.ctx, require('../../web/format.js'));
+    const refreshes = [];
+    t.ctx.wifiRefresh = async (options) => { refreshes.push(options); };
+    await t.ctx.wifiForget({ Uuid: 'u1', Ssid: 'Home' }, 1);
+    assert.equal(refreshes.length, 1);
+});
+
+// Falsified by: app.js wifiApplyAp, drop the return for a hotspot that was not read yet.
+test('an edit before the hotspot was read is not saved, and the page reads it', async () => {
+    for (const answers of [true, false]) {
+        for (const edit of ['wifi-ap-ssid', 'wifi-ap-pass', 'wifi-ap-toggle']) {
+            const t = await setup({ apOn: false, confirmAnswer: { value: true } });
+            t.ctx.__wifiState.ap = null;
+            t.ctx.wifiRefresh = async () => { if (answers) t.ctx.__wifiState.ap = { Configured: true, Ssid: 'Rig', Band: 'bg' }; };
+            Object.assign(t.els[edit], edit === 'wifi-ap-toggle' ? { checked: true } : { value: 'password123' });
+            t.els[edit].handlers.change();
+            await flush();
+            assert.equal(t.sent().length, 0);
+            assert.equal(t.els['wifi-ap-toggle'].checked, false);
+            assert.match(t.els['wifi-message'].textContent, answers ? /Make the change again/ : /could not be read/);
+        }
+    }
+});
+
+// Falsified by: app.js wifiShowJoin, drop the early return for another message.
+test('the page says how the last join ended, and leaves another message alone', async () => {
+    const t = await setup({ apOn: false, confirmAnswer: { value: true } });
+    Object.assign(t.ctx, require('../../web/format.js'));
+    const line = t.els['wifi-message'];
+    const failed = { State: 'connected', JoinFailure: { Ssid: 'Home', SsidHex: '486f6d65', Reason: 'password' } };
+    t.ctx.wifiShowJoin(failed);  // a new visit to the page
+    assert.match(line.textContent, /^Could not join "Home": the password is probably wrong/);
+    assert.equal(line.style.color, 'var(--danger-text)');
+    t.ctx.wifiJoinMessage('Joining Home...');
+    for (const State of ['deactivating', 'connecting']) t.ctx.wifiShowJoin({ State });
+    assert.equal(line.textContent, 'Joining Home...');
+    t.ctx.wifiShowJoin({ State: 'connected' });
+    assert.equal(line.textContent, '');
+    t.ctx.wifiMessage('Could not forget: busy', true);
+    t.ctx.wifiShowJoin(failed);
+    assert.equal(line.textContent, 'Could not forget: busy');
+});
+
+// Falsified by: app.js wifiFollowJoin, drop the try/catch around the status request.
+test('a join is followed until it ends, also while the box does not answer', async () => {
+    for (const [last, polls] of [[{ State: 'connected' }, 5], [{ State: 'disconnected' }, 5], [null, 20]]) {
+        const t = await setup({ apOn: false, confirmAnswer: { value: true } });
+        Object.assign(t.ctx, require('../../web/format.js'));
+        // The join failed, and the box goes back to the network it was on.
+        const back = { State: 'connecting', JoinFailure: { Ssid: 'Home', SsidHex: '486f6d65', Reason: 'password' } };
+        const answers = [{ State: 'deactivating' }, null, { State: 'connecting' }, back];
+        let asked = 0;
+        let refreshed = 0;
+        t.ctx.setTimeout = (fn) => { fn(); return 0; };
+        t.ctx.wifiRefresh = async () => { refreshed++; };
+        t.ctx.fetch = async () => {
+            const status = asked < answers.length ? answers[asked] : last;
+            asked++;
+            if (!status) throw new TypeError('Failed to fetch');
+            return { json: async () => ({ ErrorNumber: 0, Value: status }) };
+        };
+        await t.ctx.wifiFollowJoin();
+        assert.equal(asked, polls);
+        assert.equal(refreshed, 1);
+    }
+});
+
+// Falsified by: format.js wifiApStateText, return 'Off' for every hotspot that is not running.
+test('the hotspot line tells standby from switched off', () => {
+    const { wifiApStateText } = require('../../web/format.js');
+    const one = { WirelessEnabled: true, Device: 'wlan0', ApDevice: 'wlan0' };
+    const ap = { Configured: true, Autoconnect: true };
+    assert.equal(wifiApStateText({ ...one, ApActive: true }, ap), 'On');
+    assert.match(wifiApStateText(one, ap), /^On standby\. It starts when no saved network is in range\.$/);
+    assert.match(wifiApStateText(one, { ...ap, Autoconnect: false }), /stays off after a restart/);
+    assert.match(wifiApStateText({ ...one, ApDevice: 'ap0' }, ap), /starts again after a restart/);
+    assert.match(wifiApStateText({ ...one, WirelessEnabled: false }, ap), /while WiFi is off/);
+    assert.deepStrictEqual([wifiApStateText(one, { Configured: false }), wifiApStateText(one, null)], ['Off', 'Off']);
+});
+
+// Falsified by: format.js wifiJoinFailureText, drop the 'password' case.
+test('a failed join is explained by its reason', () => {
+    const { wifiJoinFailureText } = require('../../web/format.js');
+    const text = (Reason) => wifiJoinFailureText({ Ssid: 'Home', SsidHex: '486f6d65', Reason });
+    assert.match(text('password'), /"Home": the password is probably wrong\. Tap the network to enter it again/);
+    assert.match(text('not-found'), /did not answer\. It may be out of range, or the password may be wrong/);
+    assert.match(text('no-address'), /gave this device no address/);
+    assert.match(text('other'), /out of range, or the password may be wrong/);
+});
+
+// Falsified by: app.js wifiRefresh, drop the wifiShowJoin call.
+test('a visit to the WiFi card shows how the last join ended and whether the hotspot is on standby', async () => {
+    const t = await setup({ apOn: false, confirmAnswer: { value: true } });
+    Object.assign(t.ctx, require('../../web/format.js'));
+    const src = fs.readFileSync(APP_JS, 'utf8');
+    vm.runInContext(src.match(/async function wifiRefresh\(\) \{[\s\S]*?\n\}/)[0], t.ctx);  // setup() stubs it out
+    t.els['wifi-ap-substate'] = makeEl();
+    t.ctx.wifiRenderNetworks = async () => {};
+    const replies = {
+        '/status': { Available: true, WirelessEnabled: true, State: 'connected', Ssid: 'Old', Device: 'wlan0', ApDevice: 'wlan0',
+                     JoinFailure: { Ssid: 'Home', SsidHex: '486f6d65', Reason: 'password' } },
+        '/ap': { Configured: true, Ssid: 'Rig', Band: 'bg', Autoconnect: true },
+        '/profiles': [],
+    };
+    t.ctx.fetch = async (url) => ({ json: async () => ({ ErrorNumber: 0, Value: replies[url.slice(url.lastIndexOf('/'))] }) });
+    await t.ctx.wifiRefresh();
+    assert.match(t.els['wifi-message'].textContent, /^Could not join "Home"/);
+    assert.match(t.els['wifi-ap-substate'].textContent, /^On standby\./);
+});

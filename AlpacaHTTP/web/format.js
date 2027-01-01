@@ -1088,6 +1088,30 @@ function setNightTheme(root, button, storage, night) {
     }
 }
 
+// The line under the hotspot's switch, from wifi/status and wifi/ap. A hotspot
+// that is off because the device is on a network starts again by itself; one that
+// was switched off does not (issue #4414).
+function wifiApStateText(status, ap) {
+    if (status.ApActive) return 'On';
+    if (!ap || !ap.Configured) return 'Off';
+    if (!ap.Autoconnect) return 'Off. It stays off after a restart, until you turn it on.';
+    if (!status.WirelessEnabled) return 'Off while WiFi is off.';
+    // Its own interface: nothing keeps it waiting, so it was stopped and starts with the device.
+    if (status.ApDevice !== status.Device) return 'Off. It starts again after a restart.';
+    return 'On standby. It starts when no saved network is in range.';
+}
+
+// What the page says about the JoinFailure of wifi/status (issue #4415).
+function wifiJoinFailureText(failure) {
+    const name = '"' + wifiSsidLabel(failure, 1) + '"';
+    switch (failure.Reason) {
+    case 'password': return 'Could not join ' + name + ': the password is probably wrong. Tap the network to enter it again.';
+    case 'not-found': return 'Could not join ' + name + ': it did not answer. It may be out of range, or the password may be wrong.';
+    case 'no-address': return 'Could not join ' + name + ': the network gave this device no address.';
+    default: return 'Could not join ' + name + '. It may be out of range, or the password may be wrong.';
+    }
+}
+
 // Browsers ignore this; `node --test` uses it. Guarded rather than a real
 // module so index.html can keep loading the file with a plain <script> tag.
 if (typeof module !== 'undefined' && module.exports) {
@@ -1095,7 +1119,7 @@ if (typeof module !== 'undefined' && module.exports) {
                        updateStatusText, installerStateText, renderReleaseNotes,
                        channelSelectorState, channelDowngradeNotice, channelSwitchText,
                         HOST_CHECK_ALWAYS_ALLOWED, hostCheckSettings, discoveryPortSetting, settingsSaveError,
-                        wifiSsidKey, wifiSsidLabel, wifiAdapterOptions, asiairDuplicateGpioError, asiairRepeatedGpioPort,
+                        wifiSsidKey, wifiSsidLabel, wifiApStateText, wifiJoinFailureText, wifiAdapterOptions, asiairDuplicateGpioError, asiairRepeatedGpioPort,
                         normalizeAlignmentMode, deviceStatus, linkStatus, STATUS_POLL_MS, STATUS_POLL_TIMEOUT_MS,
                         formatSiteCoordinate,
                         thermalCameraOptions, thermalCameraSelection, thermalCameraHint,
