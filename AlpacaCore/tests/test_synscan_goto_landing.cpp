@@ -1982,6 +1982,48 @@ TEST_CASE("SynScan GOTO landing - a landing move that a silent handset did not s
     n.driver->set_connected(false);
 }
 
+// The same for RA after Tracking=false: the stop is a rate 0 too, with no tracking command after it that the handset
+// must answer.
+TEST_CASE("SynScan GOTO landing - an RA landing move with Tracking off that a silent handset did not stop is owed",
+          "[synscan][goto-landing][link-lost][goto-safety][send-fault]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts.store(150);  // 11.6" off: one timed RA move
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->set_tracking(true));
+    driver->set_guide_rate(alpacacore::GuideRate{2.0 / 3600.0, 2.0 / 3600.0});
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+    REQUIRE_NOTHROW(driver->set_tracking(false));  // during the GOTO, before the landing move
+    const auto deadline = Clock::now() + kRealLimit;
+    while (st->nudge_starts.load() < 1 && Clock::now() < deadline) step_virtual(clock);
+    REQUIRE(st->nudge_starts.load() == 1);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    {
+        SynScanSendFault silent(EHOSTUNREACH,
+                                [](const std::string& command) { return !command.empty() && command[0] != 'P'; });
+        silent.arm();
+        CHECK_FALSE(slew_failure(clock, *driver).empty());
+        REQUIRE(silent.failed() > 0);
+        REQUIRE(driver->get_connected());
+    }
+    server.reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    REQUIRE_FALSE(driver->get_connected());
+    const auto cancels = [&] {
+        const auto wire = st->wire_log();
+        return std::count(wire.begin(), wire.end(), "M");
+    };
+    const auto before = cancels();
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+    REQUIRE(driver->get_connected());
+    CHECK(cancels() == before + 1);
+    driver->set_connected(false);
+}
+
 // A MoveAxis on Dec takes the landing over, but the RA move whose stop failed runs on: Tracking reads false. A MoveAxis
 // on RA has replaced that move and restores the mode itself (#3921).
 TEST_CASE("SynScan GOTO landing - Tracking reads false while a newer MoveAxis left an RA landing move running",

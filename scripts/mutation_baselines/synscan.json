@@ -3063,5 +3063,91 @@
     "line": "return !claim_lost_locked(claim);",
     "classification": "equivalent",
     "reason": "The only caller that passes a context drops the result."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 817,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "if (tracking) ++tracking_on_writes_;",
+    "classification": "equivalent",
+    "reason": "run_pulse_stop_body() only asks whether the number changed, so counting down does the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 1734,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t tracking_on_writes = 0;  // tracking_on_writes_ at the turn of the last try",
+    "classification": "equivalent",
+    "reason": "Each try writes the value at its turn before anything reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 1775,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_ && restore_mode == 0) note_blind_stop_locked();",
+    "classification": "equivalent",
+    "reason": "It differs only after a disconnect, and the next session clears the record that it then makes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 1866,
+    "mutator": "cxx_init_const",
+    "line": "bool landed = false;",
+    "classification": "equivalent",
+    "reason": "The try block assigns the value or throws, and nothing reads it after the throw."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3204,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_manual_axis_locked(axis, true);",
+    "classification": "skipped-gap",
+    "reason": "Over a working link the next statement sets the same flag. Over a lost link the pulse body still runs when the failed stop returns, and that alone makes the next Connect owe a stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3218,
+    "mutator": "cxx_remove_void_call",
+    "line": "move_axis_cap_.cancel(0);",
+    "classification": "skipped-gap",
+    "reason": "The cleared jog flag already keeps the cap body from sending anything."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4345,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (axis == 0 && tracking_mode_cached_ > 0 && manual_axis_move_id_[0] == move_id) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only for a landing move with Tracking off whose stop failed. Tracking reads false either way, and no mode is there to restore."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4979,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (tracking_mode_valid_ && (ra_stop_unconfirmed_ || motion_under_way_locked() || pulse_ops_[0].running())) {",
+    "classification": "equivalent",
+    "reason": "A poll does not take the tracking mode while an axis moves, so the frame holds the same mode as the cache.",
+    "identity": [
+      1,
+      62,
+      0,
+      87,
+      "false"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4979,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (tracking_mode_valid_ && (ra_stop_unconfirmed_ || motion_under_way_locked() || pulse_ops_[0].running())) {",
+    "classification": "equivalent",
+    "reason": "A poll does not take the tracking mode while an axis moves, so the frame holds the same mode as the cache.",
+    "identity": [
+      1,
+      91,
+      0,
+      114,
+      "((void)(pulse_ops_[0]), false)"
+    ]
   }
 ]

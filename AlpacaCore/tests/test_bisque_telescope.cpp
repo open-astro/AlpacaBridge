@@ -5051,6 +5051,30 @@ TEST_CASE("Bisque async slew - a complete read before the RA axis turns near the
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// #2719: early in a slew a "complete" far from the target is no landing either when the mount has left its start.
+TEST_CASE("Bisque async slew - a complete read halfway to a far target is not a landing (#2719)",
+          "[bisque][telescope][hold-window][goto-safety][taskclock]") {
+    ClockedBisque rig;  // the fake reports every slew complete at once
+    poll_now(*rig.driver);
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(8.5, 20.0));
+    rig.mount.ra_hours = 7.0;
+    for (int i = 0; i < 3; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(rig.mount.slew_complete_queries.load() >= 1);
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK(rig.driver->get_slewing());
+    rig.mount.ra_hours = 8.5;  // the mount arrives on its target
+    rig.mount.dec_degrees = 20.0;
+    for (int i = 0; i < 2; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 // #2719: nobody has recorded what IsSlewComplete reads right after an asynchronous SlewToRaDec. A "complete" while
 // the mount has not left its start position, far from its target, may come before the motion: it is not a landing,
 // so a good slew is not failed as a far miss at its start position.

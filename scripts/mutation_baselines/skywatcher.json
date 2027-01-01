@@ -2948,13 +2948,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 3673,
+    "at": 4104,
     "mutator": "cxx_assign_const",
     "line": "ra_duty_rate_deg_s_ = 0.0;",
     "classification": "equivalent",
     "reason": "The next Tracking=true re-derives the RA duty rate before anything reads it.",
     "identity": [
-      2,
+      3,
       29,
       0,
       30,
@@ -2963,13 +2963,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 3674,
+    "at": 4105,
     "mutator": "cxx_assign_const",
     "line": "dec_duty_rate_deg_s_ = 0.0;",
     "classification": "equivalent",
     "reason": "The next Tracking=true re-derives the Dec duty rate before anything reads it.",
     "identity": [
-      2,
+      3,
       30,
       0,
       31,
@@ -4116,13 +4116,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 5435,
+    "at": 5980,
     "mutator": "cxx_assign_const",
     "line": "ra_duty_rate_deg_s_ = 0.0;",
     "classification": "skipped-gap",
     "reason": "RA duty rate left at 1 (deg/s) after Tracking off: the duty worker idles while tracking is off and the next Tracking=true recomputes the duty rate, so it differs only if a pulse-end restore reads ra_drive_needs_duty_locked() while tracking is off (needs a pulse that ends after Tracking off with the restore not gated on tracking).",
     "identity": [
-      4,
+      5,
       33,
       0,
       34,
@@ -4131,13 +4131,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 5436,
+    "at": 5981,
     "mutator": "cxx_assign_const",
     "line": "dec_duty_rate_deg_s_ = 0.0;",
     "classification": "skipped-gap",
     "reason": "The Dec duty worker idles while tracking is off. The next tracking command sets the rate again.",
     "identity": [
-      5,
+      6,
       34,
       0,
       35,
@@ -4245,13 +4245,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 5533,
+    "at": 6367,
     "mutator": "cxx_remove_void_call",
     "line": "set_commanded_rate_locked(1, 0.0);",
     "classification": "equivalent",
     "reason": "The stop-waits right after zero the commanded Dec rate themselves, and the goto then dead-reckons from the refreshed position cache.",
     "identity": [
-      3,
+      4,
       9,
       0,
       42,
@@ -5647,13 +5647,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 6808,
+    "at": 7758,
     "mutator": "cxx_assign_const",
     "line": "manual_axis_slewing_[axis] = false;",
     "classification": "skipped-gap",
     "reason": "manual_axis_slewing_ kept true after a cap stop: Slewing reads true until the next command. Needs a cap expiry on the fake clock.",
     "identity": [
-      4,
+      5,
       36,
       0,
       37,
@@ -5905,13 +5905,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 7211,
+    "at": 6173,
     "mutator": "cxx_assign_const",
     "line": "tracking_ = false;",
     "classification": "skipped-gap",
     "reason": "The case would need tracking active when a Park or FindHome phase fails and both stop commands succeed.",
     "identity": [
-      8,
+      9,
       23,
       0,
       24,
@@ -6185,13 +6185,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 7318,
+    "at": 8491,
     "mutator": "cxx_init_const",
     "line": "bool stopped = false;",
     "classification": "equivalent",
     "reason": "Initial value is overwritten on every path before it is read when the failure owns the axes. Otherwise 'answered' also needs failure_owns_axes(), which is false.",
     "identity": [
-      4,
+      5,
       24,
       0,
       29,
@@ -6224,13 +6224,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 7338,
+    "at": 8235,
     "mutator": "cxx_assign_const",
     "line": "restore_tracking_after_slew_ = false;",
     "classification": "equivalent",
     "reason": "tracking_ is cleared on the line above, and the next goto re-assigns the restore flag from tracking_.",
     "identity": [
-      10,
+      11,
       46,
       0,
       47,
@@ -6255,13 +6255,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 7345,
+    "at": 8518,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!stop_error.empty()) {",
     "classification": "skipped-gap",
     "reason": "The stop-failure ERROR log is written with an empty error: needs a log assertion on a plain async goto failure.",
     "identity": [
-      2,
+      3,
       14,
       0,
       32,
@@ -6270,13 +6270,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 7345,
+    "at": 8518,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (!stop_error.empty()) {",
     "classification": "skipped-gap",
     "reason": "The stop-failure ERROR log is skipped: needs a log assertion on an async goto failure with a refused stop.",
     "identity": [
-      2,
+      3,
       14,
       0,
       32,
@@ -6979,13 +6979,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 3291,
+    "at": 3467,
     "mutator": "cxx_assign_const",
     "line": "tracking_ = false;",
     "classification": "skipped-gap",
     "reason": "The FindHome body that this ends sets Tracking to false itself.",
     "identity": [
-      2,
+      3,
       31,
       0,
       32,
@@ -7601,13 +7601,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 5805,
+    "at": 6173,
     "mutator": "cxx_assign_const",
     "line": "tracking_ = false;",
     "classification": "equivalent",
     "reason": "The caller sets Tracking to true next.",
     "identity": [
-      8,
+      9,
       19,
       0,
       20,
@@ -7692,13 +7692,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 5854,
+    "at": 6219,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "ra_stop_ = RaStop{motion_owner_.observe(axis_bit(kAxisRa)), clock_.now(), /*owes_tracking=*/false};",
     "classification": "skipped-gap",
     "reason": "The watch then covers the wrong axis. It differs only when a newer command takes one axis before the owed stop is settled.",
     "identity": [
-      2,
+      3,
       57,
       0,
       74,
@@ -7707,13 +7707,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 5854,
+    "at": 6219,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "ra_stop_ = RaStop{motion_owner_.observe(axis_bit(kAxisRa)), clock_.now(), /*owes_tracking=*/false};",
     "classification": "skipped-gap",
     "reason": "The watch then covers the wrong axis. It differs only when a newer command takes one axis before the owed stop is settled.",
     "identity": [
-      2,
+      3,
       57,
       0,
       74,
@@ -8067,5 +8067,1166 @@
     "line": "bool limit_guard_live_for_testing() const { return limit_guard_.live(); }",
     "classification": "equivalent",
     "reason": "The function serves tests only."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1125,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "dec_write_ = motion_owner_.observe(axis_bit(kAxisDec));",
+    "classification": "equivalent",
+    "reason": "42 has the bit of the Dec axis set, so the mask means the same axis.",
+    "identity": [
+      1,
+      48,
+      0,
+      66,
+      "((void)(kAxisDec), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1380,
+    "mutator": "cxx_lt_to_le",
+    "line": "std::abs(eff) < slow_mode_floor_rate_locked(kAxisRa) * kSlowModeFloorPad;",
+    "classification": "skipped-gap",
+    "reason": "The current cases do not exercise exact equality at the padded floor of the RA duty rate."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1548,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "crossing = connected_ && tracking_effectively_on_locked() &&",
+    "classification": "equivalent",
+    "reason": "A disconnect sets Tracking and every motion flag to false with connected_, so the other terms give the same result.",
+    "identity": [
+      1,
+      24,
+      0,
+      34,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1555,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (connected_ && tracking_off_pending_ > 0 && hemisphere_south_locked() != (latitude < 0.0)) {",
+    "classification": "skipped-gap",
+    "reason": "The note is then also kept with no Tracking=false waiting. It only makes a later write that fails on RA send Dec its offset once more."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1555,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (connected_ && tracking_off_pending_ > 0 && hemisphere_south_locked() != (latitude < 0.0)) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only for a latitude of exactly 0 that is written while a Tracking=false waits for RA. Dec then gets the offset that it already has once more."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1555,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_ && tracking_off_pending_ > 0 && hemisphere_south_locked() != (latitude < 0.0)) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only for a latitude written after a disconnect and before the Tracking=false that it cut short returns.",
+    "identity": [
+      1,
+      21,
+      0,
+      31,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1556,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "dec_write_ = motion_owner_.observe(axis_bit(kAxisDec));  // the offset turns round, as below",
+    "classification": "equivalent",
+    "reason": "42 has the bit of the Dec axis set, so the mask means the same axis."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1570,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool still_crossing = connected_ && tracking_effectively_on_locked() &&",
+    "classification": "equivalent",
+    "reason": "A disconnect sets Tracking and every motion flag to false with connected_, so the other terms give the same result.",
+    "identity": [
+      1,
+      41,
+      0,
+      51,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1570,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool still_crossing = connected_ && tracking_effectively_on_locked() &&",
+    "classification": "skipped-gap",
+    "reason": "It differs only when another thread turns Tracking off between the two lock holds of this write. No seam holds that gap open.",
+    "identity": [
+      1,
+      55,
+      0,
+      87,
+      "true"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1580,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!dec_busy) dec_write_ = motion_owner_.observe(axis_bit(kAxisDec));",
+    "classification": "equivalent",
+    "reason": "42 has the bit of the Dec axis set, so the mask means the same axis."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1708,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "dec_write_ = motion_owner_.observe(axis_bit(kAxisDec));",
+    "classification": "equivalent",
+    "reason": "42 has the bit of the Dec axis set, so the mask means the same axis.",
+    "identity": [
+      2,
+      44,
+      0,
+      62,
+      "((void)(kAxisDec), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 1827,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "} else if (connected_ && homing_) {",
+    "classification": "equivalent",
+    "reason": "A disconnect cancels this body before connected_ goes false, so the stop reason already gives the same result."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2039,
+    "mutator": "cxx_init_const",
+    "line": "bool ra_pulse_opposes = false;  // pulse opposes the tracking sense: starts and ends with a full stop",
+    "classification": "equivalent",
+    "reason": "The RA branch always assigns the value, and a Dec pulse reads it only behind terms that are true for RA alone."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2040,
+    "mutator": "cxx_init_const",
+    "line": "bool ra_pulse_restart = false;  // the start takes a full stop, for that or because RA has no drive rate now",
+    "classification": "equivalent",
+    "reason": "The RA branch always assigns the value, and a Dec pulse reads it only behind terms that are true for RA alone."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2124,
+    "mutator": "cxx_le_to_lt",
+    "line": "ra_pulse_opposes = axis_sign * ra_pulse_rate_deg_per_sec <= kMinInPlacePulseRateDegPerSec;",
+    "classification": "skipped-gap",
+    "reason": "No case gives a pulse rate that is exactly at the in-place floor."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2127,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "(live_rate_relatch_ || ra_drive_pending_ == 0));",
+    "classification": "skipped-gap",
+    "reason": "It differs only on a board that gets no \":J\" for a live rate, when a pulse starts while a rate write waits to turn RA round. No case joins the two."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2194,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (superseded_locked() || stopped_by_other() || !connected_) return;",
+    "classification": "equivalent",
+    "reason": "A disconnect cancels this body before connected_ goes false, so the stop reason already gives the same result.",
+    "identity": [
+      1,
+      67,
+      0,
+      77,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2194,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (superseded_locked() || stopped_by_other() || !connected_) return;",
+    "classification": "skipped-gap",
+    "reason": "The callers test the same condition before they report. It differs only when the pulse is taken over or cancelled between the two tests, which no case holds open.",
+    "identity": [
+      1,
+      21,
+      0,
+      40,
+      "((void)(superseded_locked), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2194,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (superseded_locked() || stopped_by_other() || !connected_) return;",
+    "classification": "skipped-gap",
+    "reason": "The callers test the same condition before they report. It differs only when the pulse is taken over or cancelled between the two tests, which no case holds open.",
+    "identity": [
+      1,
+      44,
+      0,
+      62,
+      "((void)(stopped_by_other), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2315,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (ran_on) {",
+    "classification": "skipped-gap",
+    "reason": "With nothing kept the reset does nothing, but an error that an earlier step of the same pulse kept is dropped. No case has such an error and then a stop that lands."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2316,
+    "mutator": "cxx_remove_void_call",
+    "line": "ran_on.reset();",
+    "classification": "equivalent",
+    "reason": "The limit that then starts belongs to a jog that end_pulse_ran_on_locked() has just ended. The jog serial moved on and the cap was cancelled, so its body sends nothing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2360,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_ && !stopped_by_other()) {",
+    "classification": "equivalent",
+    "reason": "A disconnect cancels this body before connected_ goes false, so the stop reason already gives the same result."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2362,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!ran_on) drop_lost_tracking_locked(lock);",
+    "classification": "skipped-gap",
+    "reason": "Tracking then goes off while RA runs on from three refused stops on a faulted link. The time limit that this path gives to RA turns Tracking off when it stops the axis."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2418,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (unstopped && axis_unstopped_[ai] && !superseded_locked() && connected_) {",
+    "classification": "equivalent",
+    "reason": "A disconnect cancels this body before connected_ goes false, so the stop reason already gives the same result.",
+    "identity": [
+      1,
+      81,
+      0,
+      91,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2418,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (unstopped && axis_unstopped_[ai] && !superseded_locked() && connected_) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a newer command takes the axis while the release of the pulse has let go of the lock. No case holds that wait open.",
+    "identity": [
+      1,
+      58,
+      0,
+      77,
+      "((void)(superseded_locked), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2750,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (attempt + 1 == kStopAttempts && lock.owns_lock()) {",
+    "classification": "skipped-gap",
+    "reason": "No case makes the last stop of a pulse throw with the lock released. The stop-wait takes it again before each of its tests."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 2838,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (axis_unstopped_[ai] && connected_) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a disconnect lands between the accepted pulse and a thread that cannot start. No seam joins the two."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 3203,
+    "mutator": "cxx_assign_const",
+    "line": "ra_duty_rate_deg_s_ = 0.0;",
+    "classification": "equivalent",
+    "reason": "The next Tracking=true works out the duty rate again before anything reads it, and the duty worker sends nothing while Tracking is off.",
+    "identity": [
+      2,
+      37,
+      0,
+      38,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 3204,
+    "mutator": "cxx_assign_const",
+    "line": "dec_duty_rate_deg_s_ = 0.0;",
+    "classification": "equivalent",
+    "reason": "The next Tracking=true works out the duty rate again before anything reads it, and the duty worker sends nothing while Tracking is off.",
+    "identity": [
+      2,
+      38,
+      0,
+      39,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 3355,
+    "mutator": "cxx_sub_to_add",
+    "line": "if (takes_slew && !manual_axis_slewing_[1 - axis] && !motion_owner_.jogging(1 - axis)) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only for a Dec MoveAxis that takes a slew while an RA MoveAxis has its claim and no flag yet. The initiator lock keeps two MoveAxis starts apart.",
+    "identity": [
+      1,
+      95,
+      0,
+      96,
+      "+"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 3978,
+    "mutator": "cxx_eq_to_ne",
+    "line": ": channel == kAxisDec ? \"a Tracking write, DeclinationRate=0 or AbortSlew stops it\"",
+    "classification": "skipped-gap",
+    "reason": "It changes only the advice in a log text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 4109,
+    "mutator": "cxx_remove_void_call",
+    "line": "dec_write_.reset();",
+    "classification": "skipped-gap",
+    "reason": "A note that stays makes a later rate write that fails on RA send Dec the offset that it already has. No case counts that extra write.",
+    "identity": [
+      1,
+      9,
+      0,
+      27,
+      "(void)(dec_write_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 4631,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (status.running && status.speed_mode && unowned()) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a newer command takes Dec while the status read of this stop is on the wire."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5341,
+    "mutator": "cxx_remove_void_call",
+    "line": "advance_model_anchor_locked();",
+    "classification": "skipped-gap",
+    "reason": "It changes only the position that is reported until the next poll.",
+    "identity": [
+      2,
+      9,
+      0,
+      38,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5343,
+    "mutator": "cxx_assign_const",
+    "line": "if (channel == kAxisDec) dec_offset_running_ = false;  // the start of its goto may not have got this far",
+    "classification": "skipped-gap",
+    "reason": "The flag only makes the next Tracking=false or DeclinationRate=0 send one more stop to a Dec at rest. No case counts that stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5343,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (channel == kAxisDec) dec_offset_running_ = false;  // the start of its goto may not have got this far",
+    "classification": "skipped-gap",
+    "reason": "The flag only makes the next Tracking=false or DeclinationRate=0 send one more stop to a Dec at rest. No case counts that stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5424,
+    "mutator": "cxx_remove_void_call",
+    "line": "end_leg_locked(channel);",
+    "classification": "skipped-gap",
+    "reason": "The next status poll ends the leg as well, so Slewing reads true for one poll longer."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5582,
+    "mutator": "cxx_remove_void_call",
+    "line": "dec_write_.reset();",
+    "classification": "skipped-gap",
+    "reason": "A note that stays makes a later rate write that fails on RA send Dec the offset that it already has. No case counts that extra write.",
+    "identity": [
+      2,
+      9,
+      0,
+      27,
+      "(void)(dec_write_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5892,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "cmd_axis_rate_deg_s_[0] == 0.0 && (manual_axis_slewing_[1] || motion_owner_.jogging(1));",
+    "classification": "skipped-gap",
+    "reason": "The flag of a started Dec MoveAxis covers the same state. It differs only while that MoveAxis waits for Dec to stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5892,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "cmd_axis_rate_deg_s_[0] == 0.0 && (manual_axis_slewing_[1] || motion_owner_.jogging(1));",
+    "classification": "skipped-gap",
+    "reason": "The flag of a started Dec MoveAxis covers the same state. It differs only while that MoveAxis waits for Dec to stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5914,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool dec_jog = manual_axis_slewing_[1] || motion_owner_.jogging(1);",
+    "classification": "skipped-gap",
+    "reason": "The flag of a started Dec MoveAxis covers the same state. It differs only while that MoveAxis waits for Dec to stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5915,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_ || axis_busy_locked(kAxisRa) || (jog_owes_ra && dec_jog)) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a disconnect lands while the rate write waits for RA to stop.",
+    "identity": [
+      1,
+      14,
+      0,
+      24,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5915,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!connected_ || axis_busy_locked(kAxisRa) || (jog_owes_ra && dec_jog)) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a pulse that owns RA meets a rate write whose restart of RA fails. The pulse reports its own failure, and no case reads Tracking in that step.",
+    "identity": [
+      1,
+      28,
+      0,
+      53,
+      "((void)(kAxisRa), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5924,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "ra_stop_ = RaStop{motion_owner_.observe(axis_bit(kAxisRa)), clock_.now(), /*owes_tracking=*/false};",
+    "classification": "skipped-gap",
+    "reason": "The watch then covers the wrong axis. It differs only when a newer command takes one axis before the owed stop is settled.",
+    "identity": [
+      2,
+      53,
+      0,
+      70,
+      "((void)(kAxisRa), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5940,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "tracking_restart_pending_locked() || (dec_offset_running_ && !dec_stop_)) {",
+    "classification": "skipped-gap",
+    "reason": "The other terms cover the state at the ends of the wait. It differs only for a read inside it, which no case makes.",
+    "identity": [
+      1,
+      13,
+      0,
+      46,
+      "false"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5945,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (reading && reading->measured_at > stop->since && reading->value.status_current) {",
+    "classification": "skipped-gap",
+    "reason": "No case reads Tracking after a failed stop of RA while there is no status frame yet."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5947,
+    "mutator": "cxx_assign_const",
+    "line": "ra_stop_->at_rest = at_rest;",
+    "classification": "skipped-gap",
+    "reason": "The stored value counts only for a later frame that a stop of Dec has made stale. No case has RA turning in that frame."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 5999,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!dec_error.empty() && slew_error_epoch_ == epoch) last_slew_error_ += \"; \" + dec_error;",
+    "classification": "skipped-gap",
+    "reason": "It only adds a separator with no text behind it to the error."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6012,
+    "mutator": "cxx_assign_const",
+    "line": "dec_offset_running_ = false;",
+    "classification": "skipped-gap",
+    "reason": "The flag only makes a later Tracking=false or DeclinationRate=0 send one more stop to Dec. The end of the jog or pulse settles the offset first.",
+    "identity": [
+      7,
+      33,
+      0,
+      34,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6025,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "dec_stop_ = motion_owner_.observe(axis_bit(kAxisDec));",
+    "classification": "equivalent",
+    "reason": "42 has the bit of the Dec axis set, so the mask means the same axis.",
+    "identity": [
+      3,
+      43,
+      0,
+      61,
+      "((void)(kAxisDec), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6025,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "dec_stop_ = motion_owner_.observe(axis_bit(kAxisDec));",
+    "classification": "skipped-gap",
+    "reason": "The watch then covers the wrong axis. It differs only when a newer command takes one axis before the owed stop is settled.",
+    "identity": [
+      3,
+      43,
+      0,
+      61,
+      "((void)(kAxisDec), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6027,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_commanded_rate_locked(1, 0.0);",
+    "classification": "skipped-gap",
+    "reason": "It changes only the position that is reported until the next poll.",
+    "identity": [
+      3,
+      9,
+      0,
+      42,
+      "((void)(1), (void)(0.0))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6035,
+    "mutator": "cxx_assign_const",
+    "line": "ra_duty_rate_deg_s_ = 0.0;",
+    "classification": "equivalent",
+    "reason": "The next Tracking=true works out the duty rate again before anything reads it, and the duty worker sends nothing while Tracking is off.",
+    "identity": [
+      6,
+      29,
+      0,
+      30,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6036,
+    "mutator": "cxx_assign_const",
+    "line": "dec_duty_rate_deg_s_ = 0.0;",
+    "classification": "equivalent",
+    "reason": "The next Tracking=true works out the duty rate again before anything reads it, and the duty worker sends nothing while Tracking is off.",
+    "identity": [
+      7,
+      30,
+      0,
+      31,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6067,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return dec_offset_lost_locked() && !tracking_write_waits_locked() && !tracking_restart_pending_locked();",
+    "classification": "skipped-gap",
+    "reason": "The other terms cover the state at the ends of the wait. It differs only for a read inside it, which no case makes.",
+    "identity": [
+      1,
+      45,
+      0,
+      74,
+      "false"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6067,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return dec_offset_lost_locked() && !tracking_write_waits_locked() && !tracking_restart_pending_locked();",
+    "classification": "skipped-gap",
+    "reason": "The other terms cover the state at the ends of the wait. It differs only for a read inside it, which no case makes.",
+    "identity": [
+      1,
+      79,
+      0,
+      112,
+      "false"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6072,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return tracking_effectively_on_locked() && dec_rate_arcsec_per_sec_ != 0.0 && !dec_offset_running_ &&",
+    "classification": "skipped-gap",
+    "reason": "Each caller tests Tracking itself before it starts the offset, so with Tracking off nothing is sent."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6091,
+    "mutator": "cxx_and_to_or",
+    "line": "if (!connected_ || link_faulted_locked() || (held_axes_locked(watch) & axis_bit(kAxisDec)) == 0) {",
+    "classification": "skipped-gap",
+    "reason": "A newer command that took Dec makes the axis busy, and the next test then sends nothing. It differs only between its claim and its flag."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6091,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_ || link_faulted_locked() || (held_axes_locked(watch) & axis_bit(kAxisDec)) == 0) {",
+    "classification": "equivalent",
+    "reason": "A disconnect sets Tracking and every motion flag to false with connected_, so the other terms give the same result.",
+    "identity": [
+      1,
+      14,
+      0,
+      24,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6091,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_ || link_faulted_locked() || (held_axes_locked(watch) & axis_bit(kAxisDec)) == 0) {",
+    "classification": "skipped-gap",
+    "reason": "A newer command that took Dec makes the axis busy, and the next test then sends nothing. It differs only between its claim and its flag.",
+    "identity": [
+      1,
+      54,
+      0,
+      77,
+      "((void)(watch), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6091,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_ || link_faulted_locked() || (held_axes_locked(watch) & axis_bit(kAxisDec)) == 0) {",
+    "classification": "equivalent",
+    "reason": "42 has the bit of the Dec axis set, so the mask means the same axis.",
+    "identity": [
+      1,
+      80,
+      0,
+      98,
+      "((void)(kAxisDec), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6091,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!connected_ || link_faulted_locked() || (held_axes_locked(watch) & axis_bit(kAxisDec)) == 0) {",
+    "classification": "skipped-gap",
+    "reason": "The write is then tried on a faulted link, which refuses it. No case has a link fault in this step.",
+    "identity": [
+      1,
+      28,
+      0,
+      49,
+      "false"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6117,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!dec_write_ || !connected_ || link_faulted_locked() || !tracking_effectively_on_locked() ||",
+    "classification": "equivalent",
+    "reason": "A disconnect sets Tracking and every motion flag to false with connected_, so the other terms give the same result.",
+    "identity": [
+      1,
+      29,
+      0,
+      39,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6117,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!dec_write_ || !connected_ || link_faulted_locked() || !tracking_effectively_on_locked() ||",
+    "classification": "skipped-gap",
+    "reason": "It differs only when Tracking went off while the failed RA write waited. No case joins the two.",
+    "identity": [
+      1,
+      69,
+      0,
+      101,
+      "true"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6117,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!dec_write_ || !connected_ || link_faulted_locked() || !tracking_effectively_on_locked() ||",
+    "classification": "skipped-gap",
+    "reason": "The write is then tried on a faulted link, which refuses it. No case has a link fault in this step.",
+    "identity": [
+      1,
+      43,
+      0,
+      64,
+      "false"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6118,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "held_axes_locked(*dec_write_) == 0) {",
+    "classification": "skipped-gap",
+    "reason": "A newer command that took Dec makes the axis busy, so the offset is only stored. It differs only between its claim and its flag."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6203,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const util::MotionClaim dec = motion_owner_.observe(axis_bit(kAxisDec));",
+    "classification": "equivalent",
+    "reason": "42 has the bit of the Dec axis set, so the mask means the same axis."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6381,
+    "mutator": "cxx_init_const",
+    "line": "bool dec_stopped = false;",
+    "classification": "equivalent",
+    "reason": "The next statement assigns the value or throws, and nothing reads it after the throw.",
+    "identity": [
+      3,
+      28,
+      0,
+      33,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6386,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_ && ends_dec_offset) dec_stop_ = motion_owner_.observe(axis_bit(kAxisDec));",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a disconnect lands in the wait for Dec, and the disconnect clears the owed stop.",
+    "identity": [
+      1,
+      17,
+      0,
+      27,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6386,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_ && ends_dec_offset) dec_stop_ = motion_owner_.observe(axis_bit(kAxisDec));",
+    "classification": "equivalent",
+    "reason": "42 has the bit of the Dec axis set, so the mask means the same axis.",
+    "identity": [
+      1,
+      82,
+      0,
+      100,
+      "((void)(kAxisDec), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6386,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (connected_ && ends_dec_offset) dec_stop_ = motion_owner_.observe(axis_bit(kAxisDec));",
+    "classification": "skipped-gap",
+    "reason": "The watch then covers the wrong axis. It differs only when a newer command takes one axis before the owed stop is settled.",
+    "identity": [
+      1,
+      82,
+      0,
+      100,
+      "((void)(kAxisDec), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 6909,
+    "mutator": "cxx_bitwise_not_to_noop",
+    "line": "void end_leg_locked(int channel) { ended_leg_axes_ &= static_cast<std::uint8_t>(~axis_bit(channel)); }",
+    "classification": "equivalent",
+    "reason": "The bits of both axes are set together. Either form clears them only once both axes have ended."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 7643,
+    "mutator": "cxx_assign_const",
+    "line": "restore_tracking_after_slew_ = false;",
+    "classification": "equivalent",
+    "reason": "Tracking is false here and a restore needs Tracking. Every later initiator writes the flag again.",
+    "identity": [
+      10,
+      42,
+      0,
+      43,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 7686,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (pulse_ran_on_locked(axis)) {",
+    "classification": "skipped-gap",
+    "reason": "A MoveAxis on the axis refuses the pulse before this step, so there is no other jog to end. It differs only when one starts in between."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 7687,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "take_over_axis_locked(axis);",
+    "classification": "skipped-gap",
+    "reason": "The cleared jog flag already keeps the older cap and stop bodies from sending anything.",
+    "identity": [
+      1,
+      13,
+      0,
+      40,
+      "((void)(axis), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 7687,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "take_over_axis_locked(axis);",
+    "classification": "skipped-gap",
+    "reason": "The cleared jog flag already keeps the older cap and stop bodies from sending anything.",
+    "identity": [
+      1,
+      13,
+      0,
+      40,
+      "((void)(axis), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 7709,
+    "mutator": "cxx_init_const",
+    "line": "bool runs_on = false;",
+    "classification": "equivalent",
+    "reason": "The next block always assigns the value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 7712,
+    "mutator": "cxx_assign_const",
+    "line": "runs_on = manual_axis_slewing_[ticket.axis] && jog_serial_[ticket.axis] == jog;",
+    "classification": "skipped-gap",
+    "reason": "A limit guard that starts over axes at rest ends at its first poll and sends nothing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 7756,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (leftover) set_commanded_rate_locked(1 - axis, 0.0);",
+    "classification": "skipped-gap",
+    "reason": "It changes only the position that is reported until the next poll."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8015,
+    "mutator": "cxx_remove_void_call",
+    "line": "advance_model_anchor_locked();",
+    "classification": "skipped-gap",
+    "reason": "It changes only the position that is reported until the next poll.",
+    "identity": [
+      7,
+      9,
+      0,
+      38,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8016,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "take_over_axis_locked(axis);",
+    "classification": "skipped-gap",
+    "reason": "The cleared jog flag already keeps the older cap and stop bodies from sending anything.",
+    "identity": [
+      2,
+      9,
+      0,
+      36,
+      "((void)(axis), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8016,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "take_over_axis_locked(axis);",
+    "classification": "skipped-gap",
+    "reason": "The cleared jog flag already keeps the older cap and stop bodies from sending anything.",
+    "identity": [
+      2,
+      9,
+      0,
+      36,
+      "((void)(axis), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8017,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_commanded_rate_locked(axis, 0.0);",
+    "classification": "skipped-gap",
+    "reason": "The failed start left the commanded rate at zero, and the next statements clear the jog in the same way."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8019,
+    "mutator": "cxx_remove_void_call",
+    "line": "motion_owner_.set_jogging(axis, false);",
+    "classification": "equivalent",
+    "reason": "The zero rate two lines above has already cleared the jog, because the manual flag was still set there.",
+    "identity": [
+      5,
+      9,
+      0,
+      47,
+      "((void)(motion_owner_), (void)(axis), (void)(false))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8021,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (leaves_ra_stopped_locked(axis)) tracking_ = false;",
+    "classification": "skipped-gap",
+    "reason": "The failed start turned Tracking off before this check began. It differs only when a client turns Tracking on again during the check."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8021,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (leaves_ra_stopped_locked(axis)) tracking_ = false;",
+    "classification": "skipped-gap",
+    "reason": "The failed start turned Tracking off before this check began. It differs only when a client turns Tracking on again during the check."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8165,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "manual_axis_slewing_[0] || manual_axis_slewing_[1] || motion_owner_.jogging(0) || motion_owner_.jogging(1);",
+    "classification": "skipped-gap",
+    "reason": "The flag of a started MoveAxis covers the same state. It differs only for one that still waits for its axis to stop.",
+    "identity": [
+      1,
+      67,
+      0,
+      91,
+      "((void)(motion_owner_), (void)(0), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8165,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "manual_axis_slewing_[0] || manual_axis_slewing_[1] || motion_owner_.jogging(0) || motion_owner_.jogging(1);",
+    "classification": "skipped-gap",
+    "reason": "The flag of a started MoveAxis covers the same state. It differs only for one that still waits for its axis to stop.",
+    "identity": [
+      1,
+      95,
+      0,
+      119,
+      "((void)(motion_owner_), (void)(1), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8227,
+    "mutator": "cxx_assign_const",
+    "line": "stopped = true;",
+    "classification": "skipped-gap",
+    "reason": "The stop check then runs over axes that were already stopped. It sends nothing to an axis at rest.",
+    "identity": [
+      3,
+      21,
+      0,
+      22,
+      "= 0;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8263,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_ && tracking_) {",
+    "classification": "equivalent",
+    "reason": "A disconnect sets Tracking and every motion flag to false with connected_, so the other terms give the same result."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8264,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "ra_stop_ = RaStop{motion_owner_.observe(axis_bit(kAxisRa)), clock_.now(), /*owes_tracking=*/false};",
+    "classification": "skipped-gap",
+    "reason": "The watch then covers the wrong axis. It differs only when a newer command takes one axis before the owed stop is settled.",
+    "identity": [
+      4,
+      57,
+      0,
+      74,
+      "((void)(kAxisRa), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8264,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "ra_stop_ = RaStop{motion_owner_.observe(axis_bit(kAxisRa)), clock_.now(), /*owes_tracking=*/false};",
+    "classification": "skipped-gap",
+    "reason": "The watch then covers the wrong axis. It differs only when a newer command takes one axis before the owed stop is settled.",
+    "identity": [
+      4,
+      57,
+      0,
+      74,
+      "((void)(kAxisRa), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8354,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!stop_error.empty()) {",
+    "classification": "skipped-gap",
+    "reason": "The stop check then also runs after stops that were answered. It sends nothing to an axis at rest.",
+    "identity": [
+      2,
+      14,
+      0,
+      32,
+      "((void)(stop_error), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8442,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (owns_slew_state_locked(ctx) &&",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a newer operation takes the slew slot before this body starts. That operation then cancels the slot itself."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8452,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return connected_ && homing_ && ctx.stop_reason() == util::StopReason::None && !driver_stop_unverified_ &&",
+    "classification": "equivalent",
+    "reason": "A disconnect cancels this body before connected_ goes false, so the stop reason already gives the same result."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8528,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!stop_error.empty()) {",
+    "classification": "skipped-gap",
+    "reason": "The stop check then also runs after stops that were answered. It sends nothing to an axis at rest.",
+    "identity": [
+      4,
+      14,
+      0,
+      32,
+      "((void)(stop_error), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8557,
+    "mutator": "cxx_assign_const",
+    "line": "restore_tracking_after_slew_ = false;",
+    "classification": "equivalent",
+    "reason": "Tracking is false here and a restore needs Tracking. Every later initiator writes the flag again.",
+    "identity": [
+      14,
+      38,
+      0,
+      39,
+      "= 1;"
+    ]
   }
 ]
