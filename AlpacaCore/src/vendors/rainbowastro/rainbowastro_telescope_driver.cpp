@@ -121,7 +121,7 @@ constexpr int kPulseTurnOffTries = 3;
 // A GOTO with no start evidence by kSlewStartGrace gets this long more for its position to settle before the driver
 // decides it never started (DESIGN H.8).
 constexpr auto kStartCheckBound = std::chrono::seconds(5);
-// The position moving this far from where it stood at the dispatch is start evidence (the stillness tolerance).
+// The position moving this far from the body's own first read is start evidence (the stillness tolerance).
 constexpr double kStartMoveToleranceArcsec = util::kStillToleranceArcsec;
 // An MME read this long after the driver's own stop verified is still the driver's (B.4).
 constexpr auto kExpectedMmeWindow = std::chrono::seconds(2);
