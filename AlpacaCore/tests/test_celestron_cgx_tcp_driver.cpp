@@ -17,6 +17,7 @@
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
 #include <alpacacore/version.h>
 
@@ -103,6 +104,36 @@ TEST_CASE("Celestron CGX TCP driver - Connect takes the mount over with a verifi
     CHECK(rig.adapter.count(kRa, 0x13) >= 1);  // the stop was verified on the status, not taken on its ACK
     CHECK(rig.adapter.count(kDec, 0x13) >= 1);
     CHECK_FALSE(rig.driver->get_tracking());
+}
+
+// #3908: the axis stop leaves an axis tracking, so the takeover stop and the Disconnect's stop also set a zero rate.
+TEST_CASE("Celestron CGX TCP driver - a mount left tracking stands still after Connect and after Disconnect (#3908)",
+          "[celestron][cgx][telescope][tcp]") {
+    TcpRig rig;
+    rig.adapter.use_virtual_time();
+    rig.adapter.set_tracking_rate(195.0);  // counts per second, about sidereal
+    {
+        // Another client (the SkyPortal app, or a killed service): it starts tracking and leaves with no stop sent.
+        cgx::CelestronCgxProtocol other;
+        other.connect_tcp("127.0.0.1", rig.adapter.port(), 3s);
+        static_cast<void>(other.exchange({0x00, kRa, 0x06, {0xff, 0xff}}));
+        other.disconnect();
+    }
+    const auto check_ra_moves = [&](bool moves) {
+        const auto from = rig.adapter.position(kRa);
+        rig.adapter.advance(10s);
+        CHECK((rig.adapter.position(kRa) != from) == moves);
+    };
+    check_ra_moves(true);
+    rig.set_connected(true);
+    CHECK_FALSE(rig.driver->get_tracking());
+    check_ra_moves(false);
+
+    rig.find_home();
+    rig.driver->set_tracking(true);
+    check_ra_moves(true);
+    rig.set_connected(false);
+    check_ra_moves(false);
 }
 
 TEST_CASE("Celestron CGX TCP driver - a lost identity reply is recovered and counted, not a fault",
@@ -655,8 +686,8 @@ TEST_CASE("Celestron CGX WiFi Telescope Driver - Defaults", "[celestron][cgx][te
     CHECK(driver->get_can_set_guide_rates());
     CHECK(driver->get_can_find_home());
     CHECK(driver->get_can_park());
-    CHECK_FALSE(driver->get_can_move_axis(0));
-    CHECK_FALSE(driver->get_can_move_axis(1));
+    CHECK(driver->get_can_move_axis(0));
+    CHECK(driver->get_can_move_axis(1));
 }
 
 TEST_CASE("Celestron CGX WiFi Telescope Driver - Device metadata", "[celestron][cgx][telescope][tcp][unit]") {
@@ -739,8 +770,7 @@ TEST_CASE("Celestron CGX WiFi Telescope Driver - value ranges and unsupported me
     require_alpaca_error([&] { rig.driver->set_target_right_ascension(24.0); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { rig.driver->set_tracking_rate(3); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { rig.driver->set_side_of_pier(2); }, AlpacaError::InvalidValue);
-    // CGX motor rates are not calibrated (contract_sweep.h): no MoveAxis, no Alt/Az, no rate offsets.
-    require_alpaca_error([&] { rig.driver->move_axis(0, 1.0); }, AlpacaError::NotImplemented);
+    // No Alt/Az and no rate offsets.
     require_alpaca_error([&] { rig.driver->slew_to_alt_az_async(45.0, 180.0); }, AlpacaError::NotImplemented);
     require_alpaca_error([&] { rig.driver->set_right_ascension_rate(0.0); }, AlpacaError::NotImplemented);
     require_alpaca_error([&] { rig.driver->set_side_of_pier(1); }, AlpacaError::NotImplemented);

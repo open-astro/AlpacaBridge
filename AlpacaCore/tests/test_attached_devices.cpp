@@ -238,6 +238,10 @@ TEST_CASE("Attached devices: a configured port, HID path or camera serial names 
     DeviceConfig camera;
     camera.set("serialNumber", std::string("def456"));
     configured.push_back({kCamera, 2, camera});
+    // A serial-only listing cannot infer an identity from a stale index.
+    DeviceConfig unnamed;
+    unnamed.set("cameraIndex", std::int64_t{0});
+    configured.push_back({kCamera, 6, unnamed});
 
     const auto list = list_attached_devices(catalog, configured, tree.roots());
 
@@ -283,7 +287,7 @@ TEST_CASE("Attached devices: a configured port, HID path or camera serial names 
 }
 
 TEST_CASE("Attached devices: a configured index-bound camera names its device", "[attached_devices]") {
-    // #3868: Player One camera entries have no serialNumber field;
+    // #3868: For a descriptor without a serialNumber field,
     // the saved cameraIndex selects the camera, so it names the listed one.
     static const std::vector<FieldRef> index_only{kCameraIndex.ref()};
     const DeviceKey index_camera{"zeta", DeviceType::Camera};

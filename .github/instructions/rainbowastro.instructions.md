@@ -159,7 +159,12 @@ stale means per getter:
   still answers, and Tracking goes back to what it was. Then the written presets are restored: a write to the selected
   preset retimes an axis that still moves. A stop that did not go out, an unanswered `:AT#`, or a poll that was
   already failing owes the stop to the next Connect (`relink_stop_`), and the presets wait for that Connect too. So does
-  a stop of a time limit that is not verified. Every `:Q#` for a motion is owed from its send until a check verifies it,
+  a stop of a time limit that is not verified, also after a renewal that cannot be sent: it gives the running jog a new
+  limit, and `limit_stop_unverified_` keeps what the old one knew until a MoveAxis is sent. A `MoveAxis(axis, 0)` that
+  cannot be sent leaves the old limit as it is. The stop that then ends such a jog is owed as well
+  (`owe_second_limit_stop_locked()`, #4396), because no check follows it: that of `MoveAxis(axis, 0)`, the axis stop
+  that a GOTO, Park or FindHome sends first, and the stop of a new limit that cannot start. A jog that ends before its
+  limit owes nothing. Every `:Q#` for a motion is owed from its send until a check verifies it,
   status polls show the mount at rest after a stop that went out, or the mount accepts a GOTO, Park or FindHome
   (`stop_motion_wire_locked()`, #4029).
   An `AbortSlew` while only a guide pulse runs sends and checks its `:Q#`, but owes it only when that check fails: the

@@ -306,8 +306,9 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   way, and idle connections are all sent FIN at once, given one shared
   100 ms window, drained and closed (measured: 114 ms with three parked
   clients; 14 s on the pre-reactor design with two). Regression test:
-  the last case in `AlpacaHTTP/tests/test_server_socket.cpp` (it has to be
-  last; it stops the server).
+  the "stop() must not wait out an ACTIVE keep-alive client" case in
+  `AlpacaHTTP/tests/test_server_socket.cpp`. It stops the server that the
+  cases above it share; every case after it starts its own.
 - **`stop()` ends a connection that a slow peer holds** (issue #3918).
   `kStopGrace` (2 s) after it wakes the workers, `cut_slow_connections()`
   shuts down the socket of a response still being sent. A request that is

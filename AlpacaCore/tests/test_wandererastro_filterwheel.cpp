@@ -634,6 +634,34 @@ TEST_CASE("WandererAstro FilterWheel Driver - a move back to the starting slot w
     driver->set_connected(false);
 }
 
+// Issue #3912: a client that never read Position after a move sees no difference when it selects that slot again: the
+// wheel is there, so nothing is sent and Position is the slot at once, as before.
+TEST_CASE("WandererAstro FilterWheel Driver - selecting the slot of an arrived move again is no new move",
+          "[wandererastro][filterwheel][unit][fake][issue3912]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, wheel.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    driver->set_position(4);
+    REQUIRE(wait_until_sfw([&] { return wheel.received("2005"); }, std::chrono::seconds(5)));
+    wheel.set_frame("WSFW368A20260124A5ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n");
+    REQUIRE(alpacacore::test::wanderer::wait_for_frames(wheel, 3));
+    wheel.set_muted(true);
+    REQUIRE(drain_after_mute(wheel, clock));
+
+    const auto sent = wheel.commands();
+    driver->set_position(4);
+    CHECK(driver->get_position() == 4);
+    REQUIRE(wheel.wait_for_quiet(std::chrono::seconds(5)));
+    CHECK(wheel.commands() == sent);
+    // Another slot is a move, whatever the frame says.
+    driver->set_position(3);
+    CHECK(driver->get_position() == -1);
+    CHECK(wait_until_sfw([&] { return wheel.received("2004"); }, std::chrono::seconds(5)));
+    driver->set_connected(false);
+}
+
 TEST_CASE("WandererAstro FilterWheel Driver - a refused reader thread fails the Connect and frees the port",
           "[wandererastro][filterwheel][unit][fake][issue3912]") {
     alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));

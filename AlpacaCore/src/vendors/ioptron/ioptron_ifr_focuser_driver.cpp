@@ -221,7 +221,7 @@ public:
         }
         ensure_connected();
         seams_.move_before_lock();
-        // One move at a time, so a move that fails clears its own hold only. Halt does not take it.
+        // One move at a time, so a move that was sent and fails clears its own hold only. Halt does not take it.
         std::lock_guard<std::mutex> initiator(initiator_mutex_);
         const auto link = connected_link();
         ensure_link_healthy(*link);
@@ -229,6 +229,7 @@ public:
         // focuser to stop there, not an InvalidValue (ascom-contract.instructions.md, issue #2028).
         position = std::clamp(position, 0, std::max(model_.max_step, 0));
         seams_.move_before_send();
+        bool armed = false;  // the hold is this move's own only from the send on
         IfrAck ack = IfrAck::Silent;
         try {
             // Under the session's I/O lock: a Halt or Disconnect that came before this turn cancels the move, and one
@@ -242,9 +243,10 @@ public:
                 }
                 target_ = position;
                 move_hold_.arm(clock_.now(), kMoveHold);
+                armed = true;
             });
         } catch (...) {
-            clear_hold();
+            if (armed) clear_hold();  // a cancelled move leaves the hold of a newer move alone
             status_cache_.invalidate();
             throw;
         }

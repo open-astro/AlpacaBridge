@@ -288,3 +288,26 @@ TEST_CASE("Celestron CGX GOTO direction - a retarget may coast away from its new
         }
     }
 }
+
+TEST_CASE("Celestron CGX GOTO direction - a slew that replaces a MoveAxis may coast away from its target first",
+          "[celestron][cgx][telescope][goto-direction][moveaxis][mutation]") {
+    DirectionRig rig;
+    // As the retarget case: Dec holds unless the case moves it, one poll at a time.
+    rig.mount.set_axis_velocity_counts_per_second(kDec, 1);
+    REQUIRE_FALSE(rig.call([&] { rig.driver->move_axis(1, 2.0); }));
+    rig.set_dec_from_home(counts(40.0));
+    rig.slew(0.5, 70.0);  // 20 degrees back, as the axis still climbs
+    REQUIRE(rig.count(kDec, 0x02) == 1);
+    const int planned = rig.count(kDec, 0x01);
+    REQUIRE(rig.drive([&] { return rig.count(kDec, 0x01) > planned; }));
+    for (const double coast : {41.2, 42.4}) {
+        rig.set_dec_from_home(counts(coast));
+        const int reads = rig.count(kDec, 0x01);
+        REQUIRE(rig.drive([&] { return rig.count(kDec, 0x01) > reads || rig.ended(); }));
+    }
+    rig.mount.set_axis_velocity_counts_per_second(kDec, kFast);
+    REQUIRE(rig.drive([&] { return rig.ended(); }));
+    INFO("failure: " << rig.failure);
+    CHECK(rig.failure.empty());
+    CHECK(rig.dec_from_home() == static_cast<std::int32_t>(counts(20.0)));
+}

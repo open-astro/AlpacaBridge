@@ -430,6 +430,21 @@ TEST_CASE("SVBONY SV242 Driver - an unplug drops Connected at the next poll", "[
     driver->set_connected(false);
 }
 
+// A command meets the pull before the next poll does: the port's own verdict drops Connected, with no wait for the
+// poll. Falsified by: svbony_sv242_focuser_driver.cpp link_up() without its protocol_.link_alive() check (Connected
+// stays true until the next poll).
+TEST_CASE("SVBONY SV242 Driver - a command that meets an unplug drops Connected before the next poll",
+          "[svbony][focuser][unit][fake][issue3371]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.fake().sever_link();
+    // The clock stands still, so no poll runs.
+    CHECK_THROWS_AS(rig.driver().halt(), alpacacore::AlpacaException);
+    CHECK_FALSE(rig.driver().get_connected());
+    require_alpaca_error([&] { (void)rig.driver().get_position(); }, AlpacaError::NotConnected);
+    REQUIRE_NOTHROW(rig.driver().set_connected(false));
+}
+
 TEST_CASE("SVBONY SV242 Driver - a Connect with no usable focuser fails and frees the port",
           "[svbony][focuser][unit][fake]") {
     SECTION("no such port") {

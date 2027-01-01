@@ -861,7 +861,7 @@ private:
         const AxisStops stops = axis_stops_locked();
         for (int axis = 0; axis < 2; ++axis) {
             // #4029: the time limit's stop is not verified, so the mount can ignore the one below too.
-            if (jog_[static_cast<std::size_t>(axis)] && move_axis_cap_.stop_begun(axis)) relink_stop_.owe();
+            if (limit_stop_unverified_locked(axis)) relink_stop_.owe();
         }
         published_connected_ = false;
         connected_ = false;
@@ -1432,6 +1432,7 @@ private:
     // With no driver lock held: ends the poll body and joins it.
     void stop_status_poller() {
         poll_cancel_requested_ = true;
+        seams_.status_poll_stopping();
         polled_.stop_and_join();
         poll_cancel_requested_ = false;
     }
@@ -3217,6 +3218,7 @@ private:
                                                             (jog_[index] ? "MoveAxis" : "PulseGuide"));
                 }
                 pulse_turn_off_owed_[index] = false;
+                owe_second_limit_stop_locked(axis);
                 end_jog_locked(axis);
             }
             pulse_slot_[index].cancel();
@@ -3515,7 +3517,10 @@ private:
                                             const std::string& who, MmeToken& mme, util::StopVerifyHooks hooks = {}) {
         hooks.send_stop = [this, &ctx, claim, who, &mme] { send_motion_stop(ctx, claim, who, mme); };
         hooks.read_status = [this, &ctx, claim, who] { return read_motion_status(ctx, claim, who); };
-        hooks.read_position = [this, &ctx, claim, who] { return read_motion_position(ctx, claim, who); };
+        hooks.read_position = [this, &ctx, claim, who] {
+            seams_.motion("driver_stop_read_position");
+            return read_motion_position(ctx, claim, who);
+        };
         hooks.resend_deferred = [this] { return initiators_waiting_.load() > 0; };
         return hooks;
     }
@@ -4226,6 +4231,8 @@ private:
         at_home_ = false;
         rates_.release_axes(bit);
         rates_.users[slot] = static_cast<std::uint8_t>(rates_.users[slot] | bit);
+        // #4029: the old jog runs on when this move cannot be sent, and the new cap does not know the old one's stop.
+        limit_stop_unverified_[index] = limit_stop_unverified_locked(axis);
         jog_[index] = true;
         jog_rate_[index] = rate;
         // Armed before the rate command (#2651): the cap owns the move from its first byte.
@@ -4264,6 +4271,7 @@ private:
                 throw_reply_failure_locked(moved, "MoveAxis");
             }
             jog_start.confirm();
+            limit_stop_unverified_[index] = false;  // a new motion: the stop of the old limit is not for it
         } catch (const AlpacaException& e) {
             // The wire outcome is not known, so jog_[index] stays set and the axis stays jogging for PulseGuide until
             // a stop, the cap, or the loss or disconnect (cancel_session_work_locked()) ends both.
@@ -4312,6 +4320,7 @@ private:
             ALPACA_LOG_INFO(kLogTag, "MoveAxis stop ended the driver's GOTO (:Q#)");
             return arm_stop_check_locked("MoveAxis", tracking_before, slew_moved);
         }
+        owe_second_limit_stop_locked(axis);
         motion_owner_.cancel(bit);
         move_axis_cap_.cancel(axis);
         pulse_slot_[index].cancel();
@@ -4388,6 +4397,18 @@ private:
     }
 
     // ── The MoveAxis cap (util::MoveAxisCap, #2651) ──
+
+    // #4029: the time limit of the jog on `axis` has begun a stop that no check has verified. Under mutex_.
+    bool limit_stop_unverified_locked(int axis) const {
+        const auto index = static_cast<std::size_t>(axis);
+        return jog_[index] && (limit_stop_unverified_[index] || move_axis_cap_.stop_begun(axis));
+    }
+
+    // #4396: a stop that no check follows went out for the jog on `axis`, which ends now. A mount that ignored the stop
+    // of the time limit can ignore this one too, so it is owed (relink_stop_). Before the jog and its cap end; mutex_.
+    void owe_second_limit_stop_locked(int axis) {
+        if (limit_stop_unverified_locked(axis) && !relink_stop_.stop_owed()) relink_stop_.owe(clock_.now());
+    }
 
     // True while the cap body's jog still owns its axis: connected, not cancelled or superseded, the axis still
     // jogging. Under mutex_.
@@ -4480,6 +4501,7 @@ private:
         if (!sent.ok()) {
             throw_reply_failure_locked(sent, "MoveAxis stop");
         }
+        owe_second_limit_stop_locked(axis);
         end_jog_locked(axis);
         rates_.release_axes(axis_bit(axis));
         (void)restore_written_presets_locked();
@@ -4920,8 +4942,8 @@ private:
     RateRegister rates_;
     util::MotionOwner motion_owner_;
     // The next Connect stops the mount first: a motion ran when the link was lost, or a :Q# for a motion is not
-    // verified (#4029). A verified stop, polls of a mount at rest or an accepted GOTO, Park or FindHome end it, a
-    // Disconnect does not. Under mutex_.
+    // verified (#4029), or an axis stop after an unverified one of a time limit (#4396). A verified stop, polls of a
+    // mount at rest or an accepted GOTO, Park or FindHome end it, a Disconnect does not. Under mutex_.
     util::RelinkMotionStop relink_stop_;
     std::optional<GotoWatch> goto_watch_;
     std::optional<KeptMotionError> motion_error_;
@@ -4937,6 +4959,9 @@ private:
     std::array<Direction, 2> pulse_direction_{};             // of the pulse that owes the turn-off
     std::array<bool, 2> jog_{};
     std::array<double, 2> jog_rate_{};
+    // #4029: per axis, the running jog had an earlier time limit whose stop no check has verified; mutex_. Read it with
+    // limit_stop_unverified_locked().
+    std::array<bool, 2> limit_stop_unverified_{};
     std::optional<bool> tracking_before_move_;
     int expected_mme_ = 0;  // MME frames the driver's own :Q# will cause (B.4)
     util::HoldWindow expected_mme_window_;

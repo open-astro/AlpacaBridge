@@ -30,9 +30,11 @@
 //      device type, integer range bounds for int fields, and `default` only
 //      where the field has one (scalars always; lists only when non-empty).
 
+#include <alpacacore/catalog/builtin_catalog.h>
 #include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/error_handling.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -89,6 +91,210 @@ const nlohmann::json& field_named(const nlohmann::json& descriptor, const std::s
 
 int main() {
     const auto schema = tc::make_schema();
+
+    {
+        // case: camera edits check SDK IDs and discard malformed stored models
+        DeviceCatalog catalog;
+        alpacacore::catalog::register_builtin_schemas(catalog);
+        nlohmann::json expected = {
+            {"vendor", "zwo"}, {"deviceType", "camera"}, {"serialNumber", ""}, {"cameraIndex", -1}, {"cameraId", 17}};
+        auto saved = expected;
+        saved.erase("cameraIndex");
+        auto candidate = expected;
+        cj::prepare_edit(catalog, expected, &saved, candidate);
+        saved["cameraId"] = 18;
+        try {
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            EXPECT(false);
+        } catch (const AlpacaException& error) {
+            EXPECT(error.error_code() == AlpacaError::InvalidOperation);
+        }
+        expected = {
+            {"vendor", "gphoto"}, {"deviceType", "camera"}, {"serialNumber", ""}, {"cameraIndex", 9007199254740992LL}};
+        saved = expected;
+        saved["cameraIndex"] = 9007199254740993LL;
+        candidate = expected;
+        candidate.erase("cameraIndex");
+        candidate["serialNumber"] = "ignored";
+        try {
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            EXPECT(false);
+        } catch (const AlpacaException& error) {
+            EXPECT(error.error_code() == AlpacaError::InvalidValue);
+        }
+        for (const auto* vendor : {"playerone", "ioptron", "qhy"}) {
+            const nlohmann::json damaged = {
+                {"vendor", vendor}, {"deviceType", "camera"}, {"serialNumber", ""}, {"cameraIndex", -1}};
+            candidate = damaged;
+            candidate.erase("cameraIndex");
+            const nlohmann::json partial = {{"deviceType", "Camera"}, {"deviceNumber", 17}};
+            try {
+                cj::prepare_edit(catalog, partial, &damaged, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            candidate["cameraIndex"] = 0;
+            cj::prepare_edit(catalog, damaged, &damaged, candidate);
+        }
+        for (const auto& view : catalog.describe()) {
+            if (view.key.type != alpacacore::DeviceType::Camera) continue;
+            const auto declares = [&](std::string_view key) {
+                return std::ranges::any_of(view.fields, [&](const auto& field) { return field.key == key; });
+            };
+            if (!declares("serialNumber") || !declares("cameraIndex")) continue;
+            const nlohmann::json minimal = {{"deviceType", "camera"}, {"deviceNumber", 17}};
+            const nlohmann::json damaged = {
+                {"vendor", view.key.vendor}, {"deviceType", "camera"}, {"serialNumber", "bad\nserial"}};
+            nlohmann::json repair = {{"vendor", view.key.vendor}, {"deviceType", "camera"}};
+            try {
+                cj::prepare_edit(catalog, minimal, &damaged, repair);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            repair["cameraIndex"] = 0;
+            cj::prepare_edit(catalog, minimal, &damaged, repair);
+            auto pinned = damaged;
+            pinned["serialNumber"] = "SN17";
+            cj::prepare_edit(catalog, pinned, &pinned, repair);
+            repair.erase("cameraIndex");
+            for (const auto& replaces : {minimal, pinned}) {
+                try {
+                    cj::prepare_edit(catalog, replaces, &pinned, repair);
+                    EXPECT(false);
+                } catch (const AlpacaException& error) {
+                    EXPECT(error.error_code() == AlpacaError::InvalidValue);
+                }
+            }
+        }
+        for (const auto* vendor : {"playerone", "ioptron"}) {
+            const nlohmann::json pin = {{"vendor", vendor}, {"deviceType", "camera"}, {"serialNumber", "SN17"}};
+            const auto* other = std::string_view(vendor) == "playerone" ? "ioptron" : "playerone";
+            nlohmann::json change = {{"vendor", other}, {"deviceType", "camera"}};
+            try {
+                cj::prepare_edit(catalog, pin, &pin, change);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            auto inherited = pin;
+            inherited["vendor"] = "gphoto";
+            try {
+                cj::prepare_edit(catalog, pin, &pin, inherited);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            auto missing = pin;
+            missing.erase("serialNumber");
+            missing["cameraIndex"] = -1;
+            try {
+                cj::prepare_edit(catalog, missing, &missing, change);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            change["cameraIndex"] = 0;
+            cj::prepare_edit(catalog, pin, &pin, change);
+        }
+        for (const auto* vendor : {"qhy", "zwo"}) {
+            expected["vendor"] = vendor;
+            saved["vendor"] = vendor;
+            candidate = expected;
+            candidate.erase("cameraIndex");
+            candidate["cameraId"] = std::string_view(vendor) == "qhy" ? nlohmann::json("QHY-17") : nlohmann::json(17);
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+        }
+        for (const auto* vendor : {"touptek", "altair"}) {
+            expected = {{"vendor", vendor},
+                        {"deviceType", "camera"},
+                        {"serialNumber", ""},
+                        {"cameraIndex", 9007199254740992LL}};
+            saved = expected;
+            saved["cameraIndex"] = 9007199254740993LL;
+            const auto view = catalog.describe({vendor, alpacacore::DeviceType::Camera});
+            EXPECT(view.has_value());
+            try {
+                (void)cj::normalize_entry(catalog, *view, {{"cameraIndex", 4294967296LL}}, Source::Api);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            for (const auto& invalid : nlohmann::json::array({-1, nullptr, 9007199254740992LL})) {
+                candidate = expected;
+                candidate["cameraIndex"] = invalid;
+                try {
+                    cj::prepare_edit(catalog, expected, &saved, candidate);
+                    EXPECT(false);
+                } catch (const AlpacaException& error) {
+                    EXPECT(error.error_code() == AlpacaError::InvalidValue);
+                }
+            }
+            candidate.erase("cameraIndex");
+            candidate["serialNumber"] = "replacement";
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            candidate = {{"vendor", "qhy"}, {"deviceType", "camera"}, {"cameraId", "QHY-17"}};
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            candidate = expected;
+            candidate["cameraIndex"] = 1;
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            saved = candidate;
+            candidate["cameraIndex"] = 0;
+            try {
+                cj::prepare_edit(catalog, expected, &saved, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidOperation);
+            }
+            const nlohmann::json minimal = {{"deviceType", "camera"}, {"deviceNumber", 17}};
+            saved["serialNumber"] = 123;
+            candidate.erase("cameraIndex");
+            try {
+                cj::prepare_edit(catalog, minimal, &saved, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            candidate["cameraIndex"] = 0;
+            cj::prepare_edit(catalog, minimal, &saved, candidate);
+            auto repair_snapshot = minimal;
+            repair_snapshot["damagedSerial"] = nullptr;
+            cj::prepare_edit(catalog, repair_snapshot, &saved, candidate);
+            repair_snapshot["damagedSerial"] = "true";
+            try {
+                cj::prepare_edit(catalog, repair_snapshot, &saved, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidValue);
+            }
+            repair_snapshot["damagedSerial"] = true;
+            cj::prepare_edit(catalog, repair_snapshot, &saved, candidate);
+            expected["cameraIndex"] = saved.at("cameraIndex");
+            try {
+                cj::prepare_edit(catalog, expected, &saved, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidOperation);
+            }
+            saved.erase("serialNumber");
+            try {
+                cj::prepare_edit(catalog, repair_snapshot, &saved, candidate);
+                EXPECT(false);
+            } catch (const AlpacaException& error) {
+                EXPECT(error.error_code() == AlpacaError::InvalidOperation);
+            }
+            expected = {{"vendor", vendor}, {"deviceType", "camera"}, {"serialNumber", "SN-17"}};
+            saved = expected;
+            saved["cameraName"] = "bad\nmodel";
+            candidate = expected;
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            EXPECT(!candidate.contains("cameraName"));
+            saved["cameraName"] = "Guide";
+            cj::prepare_edit(catalog, expected, &saved, candidate);
+            EXPECT(candidate.value("cameraName", "") == "Guide");
+        }
+    }
 
     // 2. null and absent keys produce no entry, including ports[1].name.
     {

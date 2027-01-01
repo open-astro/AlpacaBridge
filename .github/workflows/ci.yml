@@ -1212,11 +1212,12 @@ jobs:
 
           # -U0: no context lines, so only genuinely changed lines are analyzed.
           # Restrict to our source/include dirs; the vendored external/ tree is
-          # never fed in.
+          # never fed in. -j: one process per core, since a merge down changes
+          # about 40 files and one at a time passed the time limit (#4401).
           git diff -U0 --no-color "$merge_base" -- \
             AlpacaCore/src AlpacaCore/include \
             AlpacaHTTP/src AlpacaHTTP/include \
-            | python3 "$tidy_diff" -p1 -path AlpacaHTTP/build \
+            | python3 "$tidy_diff" -p1 -j "$(nproc)" -path AlpacaHTTP/build \
                 -clang-tidy-binary clang-tidy 2>&1 | tee tidy.log
 
           # clang-tidy-diff exits 0 even when checks fire, so key off the output.

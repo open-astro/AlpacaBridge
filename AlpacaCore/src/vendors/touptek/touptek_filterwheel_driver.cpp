@@ -367,6 +367,7 @@ public:
             if (!handle) {
                 throw_closed();
             }
+            status_cache_.throw_if_faulted();
             {
                 // Inside the open settle (#3420) the wheel drops a move, so the move is held: Position reads -1
                 // until the refill sends it at the settle's end and it lands. A later move replaces a held one. No

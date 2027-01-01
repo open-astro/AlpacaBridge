@@ -1590,5 +1590,263 @@
     "line": "if (code != SVB_SUCCESS) {",
     "classification": "misreport",
     "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 810,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      34,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 815,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      35,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 828,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      36,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 845,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      39,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 888,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      42,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 904,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      43,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 918,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      44,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 924,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      45,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 933,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      46,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 954,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      49,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1059,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      52,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1765,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "Another check under the lock raises the same NotConnected: ensure_connected_locked(), called directly or in the control value and caps helpers. Without the leading check only a disconnect between the two is seen later.",
+    "identity": [
+      54,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 256,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (code == SVB_ERROR_CAMERA_CLOSED || code == SVB_ERROR_CAMERA_REMOVED) {",
+    "classification": "misreport",
+    "reason": "killed by the alpacacore_svbony_c_api_tests cases (the open and close error text), a binary the job does not run (#2959)",
+    "identity": [
+      1,
+      14,
+      0,
+      16,
+      "!="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 256,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (code == SVB_ERROR_CAMERA_CLOSED || code == SVB_ERROR_CAMERA_REMOVED) {",
+    "classification": "misreport",
+    "reason": "killed by the alpacacore_svbony_c_api_tests cases (the open and close error text), a binary the job does not run (#2959)",
+    "identity": [
+      1,
+      49,
+      0,
+      51,
+      "!="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 257,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(code, context);",
+    "classification": "misreport",
+    "reason": "killed by the alpacacore_svbony_c_api_tests cases (the open and close error text), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 304,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (state.owns_lock()) state.unlock();",
+    "classification": "skipped-gap",
+    "reason": "The state lock is owned here only when an allocation fails between lock.lock() and the publish at the end of the connect. No seam makes one of those string or map moves throw. The edit would then close the camera with the state lock held."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 304,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (state.owns_lock()) state.unlock();",
+    "classification": "skipped-gap",
+    "reason": "The state lock is owned here only when an allocation fails between lock.lock() and the publish at the end of the connect. No seam makes one of those string or map moves throw. The edit would then close the camera with the state lock held."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 272,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (!valid_identity_text(out.name)) out.name.clear();",
+    "classification": "misreport",
+    "reason": "The alpacacore_svbony_c_api_tests case that reads a name with a byte above 0x7f fails with this edit switched on. The job does not run that binary."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 272,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!valid_identity_text(out.name)) out.name.clear();",
+    "classification": "misreport",
+    "reason": "The alpacacore_svbony_c_api_tests case that reads a name with a byte above 0x7f fails with this edit switched on. The job does not run that binary."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 272,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!valid_identity_text(out.name)) out.name.clear();",
+    "classification": "misreport",
+    "reason": "The alpacacore_svbony_c_api_tests case that reads a name with a byte above 0x7f fails with this edit switched on. The job does not run that binary."
   }
 ]

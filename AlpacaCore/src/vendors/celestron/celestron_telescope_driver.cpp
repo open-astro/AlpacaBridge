@@ -1568,6 +1568,7 @@ public:
     std::string stop_park_slew_wire() const {
         std::string stop_error = util::stop_goto_and_axes(wrapper_);
         const std::lock_guard<std::mutex> state(mutex_);
+        if (stop_error.empty()) unstopped_axes_ = 0;
         if (home_search_left_locked() || relink_stop_.stop_owed()) owe_stop_locked(stop_error);
         return stop_error;
     }
@@ -1715,6 +1716,7 @@ public:
         const bool sent = send_motion_locked(
             lock, [this, &claim] { return connected_ && !lost_locked(claim); }, [&] { send_cap_stop(axis, axes); });
         if (sent) {
+            move_axis_leases().note_axis_stopped(axis);  // #2856: a renewal, whose MoveAxis the book still holds
             manual_axis_slewing_[axis] = false;
             motion_owner_.cancel(axes);
             start_stop_check(lock, "MoveAxis", {});
@@ -1725,11 +1727,17 @@ public:
     // #3306: the axes a cap stop of `axis` stops: both while a GOTO or FindHome that the jog took one axis from still
     // drives the other, as a MoveAxis stop then does, else its own. #4068: both too for the last of two jogs that took
     // over a GOTO, which the hand controller may still run, unless that would cut a pulse on the other axis: the check
-    // that follows stops what still moves after the pulse. Under mutex_.
+    // that follows stops what still moves after the pulse. #3921: and while the other axis may still run from a stop
+    // that the mount never answered, also under a pulse, which does not end that motion. Under mutex_.
     std::uint8_t cap_stop_axes_locked(int axis) const {
-        return tracking_restore_due_ && !jogs_or_pulses_locked(1 - axis)
+        return may_run_unstopped_locked(1 - axis) || (tracking_restore_due_ && !jogs_or_pulses_locked(1 - axis))
                    ? util::MotionOwner::kBothAxes
                    : util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis);
+    }
+
+    // #3921: `axis` may run on from a stop that the mount never answered (unstopped_axes_). Under mutex_.
+    bool may_run_unstopped_locked(int axis) const {
+        return (unstopped_axes_ & util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis)) != 0;
     }
 
     bool jogs_or_pulses_locked(int axis) const {
@@ -1857,6 +1865,8 @@ public:
         if (goto_axes_ != 0) relink_stop_.stop_sent();
         goto_axes_ = 0;  // the stop was for its axes too, and they were read as still
         end_jog_locked(axis);
+        // #3921: the cancel above also ended the check of an AbortSlew whose stops failed, which held Slewing.
+        if (!replaced && slewing_cached_ && !manual_axis_slewing_[1 - axis]) set_slewing_locked(false);
         ALPACA_LOG_INFO("Celestron", text);
         if (!replaced) start_stop_check(lock, "MoveAxis", {});  // it starts tracking again after a GOTO (#4068)
     }
@@ -2106,10 +2116,14 @@ public:
         util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
         // #3306: refused on the axis a GOTO or FindHome still drives after a jog took the other one from it.
         // #4014, #4068: on both axes while the check of a stopped GOTO or home search runs. The pulse's claim would end
-        // that check, which alone ends the record of a search and starts tracking again. Asked in the step that claims:
-        // the check can start during the pier read.
-        const bool slew_stop_check = tracking_restore_due_ && stop_check_ && !lost_locked(*stop_check_);
-        if (slew_stop_check || (goto_axes_ & util::MotionOwner::axes_of(util::MotionCommand::PulseGuide, axis)) != 0) {
+        // that check, which alone ends the record of a search and starts tracking again. #3921: also while the check of
+        // a stop that failed runs, whose resends it would end with the motion running on. Asked in the step that
+        // claims: the check can start during the pier read. And on an axis that such a stop left beside a MoveAxis
+        // (unstopped_axes_), which ended that check.
+        const bool slew_stop_check =
+            (tracking_restore_due_ || !last_slew_error_.empty()) && stop_check_ && !lost_locked(*stop_check_);
+        const std::uint8_t may_run = goto_axes_ | unstopped_axes_;
+        if (slew_stop_check || (may_run & util::MotionOwner::axes_of(util::MotionCommand::PulseGuide, axis)) != 0) {
             throw AlpacaException(kPulseRefusedText, AlpacaError::InvalidOperation);
         }
         // The pulse takes this axis (#2263): an older pulse on it is superseded and woken, never joined (decision 0006
@@ -2751,10 +2765,22 @@ public:
         }
         std::unique_lock<std::mutex> lock(mutex_);
         util::check_move_axis_state(kCommandLimits, /*stop=*/!moving, GateChecks{*this, "MoveAxis"});
+        // MoveAxis ends a pulse on this axis (superseded below or joined above): the pulse's window, its correction and
+        // its hold on the other axis close (decision 0022 rule 2). #3905: before a stop goes out, because the pulse is
+        // over whether or not the mount answers the stop.
+        pulse_hold_[static_cast<std::size_t>(axis)].clear();
+        pg_correction_[static_cast<std::size_t>(axis)].clear();
+        pg_hold_[static_cast<std::size_t>(1 - axis)].clear();
         // #2458: the mount's GOTO drives both axes, so a stop during a slew or FindHome stops both, as AbortSlew does.
         // A rate 0 on one axis alone would leave the other moving after Slewing reads false.
         // #3306: so does a stop while a GOTO or FindHome that a jog took one axis from still drives the other.
-        const bool stop_goto = !moving && (motion_owner_.slew_running() || goto_axes_ != 0);
+        // #3921: so does one after a stop of both axes that got no answer. It ends the check that would have sent that
+        // stop again; once the check gave up, a jog or a pulse of the other axis runs on, unless that axis may still
+        // run from such a stop: a pulse does not end that motion.
+        const bool unstopped =
+            may_run_unstopped_locked(1 - axis) ||
+            (relink_stop_.stop_unanswered() && (abort_verify_.running() || !jogs_or_pulses_locked(1 - axis)));
+        const bool stop_goto = !moving && (motion_owner_.slew_running() || goto_axes_ != 0 || unstopped);
         const bool verify_stop = stop_goto && motion_to_verify_locked();
         // Supersedes a slew body in flight; it is not joined. A stop of one axis claims below, once it was answered.
         if (moving || stop_goto) claim_slew_slot_locked();
@@ -2769,7 +2795,14 @@ public:
             move_axis_claim_[axis] = mine;  // #2409: the cap's stop acts only while this MoveAxis owns the axis
             pulse_ops_[axis].cancel();
             // #3306: the rate frame reaches this axis's motor only. A GOTO or home search drives the other one on.
-            goto_axes_ &= util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, 1 - axis);
+            const std::uint8_t other = util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, 1 - axis);
+            goto_axes_ &= other;
+            // #3921: the claim above ended the check that would have sent the unanswered stops again. The other axis
+            // may run on from them, unless its own MoveAxis runs, whose cap ends it. A renewal finds nothing new.
+            unstopped_axes_ &= other;
+            if (relink_stop_.stop_unanswered() && !manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
+                unstopped_axes_ = other;
+            }
             // #3905: the jog took the home search over, so nothing completes it. goto_axes_ knows of its other axis,
             // which moves no longer than the jog: every stop of the jog stops both.
             homing_ = false;
@@ -2785,6 +2818,7 @@ public:
                 throw AlpacaException("MoveAxis stop failed: " + stop_error, AlpacaError::DriverException);
             }
             homing_ = false;
+            move_axis_leases().note_axis_stopped(1 - axis);  // #2856: the route notes the client's axis only
             end_jog_locked(0);
             end_jog_locked(1);
         } else {
@@ -2801,10 +2835,13 @@ public:
             }
             claim_slew_slot_locked();
             motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
+            unstopped_axes_ &= util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, 1 - axis);
         }
 
         set_slewing_locked(false);
         slew_hold_.clear();
+        // #4029: a renewal that the mount does not answer gives the jog a new cap, but verifies no stop of the old one.
+        limit_stop_unverified_[axis] = limit_stop_unverified_locked(axis);
         manual_axis_slewing_[axis] = moving;
         // A renewal or a stop ends the cap of the move it replaces (decision 0006 rules 3 and 6): its stop checks the
         // claim just taken (or the jog flag just cleared) in the send gate, so a body that woke at its deadline while
@@ -2816,13 +2853,9 @@ public:
         } else {
             move_axis_cap_.cancel(axis);
         }
-        // MoveAxis ends a pulse on this axis (superseded or joined above): the pulse's window, its correction and
-        // its hold on the other axis close (decision 0022 rule 2). A moving axis also ends the hold a pulse on the
-        // other axis put on it, which no longer describes where it points.
-        pulse_hold_[static_cast<std::size_t>(axis)].clear();
-        pg_correction_[static_cast<std::size_t>(axis)].clear();
-        pg_hold_[static_cast<std::size_t>(1 - axis)].clear();
         if (moving) {
+            // A moving axis also ends the hold a pulse on the other axis put on it, which no longer describes where it
+            // points.
             pg_hold_[static_cast<std::size_t>(axis)].clear();
             parked_ = false;
             at_home_ = false;
@@ -2832,7 +2865,10 @@ public:
                 const bool sent = send_motion_locked(
                     lock, [this, &mine] { return !lost_locked(mine); },
                     [&] { wrapper_.move_axis_variable_rate(axis, rate); });
-                if (sent) jog.confirm();
+                if (sent) {
+                    jog.confirm();
+                    limit_stop_unverified_[axis] = false;
+                }
             } catch (const std::exception&) {
                 // A rate command that threw (a timeout) may still have reached the mount, and Slewing stays true: the
                 // jog keeps its 60 s cap. A cap that cannot start leaves the original error to throw.
@@ -3163,6 +3199,11 @@ private:
         return fn();
     }
 
+    // #4029: the time limit of the jog on `axis` has begun a stop that no check has verified. Under mutex_.
+    bool limit_stop_unverified_locked(int axis) const {
+        return manual_axis_slewing_[axis] && (limit_stop_unverified_[axis] || move_axis_cap_.stop_begun(axis));
+    }
+
     // #3904: a MoveAxis has no end of its own, so a Disconnect and the destructor stop it before the close, with the
     // rate 0 of each jogging axis: a GOTO runs on. With mutex_ free, after the bodies are joined and every initiator is
     // kept out. A stop the mount did not answer within kDisconnectStopBudget is owed by the next Connect.
@@ -3174,7 +3215,7 @@ private:
             ra = manual_axis_slewing_[0];
             dec = manual_axis_slewing_[1];
             // #4029: the stop of the time limit is not verified yet, or a failure stop still waits for its turn.
-            if (move_axis_cap_.stop_begun(0) || move_axis_cap_.stop_begun(1) ||
+            if (limit_stop_unverified_locked(0) || limit_stop_unverified_locked(1) ||
                 (pending_stop_ && !lost_locked(pending_stop_->claim))) {
                 relink_stop_.owe();
             }
@@ -3208,6 +3249,8 @@ private:
         clear_pulse_guiding_locked();
         set_slewing_locked(false);
         slew_hold_.clear();
+        // #3921: relink_stop_ carries an unanswered stop over to the next session.
+        unstopped_axes_ = 0;
         if (!relink_stop_.stop_owed()) {  // else the check of the reconnect's stop ends them
             goto_axes_ = 0;
             end_tracking_restore_locked();
@@ -3647,6 +3690,7 @@ private:
                     const std::lock_guard<std::mutex> state(mutex_);
                     if (!owns()) return;
                     goto_axes_ = util::MotionOwner::kBothAxes;  // before the reply, which can be lost
+                    unstopped_axes_ = 0;                        // goto_axes_ stands for both axes from here on
                     goto_is_home_ = home;
                     tracking_restore_due_ = true;
                 }
@@ -4163,6 +4207,7 @@ private:
         } catch (const std::exception&) {
             done = false;  // still driven until a read says done
         }
+        seams_.leftover_axis_read();
         std::lock_guard<std::mutex> lock(mutex_);
         if (done && !lost_locked(watch)) goto_axes_ = 0;
     }
@@ -5085,6 +5130,9 @@ private:
     mutable int home_status_poll_failures_ = 0;
     mutable util::HoldWindow slew_hold_;  // under mutex_; Slewing's 8 s hold from a GOTO's start (decision 0022)
     mutable bool manual_axis_slewing_[2] = {false, false};
+    // #4029: per axis, the running jog had an earlier time limit whose stop no check has verified; mutex_. Read it with
+    // limit_stop_unverified_locked().
+    std::array<bool, 2> limit_stop_unverified_{};
     // #2409: a Connect or a Disconnect over a lost link (#3738) found driver motion under way; the next
     // connect_session() that opens the port sends the stops before anything else. #4029: a stop of this session is owed
     // too, from its start_stop_check() (a home search's from its send) until the check verifies it. Kept across a
@@ -5177,6 +5225,10 @@ private:
     // of both axes while the search is recorded here, and a PulseGuide, whose claim would end that check, is refused on
     // both axes while it runs. An Unpark with no Park in flight sends no stop and starts no check.
     mutable std::uint8_t goto_axes_ = 0;
+    // #3921: the axis (as a bit) that may still run beside a MoveAxis on the other one, because the mount never
+    // answered the stop of both axes before that MoveAxis. An answered stop of the axis, or a MoveAxis or GOTO that
+    // takes it, ends the bit. No read does: the axis runs at a rate, and MC_SLEW_DONE then reads done. mutex_.
+    mutable std::uint8_t unstopped_axes_ = 0;
     mutable bool goto_is_home_ = false;
     // #4068: a GOTO or home search went out, and the driver has not finished it: a GOTO can leave the mount with
     // tracking stopped, whatever tracking mode the hand controller reports. Its own landing restarts tracking and

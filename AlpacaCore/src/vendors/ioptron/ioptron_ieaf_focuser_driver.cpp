@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -74,6 +75,9 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_lost_at_.consume();
     }
+
+    // The test seams, for ieaf_seams_for_testing().
+    IeafFocuserSeams& seams() { return seams_; }
 
     // Name/Description follow the user-selected model (iEAF vs iAFS2/3 share
     // one protocol and one driver; the config "model" key picks the wording).
@@ -262,17 +266,27 @@ public:
     void halt() override {
         const LossStamp loss_stamp{*this};
         ensure_connected();
+        ++motion_generation_;  // a move that was not sent yet is not sent after this stop
         protocol_.halt();
         invalidate_status_cache();
     }
 
     void move(int position) override {
         const LossStamp loss_stamp{*this};
+        const std::uint64_t generation = motion_generation_.load();
         ensure_connected();
         // A target outside 0..MaxStep goes to that limit: ConformU moves below 0 and above MaxStep and expects the
         // focuser to stop there, not an InvalidValue (ascom-contract.instructions.md, issue #2028).
         position = std::clamp(position, 0, std::max(IEAF_MAX_STEP, 0));
-        protocol_.move_to(position);
+        seams_.move_before_send();
+        // Under the wrapper's exchange lock: a Halt or a Disconnect that came before this turn cancels the move (issue
+        // #3922), and a Halt that comes later sends its stop after the move.
+        protocol_.move_to(position, [&] {
+            if (motion_generation_.load() != generation) {
+                throw AlpacaException("The move was cancelled by a Halt or a Disconnect before it was sent",
+                                      AlpacaError::InvalidOperation);
+            }
+        });
         invalidate_status_cache();
     }
 
@@ -349,6 +363,7 @@ private:
     // also clears the kept loss reason; after a lost link the port is already
     // released and the close is a no-op.
     void teardown_locked() {
+        ++motion_generation_;  // a move from this session is never sent in the next one
         {
             std::lock_guard<std::mutex> lock(firmware_mutex_);
             firmware_.clear();
@@ -369,6 +384,9 @@ private:
     util::ConnectionResolver<IeafConnectionConfig> connection_resolver_;
     bool connection_resolved_ = false;
     std::atomic<bool> connected_;
+    // Counted up by each Halt and each teardown, before it asks for the wire: see move().
+    std::atomic<std::uint64_t> motion_generation_{0};
+    IeafFocuserSeams seams_;  // test seams; empty in production
     IeafProtocolWrapper protocol_;
     // firmware_ has its OWN mutex, NOT the base's connection mutex:
     // set_connected() runs on the connection thread and caches firmware, while
@@ -439,6 +457,10 @@ std::unique_ptr<FocuserDriver> create_ieaf_focuser_by_index(int device_number, i
     return create_ieaf_focuser_deferred(
         device_number, [focuser_index, model] { return resolve_ieaf_focuser_by_index(focuser_index, model); }, model,
         clock);
+}
+
+IeafFocuserSeams& ieaf_seams_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<IeafFocuserDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_ieaf_link_lost_at_for_testing(FocuserDriver& driver) {

@@ -903,6 +903,7 @@ public:
         auto& protocol = BisqueProtocolWrapper::instance();
         util::MotionClaim claim;
         util::MotionTime sent_at;
+        bool replaced_motion = false;
         const std::uint64_t session = wrapper_session_.load();  // see check_session_locked()
         {
             // Initiator lock for the gate and the Park send only: a slew either went to the wire before the park
@@ -938,13 +939,25 @@ public:
                 throw;
             }
             sent_at = clock_.now();
-            end_replaced_slew(claim, sent_at);
+            replaced_motion = end_replaced_slew(claim, sent_at) || replaced.parking || replaced.homing;
         }
         // ITelescopeV4: Park returns at once (#2809); the slot polls IsParked, and AtPark, Slewing and a kept error
         // report the outcome. The poll runs without initiator_mutex_, so AbortSlew never waits for it.
-        start_motion_body(
-            claim, [this, claim, sent_at](util::OperationContext& ctx) { run_park_poll(ctx, claim, sent_at); },
-            parking_);
+        bool flag = true;  // start_motion_body()'s: the catch below clears parking_ with the error, in one hold
+        try {
+            start_motion_body(
+                claim, [this, claim, sent_at](util::OperationContext& ctx) { run_park_poll(ctx, claim, sent_at); },
+                flag);
+        } catch (const std::exception& e) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            // #3921: the motion it replaced no longer holds Slewing true: this error says that the mount still moves.
+            if (replaced_motion && motion_owner_.stop_reason(claim) == util::StopReason::None) {
+                keep_motion_error_locked(std::string("The driver cannot watch the Park that still runs: ") + e.what(),
+                                         Motion::Park);
+            }
+            end_parking_locked(claim);
+            throw;
+        }
     }
 
     void pulse_guide(int direction, int duration) override {
@@ -1846,16 +1859,17 @@ private:
     }
 
     // #2719: true while a "complete" read with the mount at `at` may predate the motion (kSlewStartGrace): the
-    // mount is off its target and either far from it, still at the slew's start, or at a start nobody knows.
+    // mount is off its target and either far from it, still at the slew's start, or at a start nobody knows. "Off its
+    // target" is by the angle of the axes: near the pole the RA axis can still have a long way to turn to a target a
+    // few arcsec away on the sky (#4147).
     bool complete_predates_motion_locked(const util::MountPosition& at, const util::MountPosition& target) const {
         if (clock_.now() - slew_started_at_ >= kSlewStartGrace) {
             return false;
         }
-        const double off_target = util::landing_miss_arcsec(at, target);
-        if (off_target <= util::kStillToleranceArcsec) {
+        if (util::axis_movement_arcsec(at, target) <= util::kStillToleranceArcsec) {
             return false;
         }
-        return off_target > util::kLandingFarMissArcsec || !slew_start_ ||
+        return util::landing_miss_arcsec(at, target) > util::kLandingFarMissArcsec || !slew_start_ ||
                util::axis_movement_arcsec(at, *slew_start_) <= util::kStillToleranceArcsec;
     }
 
@@ -1965,13 +1979,13 @@ private:
     // its deadline nor its landing is judged any more. Called after the send, under the initiator_mutex_ hold of that
     // send: a refused command leaves the slew, its bound and the stop it owes a lost link untouched. A slew stop still
     // owed ends too: it would abort the Park or FindHome, which has its own deadline and stop.
-    // `sent_at`: when TheSkyX took the command, which its time limit runs from.
-    void end_replaced_slew(const util::MotionClaim& claim, util::MotionTime sent_at) {
+    // `sent_at`: when TheSkyX took the command, which its time limit runs from. Returns whether a slew ran.
+    bool end_replaced_slew(const util::MotionClaim& claim, util::MotionTime sent_at) {
         std::lock_guard<std::mutex> lock(mutex_);
         relink_move_stop_.stop_sent();                                     // #4029, as in send_slew()
         if (motion_owner_.stop_reason(claim) != util::StopReason::None) {  // a disconnect, during the send
             end_motion_send_locked(/*taken=*/true);
-            return;
+            return false;
         }
         motion_sent_at_ = sent_at;
         slew_claim_ = {};
@@ -1981,9 +1995,10 @@ private:
         // Cleared before the send too: only that slew's landing, or the stop its deadline sent, stored one since.
         motion_error_.clear();
         rest_unpublished_ = rest_unpublished_ || slewing_cached_;  // the held frame may show it moving (#2719)
-        slewing_cached_ = false;
+        const bool slew_ran = std::exchange(slewing_cached_, false);
         end_motion_send_locked(/*taken=*/true);
         drop_poll_in_flight_locked();
+        return slew_ran;
     }
 
     // One sample, taken without mutex_ (the protocol wrapper serialises each exchange). The position is
@@ -3297,7 +3312,7 @@ private:
                 }
                 try {
                     protocol.find_home(session);
-                    end_replaced_slew(claim, clock_.now());
+                    static_cast<void>(end_replaced_slew(claim, clock_.now()));
                 } catch (...) {
                     std::lock_guard<std::mutex> lock(mutex_);
                     end_motion_send_locked(/*taken=*/false);

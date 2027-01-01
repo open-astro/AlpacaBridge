@@ -103,7 +103,7 @@
       {"key": "apertureDiameter", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0}},
       {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0}},
       {"key": "allowRawMotionCommands", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain", "appliesWhen": {"key": "protocol", "value": "nexstar"}},
-      {"key": "moveAxisTimeLimitSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 300}, "appliesWhen": {"key": "protocol", "value": "nexstar"}},
+      {"key": "moveAxisTimeLimitSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 300}},
       {"key": "maxSyncOffsetDegrees", "type": "double", "default": 5.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 1.0, "max": 30.0}}
     ]
   },
@@ -237,7 +237,9 @@
     "available": true,
     "buildOption": "ALPACACORE_ENABLE_PLAYERONE",
     "fields": [
-      {"key": "cameraIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"}
+      {"key": "cameraIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex", "range": {"min": 0, "max": 2147483647}},
+      {"key": "serialNumber", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"},
+      {"key": "cameraName", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"}
     ]
   },
   {
@@ -452,7 +454,9 @@
     "available": true,
     "buildOption": "ALPACACORE_ENABLE_PLAYERONE",
     "fields": [
-      {"key": "cameraIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex", "range": {"min": 0, "max": 2147483647}}
+      {"key": "cameraIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex", "range": {"min": 0, "max": 2147483647}},
+      {"key": "serialNumber", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"},
+      {"key": "cameraName", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"}
     ]
   },
   {
@@ -787,7 +791,9 @@
     "available": true,
     "buildOption": "ALPACACORE_ENABLE_SVBONY",
     "fields": [
-      {"key": "cameraIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex", "range": {"min": 0, "max": 2147483647}}
+      {"key": "cameraIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex", "range": {"min": 0, "max": 2147483647}},
+      {"key": "serialNumber", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"},
+      {"key": "cameraName", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"}
     ]
   },
   {

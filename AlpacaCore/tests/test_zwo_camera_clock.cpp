@@ -505,6 +505,8 @@ TEST_CASE("ZWO camera clock - AbortExposure between a failed frame and its retry
     FakeZWOSDK sdk;
     FakeTaskClock clock;
     auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    alpacacore::test::CountedBodies bodies;
+    alpacacore::vendor::zwo::seams_for_testing(*camera).exposure_spawn.set(bodies.factory());
     camera->set_connected(true);
     sdk.script_exposure_status({FakeZWOSDK::ExposureStatus::Failed});
     camera->start_exposure(0.001, true);
@@ -512,9 +514,39 @@ TEST_CASE("ZWO camera clock - AbortExposure between a failed frame and its retry
     camera->abort_exposure();
     retry.release();
     REQUIRE(pending);
-    REQUIRE(alpacacore::test::wait_exposure_end(*camera, clock));
+    // AbortExposure ends the exposure for the client at once: the body itself must have met the retry's gate before
+    // the call count is read and the camera destroyed.
+    REQUIRE(bodies.ended());
     CHECK(sdk.call_count("start_exposure") == 1);
     CHECK_FALSE(camera->get_image_ready());
+}
+
+// Falsified by: zwo_camera_driver.cpp mark_exposure_stopping() storing the 0 of a session with no exposure (the aborted
+// retry starts one more exposure inside the Disconnect).
+TEST_CASE("ZWO camera clock - a Disconnect after AbortExposure leaves the aborted retry stopped (#4367)",
+          "[zwo][camera][unit][clock]") {
+    alpacacore::test::Latch retry;
+    using alpacacore::logging::LogLevel;
+    alpacacore::test::CaseLogSink sink(LogLevel::Warn, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Warn && message.find("; retrying, ") != std::string_view::npos) retry.block();
+    });
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    sdk.script_exposure_status({FakeZWOSDK::ExposureStatus::Failed});
+    camera->start_exposure(0.001, true);
+    REQUIRE(retry.wait_entered());
+    camera->abort_exposure();
+    REQUIRE(sdk.call_count("stop_exposure") == 0);  // AbortExposure leaves the SDK stop to the body
+    auto disconnect = std::async(std::launch::async, [&] { camera->set_connected(false); });
+    // The Disconnect stops the camera, then waits for the body that is still held before its retry.
+    const bool stopping = sdk.wait_for_call_count("stop_exposure", 1, kRendezvous);
+    retry.release();
+    disconnect.get();
+    CHECK(stopping);
+    CHECK(sdk.call_count("start_exposure") == 1);
+    CHECK_FALSE(camera->get_connected());
 }
 
 namespace {
@@ -1389,4 +1421,24 @@ TEST_CASE("ZWO ASI camera - a refused ST4 timer start turns off the line already
     CHECK(sdk.call_count("pulse_guide_on") == 1);
     CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::West});
     CHECK_FALSE(camera->get_is_pulse_guiding());
+}
+
+// Falsified by: zwo_camera_driver.cpp run_pulse_timer() waiting out the whole pulse from its own start (the guide line
+// stays on for another second).
+TEST_CASE("ZWO camera clock - a guide pulse whose timer starts after the pulse's end turns the line off at once",
+          "[zwo][camera][unit][clock][interleaving]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    alpacacore::vendor::zwo::seams_for_testing(*camera).pulse_spawn.set([&](std::function<void()> body) {
+        return std::thread([&clock, body = std::move(body)] {
+            clock.advance(milliseconds(1500));  // the host ran the timer's thread late
+            body();
+        });
+    });
+    camera->set_connected(true);
+    camera->pulse_guide(0, 1000);
+    CHECK(sdk.wait_for_call_count("pulse_guide_off", 1, kRendezvous));
+    CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::North});
+    CHECK(wait_until([&] { return !camera->get_is_pulse_guiding(); }));
 }

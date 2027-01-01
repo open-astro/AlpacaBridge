@@ -1,0 +1,4 @@
+### Breaking changes
+
+- **Player One and iOptron iCAM cameras keep their serial number** (issue #4329). If the saved camera is missing, the bridge refuses to open a different one at the old index. Cameras without serial numbers still depend on USB order. **After upgrading:** Check each saved index before the first connection. If a damaged entry has no usable selector, choose the camera again.
+- **A camera edit that changes the vendor needs a new selection if the old camera had a saved serial or an unusable index** (AlpacaHTTP, issue #4329). The bridge no longer falls back to the first SDK slot of the new vendor. **After upgrading:** Enter the new camera's serial, ID or index in the selected vendor's form. To select the first camera by index, enter zero even if the index field already shows zero.

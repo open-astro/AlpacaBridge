@@ -47,17 +47,23 @@ namespace detail {
 
 // Typed NetworkManager connection settings used by the profile test seam.
 struct WifiSettingValue {
-    char type = 0;  // 's', 'b', 'i', 'u', or 'y' (byte array)
+    // 's', 'b', 'i', 'u', 'y' (byte array), 'l' (string list), 'a' (one IPv4 address in the address-data form:
+    // string_value/integer_value), or 0: the key is removed (patch_connection) or left out (add_connection).
+    char type = 0;
     std::string string_value;
     std::int64_t integer_value = 0;
     bool boolean_value = false;
     std::vector<std::uint8_t> bytes;
+    std::vector<std::string> strings;
 
     static WifiSettingValue str(std::string value);
     static WifiSettingValue boolean(bool value);
     static WifiSettingValue i32(std::int32_t value);
     static WifiSettingValue u32(std::uint32_t value);
     static WifiSettingValue bytearr(const std::string& value);
+    static WifiSettingValue strlist(std::vector<std::string> values);
+    static WifiSettingValue ip4_address(std::string address, std::uint32_t prefix);
+    static WifiSettingValue removed();
 };
 
 using WifiSettingSection = std::vector<std::pair<std::string, WifiSettingValue>>;
@@ -96,10 +102,9 @@ public:
 
     virtual std::vector<Connection> wifi_connections() = 0;
     virtual WifiDeviceRoles device_roles() = 0;
-    virtual void add_connection(const WifiSettings& settings, bool pin_shared_ip4) = 0;
-    virtual void update_connection(const std::string& path, const WifiSettings& settings, bool pin_shared_ip4) = 0;
-    // Read-modify-write: set each given key on the stored profile and keep every
-    // other section and key NetworkManager holds. Update() alone replaces them all.
+    virtual void add_connection(const WifiSettings& settings) = 0;
+    // Read-modify-write: set (or remove) each given key on the stored profile and keep
+    // every other section and key NetworkManager holds. Update() alone replaces them all.
     virtual void patch_connection(const std::string& path, const WifiSettings& overrides) = 0;
 
 protected:
@@ -206,7 +211,9 @@ public:
     // passphrase keeps the stored secret on a secured profile; otherwise it is
     // refused, except to turn an existing open profile off (#1715). band
     // "a"/"bg"; channel 0 lets NM pick. enabled maps to autoconnect +
-    // immediate activate/deactivate.
+    // immediate activate/deactivate. An existing profile is edited in place:
+    // every setting not listed in docs/wifi-api.md stays as stored (#4355).
+    // A new one, or one with none of proto, pairwise and group, is WPA2/CCMP only.
     nlohmann::json set_ap(const std::string& ssid, const std::string& passphrase, const std::string& band,
                           std::uint32_t channel, bool enabled);
 

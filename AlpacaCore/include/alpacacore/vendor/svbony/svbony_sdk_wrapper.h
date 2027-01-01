@@ -23,7 +23,6 @@ public:
     static SVBSDKWrapper& instance();
 
     std::vector<SVBCameraInfo> enumerate_cameras() override;
-    bool get_camera_info_by_index(int camera_index, SVBCameraInfo& info) override;
 
     void open_camera(int camera_id) override;
     void close_camera(int camera_id) override;

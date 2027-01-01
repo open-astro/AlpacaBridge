@@ -35,9 +35,11 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   link does all three. AlpacaCore carries no JSON library: `primalucelab_json.{h,cpp}` is a small private reader for
   the replies, never used outside the vendor. Some readings are JSON strings (`NTC_T`, `EXT_T`): read them with
   `Value::as_number()`, which takes a number or a numeric string.
-- **Answers to `set`/`cmd`**: a `done` anywhere under `res.<verb>.<node>` is accepted, an `ERROR` there or an
-  `Error:` reply refused, anything else `Silent`. A Silent `GOTO` or `MOVE_ABS` is not an error: the move is watched
-  through the status frame (where the `done` of a nested command sits is unconfirmed on the rig).
+- **Answers to `set`/`cmd`**: a `done` anywhere under `res.<verb>.<node>` is accepted, an `ERROR` there or above, or an
+  `Error:` reply refused, any other reply line `Unclear`, and no reply within 1 s `Silent`. A line of the same verb that
+  names another key is skipped as a late answer (#3598); when nothing better comes within the 1 s, it makes the result
+  `Unclear`. A Silent or Unclear `GOTO` or `MOVE_ABS` is not an error: the move is watched through the status frame
+  (where the `done` of a nested command sits is unconfirmed on the rig).
   A write that the port did not take is not `Silent`: the command throws `NotWritten` (a `DriverException`), and a move
   puts back the motion it was to replace, as for a refusal (#3922). The ALTO's `HaltCover` counts it as a failed try.
 - **Connect checks, the vendor driver's**: `MODNAME` names the family (`ESATTO*`, `*SENSO3`; anything else, a SESTO
@@ -160,7 +162,8 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
     `DriverException`; a lost link `NotConnected`.
   - `HaltCover` ([decision 0030](../../docs/decisions/0030-cover-move-truth.md)): sent on a faulted link too; a `MOT_STOP` with
     no answer, or one that the port did not take, is sent up to three times, then throws `DriverException` with the
-    move still reported; a refusal throws at once. Each try waits at most 2 s for the port to take the command
+    move still reported; a refusal throws at once. An `Unclear` answer counts as taken: the rig's ALTO-1 and ALTO-2 answer
+    `HaltCover` within 20 ms and stop, but no record shows the words they answer with (#3914). Each try waits at most 2 s for the port to take the command
     (`SerialLink::write_all()`), then at most 1 s for the answer, under `command_mutex_` only. An accepted stop sets the frame's `halted`, which reads
     `Unknown` instead of `Moving` while the motor runs down; the poll drops it at the first stopped frame, so a later
     move from outside reads `Moving`.

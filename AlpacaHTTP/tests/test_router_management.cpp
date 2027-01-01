@@ -216,7 +216,10 @@ class ProbeDriver : public alpacacore::AlpacaDriver {
 public:
     ProbeDriver(DeviceType type, int number) : type_(type), number_(number) {}
     int get_device_number() const override { return number_; }
-    std::string get_name() const override { return "Probe"; }
+    std::string get_name() const override {
+        if (auto hook = std::exchange(on_name, nullptr)) hook();
+        return "Probe";
+    }
     DeviceType get_device_type() const override {
         if (type_read_fails) throw std::runtime_error("type read refused");
         return type_;
@@ -284,6 +287,7 @@ public:
     bool state_moves_fail = false;
     std::exception_ptr connect_error;
     mutable std::function<void()> on_connecting;
+    mutable std::function<void()> on_name;  // runs once, at the next name read
     std::vector<std::string> actions;
     std::vector<std::string> commands;
 
@@ -360,6 +364,7 @@ struct EditRig {
         // Of the last registration: what its driver calls at a connect that learns config, and its site.
         std::function<void(const catalog::DeviceConfig&)> learned_at_connect;
         std::optional<double> built_latitude;
+        std::optional<int> replaces_device_number;
     };
     class Focuser final : public ProbeDriver {
     public:
@@ -385,6 +390,7 @@ struct EditRig {
                       if (auto hook = std::exchange(hooks->on_bind, nullptr)) hook();
                       hooks->learned_at_connect = context.learned_at_connect;
                       hooks->built_latitude = config.find(kLatitude);
+                      hooks->replaces_device_number = context.replaces_device_number;
                       catalog::BindResult result;
                       if (type == DeviceType::Focuser) {
                           result.driver = std::make_unique<Focuser>(n, hooks);
@@ -767,6 +773,60 @@ int main() {
     }
 
     {
+        // case: an edit cannot replace a camera while its first connection can still learn a serial
+        EditRig rig("connecting-camera");
+        struct ConnectingCamera final : route_table_stubs::CameraStub {
+            using CameraStub::CameraStub;
+            bool get_connecting() const override {
+                if (auto complete = std::exchange(finish, nullptr)) complete();
+                return connecting;
+            }
+            mutable std::function<void()> finish;
+            bool connecting = true;
+        };
+        ConnectingCamera* camera = nullptr;
+        catalog::Factory factory;
+        factory.key = {"uuu", DeviceType::Camera};
+        factory.bind = [&](const catalog::DeviceConfig&, int n, const catalog::BindContext& context) {
+            rig.hooks->learned_at_connect = context.learned_at_connect;
+            catalog::BindResult result;
+            auto device = std::make_unique<ConnectingCamera>(n);
+            camera = device.get();
+            result.driver = std::move(device);
+            return result;
+        };
+        rig.router.catalog().add(std::move(factory));
+        EXPECT(rig.post("configuredevice", EditRig::config("camera", 9712)) == 0);
+        auto edit = nlohmann::json::parse(EditRig::config("camera", 9712, 9712));
+        edit["replaces"]["serialNumber"] = "";
+        EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
+        const auto original = alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712);
+        EXPECT(original.get() == camera);
+        // A disconnect in progress can still report Connected until close completes.
+        camera->set_connected(true);
+        EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
+        EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712) == original);
+        camera->set_connected(false);
+        camera->connecting = false;
+        edit["replaces"]["vendor"] = "uuu";
+        edit["replaces"]["unitIndex"] = 1;
+        EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
+        edit["replaces"]["unitIndex"] = 0;
+        camera->finish = [&] {
+            catalog::DeviceConfig learned;
+            learned.set("serialNumber", std::string("SV-17"));
+            rig.hooks->learned_at_connect(learned);
+            camera->connecting = false;
+        };
+        EXPECT(rig.post("configuredevice", edit.dump()) == alpacacore::AlpacaError::InvalidOperation);
+        EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Camera, 9712) == original);
+        EXPECT(EditRig::stored("camera", 9712).value("serialNumber", "") == "SV-17");
+        edit["replaces"]["serialNumber"] = "SV-17";
+        edit["unitIndex"] = 0;
+        EXPECT(rig.post("configuredevice", edit.dump()) == 0);
+    }
+
+    {
         // case: replacing a camera ends its stalled image download and releases the old driver (#4170)
         EditRig rig("replace-camera");
         expect_download_ended(rig.router, "configuredevice", EditRig::config("camera", 9712, 9712));
@@ -908,6 +968,22 @@ int main() {
               "Connect-error query failed for Probe: connect error refused"}) {
             EXPECT(sink.level_of(line) == LogLevel::Warn);
         }
+    }
+
+    {
+        // case: configureddevices still lists a device removed after the listing began, with no live state (#3371)
+        auto probe = std::make_shared<ProbeDriver>(DeviceType::Focuser, 9713);
+        const Registered registered(probe);
+        // The registry reads the name from its own copy of the device list, before the router looks the device up.
+        probe->on_name = [] { unregister(DeviceType::Focuser, 9713); };
+        alpacahttp::Router router;
+        const auto devices = json_of(route(router, "GET", "/management/v1/configureddevices"))["Value"];
+        const nlohmann::json* listed = nullptr;
+        for (const auto& device : devices) {
+            if (device.value("DeviceNumber", -1) == 9713) listed = &device;
+        }
+        EXPECT(listed != nullptr && listed->value("DeviceName", "") == "Probe");
+        EXPECT(listed != nullptr && !listed->contains("Connected") && !listed->contains("ActiveClients"));
     }
 
     {
@@ -1767,6 +1843,26 @@ int main() {
     }
 
     {
+        // case: a failed save of learned identity reaches the driver so it can retry
+        EditRig rig("learned_write_failure");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        const auto learn = [&] { rig.hooks->learned_at_connect(EditRig::learned_port("retry")); };
+        fs::permissions("config", fs::perms::owner_read | fs::perms::owner_exec);
+        bool failed = false;
+        try {
+            learn();
+        } catch (const alpacacore::AlpacaException&) {
+            failed = true;
+        }
+        fs::permissions("config", fs::perms::owner_all);
+        EXPECT(failed);
+        rig.hooks->learned_at_connect(EditRig::learned_port("renamed"));
+        EXPECT(EditRig::stored("focuser", 9750).value("portPath", "") == "renamed");
+        learn();
+        EXPECT(EditRig::stored("focuser", 9750).value("portPath", "") == "retry");
+    }
+
+    {
         // case: an identity that a Connect learns while its device is registered is in the stored entry (#4033)
         EditRig rig("learned_during_edit");
         const auto port = [] { return EditRig::stored("focuser", 9750).value("portPath", std::string()); };
@@ -1839,6 +1935,7 @@ int main() {
         release.set_value();
         EXPECT(write.answer() == 0);
         EXPECT(EditRig::agreed_id("telescope", 9751) == first_id);
+        EXPECT(rig.hooks->replaces_device_number == 9750);
         EXPECT(EditRig::stored("telescope", 9751).value("siteLatitude", 0.0) == 14.0);
     }
 

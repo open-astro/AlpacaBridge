@@ -78,6 +78,7 @@ void register_gphoto_schema(DeviceCatalog& catalog);
 void register_gphoto_factory(DeviceCatalog& catalog);
 void register_playerone_schema(DeviceCatalog& catalog);
 void register_playerone_factory(DeviceCatalog& catalog);
+void register_playerone_camera_factories(DeviceCatalog& catalog, vendor::playerone::PlayerOneSDK& sdk);
 void register_bisque_schema(DeviceCatalog& catalog);
 void register_bisque_factory(DeviceCatalog& catalog);
 void register_onstep_schema(DeviceCatalog& catalog);
@@ -105,9 +106,6 @@ void register_conditions_schema(DeviceCatalog& catalog);
 void register_conditions_factory(DeviceCatalog& catalog);
 void register_allsky_schema(DeviceCatalog& catalog);
 void register_allsky_factory(DeviceCatalog& catalog);
-// The iOptron iCAM camera is a rebadged Player One: its factory is defined in
-// playerone_catalog.cpp and registered under ALPACACORE_ENABLE_PLAYERONE.
-void register_ioptron_icam_factory(DeviceCatalog& catalog);
 void register_zwo_schema(DeviceCatalog& catalog);
 void register_zwo_factory(DeviceCatalog& catalog);
 // The ZWO camera factory over `sdk`: the driver its bind hook creates reaches the

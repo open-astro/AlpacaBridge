@@ -1289,32 +1289,17 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
-    "at": 1843,
+    "at": 1854,
     "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (motion_transition_ || disconnecting_ || slew_in_progress_ || stop_pending_ || motion_slot_.running() ||",
+    "line": "if (motion_transition_ || disconnecting_ || slew_in_progress_ || jogging_locked() || stop_pending_ ||",
     "classification": "equivalent",
-    "reason": "stop_pending_ is set only under motion_start_mutex_ together with motion_transition_ = true (celestron_cgx_telescope_driver.cpp:2266-2270) and cleared with it; this check runs under motion_start_mutex_, so motion_transition_ already refuses.",
+    "reason": "stop_pending_ is set only under motion_start_mutex_ together with motion_transition_ = true (celestron_cgx_telescope_driver.cpp:2467-2471) and cleared with it; this check runs under motion_start_mutex_, so motion_transition_ already refuses.",
     "identity": [
       1,
-      70,
+      90,
       0,
-      83,
+      103,
       "((void)(stop_pending_), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
-    "at": 1843,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (motion_transition_ || disconnecting_ || slew_in_progress_ || stop_pending_ || motion_slot_.running() ||",
-    "classification": "skipped-gap",
-    "reason": "needs a production seam: a hold between a motion body's last stage and its return. motion_slot_.running() differs from slew_in_progress_ only in the microseconds after a successful slew or home clears slew_in_progress_ and before its body returns; cancelled and failed bodies are covered by stop_pending_, motion_transition_ and slew_in_progress_.",
-    "identity": [
-      1,
-      87,
-      0,
-      109,
-      "((void)(motion_slot_), false)"
     ]
   },
   {
@@ -6192,5 +6177,152 @@
     "line": "auto ports = scan_for_testing ? scan_for_testing() : enumerate_celestron_ports();",
     "classification": "skipped-gap",
     "reason": "The auto-detection tests inject a scan. Exercising the empty function would run enumeration against the host device tree and could probe attached hardware. This resolver has no roots parameter."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 1500,
+    "mutator": "cxx_init_const",
+    "line": "bool reached_goto = false;",
+    "classification": "equivalent",
+    "reason": "It is read only for an Alt-Az Park, which assigns it first."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 1530,
+    "mutator": "cxx_assign_const",
+    "line": "hooks.repeat_on_miss = park_altaz;",
+    "classification": "equivalent",
+    "reason": "Without an Alt-Az Park, repeat_allowed answers false, so nothing is repeated."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2880,
+    "mutator": "cxx_init_const",
+    "line": "bool owes_stop = false;",
+    "classification": "equivalent",
+    "reason": "The value is always assigned before it is read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2962,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (relink_stop_.stop_owed() || manual_axis_slewing_[0] || manual_axis_slewing_[1] || parking_ || homing_ ||",
+    "classification": "equivalent",
+    "reason": "A stop that is already owed stays owed. The answer only adds one."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2963,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "blocking_slew_.has_value() || slew_.running() || slew_hold_.active(clock_.now()) || tracking_restore_due_) {",
+    "classification": "skipped-gap",
+    "reason": "Slewing reads true for the same motion, so the last line of the function gives the same answer.",
+    "identity": [
+      1,
+      13,
+      0,
+      39,
+      "((void)(blocking_slew_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2963,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "blocking_slew_.has_value() || slew_.running() || slew_hold_.active(clock_.now()) || tracking_restore_due_) {",
+    "classification": "skipped-gap",
+    "reason": "Slewing reads true for the same motion, so the last line of the function gives the same answer.",
+    "identity": [
+      1,
+      43,
+      0,
+      58,
+      "((void)(slew_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2963,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "blocking_slew_.has_value() || slew_.running() || slew_hold_.active(clock_.now()) || tracking_restore_due_) {",
+    "classification": "skipped-gap",
+    "reason": "Slewing reads true for the same motion, so the last line of the function gives the same answer.",
+    "identity": [
+      1,
+      62,
+      0,
+      93,
+      "((void)(slew_hold_), (void)(clock_.now()), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2968,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return slewing_cached_ || (held && held->value.slewing_known && held->value.slewing);",
+    "classification": "equivalent",
+    "reason": "A connected driver always holds a frame, because the connect reads the first one."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 2992,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (owed || !stop_answered || home_search_left_locked()) owe_stop_locked(stop_error);",
+    "classification": "skipped-gap",
+    "reason": "It matters only for an AbortSlew that ends a guide pulse while the home search of an earlier FindHome is left over. No case builds that state."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 4602,
+    "mutator": "cxx_sub_to_add",
+    "line": "return latitude >= 0.0 ? std::make_pair(util::wrap_hours(lst - 12.0), 90.0 - latitude)",
+    "classification": "equivalent",
+    "reason": "12 hours less and 12 hours more are the same hour angle after the wrap.",
+    "identity": [
+      1,
+      70,
+      0,
+      71,
+      "+"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_geometry.cpp",
+    "at": 195,
+    "mutator": "cxx_lt_to_le",
+    "line": "bool raises_count = rate_deg_per_sec < 0.0;",
+    "classification": "equivalent",
+    "reason": "A rate of 0 returns at celestron_cgx_geometry.cpp:192, so < and <= agree on every rate that reaches this line."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
+    "at": 657,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return connected_.load() && jogging_[static_cast<std::size_t>(ticket.axis)] && move_axis_cap_.latest(ticket);",
+    "classification": "equivalent",
+    "reason": "connected_ reads false only after teardown_locked() retired both time limits (cancel_all()), or before the first jog, so latest(ticket) already refuses the ticket.",
+    "identity": [
+      1,
+      16,
+      0,
+      33,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
+    "at": 1279,
+    "mutator": "cxx_init_const",
+    "line": "bool jogged = false;",
+    "classification": "equivalent",
+    "reason": "Assigned at celestron_cgx_telescope_driver.cpp:1282 before its first read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
+    "at": 2412,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (cap_owns_jog_locked(ticket)) end_jog_locked(ticket.axis, lock);",
+    "classification": "skipped-gap",
+    "reason": "stop_if_owned() returned true just before, so the check differs only when another command takes the axis between the release of motion_start_mutex_ and this lock. No seam holds the thread there."
   }
 ]

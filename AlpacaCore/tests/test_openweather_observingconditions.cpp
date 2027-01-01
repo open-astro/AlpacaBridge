@@ -457,6 +457,49 @@ TEST_CASE("OpenWeather ObservingConditions Driver - an unusable observation time
     }
 }
 
+// #4327: a feed that stopped serves its last observation for ever. With the host clock 10 h behind the feed's, that
+// time is ahead of the host clock at every fetch, and the age still grows by the time between the fetches. It also
+// survives a reconnect: the observation is still the same one.
+// Falsified by: AlpacaCore/src/core/util/http_weather_driver.cpp
+// commit_snapshot_locked(): stamping through a new util::ObservationAge (the age after the three polls reads 0).
+TEST_CASE("OpenWeather ObservingConditions Driver - a stopped feed grows old while the host clock is behind it",
+          "[openweather]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{[body = full_reply(/*age_s=*/-36000)] { return body; }};
+    const auto poll = std::chrono::seconds(900);
+    auto driver = make_driver(fake, clock, poll);
+    connect_parked(*driver, clock);
+    CHECK(driver->get_time_since_last_update("") == 0.0);
+    for (int i = 0; i < 3; ++i) poll_once(clock, poll);
+    CHECK(driver->get_time_since_last_update("") == 2700.0);
+    CHECK(driver->get_time_since_last_update("Temperature") == 2700.0);
+
+    driver->set_connected(false);
+    connect_parked(*driver, clock);
+    CHECK(driver->get_time_since_last_update("") == 2700.0);
+    driver->set_connected(false);
+}
+
+// A feed that still updates reads fresh with the host clock behind it: each new observation time starts a new age. A
+// sensor the new reply leaves out keeps the age of its last value, and an empty name asks for the youngest.
+// Falsified by: AlpacaCore/src/core/util/http_weather_driver.cpp
+// get_time_since_last_update(): taking the largest sensor age for an empty name (it reads 900 s, not 0).
+TEST_CASE("OpenWeather ObservingConditions Driver - a new observation reads fresh while the host clock is behind it",
+          "[openweather]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{[body = full_reply(/*age_s=*/-36000)] { return body; }};
+    const auto poll = std::chrono::seconds(900);
+    auto driver = make_driver(fake, clock, poll);
+    connect_parked(*driver, clock);
+    fake.set_body_source(
+        [body = R"({"main":{"temp":10.0},"dt":)" + std::to_string(now_s() + 36900) + "}"] { return body; });
+    poll_once(clock, poll);
+    CHECK(driver->get_time_since_last_update("Temperature") == 0.0);
+    CHECK(driver->get_time_since_last_update("Humidity") == 900.0);
+    CHECK(driver->get_time_since_last_update("") == 0.0);
+    driver->set_connected(false);
+}
+
 // A reply with no sensor value at all (an empty main object, an empty rain block) has no update time:
 // TimeSinceLastUpdate("") is -1.
 // Falsified by: get_time_since_last_update("") returning 0 when no sensor has a time (a client takes the empty feed

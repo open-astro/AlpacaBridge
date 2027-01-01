@@ -334,7 +334,9 @@ TEST_CASE("Celestron CGX - range checks take their end values and refuse the fir
     require_alpaca_error([&] { d.set_site_elevation(nan); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { d.set_site_elevation(-300.0); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { d.set_site_elevation(10000.0); }, AlpacaError::NotConnected);
-    require_alpaca_error([&] { d.move_axis(2, 0.0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { d.move_axis(2, 0.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.move_axis(1, 4.0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { d.move_axis(1, 4.0001); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { static_cast<void>(d.get_axis_rate_range(2)); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { static_cast<void>(d.get_axis_rate_ranges(2)); }, AlpacaError::NotConnected);
     // The factory: elevation NaN and aperture NaN are refused, the elevation ends are taken.
@@ -917,7 +919,10 @@ TEST_CASE("Celestron CGX - site writes are refused until the stop worker returns
     cel::cgx_seams_for_testing(*rig.driver).stop_completion.set([&] { latch.block(); });
     rig.driver->abort_slew();
     REQUIRE(latch.wait_entered());
-    require_alpaca_error([&] { rig.driver->set_site_latitude(46.0); }, AlpacaError::InvalidOperation);
+    // The write gives the worker 100 ms to return (#3621).
+    require_alpaca_error(
+        [&] { alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_site_latitude(46.0); }); },
+        AlpacaError::InvalidOperation);
     CHECK(rig.driver->get_slewing());  // the stop is verified, its worker has not returned
     latch.release();
     REQUIRE(wait_until([&] { return rig.idle(); }));

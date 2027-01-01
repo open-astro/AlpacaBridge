@@ -131,8 +131,8 @@ inline std::unique_ptr<CameraDriver> make_playerone_camera(int device_number) {
     return vendor::playerone::create_playerone_camera(device_number, 0, playerone_camera_sdk());
 }
 // The iOptron iCAM is a rebadged Player One camera: the ioptron/camera descriptor builds the Player One driver
-// (register_ioptron_icam_factory() in playerone_catalog.cpp), and the SDK lists an iCAM178M by its own name. Timed as
-// the Player One row is.
+// (register_playerone_camera_factories() in playerone_catalog.cpp), and the SDK lists an iCAM178M by its own name.
+// Timed as the Player One row is.
 inline FakePlayerOneSDK& ioptron_icam_sdk() {
     static FakePlayerOneSDK sdk;
     [[maybe_unused]] static const bool configured = [] {

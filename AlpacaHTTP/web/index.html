@@ -430,8 +430,13 @@
                     <small style="color: var(--form-note-text);">For iCAM imaging cameras (e.g. iCAM178M), which are Player One cameras under the hood and use the Player One camera SDK. The camera index is shared with any Player One cameras on this system. For the iGuider guide camera, choose the vendor "iOptron iGuider" instead.</small>
                     <div class="form-group">
                         <label for="ioptron-camera-index">Camera Index:</label>
-                        <input type="number" id="ioptron-camera-index" name="ioptronCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-save="integer-or-default" data-config-blank="default">
+                        <input type="number" id="ioptron-camera-index" data-clears-serial="ioptron-camera-serial" name="ioptronCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
                         <small>0-based index in the Player One SDK enumeration (includes Player One-branded cameras)</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="ioptron-camera-serial">Camera Serial Number (optional):</label>
+                        <input type="text" id="ioptron-camera-serial" name="ioptronCameraSerial" data-config-key="serialNumber" maxlength="64" placeholder="Learned at the first connect" autocomplete="off" spellcheck="false" data-config-blank="omit">
+                        <small>The serial number selects the camera even if its index changes. Leave it blank to learn the serial on the first connection. Changing the index clears it. If you clear the serial, re-enter the camera index even if it already shows the right number.</small>
                     </div>
                   </div>
 
@@ -1162,11 +1167,11 @@
                             </label>
                             <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
                         </div>
-                        <div class="form-group">
-                            <label for="celestron-move-axis-time-limit">MoveAxis time limit (s):</label>
-                            <input type="number" id="celestron-move-axis-time-limit" name="celestronMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60" data-config-blank="omit">
-                            <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
-                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="celestron-move-axis-time-limit">MoveAxis time limit (s):</label>
+                        <input type="number" id="celestron-move-axis-time-limit" name="celestronMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60" data-config-blank="omit">
+                        <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
                     </div>
                     <div class="form-group">
                         <label for="celestron-max-sync-offset">Sync limit (degrees):</label>
@@ -1627,8 +1632,13 @@
                     <div id="playerone-camera-fields" data-device-type="camera">
                         <div class="form-group">
                             <label for="playerone-camera-index">Camera Index:</label>
-                            <input type="number" id="playerone-camera-index" name="playerOneCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
+                            <input type="number" id="playerone-camera-index" data-clears-serial="playerone-camera-serial" name="playerOneCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
                             <small>0-based index from the Player One SDK enumeration.</small>
+                        </div>
+                        <div class="form-group">
+                            <label for="playerone-camera-serial">Camera Serial Number (optional):</label>
+                            <input type="text" id="playerone-camera-serial" name="playerOneCameraSerial" data-config-key="serialNumber" maxlength="64" placeholder="Learned at the first connect" autocomplete="off" spellcheck="false" data-config-blank="omit">
+                            <small>The serial number selects the camera even if its index changes. Leave it blank to learn the serial on the first connection. Changing the index clears it. If you clear the serial, re-enter the camera index even if it already shows the right number.</small>
                         </div>
                     </div>
 
@@ -1686,6 +1696,11 @@
                             <label for="qhy-camera-index">Camera Index:</label>
                             <input type="number" id="qhy-camera-index" name="qhyCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-save="manual">
                             <small>0-based index from the QHY SDK enumeration.</small>
+                        </div>
+                        <div class="form-group">
+                            <label for="qhy-camera-id">Camera ID (optional):</label>
+                            <input type="text" id="qhy-camera-id" name="qhyCameraId" data-config-key="cameraId" placeholder="Leave blank to use the index" data-config-save="manual">
+                            <small>The QHY SDK camera ID takes priority over the index. Clear the ID to select by index.</small>
                         </div>
                     </div>
 
@@ -1849,8 +1864,14 @@
 
                     <div class="form-group">
                         <label for="svbony-camera-index">Camera Index:</label>
-                        <input type="number" id="svbony-camera-index" name="svbonyCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
-                        <small>0-based index from the SVBONY SDK enumeration.</small>
+                        <input type="number" id="svbony-camera-index" name="svbonyCameraIndex" data-clears-serial="svbony-camera-serial" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
+                        <small>The first camera is 0. Changing the index clears the serial number.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="svbony-camera-serial">Camera Serial Number (optional):</label>
+                        <input type="text" id="svbony-camera-serial" name="svbonyCameraSerial" data-config-key="serialNumber" maxlength="32" placeholder="Learned at the first connect" autocomplete="off" spellcheck="false" data-config-blank="omit">
+                        <small>Leave this blank to select by index. Once the camera reports a serial number,
+                        the bridge saves it and connects only to that camera, even if its index changes.</small>
                     </div>
                   </div>
 
@@ -1919,7 +1940,7 @@
 
                     <div class="form-group">
                         <label for="altair-camera-index">Camera Index:</label>
-                        <input type="number" id="altair-camera-index" name="altairCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
+                        <input type="number" id="altair-camera-index" data-clears-serial="altair-camera-serial" name="altairCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
                         <small>0-based index from the Altair SDK enumeration. Configure an Altair
                         camera here, not under ToupTek: each camera belongs to one vendor.</small>
                     </div>
@@ -2229,7 +2250,7 @@
                     <div id="touptek-camera-fields" data-device-type="camera">
                         <div class="form-group">
                             <label for="touptek-camera-index">Camera Index:</label>
-                            <input type="number" id="touptek-camera-index" name="touptekCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
+                            <input type="number" id="touptek-camera-index" data-clears-serial="touptek-camera-serial" name="touptekCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
                             <small>0-based index from the ToupTek SDK enumeration.</small>
                         </div>
                         <div class="form-group">

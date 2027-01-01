@@ -142,7 +142,9 @@ void run_config_roundtrip_table(alpacahttp::Router& router) {
 #endif
 
 #ifdef ALPACACORE_ENABLE_SVBONY
-        add("svbony", "camera", "Camera", "", R"({"cameraIndex":2,"cameraId":"x"})", R"({"cameraIndex":2})");
+        add("svbony", "camera", "Camera", "",
+            R"({"cameraIndex":2,"serialNumber":"SV-17","cameraName":"SV905C2","cameraId":"x"})",
+            R"({"cameraIndex":2,"serialNumber":"SV-17","cameraName":"SV905C2"})");
 #endif
 #ifdef ALPACACORE_ENABLE_GPHOTO
         add("gphoto", "camera", "Camera", "", R"({"cameraIndex":1,"cameraId":"x"})", R"({"cameraIndex":1})");

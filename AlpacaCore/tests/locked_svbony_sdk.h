@@ -52,10 +52,6 @@ public:
     std::vector<SVBCameraInfo> enumerate_cameras() override {
         return locked([&] { return inner_.enumerate_cameras(); });
     }
-    bool get_camera_info_by_index(int camera_index, SVBCameraInfo& info) override {
-        return locked([&] { return inner_.get_camera_info_by_index(camera_index, info); });
-    }
-
     void open_camera(int camera_id) override {
         locked([&] { inner_.open_camera(camera_id); });
     }

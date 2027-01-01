@@ -361,9 +361,10 @@ TEST_CASE("ZWO EAF focuser - staleness losses race connects and reads behind Loc
         }
     });
 
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::DriverException,
-                                            alpacacore::AlpacaError::InvalidValue};
+    // A Halt of one thread cancels another thread's move that was not sent yet (InvalidOperation, #3922).
+    alpacacore::test::StressCallGuard guard{
+        alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::DriverException,
+        alpacacore::AlpacaError::InvalidValue, alpacacore::AlpacaError::InvalidOperation};
     alpacacore::test::run_lifecycle_stress(
         *driver,
         [&guard](AlpacaDriver& d) {

@@ -329,6 +329,7 @@ public:
                     throw_closed("Camera handle not available");
                 }
             }
+            status_cache_.throw_if_faulted();
             auto& sdk = sdk_;
             switch (element.kind) {
                 case ThermalElementKind::DewHeater:

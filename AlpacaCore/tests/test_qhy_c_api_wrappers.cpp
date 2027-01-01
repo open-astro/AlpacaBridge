@@ -37,6 +37,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -700,6 +701,34 @@ TEST_CASE("QHY C API wrapper - a guide pulse and a cooler step pass their values
     fq::qhy().script("ControlQHYCCDTemp", {kError});
     CHECK_NOTHROW(sdk().control_temp("QHY5III462C-2", -15.0));  // the PID step's result is not read
     CHECK(camera.temp_targets == std::vector<double>{-12.5});
+}
+
+// Issue #3910: a pulse can wait for the call mutex behind a readout, so the wrapper asks whether it is still wanted
+// only once it owns that mutex: another call on the camera waits until the answer is given.
+//
+// Falsified by: qhy_sdk_wrapper.cpp guide() sending the pulse whatever still_wanted answers, or asking it before it
+// takes the call mutex.
+TEST_CASE("QHY C API wrapper - a guide pulse no longer wanted once it owns the camera is never sent",
+          "[qhy][qhy-c-api][issue3910]") {
+    fq::reset();
+    auto& camera = add_camera("QHY5III462C-3", "QHY5III462C");
+    Open open("QHY5III462C-3");
+    std::atomic<bool> other_done{false};
+    std::thread other;
+    bool overtaken = true;
+    CHECK_FALSE(sdk().guide("QHY5III462C-3", guide::NORTH, 100, [&] {
+        other = std::thread([&] {
+            (void)sdk().get_exposure_remaining("QHY5III462C-3");
+            other_done = true;
+        });
+        overtaken = wait_until([&] { return other_done.load(); }, std::chrono::milliseconds(200));
+        return false;
+    }));
+    other.join();
+    CHECK_FALSE(overtaken);
+    CHECK(camera.guides.empty());
+    CHECK(sdk().guide("QHY5III462C-3", guide::NORTH, 100, [] { return true; }));
+    CHECK(camera.guides.size() == 1);
 }
 
 // Issue #3527: the removal code from a cooler step reaches the camera driver as NotConnected; a plain failure of the

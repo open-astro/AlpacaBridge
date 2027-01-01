@@ -1929,5 +1929,104 @@
     "line": "results.reserve(ports.size());",
     "classification": "equivalent",
     "reason": "reserve(0) changes only the capacity the result vector starts with; push_back grows it, so the returned ports are the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 586,
+    "mutator": "cxx_remove_void_call",
+    "line": "util::link_loss_recheck_gap();",
+    "classification": "equivalent",
+    "reason": "The call is a test hook that is empty in production, so removing it changes no wrapper behaviour.",
+    "identity": [
+      1,
+      13,
+      0,
+      42,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 590,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!link_.lost() || (lock.owns_lock() && !connected_)) return;",
+    "classification": "skipped-gap",
+    "reason": "With owns_lock() read as true a busy lock is taken for a closed port only while connected_ is false: a Disconnect or a Connect that holds the I/O lock. The handler then leaves the report to that caller.",
+    "identity": [
+      1,
+      35,
+      0,
+      51,
+      "((void)(lock), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 590,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!link_.lost() || (lock.owns_lock() && !connected_)) return;",
+    "classification": "skipped-gap",
+    "reason": "With owns_lock() read as false the handler of a loss that a command already reported stamps and logs it again. It needs that command to finish between the latch and the lock try.",
+    "identity": [
+      1,
+      35,
+      0,
+      51,
+      "((void)(lock), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 91,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (text.empty()) return std::nullopt;",
+    "classification": "equivalent",
+    "reason": "An empty text also fails the strtod end check that follows, so the parse gives no value either way."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 612,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (state_.frames_due > 0) --state_.frames_due;",
+    "classification": "skipped-gap",
+    "reason": "frames_due is counted up before the send, so it is 0 here only when a frame lands or the link resets between the count and the failed write."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 928,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return latched.has_value();",
+    "classification": "skipped-gap",
+    "reason": "A poll without a latched fault then also makes the reader restore the line settings. They are the ones already set, so only extra ioctls differ."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 360,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_link_up() and the state reads that follow raise the same NotConnected for a disconnected hub.",
+    "identity": [
+      4,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 402,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_link_up() and the state reads that follow raise the same NotConnected for a disconnected hub.",
+    "identity": [
+      7,
+      9,
+      0,
+      27,
+      ""
+    ]
   }
 ]

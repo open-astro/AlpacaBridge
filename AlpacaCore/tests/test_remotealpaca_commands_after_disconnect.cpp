@@ -335,3 +335,35 @@ TEST_CASE("Remote Alpaca commands - an AbortSlew sent while a Disconnect joins t
     CHECK(rig.sent("abortslew") == 2);
     CHECK_FALSE(telescope.get_connected());
 }
+
+// A GoTo stops this server's jogs before its own PUT. One from before a reconnect must be refused before that, or it
+// stops the MoveAxis the client started in the new session.
+TEST_CASE("Remote Alpaca commands - a GoTo from before a reconnect does not stop a MoveAxis of the new session",
+          "[remotealpaca][unit][link]") {
+    Latch first_body;
+    Latch waiting;
+    std::atomic<bool> held{false};
+    std::atomic<int> code{-2};
+    Rig<alpacacore::TelescopeDriver> rig(Kind::Telescope, &remote::create_remotealpaca_telescope);
+    auto& telescope = *rig.driver;
+    rig.connect();
+    remote::seams_for_testing(telescope).command.set([&] {
+        if (!held.exchange(true)) first_body.block();
+    });
+    remote::seams_for_testing(telescope).command_waiting.set([&] { waiting.block(); });
+    std::thread first([&] { static_cast<void>(worker_code_of([&] { telescope.set_park(); })); });
+    CHECK(first_body.wait_entered());
+    std::thread slewer([&] { code = worker_code_of([&] { telescope.slew_to_coordinates_async(1.0, 2.0); }); });
+    CHECK(waiting.wait_entered());  // checked while connected, waits for the order
+    first_body.release();
+    first.join();
+    telescope.set_connected(false);
+    rig.connect();
+    telescope.move_axis(0, 1.0);
+    CHECK(rig.sent("moveaxis") == 1);
+    waiting.release();
+    slewer.join();
+    CHECK(code.load() == AlpacaError::NotConnected);
+    CHECK(rig.sent("slewtocoordinatesasync") == 0);
+    CHECK(rig.sent("moveaxis") == 1);  // no stop of the new session's jog
+}

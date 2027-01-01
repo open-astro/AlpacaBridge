@@ -504,27 +504,42 @@ private:
     // What a client last wrote to @p id, while it still stands beside @p frame.
     std::optional<double> commanded_value(int id, const PdhState& frame) const {
         std::lock_guard<std::mutex> lock(state_mutex_);
+        return commanded_value_locked(id, frame);
+    }
+
+    // Caller holds state_mutex_.
+    std::optional<double> commanded_value_locked(int id, const PdhState& frame) const {
         const auto& commanded = commanded_[static_cast<std::size_t>(id)];
         if (commanded && commanded->stands(frame.frame_number)) return commanded->value;
         return std::nullopt;
     }
 
-    // The mode of DEW output @p output_id: the one just commanded, else the frame's.
-    PdhDewMode effective_dew_mode(int output_id, const PdhState& frame) const {
-        const bool dew6 = output_id == kDew6Output;
-        if (const auto mode = commanded_value(dew6 ? kDew6Mode : kDew7Mode, frame)) return mode_from_value(*mode);
+    // The mode of a DEW channel, named by its output or its mode switch: the one just commanded, else the frame's.
+    PdhDewMode effective_dew_mode(int id, const PdhState& frame) const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return effective_dew_mode_locked(id, frame);
+    }
+
+    // Caller holds state_mutex_.
+    PdhDewMode effective_dew_mode_locked(int id, const PdhState& frame) const {
+        const bool dew6 = id == kDew6Output || id == kDew6Mode;
+        if (const auto mode = commanded_value_locked(dew6 ? kDew6Mode : kDew7Mode, frame)) {
+            return mode_from_value(*mode);
+        }
         return dew6 ? frame.dew6.mode : frame.dew7.mode;
     }
 
-    // A DEW output in the scale of its effective mode, whatever mode the frame or the write was in, so the value never
-    // leaves the range get_max_switch_value() reports.
+    // A DEW output in the scale of its effective mode: a value written in the other scale is not served, also when the
+    // hub changed the mode itself. The mode and the written value are read under one lock, so a mode write beside this
+    // read never pairs the old mode with the dropped value.
     double dew_output_value(int id, const PdhState& frame) const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        const bool manual = effective_dew_mode_locked(id, frame) == PdhDewMode::Manual;
+        const auto commanded = commanded_value_locked(id, frame);
+        if (commanded && dew_in_percent_[static_cast<std::size_t>(id - kDew6Output)] == manual) return *commanded;
         const PdhDewChannel& channel = id == kDew6Output ? frame.dew6 : frame.dew7;
-        const auto commanded = commanded_value(id, frame);
-        if (effective_dew_mode(id, frame) == PdhDewMode::Manual) {
-            return commanded.value_or(static_cast<double>(channel.manual_pwm));
-        }
-        return std::min(commanded.value_or(channel.enabled ? 1.0 : 0.0), 1.0);
+        if (manual) return static_cast<double>(channel.manual_pwm);
+        return channel.enabled ? 1.0 : 0.0;
     }
 
     // Read a switch value from the live status frame.
@@ -598,6 +613,8 @@ private:
         // reported value is exactly what went on the wire.
         const double quantised =
             std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, max);
+        const bool mode_changes = (id == kDew6Mode || id == kDew7Mode) &&
+                                  mode_from_value(quantised) != effective_dew_mode(id, protocol_.get_state());
         dispatch_write(id, quantised, max);
         // Read before this write asks for a frame of its own: the frames still due are the ones asked for earlier.
         const PdhState sent = protocol_.get_state();
@@ -605,9 +622,11 @@ private:
         request_fresh_frame();
         std::lock_guard<std::mutex> lock(state_mutex_);
         commanded_[static_cast<std::size_t>(id)] = util::CommandedValue{quantised, until};
-        // A DEW output written in the old mode is in the old mode's scale.
-        if (id == kDew6Mode) commanded_[kDew6Output].reset();
-        if (id == kDew7Mode) commanded_[kDew7Output].reset();
+        if (id == kDew6Output || id == kDew7Output) {
+            dew_in_percent_[static_cast<std::size_t>(id - kDew6Output)] = max > 1.0;
+        }
+        // The output value written in the old mode is the old mode's.
+        if (mode_changes) commanded_[id == kDew6Mode ? kDew6Output : kDew7Output].reset();
     }
 
     // Send the command for a validated, quantised write.
@@ -681,10 +700,12 @@ private:
     // Never taken by readers, so the FAST-target read path is unaffected.
     std::mutex write_mutex_;
 
-    mutable std::mutex state_mutex_;  // guards commanded_
+    mutable std::mutex state_mutex_;  // guards commanded_, dew_in_percent_
     // Per-switch commanded value (writable switches only): the last write of
     // the session, served while it stands (util::CommandedValue).
     std::array<std::optional<util::CommandedValue>, kPdhSwitchCount> commanded_;
+    // Whether the commanded DEW6 and DEW7 output is a PWM percent (written in Manual mode) or an on/off value.
+    std::array<bool, 2> dew_in_percent_{};
 
     std::mutex transition_mutex_;  // serializes set_connected() transitions
 };

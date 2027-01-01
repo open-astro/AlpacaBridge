@@ -63,11 +63,11 @@ private:
         std::map<const MountIdentityClaim*, Holder> holders;
     };
 
-    static Registry& registry() {
-        // Never destroyed: static drivers may release their claims at process exit.
-        static auto* reg = new Registry();  // NOLINT(cppcoreguidelines-owning-memory): never destroyed (exit order)
-        return *reg;
-    }
+    static Registry& registry() { return *registry_; }
+
+    // Never destroyed: static drivers may release their claims at process exit. Built before main(), so two first
+    // connects at once never meet in a lazy static's guard, a branch no test can reach on purpose (#3371).
+    static inline Registry* const registry_ = new Registry();  // NOLINT(cppcoreguidelines-owning-memory): never freed
 };
 
 }  // namespace alpacacore::vendor::zwo

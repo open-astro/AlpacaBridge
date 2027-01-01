@@ -346,6 +346,60 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A stop never answered thro
     CHECK(rig.driver->get_cover_moving());
 }
 
+// No source shows the reply of a real ALTO to MOT_STOP, only that one comes within 20 ms (ConformU). A unit that stops
+// and says so in other words must not get an error.
+// Falsified by: primalucelab_transport.cpp command() reading an answer without "done", or one with no "res", as Silent.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Any answer to the stop that is not a refusal counts",
+          "[primalucelab][covercalibrator][fake]") {
+    const std::string line = GENERATE(std::string(R"({"res":{"cmd":{"MOT1":{"MOT_STOP":"done"}}}})"),
+                                      std::string(R"({"res":{"cmd":{"MOT1":{"MOT_STOP":""}}}})"),
+                                      std::string(R"({"res":{"cmd":{"MOT_STOP":"done"}}})"),
+                                      std::string(R"({"res":{"cmd":{"MOT1":"stop"}}})"), std::string("stopped"));
+    CAPTURE(line);
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.answer_with("\"MOT_STOP\"", line);
+    CHECK_NOTHROW(rig.driver->halt_cover());
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 1);  // answered: not sent again
+    CHECK_FALSE(rig.driver->get_cover_moving());
+}
+
+// Such a line is also what a late answer to an earlier command looks like, so it is waited past first (issue #3598).
+// Falsified by: primalucelab_transport.cpp command() answering Silent although a line was skipped (three stops, then an
+// error).
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - An answer to the stop that names another key counts",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.answer_with("\"MOT_STOP\"", R"({"res":{"cmd":{"MOT1":{"STATUS":{"MST":"stop"}}}}})");
+    CHECK_NOTHROW(rig.driver->halt_cover());
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 1);
+    CHECK_FALSE(rig.driver->get_cover_moving());
+}
+
+// The rig's ALTO writes "ERROR" where the GIOTTO writes "Error:". Where it sits in a refused command is not on record.
+// Falsified by: primalucelab_transport.cpp command() looking for the ERROR only under res.<verb>.<node> (HaltCover
+// returns as done with the arm still moving).
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - An ERROR outside the node refuses the stop too",
+          "[primalucelab][covercalibrator][fake]") {
+    const std::string line = GENERATE(std::string(R"({"res":{"cmd":{"ERROR":"invalid command"}}})"),
+                                      std::string(R"({"res":{"ERROR":"invalid command"}})"),
+                                      std::string("ERROR: Obj's name not found or invalid command"));
+    CAPTURE(line);
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.answer_with("\"MOT_STOP\"", line);
+    require_alpaca_error([&] { rig.driver->halt_cover(); }, AlpacaError::DriverException);
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 1);
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+}
+
 // Falsified by: primalucelab_alto_driver.cpp halt_cover() holding mutex_ over the stop exchange.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A stop waiting for its answer does not block CoverState",
           "[primalucelab][covercalibrator][fake]") {

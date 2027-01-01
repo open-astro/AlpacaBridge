@@ -702,6 +702,42 @@ TEST_CASE("Gemini PDH Switch Driver - a DEW output stays inside its range when t
     driver->set_connected(false);
 }
 
+TEST_CASE("Gemini PDH Switch Driver - writing the mode a DEW channel already has keeps its output value",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const int heater = GENERATE(0, 1);
+    CAPTURE(heater);
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);  // the frame stays the one from before the writes
+    driver->set_switch_value(11 + heater, 80.0);
+    driver->set_switch_value(13 + heater, 1.0);  // Manual, as the hub reports
+    CHECK(driver->get_switch_value(11 + heater) == 80.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE(
+    "Gemini PDH Switch Driver - a DEW value written in one scale is not served in the other after the hub's change",
+    "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const int heater = GENERATE(0, 1);
+    CAPTURE(heater);
+    const int output = 11 + heater;
+    hub.set_reply_override(">G#", "*G1111U111111A1T1D1M2D1M2B55C55S12.5H21.3V45.2P8.9D13.1C0.85B11.2#");  // Switch mode
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);  // only the pushed frames land from here
+    driver->set_switch_value(output, 1.0);
+    REQUIRE(land_frame(hub, *driver, "12.01", "D1M1D1M1B55C55"));  // the hub goes to Manual itself
+    CHECK(driver->get_max_switch_value(output) == 100.0);
+    CHECK(driver->get_switch_value(output) == 55.0);  // not the "on" as 1 %
+
+    driver->set_switch_value(output, 1.0);  // 1 %
+    CHECK(driver->get_switch_value(output) == 1.0);
+    REQUIRE(land_frame(hub, *driver, "12.02", "D0M2D0M2B1C1"));  // Switch mode again, both off
+    CHECK(driver->get_max_switch_value(output) == 1.0);
+    CHECK(driver->get_switch_value(output) == 0.0);  // not the 1 % as "on"
+    driver->set_connected(false);
+}
+
 TEST_CASE("Gemini PDH Switch Driver - a sensor that is not there raises and leaves DeviceState without its id",
           "[gemini][switch][unit][fake]") {
     FakeGeminiPdh hub;
@@ -1516,14 +1552,17 @@ TEST_CASE("Gemini PDH Protocol Wrapper - a connect write that fails without losi
     CHECK(wrapper.link_alive());
 }
 
+// Falsified by: gemini_pdh_protocol_wrapper.cpp dispatch_frame() without its `frame[0] != '*'` check ('xy' is no longer
+// refused as malformed).
 TEST_CASE("Gemini PDH Protocol Wrapper - CR/LF, a stray reply and an unparseable status frame leave the cache alone",
           "[gemini][switch][unit][fake]") {
     std::atomic<bool> rejected_short_frame{false};
+    std::atomic<bool> rejected_unmarked_frame{false};
     using alpacacore::logging::LogLevel;
     CaseLogSink sink(LogLevel::Trace, [&](LogLevel level, std::string_view message) {
-        if (level == LogLevel::Trace && message == "Power hub: ignoring malformed frame '*'") {
-            rejected_short_frame.store(true);
-        }
+        if (level != LogLevel::Trace) return;
+        if (message == "Power hub: ignoring malformed frame '*'") rejected_short_frame.store(true);
+        if (message == "Power hub: ignoring malformed frame 'xy'") rejected_unmarked_frame.store(true);
     });
     FakeGeminiPdh hub;
     gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
@@ -1533,8 +1572,10 @@ TEST_CASE("Gemini PDH Protocol Wrapper - CR/LF, a stray reply and an unparseable
     hub.push_unsolicited("*Zack#");   // not a status frame, no request pending
     hub.push_unsolicited("*Gjunk#");  // a status frame that does not parse
     hub.push_unsolicited("x#");       // not a frame at all
+    hub.push_unsolicited("xy#");      // long enough for one, but with no start marker
     hub.push_unsolicited("*#");       // a start marker with no command letter
-    CHECK(wait_until([&] { return rejected_short_frame.load(); }, std::chrono::seconds(1)));
+    CHECK(wait_until([&] { return rejected_short_frame.load(); }, std::chrono::seconds(5)));
+    CHECK(rejected_unmarked_frame.load());
     wrapper.request_status();  // the next good frame
     CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.4; }, std::chrono::seconds(5)));
     hub.set_muted(true);  // from here only the pushed frame can carry 12.0 V: the 2 s re-polls go unanswered
@@ -2239,6 +2280,29 @@ TEST_CASE("Gemini PDH Protocol Wrapper - a status request that fails to send lea
     REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));  // every write is EINVAL, not a loss
     require_alpaca_error([&] { wrapper.request_status(); }, alpacacore::AlpacaError::DriverException);
     CHECK(wrapper.get_state().frames_due == 0);
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - a frame that lands is no longer due and one not answered stays due",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    const auto landed = [&](std::uint64_t frame) {
+        return wait_until([&] { return wrapper.get_state().frame_number >= frame; }, std::chrono::seconds(15));
+    };
+    const auto first = wrapper.get_state().frame_number;
+    REQUIRE(wrapper.get_state().frames_due == 0);
+    wrapper.request_status();
+    REQUIRE(landed(first + 1));
+    CHECK(wrapper.get_state().frames_due == 0);
+    REQUIRE(landed(first + 2));  // the answer to the wrapper's own poll
+    CHECK(wrapper.get_state().frames_due == 0);
+
+    hub.set_muted(true);
+    REQUIRE(wait_until([&] { return wrapper.get_state().frames_due == 1; }, std::chrono::seconds(15)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(wrapper.get_state().frames_due == 1);  // the poll went out, so its answer is still due
     wrapper.disconnect();
 }
 

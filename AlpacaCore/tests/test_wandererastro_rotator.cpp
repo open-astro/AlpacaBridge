@@ -2470,6 +2470,59 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a pull seen while Disconnect
     CHECK_FALSE(wrapper.consume_link_lost_at().has_value());
 }
 
+namespace {
+std::atomic<alpacacore::test::Latch*> rotator_read_latch{nullptr};
+// Holds the read of the pulled fd, then fails it as rotator_eio_read() does.
+ssize_t rotator_held_eio_read(int fd, void* buffer, std::size_t size) {
+    if (rotator_eio_fd.load() == fd) {
+        if (alpacacore::test::Latch* latch = rotator_read_latch.load()) latch->block();
+    }
+    return rotator_eio_read(fd, buffer, size);
+}
+}  // namespace
+
+// The pull reaches the monitor's read while a Disconnect waits for that monitor: the session is over, so this is no
+// lost link.
+// Falsified by: wandererastro_rotator_protocol_wrapper.cpp disconnect() clearing connected_ and session_open_ after
+// stop_monitor() instead of before it (the monitor latches, stamps and logs a loss of a session being closed).
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a read that fails while Disconnect joins the monitor is no loss",
+          "[wandererastro][rotator][serial][unit][link-lost][issue3371]") {
+    std::atomic<int> losses{0};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.find("link lost") != std::string_view::npos) ++losses;
+                                             });
+    alpacacore::test::Latch reading;
+    RotatorEioSeams seams;
+    SilentMotorRotator rotator;
+    const std::string port = rotator.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(port));
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
+    REQUIRE(fd >= 0);
+    wrapper.move_to(90.0);  // the fake never reports, so the monitor reads until the hangup
+
+    rotator_read_latch.store(&reading);
+    rotator_eio_fd.store(fd);
+    alpacacore::util::tty_read_syscall_for_testing().store(rotator_held_eio_read);
+    rotator.send("x");  // wakes the monitor's poll()
+    const bool held = reading.wait_entered();
+    std::jthread disconnector([&] { wrapper.disconnect(); });
+    // The session is closed and the Disconnect waits in the monitor's join.
+    const bool closing = held && alpacacore::test::wait_until([&] { return !wrapper.is_connected(); });
+    reading.release();
+    disconnector.join();
+    rotator_read_latch.store(nullptr);
+
+    REQUIRE(held);
+    CHECK(closing);
+    CHECK(losses.load() == 0);
+    CHECK_FALSE(wrapper.consume_link_lost_at().has_value());
+    CHECK(wrapper.link_fault().empty());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
 // Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp:531 deleting
 // release_port_locked() from ensure_connected_locked().
 TEST_CASE("WandererAstro Rotator Protocol Wrapper - a pull seen during a command is released by the next command",
@@ -2773,6 +2826,52 @@ TEST_CASE("WandererAstro Rotator Driver - a unit found outside its travel is onl
     driver->set_connected(false);
 }
 
+// The driver counts whole steps and the unit reports hundredths, so the two counts drift apart by thousandths. The last
+// move of each sequence would end one thousandth past the limit without the inset.
+TEST_CASE("WandererAstro Rotator Driver - a move onto a limit stays inside the travel when the counts have drifted",
+          "[wandererastro][rotator][unit][issue3912]") {
+    const bool low = GENERATE(true, false);
+    CAPTURE(low);
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0,
+                         {.limited = true, .start_degrees = low ? 131.0 : 340.0, .model = wanderer::kRotatorLiteV2});
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    for (const double target : low ? std::vector<double>{132.2, 105.6, 0.0} : std::vector<double>{205.7, 204.4, 0.0}) {
+        CAPTURE(target);
+        driver->move_absolute(target);
+        wait_rotator_idle(*driver);  // throws when the unit refused the move
+        CHECK(angle_gap(driver->get_position(), target) < 0.005);
+    }
+    CHECK(rotator.moves() == 3);
+    CHECK(angle_gap(rotator.twist(), 0.0) < 0.005);
+    CHECK((rotator.twist() > 180.0) == !low);
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - a rotator that stands on a limit gets no move to it and no twist warning",
+          "[wandererastro][rotator][unit][issue3912]") {
+    const double start = GENERATE(0.0, 360.0, -0.002, 360.002);  // the last two: as far past as a move may end
+    CAPTURE(start);
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0, {.limited = true, .start_degrees = start, .model = wanderer::kRotatorLiteV2});
+    std::atomic<int> warnings{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("degrees from its zero") != std::string_view::npos)
+                                               ++warnings;
+                                       });
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    CHECK(warnings == 0);
+    if (start == 0.0 || start == 360.0) {
+        driver->move_absolute(0.0);
+        wait_rotator_idle(*driver);  // a move that was sent has reached the fake when it ends
+        CHECK(rotator.moves() == 0);
+    }
+    driver->set_connected(false);
+}
+
 TEST_CASE("WandererRotator - only the Mini and the Lite V2 have a known step scale", "[wandererastro][rotator][unit]") {
     CHECK(wanderer::find_rotator_model("WandererRotatorMini") == &wanderer::kRotatorMini);
     CHECK(wanderer::find_rotator_model("WandererRotatorMiniV2") == &wanderer::kRotatorMini);
@@ -2860,6 +2959,7 @@ TEST_CASE("WandererAstro Rotator Driver - Reverse mirrors the angle and cannot a
     // Laps with a Reverse between them: the unit's own flag is never sent, so its count stays the twist.
     for (const bool reverse : {false, true, false, true}) {
         driver->set_reverse(reverse);
+        CHECK(driver->get_reverse() == reverse);
         for (const double target : {120.0, 240.0, 0.0}) {
             driver->move_mechanical(target);
             wait_rotator_idle(*driver);

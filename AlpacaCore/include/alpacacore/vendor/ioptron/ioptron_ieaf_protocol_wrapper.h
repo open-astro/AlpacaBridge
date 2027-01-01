@@ -15,6 +15,7 @@
 #include <alpacacore/catalog/attached_devices.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -153,8 +154,14 @@ public:
     /** @brief Query status. Command :FI# → position/moving/temperature/direction. */
     IeafStatus get_status();
 
-    /** @brief Move to absolute position. Command :FM%7u# (blind; poll :FI#). */
-    void move_to(std::int32_t position);
+    /**
+     * @brief Move to absolute position. Command :FM%7u# (blind; poll :FI#).
+     *
+     * @p before_send runs under the exchange lock right before the command goes out, with no wait after it, so what it
+     * checks still holds when the focuser gets the move; when it throws nothing is sent. It must not call back into
+     * this class.
+     */
+    void move_to(std::int32_t position, const std::function<void()>& before_send = {});
 
     /** @brief Abort movement. Command :FQ# (blind). */
     void halt();

@@ -233,6 +233,9 @@ OnStepProtocolWrapper& no_link() {
     static auto* none = new OnStepProtocolWrapper;  // NOLINT(cppcoreguidelines-owning-memory): never destroyed
     return *none;
 }
+// Built before main(), so two first exchanges at once never meet in the lazy static's guard, a branch no test can reach
+// on purpose (#3371).
+[[maybe_unused]] const bool kNoLinkBuilt = (static_cast<void>(no_link()), true);
 
 // Whether the connect asks :GVC# (the product description, decision 0024). A firmware without it sends nothing back
 // (an unknown :GV command sets CE_CMD_UNKNOWN with numericReply=false, no "0"), so the read would wait out the whole
@@ -488,14 +491,17 @@ const char* limit_stop_reason(int code) {
     }
 }
 
-// #2296: a GOTO whose end frame carries a stop code landed when the mount is this close to its target. The driver has
-// no landing tolerance of its own (landing is a :GU# with no GOTO), so this is generous: 1 degree is 4 minutes of a
-// stopped mount's RA drift, far beyond the arcseconds an OnStep GOTO lands within (other drivers here use 3 to 600
-// arcseconds), so a landing is never read as a stop; a limit stop that ends inside it is read as a landing (logged).
-// It is not tightened: a healthy GOTO can end farther from the target the driver sent than the arcseconds it lands
-// within (a Tracking write during the GOTO changes whether the firmware holds the target's RA or its hour angle, and a
-// tracking OnStepX GOTO follows the RA and Dec rate offsets on its final approach, Goto.cpp poll()), and a stop that
-// ends inside it is still logged with the code (at WARN the first time, its repeats at INFO: log_motion_stop_locked()).
+// #2296: a GOTO whose end frame carries a stop code landed when the mount is this close to its target, unless the
+// far-miss judge (#2406) still judges the GOTO: then util::kLandingFarMissArcsec (600 arcsec) decides, as the judge
+// fails any GOTO farther off on the same frame. Only a GOTO that judge does not judge (a SideOfPier flip, a GOTO whose
+// tracking a Tracking write changed, a GOTO no status showed running) uses this 1 degree. The driver has no landing
+// tolerance of its own (landing is a :GU# with no GOTO), so it is generous: 1 degree is 4 minutes of a stopped mount's
+// RA drift, far beyond the arcseconds an OnStep GOTO lands within (other drivers here use 3 to 600 arcseconds), so a
+// landing is never read as a stop. It is not tightened for those GOTOs: a healthy GOTO can end farther from the target
+// the driver sent than the arcseconds it lands within (a Tracking write during the GOTO changes whether the firmware
+// holds the target's RA or its hour angle, and a tracking OnStepX GOTO follows the RA and Dec rate offsets on its final
+// approach, Goto.cpp poll()), and a stop that ends inside it is still logged with the code (at WARN the first time, its
+// repeats at INFO: log_motion_stop_locked()).
 constexpr double kStopLandedToleranceDegrees = 1.0;
 
 // Sidereal seconds per SI second: a target held at a fixed hour angle moves this fast in RA (#2296).
@@ -1559,6 +1565,7 @@ public:
         ensure_status_read_locked("Tracking", /*refuse=*/tracking);
         if (tracking) {
             check_not_parked_locked("Tracking");
+            refuse_tracking_while_parking_locked();
         }
         // The reply is read, not drained: OnStep 4.x refuses :ST while slewing
         // (#1379); the internal tracking restores stay blind.
@@ -2633,6 +2640,7 @@ public:
         if (stop_error.empty()) {
             motion_owner_.cancel_jog(axis);
             manual_axis_slewing_[axis] = false;
+            move_axis_leases().note_axis_stopped(axis);  // the refused call reaches the book as an error, not a stop
             move_axis_cap_.cancel(axis);
         }
         if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
@@ -3374,9 +3382,9 @@ private:
     }
 
     // OnStepX 10.30h answers :hP# with code 17 while the mount is not enabled (Park.cpp:111; it enables the mount only
-    // at :123, after that check), and the axes are off after a boot (Mount.cpp:109-111, MOUNT_ENABLE_IN_STANDBY OFF,
+    // at :124, after that check), and the axes are off after a boot (Mount.cpp:109-111, MOUNT_ENABLE_IN_STANDBY OFF,
     // the default). Tracking on enables them (Mount.cpp `tracking()` ~399-406), and the park stops tracking itself
-    // (Park.cpp:122), so :Te# and a second :hP# take it, in the caller's sequence. A second refusal puts tracking back
+    // (Park.cpp:123), so :Te# and a second :hP# take it, in the caller's sequence. A second refusal puts tracking back
     // off (:Td#) and names the second code. OnStep 4.x never gets here (the caller checks `onstepx_`).
     ParkHomeTry park_after_standby_locked(const char* who, const Wire& protocol) {
         int code = -1;
@@ -3781,11 +3789,13 @@ private:
     //   handset abort with no code reads as landed. With a code, where the mount is decides, since a stop code alone
     //   is not evidence: OnStepX writes the limits as they stand (a GOTO that lands close to a limit and then tracks
     //   across it shows the code in its first end frame), and OnStep 4.x latches the code until :Te#, an unpark, a
-    //   home reset or a reboot (a code from an older stop). Within kStopLandedToleranceDegrees of the target (a flip:
-    //   on the requested pier side) it landed, and the log names the code (log_motion_stop_locked()); away from it the
-    //   mount stopped short, and
-    //   the slew fails. Either way the #1230 tracking restore is not sent: the code says a limit stopped tracking or
-    //   is standing, and OnStepX does not limit-check :Te#.
+    //   home reset or a reboot (a code from an older stop). Within util::kLandingFarMissArcsec of the target (a
+    //   flip: on the requested pier side) it landed; kStopLandedToleranceDegrees instead for a GOTO the far-miss judge
+    //   (#2406) does not judge (a flip, a Tracking write that changed tracking, no status showed it running;
+    //   watched_goto_landed_locked()), and the log names the code
+    //   (log_motion_stop_locked()); away from it the mount stopped short, and the slew fails. Either way the #1230
+    //   tracking restore is not sent: the code says a limit stopped tracking or is standing, and OnStepX does not
+    //   limit-check :Te#.
     // - A park ends with no GOTO and no 'I' (both firmwares go from parking to parked or failed in one step: OnStepX
     //   Goto.cpp poll() then Park::requestDone(), OnStep 4.x MoveTo.ino). Parked succeeded. Otherwise it failed: 'F',
     //   a stop code, or, once the park was seen running, an end without either (a handset abort, a park that gave up).
@@ -3936,7 +3946,7 @@ private:
                                    stop_code);
     }
 
-    // Whether a watched GOTO that ended with a stop code is at its target: within kStopLandedToleranceDegrees of it,
+    // Whether a watched GOTO that ended with a stop code is at its target: within the tolerance below of it,
     // and a flip also on the requested pier side when the frame reports one (OnStepX derives the side from axis2
     // alone, so a flip stopped part-way can already show it). A GOTO started with tracking off whose end status still
     // shows no tracking held its target's hour angle, so its target RA is advanced by the sidereal time since the
@@ -3974,8 +3984,13 @@ private:
         if (fixed_hour_angle && !status.is_tracking) {
             ra += fixed_hour_angle_ra_drift_hours(commanded_at, clock_.now());
         }
-        return util::landing_miss_arcsec({position->ra_hours, position->dec_degrees}, {ra, dec}) <=
-               kStopLandedToleranceDegrees * 3600.0;
+        // The far-miss judge (#2406) fails a GOTO more than util::kLandingFarMissArcsec off on this same frame, so a
+        // stop in that band is not a landing; the 1 degree only decides a GOTO that judge does not judge
+        // (a flip, a GOTO whose tracking a Tracking write changed, a GOTO no status showed running).
+        const bool far_miss_judged = goto_target_.has_value() && goto_seen_slewing_;
+        const double tolerance_arcsec =
+            far_miss_judged ? util::kLandingFarMissArcsec : kStopLandedToleranceDegrees * 3600.0;
+        return util::landing_miss_arcsec({position->ra_hours, position->dec_degrees}, {ra, dec}) <= tolerance_arcsec;
     }
 
     // AlignmentMode from the mount type last seen (mount_type_seen_), a mount setting kept in driver state by the
@@ -4602,6 +4617,27 @@ private:
             throw AlpacaException(std::string(operation) + " is not allowed while parked",
                                   AlpacaError::InvalidWhileParked);
         }
+    }
+
+    // #4255: OnStepX takes :Te# during a park (Mount.command.cpp refuses it once parked only), and Park::requestDone()
+    // turns tracking off only through mount.enable(false). A servo mount, or MOUNT_ENABLE_IN_STANDBY ON, stays enabled
+    // there, so the mount would read parked and track away. As for a GOTO during a park (#3018), the mount is not
+    // parked yet, so this is InvalidOperation. The frame can be older than the end of the park, so :GU# is read before
+    // a refusal.
+    void refuse_tracking_while_parking_locked() const {
+        const bool park_waits = park_home_request_ && !park_home_request_->home;  // no :hP# sent yet (#1430)
+        if (!park_waits) {
+            const bool park_taken = slew_claim_ && slew_claim_->kind == MotionKind::Park;  // the frame has no 'I' yet
+            if (!park_taken && !frame_status_locked().is_parking) {
+                return;
+            }
+            refresh_status_locked();
+            check_not_parked_locked("Tracking");
+            if (!frame_status_locked().is_parking) {
+                return;
+            }
+        }
+        throw AlpacaException("Tracking cannot be turned on while the mount is parking", AlpacaError::InvalidOperation);
     }
 
     // A frame with no status (every :GU# since the connect failed) reads as idle and not parked to the control paths,
@@ -5765,7 +5801,9 @@ private:
     // stops that tracking afterwards and sends one correcting GOTO (finish_slew_tracking_locked()), so this frame is
     // judged first, and the correction is judged on its own, in hour angle. A Tracking write that changes the tracking
     // during the GOTO leaves it unjudged; one that changes nothing keeps the check (set_tracking()).
-    // TODO(#2406): check on a rig that :GU# shows no GOTO only once both axes have stopped.
+    // OnStepX 10.30h: :GU# sends 'N' only at goTo.state == GS_NONE (Status.command.cpp:42), which Goto::poll() sets
+    // (Goto.cpp:712) only once !mount.isSlewing() (Goto.cpp:632), and an axis slews while its autoRate is set
+    // (Axis.cpp:524). So one frame with no GOTO means both axes have stopped (OnStep 4.x unchecked).
     void judge_landing_locked(const PolledFrame& frame) const {
         if (end_goto_for_other_home_locked(frame.status) || !goto_target_ || !goto_seen_slewing_ ||
             frame.status.is_slewing || !frame.equatorial_known) {

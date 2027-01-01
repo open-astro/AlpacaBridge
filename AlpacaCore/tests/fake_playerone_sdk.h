@@ -92,9 +92,13 @@ public:
         if (before_call) before_call("enumerate_cameras");
         std::lock_guard<std::mutex> lock(mutex_);
         if (no_cameras_) return {};
-        std::vector<CameraInfo> cameras{camera_};
+        std::vector<CameraInfo> cameras;
+        if (primary_present_) cameras.push_back(camera_);
         for (const auto& listed : listed_) cameras.push_back(listed.info);
+        if (reverse_listing_) std::reverse(cameras.begin(), cameras.end());
         for (std::size_t i = 0; i < cameras.size(); ++i) cameras[i].index = static_cast<int>(i);
+        if (skip_first_slot_)
+            throw AlpacaException("POAGetCameraProperties at slot 0: invalid camera id", AlpacaError::NotConnected);
         return cameras;
     }
     void open_camera(int camera_id) override {
@@ -554,6 +558,19 @@ public:
         }
         return camera_id == camera_.camera_id ? open_refs_ : 0;
     }
+    void skip_first_slot(bool skip) {
+        std::lock_guard lock(mutex_);
+        skip_first_slot_ = skip;
+    }
+    void set_listing(bool primary_present, bool reversed) {
+        std::lock_guard lock(mutex_);
+        primary_present_ = primary_present;
+        reverse_listing_ = reversed;
+    }
+    void set_serial(std::string serial) {
+        std::lock_guard lock(mutex_);
+        camera_.serial_number = std::move(serial);
+    }
     void set_no_cameras(bool no_cameras) {
         std::lock_guard<std::mutex> lock(mutex_);
         no_cameras_ = no_cameras;
@@ -817,6 +834,9 @@ private:
     bool stopped_{false};
     bool exposure_started_{false};
     int downloads_in_flight_{0};
+    bool primary_present_ = true;
+    bool reverse_listing_ = false;
+    bool skip_first_slot_ = false;
     bool no_cameras_{false};
     std::chrono::milliseconds open_delay_{0};
     ImageFormat format_{ImageFormat::Raw16};
