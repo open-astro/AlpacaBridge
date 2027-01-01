@@ -65,6 +65,7 @@ enum class Scenario {
     FailedParkAbortOutlivesDisconnect,
     EarlierSlewAbortOutlivesDisconnect,
     IgnoredStopOutlivesDisconnect,
+    SecondIgnoredStopOutlivesDisconnect,
     NewMotionEndsOwedStop,
     UnansweredGoToEndsOwedStop,
     RepeatedMotionEndsOwedStop,
@@ -755,6 +756,30 @@ private:
                              REQUIRE(m->state().axis_moving[axis]);
                              require_connect_stops(*m);
                          }
+                     }
+                 }
+             }},
+            {Scenario::SecondIgnoredStopOutlivesDisconnect,
+             "A MoveAxis whose limit stop and MoveAxis 0 the mount ignored is stopped by the next Connect (#4396)",
+             [make](MountSequence&, const ScenarioTable&) {
+                 for (int axis : {0, 1}) {
+                     for (bool check_ends : {false, true}) {
+                         CAPTURE(axis, check_ends);
+                         const auto m = make();
+                         m->connect();
+                         m->driver().set_move_axis_time_limit(std::chrono::seconds(5));
+                         m->jog(axis);
+                         m->miss_stops(true);
+                         end_jog(*m, "time limit", axis);
+                         if (check_ends) {
+                             REQUIRE(m->until(
+                                 [&] { return error_code_of([&] { (void)m->driver().get_slewing(); }) != 0; }));
+                         }
+                         (void)error_code_of([&] { end_jog(*m, "MoveAxis 0", axis); });
+                         (void)error_code_of([&] { m->call([&] { m->driver().set_connected(false); }); });
+                         m->miss_stops(false);
+                         REQUIRE(m->state().axis_moving[axis]);
+                         require_connect_stops(*m);
                      }
                  }
              }},

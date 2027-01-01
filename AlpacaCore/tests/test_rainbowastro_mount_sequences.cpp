@@ -92,29 +92,6 @@ class RainbowSequence : public WireSequence {
 public:
     RainbowSequence() : WireSequence(make_mount) {}
 
-    // A MoveAxis reaches its time limit, and the mount ignores that stop and the one of MoveAxis 0. `check_ends`: the
-    // check of the first stop has given up. The Connect after a Disconnect stops the axis, and Slewing never reads
-    // false before that.
-    void ignore_two_stops(int axis, bool check_ends) {
-        connect();
-        driver().set_move_axis_time_limit(5s);
-        jog(axis);
-        miss_stops(true);
-        (void)until([] { return false; }, 6s);  // the limit
-        if (check_ends) REQUIRE(until([&] { return error_code_of([&] { (void)driver().get_slewing(); }) != 0; }));
-        call([&] { driver().move_axis(axis, 0.0); });
-        call([&] { driver().set_connected(false); });
-        miss_stops(false);
-        REQUIRE(state().axis_moving[axis]);
-        call([&] { driver().set_connected(true); });
-        REQUIRE(until([&] {
-            const bool moves = moving(state());
-            const bool slewing = driver().get_slewing();
-            if (moves) REQUIRE(slewing);
-            return !moves && !slewing;
-        }));
-    }
-
 protected:
     // The driver ends the pulse itself on the clock, and the start has no reply: the clock stands still until the mount
     // has it, or a late start arrives together with its stop.
@@ -136,16 +113,6 @@ TEST_CASE("Rainbow Astro - seeded commands keep the reported motion consistent w
           "[rainbowastro][telescope][unit][rainbowastro-sequence]") {
     alpacacore::test::run_mount_sequences({3904u, 2097u, 2459u, 3237236156u},
                                           [] { return std::make_unique<RainbowSequence>(); });
-}
-
-// Not a shared scenario yet: other mounts fail it (#4396).
-// Falsified by: rainbowastro_telescope_driver.cpp move_axis_stop_locked() without owe_second_limit_stop_locked().
-TEST_CASE("Rainbow Astro - the next Connect stops an axis that ignored two stops (#4396)",
-          "[rainbowastro][telescope][unit][rainbowastro-sequence]") {
-    const int axis = GENERATE(0, 1);
-    const bool check_ends = GENERATE(false, true);
-    CAPTURE(axis, check_ends);
-    RainbowSequence().ignore_two_stops(axis, check_ends);
 }
 
 TEST_CASE("Rainbow Astro - shared motion scenarios", "[rainbowastro][telescope][unit][mount-scenarios]") {
