@@ -33,9 +33,9 @@
 // - The motion guards that fit a proxy (util/motion_guards.h): a MoveAxis this server sent is capped at
 //   util::kMaxMoveAxisDuration by a verified stop in that axis's own slot (util::run_verified_stop), because the
 //   upstream may cap nothing (the simulators, a COM driver behind ASCOM Remote); and a Connect after a link lost while
-//   this server's GoTo, Park, FindHome or MoveAxis ran stops the mount first (util::RelinkMotionStop). The
-//   slew deadline, the landing gate and the sync bound are the upstream driver's: the upstream runs the slew and
-//   keeps the pointing model.
+//   this server's GoTo, Park, FindHome or MoveAxis ran, or after a cap's stop that no check verified (#4421), stops
+//   the mount first (util::RelinkMotionStop). The slew deadline, the landing gate and the sync bound are the upstream
+//   driver's: the upstream runs the slew and keeps the pointing model.
 
 #include <alpacacore/alpaca_defs.h>
 #include <alpacacore/alpaca_errors.h>
@@ -572,7 +572,10 @@ public:
         }
         require_frame();
         run([this, side](util::OperationContext& ctx) {
-            replacing_motion([&] { proxy_.client().put("sideofpier", {{"SideOfPier", std::to_string(side)}}); });
+            // #4421: an upstream that is on that side already may answer and move nothing, so an old limit's stop stays
+            // owed.
+            replacing_motion([&] { proxy_.client().put("sideofpier", {{"SideOfPier", std::to_string(side)}}); },
+                             /*sure_to_move=*/false);
             started_motion(ctx);
         });
     }
@@ -645,6 +648,7 @@ public:
                 if (!stopped) {
                     try {
                         start_move_axis_cap(axis);
+                        proxy_.with_state([this, index](Proxy::State&) { axis_moving_[index] = true; });  // as below
                     } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): it logged and sent a stop
                     }
                 }
@@ -653,6 +657,14 @@ public:
             proxy_.with_state([this, index](Proxy::State&) { axis_moving_[index] = true; });
             started_motion(ctx);
             start_move_axis_cap(axis);
+            proxy_.with_state([this, index](Proxy::State&) {
+                // Again: until the new cap replaced it, an older cap's check could end the new jog and keep its text
+                // for Slewing. A cap sends no stop for a jog that is over.
+                axis_moving_[index] = true;
+                motion_error_.clear();
+                // Only now: the stop of a cap that could not start does not settle an older limit's stop (#4421).
+                limit_stop_unverified_[index] = false;
+            });
         });
     }
 
@@ -1089,7 +1101,7 @@ private:
     // then reads Slewing false: an upstream may refuse to stop an axis that no longer moves, and must not refuse every
     // later command for that. No stop is confirmed then, so the jog ends only when the upstream takes the command.
     template <class Put>
-    void replacing_motion(Put&& put) {
+    void replacing_motion(Put&& put, bool sure_to_move = true) {
         // First: a command from before a reconnect never stops a jog of the new session.
         proxy_.require_sendable();
         std::exception_ptr refused;
@@ -1110,10 +1122,13 @@ private:
         owned_motion(std::forward<Put>(put));
         if (refused) {
             for (auto& cap : move_axis_cap_) cap->cancel();
-            proxy_.with_state([this](Proxy::State&) {
-                for (int axis = 0; axis < kAxes; ++axis) end_jog_locked(axis);
-            });
         }
+        proxy_.with_state([this, &refused, sure_to_move](Proxy::State&) {
+            // #4421: the mount runs a new motion, which the old limit's stop is not for.
+            if (sure_to_move) limit_stop_unverified_ = {};
+            if (!refused) return;
+            for (int axis = 0; axis < kAxes; ++axis) end_jog_locked(axis);
+        });
     }
 
     // In a command body: MoveAxis(axis, 0), then the end of its cap and of this server's jog. Throws, with both kept,
@@ -1126,11 +1141,26 @@ private:
 
     // The one end of this server's jog in a session, in the driver and in the lease book (#2856), under the state lock.
     // Only after the upstream took a stop of the axis or a command that replaces the jog (#3905, #4013): until then a
-    // Disconnect, the destructor, a relink and a replacing command must still find an axis to stop.
+    // Disconnect, the destructor, a relink and a replacing command must still find an axis to stop. It leaves
+    // limit_stop_unverified_ as it is: an upstream that ignored the limit's stop can ignore this one too (#4421).
     void end_jog_locked(int axis) {
         axis_moving_[static_cast<std::size_t>(axis)] = false;
         move_axis_leases().note_axis_stopped(axis);
         offset_model_.drop(proxy_.clock().now());
+        rest_check_.restart(proxy_.clock().now());  // only a position read after this stop shows that it took
+    }
+
+    // #4421: a poll ends the record of an unverified limit stop only once another stop ended the MoveAxis, and only by
+    // the test of the stop check: two still positions and no motion. Slewing false alone proves nothing, since an
+    // upstream may not count a MoveAxis as a slew. RA and Dec do not show axis 2, so no poll ends its record.
+    void settle_limit_stops_locked(const Frame& frame) {
+        if (!frame.right_ascension.value || !frame.declination.value) return;
+        const util::MountPosition position{*frame.right_ascension.value, *frame.declination.value};
+        const bool still = rest_check_.feed(util::PositionReading{position, frame.position_at});
+        if (!still || frame.slewing.value.value_or(true)) return;
+        for (std::size_t axis = 0; axis < 2; ++axis) {
+            if (!axis_moving_[axis]) limit_stop_unverified_[axis] = false;
+        }
     }
 
     static RemoteParams axis_stop_params(int axis) { return {{"Axis", std::to_string(axis)}, {"Rate", "0"}}; }
@@ -1221,23 +1251,26 @@ private:
     }
 
     // At the end of a session (a Connect or a Disconnect), with no lock held but transition_mutex_: a link lost while
-    // this server's motion ran owes the relink stop (decision 0009, alternative E: a Disconnect leaves it owed). While
-    // one is owed, relink_axes_ keeps which axes were this server's, less each axis that a relink stop has ended
-    // (send_relink_stop(), also when its Connect failed later).
+    // this server's motion ran owes the relink stop (decision 0009, alternative E: a Disconnect leaves it owed), and so
+    // does an unverified limit stop, however the session ended (#4421). While one is owed, relink_axes_ keeps which
+    // axes were this server's, less each axis that a relink stop has ended (send_relink_stop(), also when its Connect
+    // failed later).
     void end_motion_session() {
         const bool lost = proxy_.lost();  // takes the state lock itself
         proxy_.with_state([this, lost](Proxy::State&) {
-            if (lost) {
-                relink_stop_.note_link_lost(
-                    driver_motion_ || std::any_of(axis_moving_.begin(), axis_moving_.end(), [](bool m) { return m; }));
-            }
+            const auto any = [](const std::array<bool, kAxes>& axes) {
+                return std::any_of(axes.begin(), axes.end(), [](bool set) { return set; });
+            };
+            relink_stop_.note_link_lost(any(limit_stop_unverified_) || (lost && (driver_motion_ || any(axis_moving_))));
             for (std::size_t axis = 0; axis < axis_moving_.size(); ++axis) {
-                relink_axes_[axis] = relink_stop_.stop_owed() && (relink_axes_[axis] || axis_moving_[axis]);
+                relink_axes_[axis] = relink_stop_.stop_owed() &&
+                                     (relink_axes_[axis] || axis_moving_[axis] || limit_stop_unverified_[axis]);
             }
             driver_motion_ = false;
             axis_moving_ = {false, false, false};
             motion_error_.clear();
             offset_model_.reset();
+            rest_check_.restart(proxy_.clock().now());  // a poll that still runs settles no stop of the ended session
         });
     }
 
@@ -1311,7 +1344,10 @@ private:
     void keep_cap_outcome(int axis, const util::OperationContext& ctx, const std::string& outcome, bool verified) {
         proxy_.with_state([&](Proxy::State&) {
             if (ctx.stop_reason() != util::StopReason::None || !get_connected()) return;
-            if (verified) end_jog_locked(axis);
+            if (verified) {
+                limit_stop_unverified_[static_cast<std::size_t>(axis)] = false;
+                end_jog_locked(axis);
+            }
             motion_error_ = outcome;
         });
         ALPACA_LOG_INFO(detail::kComponent, "Upstream telescope: " + outcome);
@@ -1341,9 +1377,15 @@ private:
             .send_stop =
                 [this, axis, &cap] {
                     proxy_.run_command([this, axis, &cap](util::OperationContext&) {
-                        // Ended by a renewal, a stop, AbortSlew or a disconnect: send nothing (decision 0006 rule 6).
-                        if (cap.stop_reason() != util::StopReason::None || !axis_moving(axis)) return;
-                        put_axis_stop(axis);
+                        const bool send = proxy_.with_state([this, axis, &cap](Proxy::State&) {
+                            const auto index = static_cast<std::size_t>(axis);
+                            // Ended by a renewal, a stop, AbortSlew or a disconnect: send nothing (decision 0006
+                            // rule 6).
+                            if (cap.stop_reason() != util::StopReason::None || !axis_moving_[index]) return false;
+                            limit_stop_unverified_[index] = true;  // #4421: until the check verifies this stop
+                            return true;
+                        });
+                        if (send) put_axis_stop(axis);
                     });
                 },
             .read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
@@ -1428,7 +1470,7 @@ private:
             relink_stop_.stop_sent();
             // Consume the owed-axis list, which equals `running` here: send_relink_stop() has cleared each axis a
             // taken stop ended. Only an axis whose stops were all refused is left, and it stays this server's jog in
-            // the new session.
+            // the new session, with its unverified limit stop if it had one.
             axis_moving_ = std::exchange(relink_axes_, {false, false, false});
             for (int axis = 0; axis < kAxes; ++axis) {
                 if (!(*running)[static_cast<std::size_t>(axis)]) {
@@ -1438,14 +1480,15 @@ private:
         };
     }
 
-    // The relink stop (#2405, #2396 AB-9): a link lost while this server's GoTo or MoveAxis ran left the mount moving
-    // with nobody in control. AbortSlew and MoveAxis(axis, 0) on every movable axis go out before any client command,
-    // whatever the upstream's Slewing says (a stop on a still mount is harmless; a Slewing that reads false may be a
-    // MoveAxis the upstream does not count as a slew). An upstream that answers them with an error has heard the stop;
-    // a call with no reply fails the Connect, and the stop stays owed for the next one. An axis leaves relink_axes_ as
-    // soon as a stop for it is taken, so that next one does not count it as a jog. Returns nullopt when none was
-    // owed. Else the stop went out, and the Connect's store marks it sent; the result is each axis that was this
-    // server's jog and whose stops were all refused: it may still run, so it is this server's in the new session too.
+    // The relink stop (#2405, #2396 AB-9): a link lost while this server's GoTo or MoveAxis ran, or a limit stop that
+    // no check verified (#4421), left the mount moving with nobody in control. AbortSlew and MoveAxis(axis, 0) on every
+    // movable axis go out before any client command, whatever the upstream's Slewing says (a stop on a still mount is
+    // harmless; a Slewing that reads false may be a MoveAxis the upstream does not count as a slew). An upstream that
+    // answers them with an error has heard the stop; a call with no reply fails the Connect, and the stop stays owed
+    // for the next one. An axis leaves relink_axes_ and limit_stop_unverified_ as soon as a stop for it is taken, so
+    // that next one does not count it as a jog. Returns nullopt when none was owed. Else the stop went out, and the
+    // Connect's store marks it sent; the result is each axis that was this server's jog and whose stops were all
+    // refused: it may still run, so it is this server's in the new session too.
     std::optional<std::array<bool, kAxes>> send_relink_stop() {
         if (!proxy_.with_state([this](const Proxy::State&) { return relink_stop_.stop_owed(); })) return std::nullopt;
         RemoteAlpacaClient& client = proxy_.client();
@@ -1461,21 +1504,24 @@ private:
             }
         };
         ALPACA_LOG_WARN(detail::kComponent,
-                        "Relink: the link was lost while this server's motion ran; sending AbortSlew and "
+                        "Relink: this server's motion may still run from the last session; sending AbortSlew and "
                         "MoveAxis(axis, 0)");
         const bool aborted = taken([&] { client.put("abortslew"); });
-        if (aborted) {
-            proxy_.with_state([this](Proxy::State&) {
-                for (int axis = 0; axis < kAxes; ++axis) relink_axes_[static_cast<std::size_t>(axis)] = false;
+        const auto settle = [this](int axis) {
+            proxy_.with_state([this, axis](Proxy::State&) {
+                relink_axes_[static_cast<std::size_t>(axis)] = false;
+                limit_stop_unverified_[static_cast<std::size_t>(axis)] = false;
             });
+        };
+        if (aborted) {
+            for (int axis = 0; axis < kAxes; ++axis) settle(axis);
         }
         auto running = proxy_.with_state([this](const Proxy::State&) { return relink_axes_; });
         for (int axis = 0; axis < kAxes; ++axis) {
             const auto& can_move = read_settings_.can_move_axis[static_cast<std::size_t>(axis)];
             if (!can_move.value.value_or(false)) continue;
             if (taken([&] { put_axis_stop(axis); })) {
-                proxy_.with_state(
-                    [this, axis](Proxy::State&) { relink_axes_[static_cast<std::size_t>(axis)] = false; });
+                settle(axis);
                 running[static_cast<std::size_t>(axis)] = false;
             }
         }
@@ -1484,7 +1530,8 @@ private:
 
     // One measurement of the upstream, with no lock held (decision 0016 rule 1): twelve GETs. Throws
     // RemoteTransportError when a call gets no usable reply; an upstream error is kept in the frame. A sample begun
-    // after this server's last motion command that reads Slewing false ends this server's ownership of the motion.
+    // after this server's last motion command that reads Slewing false ends this server's ownership of the motion, and
+    // one that shows the mount at rest settles a limit stop (settle_limit_stops_locked()).
     Frame sample() {
         RemoteAlpacaClient& c = proxy_.client();
         const std::uint64_t seq = proxy_.with_state([this](const Proxy::State&) { return motion_seq_; });
@@ -1513,11 +1560,10 @@ private:
         frame.at_home = answer_of([&] { return c.get_bool("athome"); });
         frame.side_of_pier = answer_of([&] { return c.get_int("sideofpier"); });
         frame.is_pulse_guiding = answer_of([&] { return c.get_bool("ispulseguiding"); });
-        if (frame.slewing.value && !*frame.slewing.value) {
-            proxy_.with_state([this, seq](Proxy::State&) {
-                if (motion_seq_ == seq) driver_motion_ = false;
-            });
-        }
+        proxy_.with_state([this, seq, &frame](Proxy::State&) {
+            if (!frame.slewing.value.value_or(true) && motion_seq_ == seq) driver_motion_ = false;
+            settle_limit_stops_locked(frame);
+        });
         return frame;
     }
 
@@ -1534,11 +1580,18 @@ private:
     // This server's MoveAxis per axis, until end_jog_locked() or the end of the session.
     std::array<bool, kAxes> axis_moving_{false, false, false};
     std::string motion_error_;  // a MoveAxis cap's outcome, raised by Slewing
+    // #4421, per axis: the 60 s limit sent its stop, and no check has verified it. It outlives the jog and the session,
+    // since the stop that ends either is only answered, and a session that ends with one owes the relink stop. It ends
+    // with a verified check, a capped new MoveAxis of the axis, a GoTo, Park or FindHome the upstream took, a relink
+    // stop the upstream took, or a mount at rest (settle_limit_stops_locked()).
+    std::array<bool, kAxes> limit_stop_unverified_{false, false, false};
+    util::StillnessCheck rest_check_{TaskTime{}};  // the polls since the last stop that ended a jog
     // The rate-offset model's anchor and floor (#2923): dropped by this server's motion, re-anchored before an offset
     // write, cleared at Connect and Disconnect.
     util::RateOffsetModel offset_model_;
     util::RelinkMotionStop relink_stop_;
-    // axis_moving_ of the session that owes relink_stop_, less each axis whose relink stop was taken.
+    // The axes of the session that owes relink_stop_ that moved or kept an unverified limit stop, less each axis whose
+    // relink stop was taken.
     std::array<bool, kAxes> relink_axes_{false, false, false};
     // The Connect's reads before the store, under transition_mutex_ (only the connect path touches it).
     Settings read_settings_;
