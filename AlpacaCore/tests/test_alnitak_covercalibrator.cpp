@@ -854,11 +854,17 @@ TEST_CASE("Alnitak flat panel wrapper - A port pulled during an exchange loses t
     CHECK_FALSE(wrapper.disconnect());  // no port left to keep
     CHECK(wrapper.link_fault().empty());
 
-    FakeAlnitakFlatPanel pulled;                           // pulled while the handshake waits
-    const auto config = port_config(pulled.slave_path());  // read before the fake cuts its own cable
-    pulled.set_unplug_on('P');
-    require_alpaca_error([&] { (void)wrapper.connect(config); }, AlpacaError::NotConnected);
-    CHECK(wrapper.link_alive());  // a refused connect is not a lost link
+    // Pulled during the handshake, then during the version query, where silence is accepted but a pull is not.
+    for (const char letter : {'P', 'V'}) {
+        CAPTURE(letter);
+        FakeAlnitakFlatPanel pulled;
+        const auto config = port_config(pulled.slave_path());  // read before the fake cuts its own cable
+        pulled.set_unplug_on(letter);
+        require_alpaca_error([&] { (void)wrapper.connect(config); }, AlpacaError::NotConnected);
+        CHECK(wrapper.link_alive());  // a refused connect is not a lost link
+        CHECK(wrapper.link_fault().empty());
+        CHECK_FALSE(is_serial_port_in_use(config.serial_port));
+    }
 }
 
 TEST_CASE("Alnitak flat panel scan - Genuine Arduino ports only, a sibling counted, the rest left alone",
