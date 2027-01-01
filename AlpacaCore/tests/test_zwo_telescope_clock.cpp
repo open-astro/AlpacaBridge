@@ -4264,6 +4264,8 @@ TEST_CASE("ZWO telescope clock - a client's MoveAxis stop just before the cap re
     rig.driver->move_axis(0, 1.0);
     rig.mount.set_ignore_axis_stops(true);
     rig.mount.ignore_stops(1);
+    // The cap's body waits on the clock too: a step between its time read and its wait would end its limit late.
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));
     for (int i = 0; i < 60; ++i) rig.advance(1s);  // to the cap's limit: its first stop goes out in the last step
     REQUIRE(rig.mount.wait_for_count(":Q", 1, kReal));
     REQUIRE(rig.mount.count(":Qe") == 1);
