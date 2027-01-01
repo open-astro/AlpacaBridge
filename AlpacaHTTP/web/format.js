@@ -1295,6 +1295,30 @@ function wifiClientConnected(status) {
     return !!(status.Ssid && status.State === 'connected' && (!status.ApActive || status.DeviceCount > 1));
 }
 
+// The line under the hotspot's switch, from wifi/status and wifi/ap. A hotspot
+// that is off because the box is on a network starts again by itself; one that
+// was switched off does not (issue #4414).
+function wifiApStateText(status, ap) {
+    if (status.ApActive) return 'On. Join it and open http://172.24.1.1:6800/';
+    if (!ap || !ap.Configured) return 'Off';
+    if (!ap.Autoconnect) return 'Off. It stays off after a restart, until you turn it on.';
+    if (!status.WirelessEnabled) return 'Off while WiFi is off.';
+    // Its own interface: nothing keeps it waiting, so it was stopped and starts with the box.
+    if (status.ApDevice !== status.Device) return 'Off. It starts again after a restart.';
+    return 'On standby. It starts when no saved network is in range.';
+}
+
+// What the page says about the JoinFailure of wifi/status (issue #4415).
+function wifiJoinFailureText(failure) {
+    const name = '"' + wifiSsidLabel(failure, 1) + '"';
+    switch (failure.Reason) {
+    case 'password': return 'Could not join ' + name + ': the password is probably wrong. Press Join to enter it again.';
+    case 'not-found': return 'Could not join ' + name + ': it did not answer. It may be out of range, or the password may be wrong.';
+    case 'no-address': return 'Could not join ' + name + ': the network gave this box no address.';
+    default: return 'Could not join ' + name + '. It may be out of range, or the password may be wrong.';
+    }
+}
+
 // The headline's words for a wifi/status payload. "On WiFi", never "online":
 // nothing here asks whether that network reaches the internet. '' without a
 // WiFi adapter, since the server cannot tell how the box is connected instead.
@@ -1651,7 +1675,7 @@ if (typeof module !== 'undefined' && module.exports) {
                         calibrationConfirmText, calibrationActionBody, zwoUsbBandwidth,
                         HOST_CHECK_LOCKOUT_NOTE, CLIENT_REQUEST_FRESH_MS, WEB_UI_CLIENT_HEADER,
                         CLOCK_DRIFT_MS, clockFace, clockDriftText, boxClockState, UPDATE_CHECK_FRESH_MS, boxUpdateState,
-                        wifiClientConnected, boxWifiHeadline, boxHeadline, wifiSignalWord, logFileDay, logFilePartEnd, LOG_LEVELS, logLevelChoices,
+                        wifiClientConnected, wifiApStateText, wifiJoinFailureText, boxWifiHeadline, boxHeadline, wifiSignalWord, logFileDay, logFilePartEnd, LOG_LEVELS, logLevelChoices,
                         MENU_VIEWS, menuView, menuViewName, DEVICE_TYPE_INFO, deviceTypeInfo, deviceNoun, pluggedInEntries,
                         couldBeText, addFormSteps, fieldWords, newDeviceTitle, connectionText, CGX_SKYPORTAL_DEFAULT_HOST, cgxConnectionType, skyPortalAdapterOptions,
                         THEME_STORAGE_KEY, setNightTheme };

@@ -328,6 +328,29 @@ test('only a part that got no answer is asked for again by the clock refresh', (
     assert.match(appFunction('refreshServerClockOffset'), /if \(result !== null && unansweredParts\.size > 0\) \{\s*refreshServerInfo\(\);/);
 });
 
+// Falsified by: format.js wifiApStateText, return 'Off' for every hotspot that is not running.
+test('the hotspot line tells standby from switched off', () => {
+    const { wifiApStateText } = require(path.join(WEB, 'format.js'));
+    const one = { WirelessEnabled: true, Device: 'wlan0', ApDevice: 'wlan0' };
+    const ap = { Configured: true, Autoconnect: true };
+    assert.match(wifiApStateText({ ...one, ApActive: true }, ap), /^On\. Join it/);
+    assert.match(wifiApStateText(one, ap), /^On standby\. It starts when no saved network is in range\.$/);
+    assert.match(wifiApStateText(one, { ...ap, Autoconnect: false }), /stays off after a restart/);
+    assert.match(wifiApStateText({ ...one, ApDevice: 'ap0' }, ap), /starts again after a restart/);
+    assert.match(wifiApStateText({ ...one, WirelessEnabled: false }, ap), /while WiFi is off/);
+    assert.deepStrictEqual([wifiApStateText(one, { Configured: false }), wifiApStateText(one, null)], ['Off', 'Off']);
+});
+
+// Falsified by: format.js wifiJoinFailureText, drop the 'password' case.
+test('a failed join is explained by its reason', () => {
+    const { wifiJoinFailureText } = require(path.join(WEB, 'format.js'));
+    const text = (Reason) => wifiJoinFailureText({ Ssid: 'Home', SsidHex: '486f6d65', Reason });
+    assert.match(text('password'), /"Home": the password is probably wrong\. Press Join to enter it again/);
+    assert.match(text('not-found'), /did not answer\. It may be out of range, or the password may be wrong/);
+    assert.match(text('no-address'), /gave this box no address/);
+    assert.match(text('other'), /out of range, or the password may be wrong/);
+});
+
 test('a visit reuses a recent WiFi scan; Scan again and a change of the WiFi make a new one', async () => {
     const calls = [];
     const status = { Available: true, WirelessEnabled: true };
@@ -339,7 +362,7 @@ test('a visit reuses a recent WiFi scan; Scan again and a change of the WiFi mak
         wifiApi: async (sub) => { calls.push(sub); return sub === '/status' ? status : []; },
         wifiEl: (id) => (id === 'wifi-networks' ? list : { querySelector: () => ({}), getAttribute: () => null,
                                                            setAttribute() {}, removeAttribute() {} }),
-        document: { querySelector: () => ({}) }, setBoxState() {}, wifiShow() {}, wifiRenderAdapters() {},
+        document: { querySelector: () => ({}) }, setBoxState() {}, wifiShow() {}, wifiShowJoin() {}, wifiRenderAdapters() {},
         focusedButton: () => null, focusButton() {},
     });
     const scans = async (act) => { calls.length = 0; await act(); return calls.filter((sub) => sub === '/scan').length; };
@@ -356,6 +379,24 @@ test('a visit reuses a recent WiFi scan; Scan again and a change of the WiFi mak
     status.WirelessEnabled = true;
     assert.strictEqual(await scans(visit), 1, 'the networks from before the radio was off were kept');
     assert.match(appFunction('refreshServerInfo'), /wifiRefresh\(\{ scan: false \}\)/);
+});
+
+// Falsified by: app.js wifiRefresh, drop the wifiShowJoin call.
+test('a visit to the WiFi page shows how the last join ended and whether the hotspot is on standby', async () => {
+    const status = { Available: true, WirelessEnabled: true, Device: 'wlan0', ApDevice: 'wlan0', JoinFailure: { Reason: 'password' } };
+    const els = {};
+    const shown = [];
+    const page = runApp(['wifiRefresh'], {
+        ...require(path.join(WEB, 'format.js')),
+        wifiState: { status: null, ap: null, profiles: [] },
+        wifiApi: async (sub) => ({ '/status': status, '/ap': { Configured: true, Ssid: 'Rig', Autoconnect: true } })[sub] || [],
+        wifiEl: (id) => els[id] || (els[id] = {}),
+        document: { querySelector: () => ({}) }, setBoxState() {}, wifiShow() {}, wifiShowJoin(s) { shown.push(s); },
+        wifiRenderAdapters() {}, wifiSetBandUi() {}, wifiRenderNetworks() {},
+    });
+    await page.wifiRefresh({ scan: false });
+    assert.deepStrictEqual(shown, [status]);
+    assert.match(els['wifi-ap-substate'].textContent, /^On standby\./);
 });
 
 test('log text and file names are written as text, never as markup', () => {

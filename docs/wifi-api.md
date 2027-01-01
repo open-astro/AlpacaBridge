@@ -77,6 +77,19 @@ The one call a client needs for its WiFi UI state.
 - `State`: `connected`, `disconnected`, `connecting`, `deactivating`,
   `unavailable`.
 - `Country`: ISO 3166-1 alpha-2, or `""` when never set.
+- `JoinFailure` is there only when the last `PUT /management/v1/wifi/connect` of a
+  client network failed after it was accepted (issue #4415):
+  `{ "Uuid": "…", "Ssid": "HomeNet", "SsidHex": "486f6d654e6574", "Reason": "password" }`.
+  `Reason` is `password` (NetworkManager has no passphrase that works: mostly a wrong
+  one, sometimes a weak signal), `not-found` (out of range, or a wrong passphrase on a
+  WPA3 network), `no-address` (joined, but DHCP gave no address) or `other`. So offer
+  to change the passphrase for each of them. It stays
+  through the hotspot's return, so a client that lost the device during the join
+  reads it afterwards. It goes away when a new join is asked for, when a status
+  request finds the device on that network after all, when its profile is deleted or
+  when the service restarts. Ask
+  for the passphrase again and save it with `PUT /management/v1/wifi/profiles`: a
+  second `connect` alone uses the stored one again.
 - `Device` is the client adapter: the one status, scan and join use. With a
   `PreferredMac` set and that adapter present it is that adapter; otherwise
   the automatic pick (the first Wi-Fi device that is not the hotspot's).
@@ -168,11 +181,18 @@ DHCP on the fleet-wide subnet `172.24.1.0/24`; the portal is always at
 ### PUT /management/v1/wifi/ap
 
 `{ "Ssid": "…", "Passphrase": "…", "Band": "a"|"bg", "Channel": 36,
-"Enabled": true }`
+"Enabled": true, "Autoconnect": true }`
 
 - Creates or updates the hotspot profile and immediately activates
-  (`Enabled: true`) or deactivates (`Enabled: false`) it. `Enabled` also
-  sets autoconnect, so an enabled hotspot returns after reboot.
+  (`Enabled: true`) or deactivates (`Enabled: false`) it.
+- `Autoconnect` is whether the hotspot starts by itself: after a reboot, and when
+  no saved network is in range. Left out, it is set to the value of `Enabled`.
+  A device with one adapter has its hotspot off (`Active: false`) while it is on a
+  network. To change the name, passphrase or band then, send `Enabled: false` with
+  the `Autoconnect` from `GET`; without it the hotspot never starts again (issue
+  #4414). NetworkManager does not start a hotspot by itself after `Enabled: false`
+  stopped it while it ran, whatever `Autoconnect` is, until the device restarts or
+  `Enabled: true` starts it.
 - Only the passphrase is kept when you omit it. An omitted `Band`, `Channel` or
   `Enabled` is set to `"a"`, `0` or `true`, whatever the profile had. Send the
   current values from `GET` to keep them. `Ssid` or `SsidHex` is always required.
@@ -199,7 +219,8 @@ DHCP on the fleet-wide subnet `172.24.1.0/24`; the portal is always at
     of the address above.
 - A new hotspot, or one whose profile has no security (an open hotspot from an
   earlier release), requires a passphrase of 8–63 chars; an empty one is refused,
-  except with `Enabled: false` on an existing profile, which turns it off.
+  except with `Enabled: false` and no `Autoconnect: true` on an existing profile,
+  which turns it off.
   An empty `Passphrase` keeps the stored secret only on a secured profile.
 - Upgrade note: on a device with an open hotspot from an earlier release, the
   API can no longer start it, but NetworkManager still starts it at boot while

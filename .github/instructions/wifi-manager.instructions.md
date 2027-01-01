@@ -30,6 +30,19 @@ Related decision: [LAN surface threat model](../../docs/decisions/0007-lan-surfa
   legacy `ipv4.addresses`, which NetworkManager lists beside `address-data` and
   prefers when both are sent. What a hotspot save writes is in
   [`docs/wifi-api.md`](../../docs/wifi-api.md); a new owned key goes there too.
+- "Not running" is not "must never start" (issue #4414): with one radio the
+  hotspot is off whenever the device is on a network. A save sends the stored
+  `Autoconnect` back unless the user used the switch; `Enabled` is only about now.
+- NetworkManager keeps no record of a failed join: by the next request the device
+  is at disconnected or hosts the hotspot again (issue #4415). `activate_join()`
+  matches the device's `StateChanged` signal for the time of one join. Signals
+  wait on the connection until `sd_bus_process()` in `alive()` reads them, so no
+  thread waits; release the match once the join has settled, or dbus-daemon
+  queues signals for a page nobody opens. A wrong passphrase mostly shows as
+  reason 7 (`no-secrets`), on WPA3 also as 53 (`ssid-not-found`), and a timed-out
+  association gives 7 too: word a reason as probable. It is logged at INFO.
+- A lost reply to `PUT /wifi/connect` is not a refusal: with one radio the browser's
+  network can go first. The page follows the join all the same (`wifiStartJoin`).
 - One `sd_bus*` connection is not thread-safe: every method serializes on
   one mutex. A wait between bus calls must not carry anything read from the
   bus across an unlock (a review round caught an unlock-during-sleep race).
