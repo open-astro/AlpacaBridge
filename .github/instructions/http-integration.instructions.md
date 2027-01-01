@@ -116,7 +116,8 @@ vendor that ignores either ships a silently broken form:
   the `replaces` case in `test_router_management.cpp` and the edit case in `sky_watcher_vendor.test.js`.
   For camera edits the form includes the original `vendor`, `uniqueId` and `serialNumber` in `replaces`, plus
   the original selectors when there is no serial. Only a non-string serial uses `damagedSerial` instead.
-  Preserve malformed strings for comparison. Clearing a serial requires an explicit selector. The server
+  Preserve malformed strings for comparison. Clearing a serial requires an explicit selector,
+  also when the edit moves the entry to another camera vendor (#4329). The server
   refuses stale camera edits and edits during a connection transition with `InvalidOperation` (#4330).
 - **A call that changes a configured device holds a `Router::DeviceEdit` for each device it names** (issue #4021):
   `configuredevice` (the new and the replaced one), `removedevice` and `updatedevice`. Calls for one device run one
