@@ -137,6 +137,8 @@ stale means per getter:
   `:CL#` poll, attributed by wire sequence so an event read before a dispatch never lands it. A `:Q#` the driver sends
   during its own GoTo expects one `MME` and consumes it. `TODO(rainbowastro-hw):` the `MML`/`MMU`/`MME` codes and
   whether a refused GoTo answers at once (protocol section 9 item 8).
+- A move counts as the start of a GoTo, Park or FindHome only from the first position its body reads after the dispatch
+  (`WatchProgress::moved()`), never from the last polled frame: that frame can be from before a stop.
 - SlewSettleTime (#3909, decision 0022 rule 6): `land_motion()` does the landing work first (Tracking back on, `:CY#`,
   the position), ends the GoTo and starts a `util::SlewSettle`; the body does not wait. In the settle time the mount is
   at rest: only `Slewing`, SetPark (refused, #3921), PulseGuide (refused, below) and a synchronous

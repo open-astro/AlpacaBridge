@@ -82,12 +82,13 @@ struct Rig {
         start_service();
     }
 
-    bool until(const std::function<bool()>& done, std::chrono::nanoseconds limit = 60s) {
-        return step_until(clock, done, {.step = 50ms, .limit = limit});
+    bool until(const std::function<bool()>& done, std::chrono::nanoseconds limit = 60s,
+               std::chrono::nanoseconds step = 50ms) {
+        return step_until(clock, done, {.step = step, .limit = limit});
     }
-    void run_for(std::chrono::nanoseconds total) {
+    void run_for(std::chrono::nanoseconds total, std::chrono::nanoseconds step = 50ms) {
         const auto end = clock.now() + total;
-        REQUIRE(until([&] { return clock.now() >= end; }, total + 1s));
+        REQUIRE(until([&] { return clock.now() >= end; }, total + 1s, step));
     }
     // Runs a driver call that may wait on the clock, to its end.
     void call(const std::function<void()>& fn) {
@@ -1934,13 +1935,14 @@ TEST_CASE("SkyWatcher state - a MoveAxis during the stop of a FindHome past its 
     rig.driver->find_home();
     REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(2); }));
     rig.mount.set_axis_running(2, true, /*speed_mode=*/false);  // Dec stalls in goto mode
+    // The way to the limit takes coarse steps: at 50 ms the 18 runs took the ctest limit of 900 s under ASan.
     if (search.earlier_jog) {
         rig.call([&] { rig.driver->move_axis(axis, -1.0); });
-        rig.run_for(190s);
+        rig.run_for(190s, 1s);
         rig.call([&] { rig.driver->move_axis(axis, 0.0); });
     }
     const int stops = rig.mount.frames_seen('L');
-    REQUIRE(rig.until([&] { return rig.mount.frames_seen('L') >= stops + 2; }, 310s));
+    REQUIRE(rig.until([&] { return rig.mount.frames_seen('L') >= stops + 2; }, 310s, 1s));
     rig.mount.hold_running(axis + 1, jog.slow_brake);
     auto started = async_on_clock(rig.clock, [&] { rig.driver->move_axis(axis, 1.0); });
     if (jog.slow_brake) rig.run_for(4500ms);
@@ -3482,17 +3484,22 @@ TEST_CASE("SkyWatcher state - a new pulse that does not start leaves RA an error
         rig.mount.reject_start_motion(1, 2);
         rig.driver->pulse_guide(3, 500);
     }
-    REQUIRE(rig.until([&] { return !pulse_error(*rig.driver).empty(); }, 5s));
+    // The error that stays: the pulse raises why it did not start first, while it still gives RA back.
+    const bool told = rig.until(
+        [&] {
+            const std::string error = pulse_error(*rig.driver);
+            return ra_turns ? error.starts_with("PulseGuide on axis 0 did not start and its axis took no stop")
+                            : error.find("; PulseGuide could not restore the RA drive rate") != std::string::npos;
+        },
+        5s);
     INFO(pulse_error(*rig.driver));
+    REQUIRE(told);
     CHECK(rig.driver->get_slewing() == ra_turns);
     CHECK(rig.mount.axis_running(1) == ra_turns);
     if (ra_turns) {
-        CHECK(pulse_error(*rig.driver).starts_with("PulseGuide on axis 0 did not start and its axis took no stop"));
         CHECK(rig.until([&] { return !rig.mount.axis_running(1); }, 10s));
         CHECK(rig.until([&] { return rig.idle(); }, 5s));
         CHECK_FALSE(rig.driver->get_tracking());
-    } else {
-        CHECK(pulse_error(*rig.driver).find("; PulseGuide could not restore the RA drive rate") != std::string::npos);
     }
     rig.driver->set_connected(false);
 }
