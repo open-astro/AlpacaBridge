@@ -142,6 +142,9 @@ struct Rig {
         : mount(clock, options),
           driver(rainbow::create_rainbowastro_telescope(device_number, mount.connection_info(), telescope, clock)) {
         REQUIRE(mount.ok());
+        // The poll gives its turn at the link to a client command and goes on when that one ends. Without this, no step
+        // waits for it then, and the clock can pass util::kLinkStalenessBound before its frame is out.
+        clock.set_track_notified_waits(true);
         track_slots();
     }
 

@@ -278,7 +278,7 @@ function zwoPickerRig({ form, deviceNumber, devices }) {
     const names = ['normalizeDeviceType', 'extractDeviceConfig', 'extractDeviceType', 'extractVendor',
                    'createZwoCameraPicker'];
     const fns = new Function('scope', `with (scope) { ${names.map(wholeFunction).join('')} return { ${names} }; }`)(scope);
-    return { picker: fns.createZwoCameraPicker(), select, hint: elements['zwo-camera-picker-hint'], answer };
+    return { picker: fns.createZwoCameraPicker(), select, elements, hint: elements['zwo-camera-picker-hint'], answer };
 }
 
 test('the ZWO camera picker says it is listing until the listing lands, and an edit keeps its own camera', async () => {
@@ -298,4 +298,55 @@ test('the ZWO camera picker says it is listing until the listing lands, and an e
     assert.strictEqual(rig.select.value, 'sn:1a2b3c4d5e6f7081');
     assert.strictEqual(rig.select.options.find(o => o.value === 'sn:0f0e0d0c0b0a0908').disabled, true);
     assert.strictEqual(rig.hint.textContent, '');
+
+});
+
+test('editing a damaged ZWO serial clears manual selectors and refuses an automatic model match', async () => {
+    const rig = zwoPickerRig({ form: { editing: 'true' }, deviceNumber: '1', devices: [] });
+    rig.picker.ensureLoaded();
+    rig.answer({ ErrorNumber: 0, Value: [MM432] });
+    await new Promise(resolve => setImmediate(resolve));
+    const config = { cameraIndex: 7, cameraId: 3, serialNumber: [], cameraName: MM432.Name };
+    const { readCatalogFixture, formFields } = require('./catalog_form_fields.js');
+    const element = id => rig.elements[id] ??= { value: '', style: {}, defaultValue: '', dispatchEvent() {} };
+    const scope = {
+        ...format, ...require('../../web/catalog_schema.js'), document: { getElementById: element },
+        ensureCatalog: async () => readCatalogFixture(), readFormFields: () => formFields(html),
+        zwoCameraPicker: rig.picker, setFormValue(id, value) { element(id).value = value; },
+        showTab() {}, setEditMode() {}, updateDeviceTypeOptions() {}, updateVendorOptions() {},
+        showSecretStates() {}, updateFieldApplicability() {}, syncAddPage() {}, deviceName: () => 'Camera',
+        opticsMetersToMm: () => '', normalizeAlignmentMode: () => '',
+        ioptronFilterwheelSlotUI: {}, qhyFilterwheelSlotUI: {}, touptekFilterwheelSlotUI: {},
+        playerOneFilterwheelSlotUI: {}, wandererFilterwheelSlotUI: {}, zwoFilterwheelSlotUI: {},
+    };
+    const helpers = ['captureCameraEdit', 'cameraEditValues', 'normalizeDeviceType', 'fillAssignments', 'restoreMarkupDefault']
+        .map(wholeFunction).join('');
+    const load = new Function('scope', 'with(scope) { let keepType, keepVendor; ' + helpers +
+        'async ' + wholeFunction('startEditDevice') + 'return startEditDevice; }')(scope);
+    const edit = Config => load({ DeviceType: 'Camera', DeviceNumber: 1, Vendor: 'zwo', Config });
+    await edit({ ...config, serialNumber: MM432.Serial });
+    assert.equal(rig.select.value, 'sn:' + MM432.Serial);
+    assert.equal(rig.picker.read().serialNumber, MM432.Serial);
+    for (const [id, value] of Object.entries({
+        'camera-index': 7, 'camera-id': 3, 'zwo-camera-serial': MM432.Serial,
+        'zwo-camera-name': MM432.Name, 'zwo-camera-loaded-index': 7, 'zwo-camera-loaded-id': 3
+    })) assert.equal(rig.elements[id].value, value, id);
+
+    element('iguider-device-path').value = '/dev/video7';
+    element('remotealpaca-camera-host').value = 'old.local';
+    element('ioptron-camera-serial').value = 'previous-camera';
+    await edit(config);
+    assert.equal(element('ioptron-camera-serial').value, '');
+    assert.equal(element('iguider-device-path').value, '');
+    assert.equal(element('remotealpaca-camera-host').value, '');
+    for (const id of ['camera-index', 'camera-id', 'zwo-camera-serial', 'zwo-camera-name',
+        'zwo-camera-loaded-index', 'zwo-camera-loaded-id']) {
+        assert.equal(rig.elements[id].value, '', id);
+    }
+    const identity = new Function('document', 'formData', wholeFunction('zwoCameraIdentityFields') +
+        'return zwoCameraIdentityFields(formData);');
+    assert.deepEqual(identity({ getElementById: id => rig.elements[id] }, { get: () => '7' }), {});
+    assert.equal(rig.picker.read(), null);
+    rig.select.value = 'sn:' + MM432.Serial;
+    assert.equal(rig.picker.read().serialNumber, MM432.Serial);
 });

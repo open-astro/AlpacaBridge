@@ -376,6 +376,18 @@ TEST_CASE("Gemini Flat Panel Slots - a cover body that fails reports Error until
     CHECK(driver->get_cover_state() == CoverState::Closed);
 }
 
+TEST_CASE("Gemini Flat Panel Slots - a reconnect clears a failed cover move", "[gemini][flatpanel][unit][fake]") {
+    FakeGeminiFlatPanel panel;
+    panel.set_reply_override(">O#", "*?#");  // the firmware refuses the open
+    auto driver = connect_slot_pro(panel);
+    driver->open_cover();
+    REQUIRE(slot_wait_until([&] { return driver->get_cover_state() == CoverState::Error; }, milliseconds(3000)));
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(driver->get_cover_state() != CoverState::Error);
+    CHECK_FALSE(driver->get_cover_moving());
+}
+
 // A cover command whose reply never arrives is not a failed move: the cover may have travelled (issue #2181).
 struct ShortCoverTimeout {
     ShortCoverTimeout() {
@@ -538,6 +550,11 @@ TEST_CASE("Gemini Flat Panel Slots - a calibrator body that fails reports Error 
         REQUIRE(driver->get_connected());
         // The fake applies the light side effect even when its acknowledgement overflows.
         CHECK(driver->get_calibrator_state() == CalibratorState::Ready);
+    }
+    SECTION("after a disconnect the kept failure is NotConnected") {
+        driver->set_connected(false);
+        require_alpaca_error([&] { (void)driver->get_calibrator_state(); }, alpacacore::AlpacaError::NotConnected);
+        require_alpaca_error([&] { (void)driver->get_calibrator_changing(); }, alpacacore::AlpacaError::NotConnected);
     }
 }
 
@@ -1061,6 +1078,27 @@ TEST_CASE("Gemini flat panel wrapper - a late unplug handler leaves the session 
     CHECK(wrapper.get_brightness() == 0);
 }
 
+TEST_CASE("Gemini flat panel wrapper - a late unplug handler reports a loss that a command already reported only once",
+          "[gemini][flatpanel][unit][fake][link-lost]") {
+    std::atomic<int> reports{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("Flat panel link lost on ") != std::string_view::npos)
+                                               ++reports;
+                                       });
+    FakeGeminiFlatPanel panel;
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    (void)wrapper.connect(panel_config(panel.slave_path(), gemini::FlatPanelModel::Pro));
+    panel.unplug();
+    REQUIRE(alpacacore::test::hold_in_link_loss_gap([&] { (void)wrapper.link_alive(); },
+                                                    [&] {
+                                                        require_alpaca_error([&] { (void)wrapper.get_brightness(); },
+                                                                             alpacacore::AlpacaError::NotConnected);
+                                                        CHECK(reports.load() == 1);
+                                                    }));
+    CHECK(reports.load() == 1);
+}
+
 // #3922: Falsified by: gemini_flatpanel_driver.cpp GeminiFlatPanelV2Driver::teardown_locked() keeping the calibrator
 // state, so a reconnect whose state read fails serves the last session's.
 TEST_CASE("Gemini Flat Panel Slots - a reconnect whose state read fails does not serve the last session's calibrator",
@@ -1166,6 +1204,7 @@ TEST_CASE("Gemini Flat Panel Slots - OpenCover lets a cover read already claimed
 // raises DriverException "cover move failed: Gemini flat panel not connected".
 TEST_CASE("Gemini Flat Panel Slots - a cover command that a Disconnect overtakes is not a failed move",
           "[gemini][flatpanel][unit][fake]") {
+    const bool open = GENERATE(true, false);
     FakeGeminiFlatPanel panel;
     auto driver = connect_slot_pro(panel);
     auto& seams = gemini::flatpanel_motorized_seams_for_testing(*driver);
@@ -1181,12 +1220,12 @@ TEST_CASE("Gemini Flat Panel Slots - a cover command that a Disconnect overtakes
     std::atomic<bool> overtaken{false};
     seams.cover_read_started.set([&] {
         if (overtaken.exchange(true)) return;
-        driver->open_cover();
+        open ? driver->open_cover() : driver->close_cover();
         CHECK(body_ended.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready);
     });
     require_alpaca_error([&] { (void)driver->get_cover_moving(); }, alpacacore::AlpacaError::NotConnected);
     CHECK(overtaken.load());
-    CHECK(panel.count(">O#") == 0);
+    CHECK(panel.count(open ? ">O#" : ">C#") == 0);
 
     seams.cover_checked.set({});
     driver->set_connected(true);

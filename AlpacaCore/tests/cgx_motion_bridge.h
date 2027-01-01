@@ -27,8 +27,8 @@
 //     target of the GOTO in flight, else where it stands. 0x13 slew done: busy until the model lands.
 //   - 0x0b home start: both axes go to the home pose; 0x12 home done reads searching at least once after each start
 //     (a real search reads searching from its start, #2640), then until the model lands.
-//   - 0x06 / 0x07 rate on RA: a non-zero rate is tracking on (the sky position holds, the RA count advances), zero is
-//     off; on Dec it is acknowledged and moves nothing. 0x24 / 0x25 move at fixed rate 1-9 (the hand control's rates,
+//   - 0x06 / 0x07 variable rate: two bytes of quarter arcsec/s, or a named RA tracking rate. A zero rate stops
+//     its axis. 0x24 / 0x25 move at fixed rate 1-9 (the hand control's rates,
 //     positive raising the count) runs the axis until its stop and ends RA tracking; rate 0 stops it, a GOTO or home in
 //     flight included, and leaves RA tracking on (#3908, rig 2026-12-28).
 //   - 0x26 guide: the axis moves at the signed percentage of the sidereal rate (positive raising the count) for the
@@ -36,7 +36,7 @@
 //
 // KNOWN PARITY GAPS: no acceleration, no settle and no seam (a GOTO takes the shorter way); both axes start and land
 // together, each per-axis status reads the model's one slew; a tracking rate is on or off at the sidereal rate,
-// whatever rate the command asked for, and Dec rates move nothing; a GOTO leaves tracking as it was; a home
+// whatever named rate the command asked for; a GOTO leaves tracking as it was; a home
 // search is a GOTO to the home pose with no switch; southern encoder
 // directions are the geometry's polar mirror, as the driver assumes. None of these is measured on a controller.
 
@@ -118,9 +118,12 @@ public:
             case 0x06:
             case 0x07: {
                 if (payload.size() != 2 && payload.size() != 3) return no_reply();
-                bool moving = false;
-                for (const std::uint8_t byte : payload) moving = moving || byte != 0;
-                if (axis == kRa) model_.set_tracking(moving);
+                // The named RA rates (sidereal, solar, lunar) lie above the fastest 4 deg/s jog.
+                const bool tracking = axis == kRa && payload[0] == 0xff && payload[1] >= 0xfd;
+                if (axis == kRa) model_.set_tracking(tracking);
+                const int units = tracking ? 0 : (payload[0] << 8) | payload[1];
+                const double counts_rate = (command == 0x06 ? units : -units) / (4.0 * 3600.0);
+                model_.move_axis(axis == kRa ? Axis::Ra : Axis::Dec, sky_rate(axis, counts_rate));
                 return reply({});
             }
             case 0x24:

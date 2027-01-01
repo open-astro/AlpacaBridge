@@ -189,9 +189,9 @@ std::vector<PlayerOneCameraInfo> PlayerOneSDKWrapper::enumerate_cameras() {
     for (int i = 0; i < count; ++i) {
         POACameraProperties p{};
         POAErrors err = POAGetCameraProperties(i, &p);
-        if (err != POA_OK) {
-            continue;
-        }
+        // A partial listing can shift indices or hide a duplicate serial, even
+        // if only the final slot failed. No identity is safe until the next scan.
+        if (err != POA_OK) throw_on_error(err, ("POAGetCameraProperties at slot " + std::to_string(i)).c_str());
         result.push_back(props_to_info(i, p));
     }
     return result;

@@ -37,14 +37,25 @@ namespace alpacacore::catalog {
 // negative or oversized value is refused at save time instead of wrapping in
 // the factory's static_cast<int>; the driver still refuses an index past the
 // enumerated cameras at connect.
-inline const Field<std::int64_t> kSvbonyCameraIndex{.key = "cameraIndex",
-                                                    .default_value = 0,
-                                                    .role = Role::EnumerationIndex,
-                                                    .min = 0,
-                                                    .max = std::numeric_limits<int>::max()};
+inline const Field<std::int64_t> kSvbonyCameraIndex{
+    .key = "cameraIndex",
+    .default_value = 0,
+    .role = Role::EnumerationIndex,
+    .min = 0,
+    .max = std::numeric_limits<int>::max(),
+    .repair_saved = [](DeviceConfig& c) { c.set("cameraIndex", std::int64_t{-1}); }};
+
+// A damaged serial must not silently select by index. Leave the entry editable.
+inline const Field<std::string> kSvbonySerial{
+    .key = "serialNumber", .default_value = "", .repair_saved = [](DeviceConfig& c) {
+        c.erase("serialNumber");
+        kSvbonyCameraIndex.repair_saved(c);
+    }};
+inline const Field<std::string> kSvbonyName{
+    .key = "cameraName", .default_value = "", .repair_saved = [](DeviceConfig& c) { c.erase("cameraName"); }};
 
 inline const std::vector<FieldRef>& svbony_camera_fields() {
-    static const std::vector<FieldRef> fields{kSvbonyCameraIndex.ref()};
+    static const std::vector<FieldRef> fields{kSvbonyCameraIndex.ref(), kSvbonySerial.ref(), kSvbonyName.ref()};
     return fields;
 }
 

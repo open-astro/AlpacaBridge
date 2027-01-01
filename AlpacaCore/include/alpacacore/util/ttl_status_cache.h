@@ -109,10 +109,7 @@ public:
                 ALPACA_LOG_WARN(log_component_, label_ + " status read failed: " + e.what() + " (" +
                                                     std::to_string(health_.consecutive_failures()) + " consecutive)");
             }
-            if (health_.faulted()) {
-                throw AlpacaException(label_ + " communications compromised: " + health_.fault(),
-                                      AlpacaError::DriverException);
-            }
+            throw_if_faulted();
             throw;
         }
     }
@@ -123,6 +120,13 @@ public:
     std::string fault() const {
         std::lock_guard<std::mutex> lock(fault_mutex_);
         return fault_;
+    }
+
+    /// Drivers call this before a write or move, never before a stop (decision 0009 rule 1).
+    void throw_if_faulted() const {
+        if (const auto reason = fault(); !reason.empty()) {
+            throw AlpacaException(label_ + " communications compromised: " + reason, AlpacaError::DriverException);
+        }
     }
 
     /// True once the latched fault has stood, with no good refill, for at least `bound` on the cache's clock
@@ -144,8 +148,7 @@ public:
     }
 
     /// After a write that changes device state: the next read goes to the device.
-    /// Writes do not check the latch here: an SDK-backed driver's own call fails if
-    /// the device is gone.
+    /// This drops only the frame. The driver checks the latch before sending the command.
     void invalidate() {
         std::lock_guard<std::mutex> lock(mutex_);
         status_.reset();

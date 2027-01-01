@@ -82,9 +82,15 @@ DeviceConfig normalize_fields(std::span<const FieldRef> fields, const DeviceConf
             if (f.required) messages.push_back(name + " is required");
             continue;  // Persisted: stays absent
         }
+        const auto discard_invalid = [&] {
+            if (f.repair_saved)
+                f.repair_saved(out);
+            else
+                out.erase(f.key);
+        };
         if (!matches_kind(f.kind, *v)) {
             messages.push_back(name + " has the wrong type");
-            out.erase(f.key);
+            discard_invalid();
             continue;
         }
         if (f.kind == FieldRef::Kind::String && !f.allowed_values.empty()) {
@@ -114,7 +120,7 @@ DeviceConfig normalize_fields(std::span<const FieldRef> fields, const DeviceConf
                 message += " is ";
                 message += range;
                 messages.push_back(std::move(message));
-                out.erase(f.key);  // Persisted: dropped to unset
+                discard_invalid();
             }
         } else if (f.kind == FieldRef::Kind::String && (f.role == Role::Host || f.role == Role::PortPath)) {
             // open-astro#2292 (ADR 0007 rule 4): a host name or device path has a byte bound.
@@ -175,15 +181,6 @@ std::vector<DeviceKey> creatable_keys(const Factories& factories, std::vector<De
         if (f.create || f.bind) keys.push_back(f.key);
     }
     return keys;
-}
-
-// The vendors with a callable lister, in registration order. By value as creatable_keys() is.
-template <typename Listers>
-std::vector<std::string> vendors_with_lister(const Listers& listers, std::vector<std::string> vendors = {}) {
-    for (const auto& entry : listers) {
-        if (entry.second) vendors.push_back(entry.first);
-    }
-    return vendors;
 }
 
 std::string describe_key(const DeviceKey& k) { return "'" + k.vendor + "' " + device_type_to_string(k.type); }
@@ -349,24 +346,23 @@ std::optional<std::vector<util::ThermalCameraCandidate>> DeviceCatalog::list_the
     return std::nullopt;
 }
 
-void DeviceCatalog::add_camera_lister(std::string vendor, CameraLister lister) {
+void DeviceCatalog::add_camera_lister(std::string vendor, CameraLister lister, CameraListingPolicy policy) {
     for (auto& entry : camera_listers_) {
-        if (entry.first == vendor) {
-            entry.second = std::move(lister);
+        if (entry.vendor == vendor) {
+            entry.list = std::move(lister);
+            entry.policy = std::move(policy);
             return;
         }
     }
-    camera_listers_.emplace_back(std::move(vendor), std::move(lister));
+    camera_listers_.push_back({std::move(vendor), std::move(lister), std::move(policy)});
 }
 
 std::optional<std::vector<AttachedCamera>> DeviceCatalog::list_cameras(std::string_view vendor) const {
     for (const auto& entry : camera_listers_) {
-        if (entry.first == vendor && entry.second) return entry.second();
+        if (entry.vendor == vendor && entry.list) return entry.list();
     }
     return std::nullopt;
 }
-
-std::vector<std::string> DeviceCatalog::camera_lister_vendors() const { return vendors_with_lister(camera_listers_); }
 
 void DeviceCatalog::add_usb_serial_identity(UsbSerialIdentity identity) {
     usb_serial_identities_.push_back(std::move(identity));

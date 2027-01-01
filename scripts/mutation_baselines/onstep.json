@@ -7477,5 +7477,1485 @@
     "line": "auto ports = scan_for_testing ? scan_for_testing() : enumerate_onstep_ports();",
     "classification": "skipped-gap",
     "reason": "Forcing the seam test true calls an empty std::function only when no test installed a scan. Every auto-detect test installs one; the production branch would scan the host's real serial ports and could probe attached hardware."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_focuser_driver.cpp",
+    "at": 326,
+    "mutator": "cxx_assign_const",
+    "line": "frame.commanded = true;",
+    "classification": "skipped-gap",
+    "reason": "commanded marks a frame older than the command. It differs only for a second Move before the next poll whose target is the position the frame still holds.",
+    "identity": [
+      2,
+      29,
+      0,
+      30,
+      "= 0;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp",
+    "at": 477,
+    "mutator": "cxx_remove_void_call",
+    "line": "link_registry_cv().notify_all();",
+    "classification": "skipped-gap",
+    "reason": "A waiting opener also wakes on its own every 50 ms (kCancelCheck). Only the time of a second connect to the same port changes.",
+    "identity": [
+      1,
+      9,
+      0,
+      40,
+      "(void)(link_registry_cv())"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp",
+    "at": 487,
+    "mutator": "cxx_assign_const",
+    "line": "for (bool waited = false; cancel == nullptr || !cancel->load(); waited = true) {",
+    "classification": "skipped-gap",
+    "reason": "waited and cancel decide when a waiting opener runs a test hook and when it sees a cancel. Its owner checks the cancel again after the wait."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp",
+    "at": 487,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "for (bool waited = false; cancel == nullptr || !cancel->load(); waited = true) {",
+    "classification": "skipped-gap",
+    "reason": "waited and cancel decide when a waiting opener runs a test hook and when it sees a cancel. Its owner checks the cancel again after the wait."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp",
+    "at": 514,
+    "mutator": "cxx_remove_void_call",
+    "line": "link_registry_cv().notify_all();",
+    "classification": "skipped-gap",
+    "reason": "A waiting opener also wakes on its own every 50 ms (kCancelCheck). Only the time of a second connect to the same port changes.",
+    "identity": [
+      2,
+      9,
+      0,
+      40,
+      "(void)(link_registry_cv())"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp",
+    "at": 1425,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (reply.empty() || (reply[0] != '1' && reply[0] != '0')) {",
+    "classification": "equivalent",
+    "reason": "An empty reply then reads the terminating zero of the string, which is neither 1 nor 0, so the result is the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp",
+    "at": 1689,
+    "mutator": "cxx_assign_const",
+    "line": "errno = err;  // as a failed write leaves it, for fail_write_locked()",
+    "classification": "equivalent",
+    "reason": "Test hook only: the value the hook asked for. No production write goes through this line."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp",
+    "at": 420,
+    "mutator": "cxx_gt_to_ge",
+    "line": "f.moving = f.moving || f.commanded || std::fabs(f.angle - to) > kSameAngleDegrees;",
+    "classification": "equivalent",
+    "reason": "It differs only when the distance equals the tolerance to the last bit."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp",
+    "at": 421,
+    "mutator": "cxx_assign_const",
+    "line": "f.commanded = true;",
+    "classification": "skipped-gap",
+    "reason": "commanded marks a frame older than the command. It differs only for a second Move before the next poll whose target is the position the frame still holds."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 277,
+    "mutator": "cxx_init_const",
+    "line": "unsigned major = 0;",
+    "classification": "equivalent",
+    "reason": "from_chars() writes the value or reports an error, and the error returns first."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 278,
+    "mutator": "cxx_init_const",
+    "line": "unsigned minor = 0;",
+    "classification": "equivalent",
+    "reason": "from_chars() writes the value or reports an error, and the error returns first."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 280,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (major_error != std::errc{} || dot - begin > 4 || dot == end || *dot != '.') return false;",
+    "classification": "skipped-gap",
+    "reason": "It differs only for a version part of exactly four digits. OnStepX uses two."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 282,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (minor_error != std::errc{} || suffix - (dot + 1) > 4) return false;",
+    "classification": "skipped-gap",
+    "reason": "It differs only for a version part of exactly four digits. OnStepX uses two."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 338,
+    "mutator": "cxx_mul_to_div",
+    "line": "const double ra_arcsec = std::fabs(util::shortest_ra_delta_hours(ra_hours, model.ra_hours)) * kRaAxisArcsecPerHour;",
+    "classification": "skipped-gap",
+    "reason": "The RA side of the guard. Polls with a Dec miss or a large RA miss are covered; an RA miss just over the guard is not."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 338,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const double ra_arcsec = std::fabs(util::shortest_ra_delta_hours(ra_hours, model.ra_hours)) * kRaAxisArcsecPerHour;",
+    "classification": "skipped-gap",
+    "reason": "The RA side of the guard. Polls with a Dec miss or a large RA miss are covered; an RA miss just over the guard is not."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 340,
+    "mutator": "cxx_gt_to_ge",
+    "line": "return ra_arcsec > kOffsetModelGuardArcsec || dec_arcsec > kOffsetModelGuardArcsec;",
+    "classification": "equivalent",
+    "reason": "It differs only when the miss equals the guard to the last bit.",
+    "identity": [
+      1,
+      22,
+      0,
+      23,
+      ">="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 340,
+    "mutator": "cxx_gt_to_ge",
+    "line": "return ra_arcsec > kOffsetModelGuardArcsec || dec_arcsec > kOffsetModelGuardArcsec;",
+    "classification": "equivalent",
+    "reason": "It differs only when the miss equals the guard to the last bit.",
+    "identity": [
+      1,
+      62,
+      0,
+      63,
+      ">="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 1020,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool lost = connected && connected_ && !protocol.link_alive();",
+    "classification": "skipped-gap",
+    "reason": "connected_ read as true matters only for a first connect whose wrapper is not alive yet. The bodies it then ends are not running."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 1110,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      1,
+      13,
+      0,
+      39,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 1589,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      2,
+      9,
+      0,
+      35,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 1597,
+    "mutator": "cxx_assign_const",
+    "line": "goto_first_stop_code_ = 0;  // with the target (#4112)",
+    "classification": "equivalent",
+    "reason": "The first stop code is read only together with goto_target_, which is cleared with it, and the next GOTO sets it to 0 again. The value left here is not read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 1682,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (is_link_lost(ex)) {",
+    "classification": "skipped-gap",
+    "reason": "A lost link is then reported by the next exchange instead of here. The client gets NotConnected from that one, with other text or one call later.",
+    "identity": [
+      1,
+      17,
+      0,
+      33,
+      "((void)(ex), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 1698,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (const auto code = refusal_code_locked(who)) {",
+    "classification": "skipped-gap",
+    "reason": "The optional is always set on this path. Forced true changes nothing, and with it empty the read would be undefined."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 1955,
+    "mutator": "cxx_gt_to_ge",
+    "line": "return settle_.active(clock_.now()) || (settle_.seconds() > 0 && goto_unlanded_locked());",
+    "classification": "skipped-gap",
+    "reason": "With no settle time Slewing then stays true until the tick that lands the GOTO: one poll period at most."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 1955,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return settle_.active(clock_.now()) || (settle_.seconds() > 0 && goto_unlanded_locked());",
+    "classification": "skipped-gap",
+    "reason": "With no settle time Slewing then stays true until the tick that lands the GOTO: one poll period at most.",
+    "identity": [
+      1,
+      49,
+      0,
+      66,
+      "((void)(settle_), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 1967,
+    "mutator": "cxx_assign_const",
+    "line": "goto_first_stop_code_ = 0;",
+    "classification": "equivalent",
+    "reason": "The first stop code is read only together with goto_target_, which is cleared with it, and the next GOTO sets it to 0 again. The value left here is not read.",
+    "identity": [
+      1,
+      35,
+      0,
+      36,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2196,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      3,
+      9,
+      0,
+      35,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2249,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (park_home_request_ || get_slewing_locked() || settling_locked()) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only in the time between the stop in front of a Park and the Park command, when nothing else reads as moving."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2338,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (goto_target_ && goto_seen_slewing_) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when goto_seen_slewing_ outlives the target: an ended GOTO between two polls. The next check refuses the Sync for the same reason."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2343,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      4,
+      9,
+      0,
+      35,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2381,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      5,
+      9,
+      0,
+      35,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2398,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (code && *code != kCeNotParked && !(*code < 0 && !frame_status_locked().is_parked)) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only for code 0 on a refused Unpark, and refusal_code_locked() returns no code for 0."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2535,
+    "mutator": "cxx_init_const",
+    "line": "bool jogging = false;",
+    "classification": "skipped-gap",
+    "reason": "With no jog the fault text of the poll is then logged and a stop is owed on a Disconnect during a link fault. It adds a stop and removes none."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2536,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "for (int axis = 0; axis < 2 && error.empty(); ++axis) {",
+    "classification": "skipped-gap",
+    "reason": "After a failed stop of the RA axis the Dec stop is then tried too. It adds a stop and removes none."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2539,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (move_axis_cap_.stop_begun(axis)) owe_stop_locked();",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the case for a Disconnect after a MoveAxis cap stop that the mount ignored"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2545,
+    "mutator": "cxx_remove_void_call",
+    "line": "owe_stop_locked();",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails two existing cases (a MoveAxis whose stops the Disconnect could not send, and a Disconnect during a link fault)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2702,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "(home_moves_one_axis_ == false && !status.is_slewing && status.is_homing);",
+    "classification": "skipped-gap",
+    "reason": "It differs only on a mount that homes on switches before the home sensor setting was read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2764,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      6,
+      17,
+      0,
+      43,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 2771,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      7,
+      17,
+      0,
+      43,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 3306,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      8,
+      9,
+      0,
+      35,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 3499,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      9,
+      9,
+      0,
+      35,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 3691,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool both = !motion && !bound_error_.empty();",
+    "classification": "skipped-gap",
+    "reason": "Slewing then joins an empty second failure to its text. Only the trailing \"; \" changes.",
+    "identity": [
+      1,
+      32,
+      0,
+      38,
+      "((void)(motion), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 3691,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool both = !motion && !bound_error_.empty();",
+    "classification": "skipped-gap",
+    "reason": "Slewing then joins an empty second failure to its text. Only the trailing \"; \" changes.",
+    "identity": [
+      1,
+      43,
+      0,
+      63,
+      "((void)(bound_error_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 3832,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (onstepx_ && goto_target_ && (goto_seen_slewing_ || status.is_slewing) && goto_first_stop_code_ == 0 &&",
+    "classification": "skipped-gap",
+    "reason": "A stop code is then also kept with no GOTO target. The next GOTO clears it before it is judged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4104,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++session_;",
+    "classification": "equivalent",
+    "reason": "The counter is only compared for a change."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4106,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      10,
+      9,
+      0,
+      35,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4110,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "stop_budget_ms_ = std::chrono::milliseconds(util::kStopVerifyBudget).count();",
+    "classification": "skipped-gap",
+    "reason": "The start value of the stop check time limit, replaced when the connect reads the slew rate. The cases that measure the check run with that read.",
+    "identity": [
+      1,
+      27,
+      0,
+      85,
+      "((void)(std::chrono::milliseconds(util::kStopVerifyBudget)), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4110,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "stop_budget_ms_ = std::chrono::milliseconds(util::kStopVerifyBudget).count();",
+    "classification": "skipped-gap",
+    "reason": "The start value of the stop check time limit, replaced when the connect reads the slew rate. The cases that measure the check run with that read.",
+    "identity": [
+      1,
+      27,
+      0,
+      85,
+      "((void)(std::chrono::milliseconds(util::kStopVerifyBudget)), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4119,
+    "mutator": "cxx_assign_const",
+    "line": "rate_offsets_settable_ = false;",
+    "classification": "skipped-gap",
+    "reason": "The next connect sets this again before anything reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4120,
+    "mutator": "cxx_assign_const",
+    "line": "home_rezeroed_on_stop_ = false;",
+    "classification": "skipped-gap",
+    "reason": "The next connect sets this again before anything reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4121,
+    "mutator": "cxx_assign_const",
+    "line": "home_position_untrusted_ = false;",
+    "classification": "skipped-gap",
+    "reason": "The next connect sets this again before anything reads it.",
+    "identity": [
+      2,
+      34,
+      0,
+      35,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4132,
+    "mutator": "cxx_remove_void_call",
+    "line": "settle_.clear();",
+    "classification": "skipped-gap",
+    "reason": "The settle time then outlives the session. The next connect clears it in begin_motion_command_locked().",
+    "identity": [
+      2,
+      9,
+      0,
+      24,
+      "(void)(settle_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4155,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (lost_at) {",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4159,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "std::snprintf(seconds, sizeof(seconds), \"%.1f\", std::chrono::duration<double>(outage).count());",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes.",
+    "identity": [
+      1,
+      13,
+      0,
+      107,
+      "((void)(seconds), (void)(sizeof(seconds)), (void)(\"%.1f\"), (void)(std::chrono::duration<double>(outage).count()), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4159,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "std::snprintf(seconds, sizeof(seconds), \"%.1f\", std::chrono::duration<double>(outage).count());",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes.",
+    "identity": [
+      1,
+      61,
+      0,
+      106,
+      "((void)(std::chrono::duration<double>(outage)), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4159,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "std::snprintf(seconds, sizeof(seconds), \"%.1f\", std::chrono::duration<double>(outage).count());",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes.",
+    "identity": [
+      1,
+      13,
+      0,
+      107,
+      "((void)(seconds), (void)(sizeof(seconds)), (void)(\"%.1f\"), (void)(std::chrono::duration<double>(outage).count()), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4159,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "std::snprintf(seconds, sizeof(seconds), \"%.1f\", std::chrono::duration<double>(outage).count());",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes.",
+    "identity": [
+      1,
+      61,
+      0,
+      106,
+      "((void)(std::chrono::duration<double>(outage)), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4243,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (moving_or_parking(status) || driver.goto_unlanded_locked() || driver.tracking_before_slew_ ||",
+    "classification": "skipped-gap",
+    "reason": "It differs only in the poll period between the end of a GOTO and its landing, for an untracked mount: the pulse is then refused for its tracking."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4462,
+    "mutator": "cxx_remove_void_call",
+    "line": "offset_model_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The anchor of the old session is then dropped by its age or by the first frame of the new one."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4699,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (correction && watched_motion_) {",
+    "classification": "equivalent",
+    "reason": "The optional is always set on this path. Forced true changes nothing, and with it empty the read would be undefined."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4699,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (correction && watched_motion_) {",
+    "classification": "skipped-gap",
+    "reason": "The corrected GOTO is then watched as a tracked one. Its landing check uses goto_fixed_hour_angle_, which is set separately."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4700,
+    "mutator": "cxx_assign_const",
+    "line": "watched_motion_->fixed_hour_angle = true;",
+    "classification": "skipped-gap",
+    "reason": "The corrected GOTO is then watched as a tracked one. Its landing check uses goto_fixed_hour_angle_, which is set separately."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4702,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (slew_claim_) {              // every caller holds one (a GOTO's claim, or the correction's own)",
+    "classification": "equivalent",
+    "reason": "The optional is always set on this path. Forced true changes nothing, and with it empty the read would be undefined."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4702,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (slew_claim_) {              // every caller holds one (a GOTO's claim, or the correction's own)",
+    "classification": "skipped-gap",
+    "reason": "The claim of the correction is then ended by an earlier or a later status. It differs only when a Park or another GOTO comes in during the correction."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4703,
+    "mutator": "cxx_assign_const",
+    "line": "slew_claim_->taken = true;  // #2522: held until a status shows the GOTO ended",
+    "classification": "skipped-gap",
+    "reason": "The claim of the correction is then ended by an earlier or a later status. It differs only when a Park or another GOTO comes in during the correction."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4883,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (is_link_lost(ex)) {",
+    "classification": "skipped-gap",
+    "reason": "A lost link is then reported by the next exchange instead of here. The client gets NotConnected from that one, with other text or one call later.",
+    "identity": [
+      10,
+      17,
+      0,
+      33,
+      "((void)(ex), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4899,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (read_ok && alt_miss <= kAltAzCorrectionSkipArcsec && az_miss <= kAltAzCorrectionSkipArcsec) {",
+    "classification": "equivalent",
+    "reason": "It differs only when the miss equals the limit to the last bit.",
+    "identity": [
+      1,
+      33,
+      0,
+      35,
+      "<"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4899,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (read_ok && alt_miss <= kAltAzCorrectionSkipArcsec && az_miss <= kAltAzCorrectionSkipArcsec) {",
+    "classification": "equivalent",
+    "reason": "It differs only when the miss equals the limit to the last bit.",
+    "identity": [
+      1,
+      74,
+      0,
+      76,
+      "<"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4900,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "std::snprintf(text, sizeof(text),",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4900,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "std::snprintf(text, sizeof(text),",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4907,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "std::snprintf(text, sizeof(text), \"%.0f arcsec\", std::hypot(alt_miss, az_miss));",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes.",
+    "identity": [
+      1,
+      58,
+      0,
+      87,
+      "((void)(alt_miss), (void)(az_miss), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4907,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "std::snprintf(text, sizeof(text), \"%.0f arcsec\", std::hypot(alt_miss, az_miss));",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes.",
+    "identity": [
+      1,
+      58,
+      0,
+      87,
+      "((void)(alt_miss), (void)(az_miss), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4909,
+    "mutator": "cxx_init_const",
+    "line": "double ra = 0.0;",
+    "classification": "equivalent",
+    "reason": "alt_az_to_ra_dec_locked() writes both before they are read.",
+    "identity": [
+      4,
+      21,
+      0,
+      24,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4910,
+    "mutator": "cxx_init_const",
+    "line": "double dec = 0.0;",
+    "classification": "equivalent",
+    "reason": "alt_az_to_ra_dec_locked() writes both before they are read.",
+    "identity": [
+      4,
+      22,
+      0,
+      25,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4915,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!slew_claim_) {",
+    "classification": "skipped-gap",
+    "reason": "The claim of the correction is then ended by an earlier or a later status. It differs only when a Park or another GOTO comes in during the correction."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4918,
+    "mutator": "cxx_assign_const",
+    "line": "slew_claim_->taken = false;",
+    "classification": "skipped-gap",
+    "reason": "The claim of the correction is then ended by an earlier or a later status. It differs only when a Park or another GOTO comes in during the correction."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4929,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (is_link_lost(ex)) {",
+    "classification": "skipped-gap",
+    "reason": "A lost link is then reported by the next exchange instead of here. The client gets NotConnected from that one, with other text or one call later.",
+    "identity": [
+      11,
+      17,
+      0,
+      33,
+      "((void)(ex), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4935,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "alpaca->error_code() == AlpacaError::InvalidWhileParked);",
+    "classification": "skipped-gap",
+    "reason": "Only the word refused or failed in the text of the kept error changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4935,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "alpaca->error_code() == AlpacaError::InvalidWhileParked);",
+    "classification": "skipped-gap",
+    "reason": "Only the word refused or failed in the text of the kept error changes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4944,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (watched_motion_) {",
+    "classification": "equivalent",
+    "reason": "The optional is always set on this path. Forced true changes nothing, and with it empty the read would be undefined.",
+    "identity": [
+      3,
+      13,
+      0,
+      28,
+      "((void)(watched_motion_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4958,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "bound_error_ = bound_error_.empty() ? text : bound_error_ + \"; \" + text;",
+    "classification": "skipped-gap",
+    "reason": "The text then starts with \"; \".",
+    "identity": [
+      1,
+      24,
+      0,
+      44,
+      "((void)(bound_error_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4968,
+    "mutator": "cxx_init_const",
+    "line": "bool correction_started = false;",
+    "classification": "skipped-gap",
+    "reason": "The callee sets the flag only when it sent a correction. A wrong start value makes Slewing read true until the next poll.",
+    "identity": [
+      1,
+      35,
+      0,
+      40,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4973,
+    "mutator": "cxx_assign_const",
+    "line": "write_status_locked([](MountStatus& status) { status.is_slewing = true; });  // decision 0010",
+    "classification": "skipped-gap",
+    "reason": "Slewing then follows the GOTO state the correction has just set, so the frame flag is not needed until the next poll."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4973,
+    "mutator": "cxx_remove_void_call",
+    "line": "write_status_locked([](MountStatus& status) { status.is_slewing = true; });  // decision 0010",
+    "classification": "skipped-gap",
+    "reason": "Slewing then follows the GOTO state the correction has just set, so the frame flag is not needed until the next poll."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4985,
+    "mutator": "cxx_remove_void_call",
+    "line": "check_connected();",
+    "classification": "equivalent",
+    "reason": "A disconnect also changes session_, and the check that follows throws the same NotConnected.",
+    "identity": [
+      40,
+      9,
+      0,
+      26,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5033,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "bool shows_other_home_locked(const MountStatus& status) const { return status.is_homing && !park_home_request_; }",
+    "classification": "skipped-gap",
+    "reason": "The home of this driver is then taken for that of someone else. FindHome has already cleared everything this would clear."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5045,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (goto_target_ || goto_deadline_ || goto_unlanded_locked() || alt_az_correction_) {",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes.",
+    "identity": [
+      1,
+      13,
+      0,
+      25,
+      "((void)(goto_target_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5045,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (goto_target_ || goto_deadline_ || goto_unlanded_locked() || alt_az_correction_) {",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes.",
+    "identity": [
+      1,
+      29,
+      0,
+      43,
+      "((void)(goto_deadline_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5045,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (goto_target_ || goto_deadline_ || goto_unlanded_locked() || alt_az_correction_) {",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes.",
+    "identity": [
+      1,
+      47,
+      0,
+      69,
+      "false"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5045,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (goto_target_ || goto_deadline_ || goto_unlanded_locked() || alt_az_correction_) {",
+    "classification": "equivalent",
+    "reason": "Only the wording of a log line or of the number in it changes.",
+    "identity": [
+      1,
+      73,
+      0,
+      91,
+      "((void)(alt_az_correction_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5050,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      11,
+      9,
+      0,
+      35,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5053,
+    "mutator": "cxx_assign_const",
+    "line": "goto_first_stop_code_ = 0;",
+    "classification": "equivalent",
+    "reason": "The first stop code is read only together with goto_target_, which is cleared with it, and the next GOTO sets it to 0 again. The value left here is not read.",
+    "identity": [
+      3,
+      31,
+      0,
+      32,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5054,
+    "mutator": "cxx_assign_const",
+    "line": "goto_running_ = false;",
+    "classification": "skipped-gap",
+    "reason": "Slewing follows the home flag of the mount here, and the end of the home clears goto_running_.",
+    "identity": [
+      2,
+      23,
+      0,
+      24,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5066,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "slew_hold_.active(clock_.now())) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a home of someone else starts inside the grace time of a synchronous GOTO."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5076,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool lands = goto_unlanded_locked() || settle_.active(clock_.now());",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a stop ends the GOTO while the synchronous slew waits, and only in whether a settle time follows.",
+    "identity": [
+      1,
+      32,
+      0,
+      54,
+      "true"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5076,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool lands = goto_unlanded_locked() || settle_.active(clock_.now());",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a stop ends the GOTO while the synchronous slew waits, and only in whether a settle time follows.",
+    "identity": [
+      1,
+      58,
+      0,
+      86,
+      "((void)(settle_), (void)(clock_.now()), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5076,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool lands = goto_unlanded_locked() || settle_.active(clock_.now());",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a stop ends the GOTO while the synchronous slew waits, and only in whether a settle time follows.",
+    "identity": [
+      1,
+      58,
+      0,
+      86,
+      "((void)(settle_), (void)(clock_.now()), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5173,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool moving = moving_or_parking(frame.status);",
+    "classification": "skipped-gap",
+    "reason": "altaz_owed makes the next poll read Alt/Az once more or once less. The slow poll reads it anyway, so only the age of Alt/Az after a motion differs."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5175,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (moving && !moving_or_parking(frame.status)) {",
+    "classification": "skipped-gap",
+    "reason": "altaz_owed makes the next poll read Alt/Az once more or once less. The slow poll reads it anyway, so only the age of Alt/Az after a motion differs."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5205,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (frame.status_known && moving_or_parking(frame.status) && !moving_or_parking(status)) {",
+    "classification": "skipped-gap",
+    "reason": "altaz_owed makes the next poll read Alt/Az once more or once less. The slow poll reads it anyway, so only the age of Alt/Az after a motion differs.",
+    "identity": [
+      1,
+      39,
+      0,
+      70,
+      "((void)(frame.status), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5205,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (frame.status_known && moving_or_parking(frame.status) && !moving_or_parking(status)) {",
+    "classification": "skipped-gap",
+    "reason": "altaz_owed makes the next poll read Alt/Az once more or once less. The slow poll reads it anyway, so only the age of Alt/Az after a motion differs.",
+    "identity": [
+      1,
+      75,
+      0,
+      100,
+      "((void)(status), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5316,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "pulse_hold_[0].active(now) || pulse_hold_[1].active(now)) {",
+    "classification": "skipped-gap",
+    "reason": "The offset model stops or re-anchors one poll later or earlier. The cases check the served position at whole poll steps, which the next measured frame corrects.",
+    "identity": [
+      1,
+      13,
+      0,
+      39,
+      "((void)(pulse_hold_[0]), (void)(now), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5333,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!reading || reading->stale || now - anchor->at >= kOffsetModelHold ||",
+    "classification": "skipped-gap",
+    "reason": "A live session holds a frame from its first poll, and served or checked state in front of this line refuses without one. The mutant would read an empty optional, so there is no defined result to compare."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5360,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!reading || reading->stale || !offset_model_allowed_locked(reading->value, now)) {",
+    "classification": "skipped-gap",
+    "reason": "The offset model stops or re-anchors one poll later or earlier. The cases check the served position at whole poll steps, which the next measured frame corrects."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5374,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (rate_offsets_set_locked() && reading && offset_model_allowed_locked(reading->value, now)) {",
+    "classification": "skipped-gap",
+    "reason": "The offset model stops or re-anchors one poll later or earlier. The cases check the served position at whole poll steps, which the next measured frame corrects.",
+    "identity": [
+      1,
+      13,
+      0,
+      38,
+      "true"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5374,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (rate_offsets_set_locked() && reading && offset_model_allowed_locked(reading->value, now)) {",
+    "classification": "skipped-gap",
+    "reason": "The offset model stops or re-anchors one poll later or earlier. The cases check the served position at whole poll steps, which the next measured frame corrects.",
+    "identity": [
+      1,
+      42,
+      0,
+      49,
+      "((void)(reading), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5377,
+    "mutator": "cxx_remove_void_call",
+    "line": "offset_model_.reanchor(now, std::nullopt);",
+    "classification": "skipped-gap",
+    "reason": "The offset model stops or re-anchors one poll later or earlier. The cases check the served position at whole poll steps, which the next measured frame corrects."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5398,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool after_pulses = !pulse_hold_[0].active(frame.sampled_at - kPulseGuideSettle) &&",
+    "classification": "skipped-gap",
+    "reason": "The offset model stops or re-anchors one poll later or earlier. The cases check the served position at whole poll steps, which the next measured frame corrects."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5400,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!rate_offsets_set_locked() || !after_pulses || !offset_model_allowed_locked(frame, clock_.now())) {",
+    "classification": "skipped-gap",
+    "reason": "The offset model stops or re-anchors one poll later or earlier. The cases check the served position at whole poll steps, which the next measured frame corrects.",
+    "identity": [
+      1,
+      14,
+      0,
+      39,
+      "true"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5400,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!rate_offsets_set_locked() || !after_pulses || !offset_model_allowed_locked(frame, clock_.now())) {",
+    "classification": "skipped-gap",
+    "reason": "The offset model stops or re-anchors one poll later or earlier. The cases check the served position at whole poll steps, which the next measured frame corrects.",
+    "identity": [
+      1,
+      61,
+      0,
+      109,
+      "((void)(frame), (void)(clock_.now()), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5401,
+    "mutator": "cxx_remove_void_call",
+    "line": "offset_model_.stop();",
+    "classification": "skipped-gap",
+    "reason": "The offset model stops or re-anchors one poll later or earlier. The cases check the served position at whole poll steps, which the next measured frame corrects."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5597,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "relink_stop_.note_poll(shows_motion(frame.status), {frame.ra_hours, frame.dec_degrees}, frame.sampled_at);",
+    "classification": "skipped-gap",
+    "reason": "The value goes to the record of an owed stop, which also needs two still positions. It differs only when the mount flag and the positions disagree."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5597,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "relink_stop_.note_poll(shows_motion(frame.status), {frame.ra_hours, frame.dec_degrees}, frame.sampled_at);",
+    "classification": "skipped-gap",
+    "reason": "The value goes to the record of an owed stop, which also needs two still positions. It differs only when the mount flag and the positions disagree."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5702,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (lands && !frame.status.is_slewing && bound_error_.empty() && !motion_error_ && !manual_axis_slewing_[0] &&",
+    "classification": "skipped-gap",
+    "reason": "It differs only in whether a settle time starts after a GOTO that failed or that another motion ran over. Slewing raises or follows that one first.",
+    "identity": [
+      1,
+      50,
+      0,
+      70,
+      "((void)(bound_error_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5702,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (lands && !frame.status.is_slewing && bound_error_.empty() && !motion_error_ && !manual_axis_slewing_[0] &&",
+    "classification": "skipped-gap",
+    "reason": "It differs only in whether a settle time starts after a GOTO that failed or that another motion ran over. Slewing raises or follows that one first.",
+    "identity": [
+      1,
+      75,
+      0,
+      88,
+      "((void)(motion_error_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5703,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "!manual_axis_slewing_[1] && !park_home_request_) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only in whether a settle time starts after a GOTO that failed or that another motion ran over. Slewing raises or follows that one first."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5713,
+    "mutator": "cxx_init_const",
+    "line": "bool correction_started = false;",
+    "classification": "skipped-gap",
+    "reason": "The callee sets the flag only when it sent a correction. A wrong start value makes Slewing read true until the next poll.",
+    "identity": [
+      2,
+      35,
+      0,
+      40,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5738,
+    "mutator": "cxx_assign_const",
+    "line": "goto_first_stop_code_ = 0;",
+    "classification": "equivalent",
+    "reason": "The first stop code is read only together with goto_target_, which is cleared with it, and the next GOTO sets it to 0 again. The value left here is not read.",
+    "identity": [
+      4,
+      39,
+      0,
+      40,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5770,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (end_goto_for_other_home_locked(frame.status) || !goto_target_ || !goto_seen_slewing_ ||",
+    "classification": "skipped-gap",
+    "reason": "A live session holds a frame from its first poll, and served or checked state in front of this line refuses without one. The mutant would read an empty optional, so there is no defined result to compare.",
+    "identity": [
+      1,
+      62,
+      0,
+      74,
+      "((void)(goto_target_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5900,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "relink_stop_.stop_owed() || seen_moving);  // #4029",
+    "classification": "skipped-gap",
+    "reason": "A resend then records no owed stop unless motion was seen. It differs only when the link is lost during the check of a stop at rest."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5910,
+    "mutator": "cxx_assign_const",
+    "line": "seen_moving = seen_moving || moving;",
+    "classification": "skipped-gap",
+    "reason": "The same record: it differs only when the mount moved in one read of the check and the link is lost later in it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5941,
+    "mutator": "cxx_remove_void_call",
+    "line": "alt_az_correction_.reset();",
+    "classification": "skipped-gap",
+    "reason": "The correction request also ends in begin_motion_command_locked() or with the GOTO state that the same path clears. It differs only when the request is still held here without a GOTO.",
+    "identity": [
+      12,
+      9,
+      0,
+      35,
+      "(void)(alt_az_correction_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5944,
+    "mutator": "cxx_assign_const",
+    "line": "goto_first_stop_code_ = 0;",
+    "classification": "equivalent",
+    "reason": "The first stop code is read only together with goto_target_, which is cleared with it, and the next GOTO sets it to 0 again. The value left here is not read.",
+    "identity": [
+      5,
+      31,
+      0,
+      32,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5956,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (bound_error_ == stopped) bound_error_ = outcome;  // else a disconnect cleared it meanwhile",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a disconnect clears the error while the stops go out."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 5958,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "request_abort_verify_locked(stop_error.empty());",
+    "classification": "skipped-gap",
+    "reason": "The check then starts as if the first stop had not gone out and sends it again. It adds a stop and removes none."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 6551,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "std::chrono::milliseconds(util::kStopVerifyBudget).count()};",
+    "classification": "skipped-gap",
+    "reason": "The start value of the stop check time limit, replaced when the connect reads the slew rate. The cases that measure the check run with that read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 6551,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "std::chrono::milliseconds(util::kStopVerifyBudget).count()};",
+    "classification": "skipped-gap",
+    "reason": "The start value of the stop check time limit, replaced when the connect reads the slew rate. The cases that measure the check run with that read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 3988,
+    "mutator": "cxx_le_to_lt",
+    "line": "return util::landing_miss_arcsec({position->ra_hours, position->dec_degrees}, {ra, dec}) <= tolerance_arcsec;",
+    "classification": "skipped-gap",
+    "reason": "The edit acts only on a landing whose computed great-circle miss is exactly the tolerance (600 or 3600 arcsec). The position comes in whole arcseconds through trigonometry, so no test position gives that exact value reliably."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 3985,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool far_miss_judged = goto_target_.has_value() && goto_seen_slewing_;",
+    "classification": "equivalent",
+    "reason": "goto_seen_slewing_ is true only while goto_target_ is set: both places that set it require the target, and each place that clears the target of a GOTO that was seen running clears the flag with it. So the second operand alone decides."
   }
 ]

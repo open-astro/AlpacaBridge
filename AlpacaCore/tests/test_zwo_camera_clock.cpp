@@ -505,6 +505,8 @@ TEST_CASE("ZWO camera clock - AbortExposure between a failed frame and its retry
     FakeZWOSDK sdk;
     FakeTaskClock clock;
     auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    alpacacore::test::CountedBodies bodies;
+    alpacacore::vendor::zwo::seams_for_testing(*camera).exposure_spawn.set(bodies.factory());
     camera->set_connected(true);
     sdk.script_exposure_status({FakeZWOSDK::ExposureStatus::Failed});
     camera->start_exposure(0.001, true);
@@ -512,7 +514,9 @@ TEST_CASE("ZWO camera clock - AbortExposure between a failed frame and its retry
     camera->abort_exposure();
     retry.release();
     REQUIRE(pending);
-    REQUIRE(alpacacore::test::wait_exposure_end(*camera, clock));
+    // AbortExposure ends the exposure for the client at once: the body itself must have met the retry's gate before
+    // the call count is read and the camera destroyed.
+    REQUIRE(bodies.ended());
     CHECK(sdk.call_count("start_exposure") == 1);
     CHECK_FALSE(camera->get_image_ready());
 }
@@ -1389,4 +1393,24 @@ TEST_CASE("ZWO ASI camera - a refused ST4 timer start turns off the line already
     CHECK(sdk.call_count("pulse_guide_on") == 1);
     CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::West});
     CHECK_FALSE(camera->get_is_pulse_guiding());
+}
+
+// Falsified by: zwo_camera_driver.cpp run_pulse_timer() waiting out the whole pulse from its own start (the guide line
+// stays on for another second).
+TEST_CASE("ZWO camera clock - a guide pulse whose timer starts after the pulse's end turns the line off at once",
+          "[zwo][camera][unit][clock][interleaving]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    alpacacore::vendor::zwo::seams_for_testing(*camera).pulse_spawn.set([&](std::function<void()> body) {
+        return std::thread([&clock, body = std::move(body)] {
+            clock.advance(milliseconds(1500));  // the host ran the timer's thread late
+            body();
+        });
+    });
+    camera->set_connected(true);
+    camera->pulse_guide(0, 1000);
+    CHECK(sdk.wait_for_call_count("pulse_guide_off", 1, kRendezvous));
+    CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::North});
+    CHECK(wait_until([&] { return !camera->get_is_pulse_guiding(); }));
 }

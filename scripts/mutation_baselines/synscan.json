@@ -2549,5 +2549,519 @@
     "line": "auto ports = scan_for_testing ? scan_for_testing() : enumerate_synscan_ports();",
     "classification": "skipped-gap",
     "reason": "Forcing scan_for_testing present is visible only without the injected scanner. That branch opens real serial devices via the default roots. Unit tests deliberately inject a fake-root scan and cannot substitute roots for that production call."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 402,
+    "mutator": "cxx_gt_to_ge",
+    "line": "for (int reads = 0; reads < kMaxStaleReads && ::recv(socket_fd_, stale, sizeof(stale), MSG_DONTWAIT) > 0;",
+    "classification": "equivalent",
+    "reason": "recv() returns 0 only when the peer has closed the socket. The loop is bounded, and the exchange that follows reports the closed link either way."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 402,
+    "mutator": "cxx_gt_to_le",
+    "line": "for (int reads = 0; reads < kMaxStaleReads && ::recv(socket_fd_, stale, sizeof(stale), MSG_DONTWAIT) > 0;",
+    "classification": "skipped-gap",
+    "reason": "The first 256 stale bytes are still dropped. Only a peer that has more than that waiting tells the two apart, and the fakes queue one reply."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 402,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int reads = 0; reads < kMaxStaleReads && ::recv(socket_fd_, stale, sizeof(stale), MSG_DONTWAIT) > 0;",
+    "classification": "equivalent",
+    "reason": "One more read of a bounded drain: 17 instead of 16. The bound only has to be finite."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 403,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++reads) {",
+    "classification": "skipped-gap",
+    "reason": "Without the count the drain ends at the first pause instead of after 16 reads. Only a peer that sends without a pause tells them apart, and with the mutant that case would hang."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 664,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return static_cast<int>(std::max<std::int64_t>(left.count(), 0));",
+    "classification": "skipped-gap",
+    "reason": "Each reply then has a fixed 42 ms instead of what is left of the budget. Only a handset that answers slower than that, in real time, tells them apart."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 664,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return static_cast<int>(std::max<std::int64_t>(left.count(), 0));",
+    "classification": "skipped-gap",
+    "reason": "With no time left the answers are not waited for. The fake handset has usually answered by then, so the outcome depends on real time."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 677,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (link_lost_.load()) throw;",
+    "classification": "equivalent",
+    "reason": "On a lost link the loop goes on to the next write, or to the resync, which fails on the same link: the caller catches the error and owes the stop either way."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 1264,
+    "mutator": "cxx_remove_void_call",
+    "line": "motion_end_measured_at_.reset();  // the Park leaves the position the last landing read (#4192)",
+    "classification": "skipped-gap",
+    "reason": "The kept time counts only for a GOTO sent within kSnapshotMaxAge of the last landing with no poll since. A Park that long needs Unpark and a GOTO inside that time."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 1436,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "note_stop_unverified_locked(stop_error.empty());",
+    "classification": "skipped-gap",
+    "reason": "This first note of the stop holds until the stop check that follows sets it again or clears it. The case differs only when a newer command, a poll or a Disconnect comes in during that check.",
+    "identity": [
+      1,
+      37,
+      0,
+      55,
+      "((void)(stop_error), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 1436,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "note_stop_unverified_locked(stop_error.empty());",
+    "classification": "skipped-gap",
+    "reason": "This first note of the stop holds until the stop check that follows sets it again or clears it. The case differs only when a newer command, a poll or a Disconnect comes in during that check.",
+    "identity": [
+      1,
+      37,
+      0,
+      55,
+      "((void)(stop_error), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2070,
+    "mutator": "cxx_init_const",
+    "line": "bool stop_went_out = false;",
+    "classification": "equivalent",
+    "reason": "Read only when stop_error is set, which happens only after the assignment in the was_parking block."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2316,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "was_moving = motion_under_way_locked() || slewing_cached_ || (frame && frame->value.slewing);",
+    "classification": "equivalent",
+    "reason": "polled_ holds a frame from the first sample of the connect, and the connection check in front of this line refuses before that, so has_value() is always true here."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2379,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool restore_owed = stop_error.empty() && restore_mode > 0 && was_moving;",
+    "classification": "equivalent",
+    "reason": "It differs only after a failed stop, which throws below. The shared turn is then released by its destructor instead of by release()."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2428,
+    "mutator": "cxx_remove_void_call",
+    "line": "note_stop_unverified_locked(/*stop_went_out=*/true);",
+    "classification": "skipped-gap",
+    "reason": "AbortSlew has noted the same stop a few lines above. It differs only when a poll clears that note before the refused start of the stop check."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2806,
+    "mutator": "cxx_remove_void_call",
+    "line": "motion_end_measured_at_.reset();",
+    "classification": "equivalent",
+    "reason": "polled_.reset() follows, and a GOTO needs a frame of the new session to use the kept time. That frame is fresh by itself for as long as the kept time is.",
+    "identity": [
+      1,
+      9,
+      0,
+      40,
+      "(void)(motion_end_measured_at_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2821,
+    "mutator": "cxx_init_const",
+    "line": "bool ra = false;",
+    "classification": "equivalent",
+    "reason": "Overwritten under the lock before the first read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2822,
+    "mutator": "cxx_init_const",
+    "line": "bool dec = false;",
+    "classification": "equivalent",
+    "reason": "Overwritten under the lock before the first read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2823,
+    "mutator": "cxx_init_const",
+    "line": "int mode = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten under the lock before the first read.",
+    "identity": [
+      2,
+      20,
+      0,
+      21,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2943,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (const auto held = driver.polled_.read(); held && held->value.tracking_mode == 0) {",
+    "classification": "equivalent",
+    "reason": "polled_ holds a frame from the first sample of the connect, and the connection check in front of this line refuses before that, so has_value() is always true here."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3101,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (restored) set_tracking_mode_cached_locked(restore_mode);",
+    "classification": "skipped-gap",
+    "reason": "It writes back the mode the cache held at the turn. It differs only when a poll published the tracking mode of the running jog before the cap ended it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3218,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!replaced && !abort_verifying_locked() && (!stopped || last_slew_error_.empty())) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a cap stops the axis while Slewing already raises an error of a landing move: the text of that error is then replaced."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3377,
+    "mutator": "cxx_remove_void_call",
+    "line": "~WireTurn() { release(); }",
+    "classification": "misreport",
+    "reason": "Without release() no later wire turn is ever served, so every case with a motion command hangs with the same edit by hand."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3478,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_) note_tracking_restore_locked(\"\", restore_error, restore_mode, \"AbortSlew\");",
+    "classification": "equivalent",
+    "reason": "A Disconnect joins this body before it clears connected_, and the direct call runs under initiator_mutex_, so connected_ is true here."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3614,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (sent) note_stop_unverified_locked(stop_error.empty());",
+    "classification": "skipped-gap",
+    "reason": "This first note of the stop holds until the stop check that follows sets it again or clears it. The case differs only when a newer command, a poll or a Disconnect comes in during that check."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3614,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (sent) note_stop_unverified_locked(stop_error.empty());",
+    "classification": "skipped-gap",
+    "reason": "This first note of the stop holds until the stop check that follows sets it again or clears it. The case differs only when a newer command, a poll or a Disconnect comes in during that check."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3620,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool stop_went_out = stop_error.empty();",
+    "classification": "skipped-gap",
+    "reason": "It counts when an unstarted GOTO is stopped, the stop is sent and the check still fails. The fake handset that never starts a GOTO reads as stopped, so that check passes.",
+    "identity": [
+      2,
+      36,
+      0,
+      54,
+      "((void)(stop_error), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3681,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "note_stop_unverified_locked(stop_error.empty());",
+    "classification": "skipped-gap",
+    "reason": "This first note of the stop holds until the stop check that follows sets it again or clears it. The case differs only when a newer command, a poll or a Disconnect comes in during that check.",
+    "identity": [
+      2,
+      37,
+      0,
+      55,
+      "((void)(stop_error), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3681,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "note_stop_unverified_locked(stop_error.empty());",
+    "classification": "skipped-gap",
+    "reason": "This first note of the stop holds until the stop check that follows sets it again or clears it. The case differs only when a newer command, a poll or a Disconnect comes in during that check.",
+    "identity": [
+      2,
+      37,
+      0,
+      55,
+      "((void)(stop_error), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3735,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "note_stop_unverified_locked(stop_error.empty());",
+    "classification": "skipped-gap",
+    "reason": "This first note of the stop holds until the stop check that follows sets it again or clears it. The case differs only when a newer command, a poll or a Disconnect comes in during that check.",
+    "identity": [
+      3,
+      37,
+      0,
+      55,
+      "((void)(stop_error), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3735,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "note_stop_unverified_locked(stop_error.empty());",
+    "classification": "skipped-gap",
+    "reason": "This first note of the stop holds until the stop check that follows sets it again or clears it. The case differs only when a newer command, a poll or a Disconnect comes in during that check.",
+    "identity": [
+      3,
+      37,
+      0,
+      55,
+      "((void)(stop_error), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3759,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (stop_error.empty()) {  // else a jog may still run: it keeps its flag and its cap (#3921)",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a refused start displaced a slew body while a jog kept its flag. A MoveAxis claims the slot from that body, so the two overlap only until the old body has left."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4196,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (const std::optional<CapStart> bound = bound_unknown_rate_outcome_locked(axis, std::nullopt)) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when the axis has no cap to start after a failed landing move. The mutant then reads an empty optional, so there is no defined result to compare."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4250,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (axis == 0 && tracking_mode_cached_ > 0 && !claim_lost_locked(claim)) {",
+    "classification": "skipped-gap",
+    "reason": "With tracking off it marks the RA stop as unconfirmed. The next read then keeps the cached off mode instead of asking the handset, which differs only after a keypad change."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4395,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!frame || (frame->stale && !motion_end_fresh)) {",
+    "classification": "equivalent",
+    "reason": "polled_ holds a frame from the first sample of the connect, and the connection check in front of this line refuses before that, so has_value() is always true here."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4514,
+    "mutator": "cxx_remove_void_call",
+    "line": "motion_end_measured_at_.reset();",
+    "classification": "equivalent",
+    "reason": "The failed read marks the position unknown, so no origin is taken from it. The poll that makes it known again is newer than the kept time.",
+    "identity": [
+      2,
+      13,
+      0,
+      44,
+      "(void)(motion_end_measured_at_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4607,
+    "mutator": "cxx_init_const",
+    "line": "bool waited_quiet = false;",
+    "classification": "equivalent",
+    "reason": "The sample then always publishes under a token taken before its first exchange. The module publishes the same frame after it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4618,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int waits = 0; waits < 2 && !closing_.load(); ++waits) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when stops open a third quiet window while the poll waits out the second one: the bound on the delay of a poll."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4618,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int waits = 0; waits < 2 && !closing_.load(); ++waits) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when stops open a third quiet window while the poll waits out the second one: the bound on the delay of a poll."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4618,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "for (int waits = 0; waits < 2 && !closing_.load(); ++waits) {",
+    "classification": "equivalent",
+    "reason": "While closing the wait returns at once, and the closing_ check that follows the loop throws."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4673,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "--probe_tick_;  // the sample that starts over takes this turn, a full one included",
+    "classification": "skipped-gap",
+    "reason": "Without the step back the sample that starts over takes the next tick. A due slow read (site, tracking) then waits for its next turn."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4673,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "--probe_tick_;  // the sample that starts over takes this turn, a full one included",
+    "classification": "skipped-gap",
+    "reason": "Without the step back the sample that starts over takes the next tick. A due slow read (site, tracking) then waits for its next turn."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4689,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (own_token && wrapper_.link_alive()) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when the link is lost between the last exchange of the sample and this line.",
+    "identity": [
+      1,
+      26,
+      0,
+      47,
+      "((void)(wrapper_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4817,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (slew_.running()) {",
+    "classification": "skipped-gap",
+    "reason": "It fills the cached mode from the polled frame before the first tracking read of a session. It differs only when a body already runs then and the handset reads another mode."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4818,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "(void)held_tracking_mode_locked();",
+    "classification": "skipped-gap",
+    "reason": "It fills the cached mode from the polled frame before the first tracking read of a session. It differs only when a body already runs then and the handset reads another mode."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4818,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "(void)held_tracking_mode_locked();",
+    "classification": "skipped-gap",
+    "reason": "It fills the cached mode from the polled frame before the first tracking read of a session. It differs only when a body already runs then and the handset reads another mode."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4922,
+    "mutator": "cxx_remove_void_call",
+    "line": "check_connected();",
+    "classification": "equivalent",
+    "reason": "Both callers check the connection first under the same lock, or again after the read that released it.",
+    "identity": [
+      57,
+      13,
+      0,
+      30,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 5125,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (restore_mode > 0 && restore_error.empty()) clear_replaced_jogs(jogs);",
+    "classification": "skipped-gap",
+    "reason": "With tracking off the replaced jogs are cleared after a blind stop instead of after the answer to the GOTO. It differs only when that GOTO is then lost."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 5295,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (const std::chrono::seconds settle{slew_settle_time_seconds_.load()}; settle.count() > 0) {",
+    "classification": "equivalent",
+    "reason": "With no settle time the wait is 0 s, so the branch changes nothing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 5295,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (const std::chrono::seconds settle{slew_settle_time_seconds_.load()}; settle.count() > 0) {",
+    "classification": "equivalent",
+    "reason": "With no settle time the wait is 0 s, so the branch changes nothing.",
+    "identity": [
+      1,
+      82,
+      0,
+      96,
+      "((void)(settle), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 5300,
+    "mutator": "cxx_remove_void_call",
+    "line": "lock.lock();",
+    "classification": "skipped-gap",
+    "reason": "The caller then ends the slew without mutex_: a data race, with no value a case can read.",
+    "identity": [
+      7,
+      17,
+      0,
+      28,
+      "(void)(lock)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 5301,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return !claim_lost_locked(claim);",
+    "classification": "equivalent",
+    "reason": "The only caller that passes a context drops the result."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 5301,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return !claim_lost_locked(claim);",
+    "classification": "equivalent",
+    "reason": "The only caller that passes a context drops the result."
   }
 ]

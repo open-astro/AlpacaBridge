@@ -106,6 +106,7 @@ struct FieldRef {
     std::optional<double> min;
     std::optional<double> max;
     ConfigValue default_value;
+    void (*repair_saved)(DeviceConfig&) = nullptr;
 };
 
 // An Int field's bound as the int64 it was declared as. Field::ref() widens
@@ -128,6 +129,11 @@ struct Field {
     std::span<const char* const> allowed_values;  // string enums
     std::optional<T> min;
     std::optional<T> max;
+    // Some drivers learn an identity on first connect. A rejected saved index must then
+    // stay unusable instead of learning whichever device happens to be at the default.
+    using SavedRepair = std::conditional_t<std::is_same_v<T, std::int64_t> || std::is_same_v<T, std::string>,
+                                           void (*)(DeviceConfig&), std::nullptr_t>;
+    SavedRepair repair_saved = nullptr;
 
     FieldRef ref() const { return fill(FieldRef{}); }
 
@@ -142,6 +148,7 @@ private:
         r.record_fields = record_fields;
         r.allowed_values = allowed_values;
         r.default_value = ConfigValue{default_value};
+        r.repair_saved = repair_saved;
         if constexpr (std::is_same_v<T, bool>) {
             r.kind = FieldRef::Kind::Bool;
         } else if constexpr (std::is_same_v<T, std::int64_t>) {
@@ -238,6 +245,9 @@ struct BindContext {
     // 4: a proxied device refuses an upstream that is this server, at configure and again at Connect, so a factory
     // may keep it). AlpacaCore has no view of the server's bind; AlpacaHTTP fills it. May be unset.
     std::function<std::vector<ListenAddress>()> listen_addresses = nullptr;
+    // A renumbered entry can retain its own hardware claim while the old driver awaits commit or rollback.
+    // Only a replacement of the same device type shares its device-number namespace.
+    std::optional<int> replaces_device_number = std::nullopt;
 };
 
 // The outcome of Factory::bind. A `rejection` means no device: the router

@@ -2728,6 +2728,7 @@ TEST_CASE("ToupTek Camera Driver - IsPulseGuiding on a lost link raises the loss
     fake.guiding = true;
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
     driver->set_connected(true);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));  // the thermal poller is parked, so the poll below finds the loss
     driver->pulse_guide(0, 500);
     REQUIRE(driver->get_is_pulse_guiding());
 

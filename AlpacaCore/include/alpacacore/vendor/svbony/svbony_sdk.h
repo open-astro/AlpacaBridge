@@ -95,7 +95,6 @@ struct SVBROIFormat {
 class SVBSDK {
 public:
     virtual std::vector<SVBCameraInfo> enumerate_cameras() = 0;
-    virtual bool get_camera_info_by_index(int camera_index, SVBCameraInfo& info) = 0;
     virtual void open_camera(int camera_id) = 0;
     virtual void close_camera(int camera_id) = 0;
     virtual std::vector<SVBControlCaps> get_control_caps(int camera_id) = 0;

@@ -20,20 +20,24 @@
 #include <cstddef>
 
 #include "../../catalog/builtin_descriptors.h"
+#include "camera_identity_text.h"
 
 namespace alpacacore::catalog {
 
 void register_playerone_camera_lister(DeviceCatalog& catalog, vendor::playerone::PlayerOneSDK& sdk) {
-    catalog.add_camera_lister("playerone", [&sdk] {
-        // Index is the position cameraIndex selects (the driver's cameras[cameraIndex]), not the SDK slot: the
-        // wrapper skips a slot it cannot read.
+    const auto list = [&sdk] {
+        // Preserve positions in the driver listing even if a malformed serial cannot be offered.
         const auto found = sdk.enumerate_cameras();
         std::vector<AttachedCamera> cameras;
         for (std::size_t i = 0; i < found.size(); ++i) {
+            if (!vendor::playerone::valid_identity_text(found[i].serial_number) ||
+                vendor::playerone::ambiguous_camera_serial(found, found[i].serial_number))
+                continue;
             cameras.push_back({static_cast<int>(i), found[i].name, found[i].serial_number});
         }
         return cameras;
-    });
+    };
+    catalog.add_camera_lister("playerone", list, {.unpinned = UnpinnedCamera::ByIndex, .alternate_vendor = "ioptron"});
 }
 
 }  // namespace alpacacore::catalog

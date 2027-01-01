@@ -655,8 +655,8 @@ TEST_CASE("Celestron CGX WiFi Telescope Driver - Defaults", "[celestron][cgx][te
     CHECK(driver->get_can_set_guide_rates());
     CHECK(driver->get_can_find_home());
     CHECK(driver->get_can_park());
-    CHECK_FALSE(driver->get_can_move_axis(0));
-    CHECK_FALSE(driver->get_can_move_axis(1));
+    CHECK(driver->get_can_move_axis(0));
+    CHECK(driver->get_can_move_axis(1));
 }
 
 TEST_CASE("Celestron CGX WiFi Telescope Driver - Device metadata", "[celestron][cgx][telescope][tcp][unit]") {
@@ -739,8 +739,7 @@ TEST_CASE("Celestron CGX WiFi Telescope Driver - value ranges and unsupported me
     require_alpaca_error([&] { rig.driver->set_target_right_ascension(24.0); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { rig.driver->set_tracking_rate(3); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { rig.driver->set_side_of_pier(2); }, AlpacaError::InvalidValue);
-    // CGX motor rates are not calibrated (contract_sweep.h): no MoveAxis, no Alt/Az, no rate offsets.
-    require_alpaca_error([&] { rig.driver->move_axis(0, 1.0); }, AlpacaError::NotImplemented);
+    // No Alt/Az and no rate offsets.
     require_alpaca_error([&] { rig.driver->slew_to_alt_az_async(45.0, 180.0); }, AlpacaError::NotImplemented);
     require_alpaca_error([&] { rig.driver->set_right_ascension_rate(0.0); }, AlpacaError::NotImplemented);
     require_alpaca_error([&] { rig.driver->set_side_of_pier(1); }, AlpacaError::NotImplemented);

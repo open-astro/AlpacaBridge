@@ -295,3 +295,53 @@ TEST_CASE("Celestron CGX geometry - no Dec target on either side reaches the con
         }
     }
 }
+
+TEST_CASE("Celestron CGX geometry - a positive MoveAxis rate raises RA and Dec in every pose (#4316)",
+          "[celestron][cgx][geometry][moveaxis][unit]") {
+    using namespace alpacacore::vendor::celestron;
+    for (const auto hemisphere : {CgxHemisphere::North, CgxHemisphere::South}) {
+        for (const auto side : {CgxPointingSide::Normal, CgxPointingSide::BeyondPole}) {
+            const double hour_angle = side == CgxPointingSide::Normal ? 2.0 : -2.0;
+            const double lst = 10.0;
+            const double dec = hemisphere == CgxHemisphere::North ? 40.0 : -40.0;
+            const auto start = cgx_sky_position_to_encoders(lst - hour_angle, dec, lst, hemisphere, side);
+            const auto before = cgx_encoder_position_to_sky(start.first, start.second, lst, hemisphere);
+            REQUIRE(before.pointing_side == side);
+            for (const int axis : {0, 1}) {
+                for (const double rate : {1.0, -1.0}) {
+                    INFO("hemisphere " << static_cast<int>(hemisphere) << " side " << static_cast<int>(side) << " axis "
+                                       << axis << " rate " << rate);
+                    const auto command = cgx_move_axis_rate_command(axis, rate, hemisphere, side);
+                    REQUIRE((command.command == 0x06 || command.command == 0x07));
+                    const std::uint32_t step = command.command == 0x06 ? 10000U : 0U - 10000U;
+                    auto moved = start;
+                    auto& encoder = axis == 0 ? moved.first : moved.second;
+                    encoder = (encoder + step) & 0xffffffU;
+                    const auto after = cgx_encoder_position_to_sky(moved.first, moved.second, lst, hemisphere);
+                    const double change = axis == 0 ? after.right_ascension_hours - before.right_ascension_hours
+                                                    : after.declination_degrees - before.declination_degrees;
+                    CHECK(change * rate > 0.0);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE(
+    "Celestron CGX geometry - MoveAxis rates are quarter arcseconds per second, clear of the tracking codes "
+    "(#4316)",
+    "[celestron][cgx][geometry][moveaxis][unit]") {
+    using namespace alpacacore::vendor::celestron;
+    const auto units = [](double rate) {
+        return cgx_move_axis_rate_command(0, rate, CgxHemisphere::North, CgxPointingSide::Normal).rate;
+    };
+    CHECK(units(0.0) == 0);
+    CHECK(units(1e-9) == 1);
+    CHECK(units(3.0) == 43200);
+    CHECK(units(-3.0) == 43200);
+    CHECK(units(kCgxMaxMoveAxisRateDegPerSec) == 57600);
+    CHECK_THROWS_AS(units(4.001), std::invalid_argument);
+    CHECK_THROWS_AS(units(std::numeric_limits<double>::quiet_NaN()), std::invalid_argument);
+    CHECK_THROWS_AS(cgx_move_axis_rate_command(2, 1.0, CgxHemisphere::North, CgxPointingSide::Normal),
+                    std::invalid_argument);
+}

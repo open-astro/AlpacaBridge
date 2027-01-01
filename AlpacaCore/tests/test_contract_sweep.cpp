@@ -593,13 +593,7 @@ const std::vector<ProbeExemption> kProbeExemptions = {
     {"onstep_telescope", kOn, "set_guide_rate_declination(-1)", kPermanent, "guide rate is read-only on OnStep"},
     {"onstep_telescope", kParked, "set_guide_rate_declination(-1)", kPermanent, "guide rate is read-only on OnStep"},
 
-    // Celestron CGX: CanSlew is false (only the async slew) and MoveAxis is not implemented; both check the axis first.
-    {"celestron_telescope_cgx", kOff, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
-    {"celestron_telescope_cgx_tcp", kOff, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
-    {"celestron_telescope_cgx", kOn, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
-    {"celestron_telescope_cgx", kParked, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
-    {"celestron_telescope_cgx_tcp", kOn, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
-    {"celestron_telescope_cgx_tcp", kParked, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
+    // Celestron CGX: CanSlew is false (only the async slew).
     {"celestron_telescope_cgx", kOff, "slew_to_coordinates(25, 0)", kPermanent, "CanSlew is false on the CGX"},
     {"celestron_telescope_cgx_tcp", kOff, "slew_to_coordinates(25, 0)", kPermanent, "CanSlew is false on the CGX"},
     {"celestron_telescope_cgx", kOff, "slew_to_coordinates(0, 91)", kPermanent, "CanSlew is false on the CGX"},
@@ -4675,7 +4669,7 @@ Tier2Host tier2_host_touptek_switch() {
 
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 // The Player One camera over FakePlayerOneSDK. The iOptron iCAM row (ioptron_camera) is the same driver behind the
-// iOptron factory (register_ioptron_icam_factory()), its fake listing the camera by the iCAM's SDK name.
+// iOptron factory (register_playerone_camera_factories()), its fake listing the camera by the iCAM's SDK name.
 Tier2Host playerone_camera_host(const char* id, const char* vendor, const char* camera_name) {
     Tier2Host h{id, vendor, "camera", "fake_playerone_sdk.h", DeviceType::Camera, id, {}, true, {}, ""};
     h.connectable = [camera_name](bool hold) {

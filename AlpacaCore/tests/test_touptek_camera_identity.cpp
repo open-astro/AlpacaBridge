@@ -63,6 +63,15 @@ struct Rig {
     }
 };
 
+DeviceKey camera_brand([[maybe_unused]] Rig& rig) {
+    DeviceKey key = kCamera;
+#ifdef ALPACACORE_ENABLE_ALTAIR
+    register_altair_camera_factory(rig.catalog, rig.fake);
+    key.vendor = GENERATE(as<std::string>{}, "touptek", "altair");
+#endif
+    return key;
+}
+
 DeviceConfig camera_config(std::int64_t index, const std::string& serial = {}, const std::string& name = {}) {
     DeviceConfig config;
     config.set("cameraIndex", index);
@@ -305,9 +314,23 @@ TEST_CASE("ToupTek thermal switch - Auto or a camera with no serial number store
         index = 1;
         rig.fake.serials["id-main"] = "";
     }
+    SECTION("a serial number that names no camera") {
+        index = 1;
+        rig.fake.serials["id-main"] = "0000";
+    }
     auto heater = rig.bind(kSwitch, thermal_config(index));
     heater->set_connected(true);
     CHECK(rig.stored.empty());
+}
+
+TEST_CASE("ToupTek thermal switch - an entry for camera index 0 stores its serial number",
+          "[touptek][switch][unit][fakesdk]") {
+    Rig rig;
+    rig.swap_order();  // the camera with a heater is the first one
+    auto heater = rig.bind(kSwitch, thermal_config(0));
+    heater->set_connected(true);
+    REQUIRE(rig.stored.size() == 1);
+    CHECK(text(rig.stored.front(), "serialNumber") == "TPMAIN22");
 }
 
 TEST_CASE("ToupTek thermal switch - a serial number that could not be saved is saved by the next connect",
@@ -327,4 +350,109 @@ TEST_CASE("ToupTek thermal switch - a serial number that could not be saved is s
     heater->set_connected(false);
     heater->set_connected(true);
     CHECK(calls == 2);
+}
+
+TEST_CASE("ToupTek and Altair refuse another camera's serial on save and clear a stored duplicate",
+          "[catalog][camera][touptek][altair][unit][fakesdk][4333]") {
+    Rig rig;
+    const auto key = camera_brand(rig);
+    CAPTURE(key.vendor);
+    const auto main = camera_config(0, "TPMAIN22", "ATR2600M");
+    const auto duplicate = camera_config(1, "TPMAIN22", "ATR2600M");
+    const std::vector<PeerEntry> peers{{3, main}, {4, duplicate}};
+    const BindContext api{Source::Api, peers};
+    const auto refused = rig.catalog.bind(key, duplicate, 4, api);
+    CHECK_FALSE(refused.driver);
+    REQUIRE(refused.rejection);
+    CHECK(refused.rejection->find("serialNumber") != std::string::npos);
+    CHECK(rig.catalog.bind(key, main, 3, api).rejection.has_value());  // the other owner follows this entry
+
+    const std::vector<PeerEntry> edits{{3, main}, {4, camera_config(1)}};
+    const BindContext edit{Source::Api, edits};
+    auto own = rig.catalog.bind(key, main, 3, edit);
+    REQUIRE(own.driver);
+    CHECK_FALSE(own.rejection);
+    own.driver.reset();
+    CHECK(rig.catalog.bind(key, camera_config(1), 4, edit).driver != nullptr);
+
+    // An earlier malformed entry remains in the peer snapshot but never registered a driver.
+    {
+        rig.swap_order();
+        const auto survivor = rig.catalog.bind(key, duplicate, 4, {Source::Persisted, peers});
+        REQUIRE(survivor.driver);
+        CHECK(survivor.warnings.empty());
+        CHECK(survivor.erased.empty());
+        CHECK(survivor.driver->get_name().find("ATR2600M") != std::string::npos);
+        const std::vector<PeerEntry> failed{{3, main}};
+        BindContext keep{Source::Api, failed};
+        keep.replaces_device_number = 4;
+        CHECK(rig.catalog.bind(key, duplicate, 4, keep).driver != nullptr);
+        CHECK(rig.catalog.bind(key, duplicate, 5, keep).driver != nullptr);
+        rig.swap_order();
+    }
+
+    // Startup passes the whole stored list, including entries that will register later.
+    const auto first = rig.catalog.bind(key, main, 3, {Source::Persisted, peers});
+    REQUIRE(first.driver);
+    CHECK(first.warnings.empty());
+    CHECK(first.erased.empty());
+    CHECK(first.driver->get_name().find("ATR2600M") != std::string::npos);
+    rig.swap_order();  // index 1 now points at the guide camera
+    DeviceConfig learned;
+    const auto saved = rig.catalog.bind(
+        key, duplicate, 4, {Source::Persisted, peers, [&](const DeviceConfig& config) { learned = config; }});
+    REQUIRE(saved.driver);
+    CHECK_FALSE(saved.rejection);
+    REQUIRE_FALSE(saved.warnings.empty());
+    CHECK(saved.warnings.front().find("serialNumber") != std::string::npos);
+    CHECK(saved.erased == std::vector<std::string>{"serialNumber", "cameraName"});
+    CHECK(saved.driver->get_name().find("G3M662C") != std::string::npos);
+    saved.driver->set_connected(true);
+    CHECK(text(learned, "serialNumber") == "TPGUIDE1");
+    CHECK(text(learned, "cameraName") == "G3M662C");
+    saved.driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek and Altair keep a stored serial that only a failed entry shares while another camera is in use",
+          "[catalog][camera][touptek][altair][unit][fakesdk][4333]") {
+    Rig rig;
+    const auto key = camera_brand(rig);
+    CAPTURE(key.vendor);
+    const auto guide = camera_config(1, "TPGUIDE1", "G3M662C");
+    const auto camera = camera_config(0, "TPMAIN22", "ATR2600M");
+    // Entry 5 has the serial too, but it never registered a driver, so no device holds that serial.
+    const std::vector<PeerEntry> peers{{3, guide}, {4, camera}, {5, camera}};
+    const BindContext startup{Source::Persisted, peers};
+    const auto other = rig.catalog.bind(key, guide, 3, startup);
+    REQUIRE(other.driver);
+    const auto kept = rig.catalog.bind(key, camera, 4, startup);
+    REQUIRE(kept.driver);
+    CHECK(kept.erased.empty());
+    CHECK(kept.warnings.empty());
+}
+
+TEST_CASE("ToupTek and Altair reserve a serial across saves with the same peer snapshot",
+          "[catalog][camera][touptek][altair][unit][fakesdk][4333]") {
+    Rig rig;
+    const auto key = camera_brand(rig);
+    CAPTURE(key.vendor);
+    // Two requests took the same snapshot before either registered a driver.
+    const BindContext api{Source::Api, {}};
+    const auto camera = camera_config(1, "TPMAIN22");
+    auto first = rig.catalog.bind(key, camera, 3, api);
+    REQUIRE(first.driver);
+    CHECK(rig.catalog.bind(key, camera, 4, api).rejection.has_value());
+
+    auto move = api;
+    move.replaces_device_number = 3;
+    auto replacement = rig.catalog.bind(key, camera, 5, move);
+    REQUIRE(replacement.driver);
+    replacement.driver.reset();  // registration failed, so the old driver still owns the serial
+    CHECK(rig.catalog.bind(key, camera, 4, api).rejection.has_value());
+    replacement = rig.catalog.bind(key, camera, 5, move);
+    REQUIRE(replacement.driver);
+    first.driver.reset();  // registration succeeded
+    CHECK(rig.catalog.bind(key, camera, 4, api).rejection.has_value());
+    replacement.driver.reset();
+    REQUIRE(rig.catalog.bind(key, camera, 4, api).driver != nullptr);
 }

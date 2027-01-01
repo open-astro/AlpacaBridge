@@ -742,5 +742,515 @@
     "line": "uint64_t session = 0;",
     "classification": "equivalent",
     "reason": "Dead store."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 168,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < kNumSlewSpeeds; ++i) {",
+    "classification": "skipped-gap",
+    "reason": "The extra step reads one element past the presets, which is undefined, and only for a rate that matches no preset. It finds no match there in this build.",
+    "identity": [
+      1,
+      23,
+      0,
+      24,
+      "<="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 169,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (std::abs(std::abs(rate_deg_per_sec) - preset_deg_per_sec(i)) <= kMoveAxisRateTolerance) return i;",
+    "classification": "equivalent",
+    "reason": "It differs only for a rate that is exactly 1e-6 degrees per second from a preset."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 620,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t session = 0;",
+    "classification": "equivalent",
+    "reason": "The value is always assigned before it is read.",
+    "identity": [
+      1,
+      33,
+      0,
+      34,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 917,
+    "mutator": "cxx_remove_void_call",
+    "line": "clear_motion_outcome_locked();",
+    "classification": "skipped-gap",
+    "reason": "The mutant keeps an old error until TheSkyX takes the Park, which clears it. It differs while the Park is on the wire and when it is refused.",
+    "identity": [
+      2,
+      17,
+      0,
+      46,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1041,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool at_rest = !in_motion_locked();",
+    "classification": "skipped-gap",
+    "reason": "It changes only the mark that tells PulseGuide whether TheSkyX read Tracking at rest. The next status poll sets the mark again.",
+    "identity": [
+      1,
+      39,
+      0,
+      57,
+      "true"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1041,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool at_rest = !in_motion_locked();",
+    "classification": "skipped-gap",
+    "reason": "It changes only the mark that tells PulseGuide whether TheSkyX read Tracking at rest. The next status poll sets the mark again.",
+    "identity": [
+      1,
+      39,
+      0,
+      57,
+      "false"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1066,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (jog_during_home_ == (direction < 2 ? 1 : 0)) {",
+    "classification": "skipped-gap",
+    "reason": "The check before it already refuses a pulse while a FindHome runs. It differs only when the home ends while the MoveAxis is still on the wire."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1217,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t session = 0;",
+    "classification": "equivalent",
+    "reason": "The value is always assigned before it is read.",
+    "identity": [
+      2,
+      33,
+      0,
+      34,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1310,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!unconfirmed) throw;  // else the start's own error is thrown",
+    "classification": "skipped-gap",
+    "reason": "It changes only which of two errors the client gets when both the start and its time limit fail."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1354,
+    "mutator": "cxx_assign_const",
+    "line": "motion_on_wire_ = true;",
+    "classification": "equivalent",
+    "reason": "The assigned value is true, and any other non-zero constant converts to true as well.",
+    "identity": [
+      2,
+      37,
+      0,
+      38,
+      "= 0;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1360,
+    "mutator": "cxx_assign_const",
+    "line": "motion_on_wire_ = true;",
+    "classification": "equivalent",
+    "reason": "The assigned value is true, and any other non-zero constant converts to true as well.",
+    "identity": [
+      3,
+      33,
+      0,
+      34,
+      "= 0;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1371,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "motion_owner_.cancel_keep_jogs(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));",
+    "classification": "equivalent",
+    "reason": "A FindHome owns both axes, so a cancel of either axis ends it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1403,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const util::MoveAxisCap::Ticket cap = note_jog_started(axis, jog, during_home, /*taken=*/!unconfirmed);",
+    "classification": "skipped-gap",
+    "reason": "The stop of the unconfirmed start follows at once and takes over the owed check, so the record is the same after the call."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1439,
+    "mutator": "cxx_remove_void_call",
+    "line": "jog_during_home_.reset();",
+    "classification": "equivalent",
+    "reason": "The guard of the same command clears it when the command returns."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1543,
+    "mutator": "cxx_init_const",
+    "line": "bool refused = false;",
+    "classification": "equivalent",
+    "reason": "The value is always assigned before it is read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1546,
+    "mutator": "cxx_assign_const",
+    "line": "aborted = true;",
+    "classification": "equivalent",
+    "reason": "The assigned value is true, and any other non-zero constant converts to true as well."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1696,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (held && held->value.tracking_known && held->value.tracking_at_rest && !held->value.tracking) {",
+    "classification": "equivalent",
+    "reason": "A connected driver always holds a frame, because the connect reads the first one."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1767,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "throw AlpacaException(std::string(who) + (std::string_view(who) == \"SiteLongitude\"",
+    "classification": "skipped-gap",
+    "reason": "It changes only the wording of the error."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1940,
+    "mutator": "cxx_assign_const",
+    "line": "slew_stop_of_ = start.stop_of;",
+    "classification": "skipped-gap",
+    "reason": "It changes only which of AtPark and AtHome raise the error of a stop that fails after a refused slew. Slewing raises it all the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1955,
+    "mutator": "cxx_assign_const",
+    "line": "rest_unpublished_ = start.rest_unpublished;",
+    "classification": "skipped-gap",
+    "reason": "Slewing can then read true until the next status poll publishes a frame. It never reads false too early."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1980,
+    "mutator": "cxx_remove_void_call",
+    "line": "settle_.clear();  // that slew may have landed during the send",
+    "classification": "skipped-gap",
+    "reason": "It differs only when the replaced slew lands or fails while the Park or FindHome is on the wire."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1982,
+    "mutator": "cxx_remove_void_call",
+    "line": "motion_error_.clear();",
+    "classification": "skipped-gap",
+    "reason": "It differs only when the replaced slew lands or fails while the Park or FindHome is on the wire.",
+    "identity": [
+      1,
+      9,
+      0,
+      30,
+      "(void)(motion_error_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1983,
+    "mutator": "cxx_assign_const",
+    "line": "rest_unpublished_ = rest_unpublished_ || slewing_cached_;  // the held frame may show it moving (#2719)",
+    "classification": "skipped-gap",
+    "reason": "Slewing can then read true until the next status poll publishes a frame. It never reads false too early."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2047,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool at_rest = !in_motion_locked();",
+    "classification": "skipped-gap",
+    "reason": "It changes only the mark that tells PulseGuide whether TheSkyX read Tracking at rest. The next status poll sets the mark again.",
+    "identity": [
+      2,
+      31,
+      0,
+      49,
+      "true"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2047,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool at_rest = !in_motion_locked();",
+    "classification": "skipped-gap",
+    "reason": "It changes only the mark that tells PulseGuide whether TheSkyX read Tracking at rest. The next status poll sets the mark again.",
+    "identity": [
+      2,
+      31,
+      0,
+      49,
+      "false"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2088,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "slew_stop_owed_ || abort_verify_owed_.has_value();",
+    "classification": "skipped-gap",
+    "reason": "It changes only the mark that tells PulseGuide whether TheSkyX read Tracking at rest. The next status poll sets the mark again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2118,
+    "mutator": "cxx_init_const",
+    "line": "bool at_rest = false;",
+    "classification": "equivalent",
+    "reason": "The value is always assigned before it is read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2126,
+    "mutator": "cxx_assign_const",
+    "line": "at_rest = !in_motion_locked();",
+    "classification": "skipped-gap",
+    "reason": "It changes only the mark that tells PulseGuide whether TheSkyX read Tracking at rest. The next status poll sets the mark again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2339,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "polled_.write([tracking, at_rest = !in_motion_locked()](PolledFrame& frame) {",
+    "classification": "skipped-gap",
+    "reason": "It changes only the mark that tells PulseGuide whether TheSkyX read Tracking at rest. The next status poll sets the mark again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2339,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "polled_.write([tracking, at_rest = !in_motion_locked()](PolledFrame& frame) {",
+    "classification": "skipped-gap",
+    "reason": "It changes only the mark that tells PulseGuide whether TheSkyX read Tracking at rest. The next status poll sets the mark again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2342,
+    "mutator": "cxx_assign_const",
+    "line": "frame.tracking_at_rest = at_rest;",
+    "classification": "skipped-gap",
+    "reason": "It changes only the mark that tells PulseGuide whether TheSkyX read Tracking at rest. The next status poll sets the mark again.",
+    "identity": [
+      2,
+      40,
+      0,
+      41,
+      "= true;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2369,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (owns_slewing_locked(claim)) return;",
+    "classification": "skipped-gap",
+    "reason": "The same check follows once the command on the wire has ended. The mutant only waits for that."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2626,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int axis = 0; axis < 2; ++axis) owed.axes[axis] = owed.axes[axis] || manual_axis_slewing_[axis];",
+    "classification": "skipped-gap",
+    "reason": "The extra step uses element 2 of an array of two, which is undefined. It changes a neighbouring field that no reader sees in this build."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2692,
+    "mutator": "cxx_remove_void_call",
+    "line": "end_abort_verify_locked();",
+    "classification": "skipped-gap",
+    "reason": "The new check replaces the old body on the same slot, which ends the old one as well.",
+    "identity": [
+      5,
+      9,
+      0,
+      34,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2710,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool stop_failed = request.unanswered && !motion_error_.empty();",
+    "classification": "equivalent",
+    "reason": "A stop that failed has always stored its error, so the text is never empty here."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2713,
+    "mutator": "cxx_remove_void_call",
+    "line": "drop_poll_in_flight_locked();",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a status poll is on the wire while the check fails."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2780,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!parking_ && !homing_locked()) return;",
+    "classification": "skipped-gap",
+    "reason": "With no Park or FindHome running the mutant cancels the claims that the Abort ended anyway."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2781,
+    "mutator": "cxx_remove_void_call",
+    "line": "motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);",
+    "classification": "skipped-gap",
+    "reason": "The cleared flags end the Park or FindHome body as well.",
+    "identity": [
+      2,
+      30,
+      0,
+      90,
+      "((void)(motion_owner_), (void)(util::MotionOwner::kBothAxes))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2783,
+    "mutator": "cxx_assign_const",
+    "line": "homing_ = false;",
+    "classification": "equivalent",
+    "reason": "The cancel before it has retired the claim, and the flag counts only with a live claim.",
+    "identity": [
+      2,
+      38,
+      0,
+      39,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2798,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const auto owns_locked = [&] { return newest_locked(request) && ctx.stop_reason() == util::StopReason::None; };",
+    "classification": "skipped-gap",
+    "reason": "A newer command moves the epoch and cancels the slot in one hold, so the second half of the test gives the same answer."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 2995,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (slew_stop_started_ || !slewing_cached_ || slew_stop_window_.until() == util::HoldWindow::mono::min() ||",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails cases of the vendor."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 3123,
+    "mutator": "cxx_init_const",
+    "line": "bool park = false;",
+    "classification": "equivalent",
+    "reason": "The value is always assigned before it is read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 3132,
+    "mutator": "cxx_init_const",
+    "line": "bool flag = true;  // start_motion_body()'s: the catch below clears the member with the error, in one hold",
+    "classification": "equivalent",
+    "reason": "The assigned value is true, and any other non-zero constant converts to true as well."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 3148,
+    "mutator": "cxx_assign_const",
+    "line": "homing_ = false;",
+    "classification": "skipped-gap",
+    "reason": "Slewing raises the kept error first in both cases, and the next motion command clears the flag.",
+    "identity": [
+      4,
+      21,
+      0,
+      22,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 3288,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t session = 0;",
+    "classification": "equivalent",
+    "reason": "The value is always assigned before it is read.",
+    "identity": [
+      3,
+      41,
+      0,
+      42,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 3552,
+    "mutator": "cxx_assign_const",
+    "line": "for (int i = 0; i < 2; ++i) owed.axes[i] = manual_axis_slewing_[i];",
+    "classification": "skipped-gap",
+    "reason": "DoCommand(10) stops both axes, so the check sends the same stop. It differs in the axis flags only when that check fails too."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 3552,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < 2; ++i) owed.axes[i] = manual_axis_slewing_[i];",
+    "classification": "skipped-gap",
+    "reason": "The extra step uses element 2 of an array of two, which is undefined. It changes a neighbouring field that no reader sees in this build."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 430,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (manual_axis_slewing_[axis] && move_axis_cap_.stop_begun(axis)) relink_move_stop_.owe();",
+    "classification": "misreport",
+    "reason": "Mull 0.39.1 does not remove a call with a by-value argument here (the std::optional of owe()). The same edit by hand fails 'Bisque MoveAxis - a disconnect while the cap's stop verifies leaves DoCommand(10) to the next connect'.",
+    "identity": [
+      1,
+      84,
+      0,
+      107,
+      "(void)(relink_move_stop_)"
+    ]
   }
 ]

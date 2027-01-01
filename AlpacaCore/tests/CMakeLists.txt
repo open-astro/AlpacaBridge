@@ -469,6 +469,7 @@ if(TARGET alpacacore_celestron)
     list(APPEND TEST_SOURCES test_celestron_telescope.cpp test_celestron_cgx_protocol.cpp
          test_celestron_cgx_geometry.cpp test_celestron_cgx_telescope.cpp
          test_celestron_cgx_telemetry.cpp
+         test_celestron_cgx_move_axis.cpp
          test_celestron_cgx_link_loss.cpp
          test_celestron_cgx_tcp_transport.cpp
          test_celestron_cgx_fake_motion_mode.cpp
@@ -549,7 +550,7 @@ if(TARGET alpacacore_altair)
     list(APPEND TEST_SOURCES altair_concurrency_stress.cpp)
 endif()
 if(TARGET alpacacore_playerone)
-    list(APPEND TEST_SOURCES test_playerone_camera.cpp)
+    list(APPEND TEST_SOURCES test_playerone_camera.cpp test_playerone_identity.cpp)
     list(APPEND TEST_SOURCES test_playerone_filterwheel.cpp)
     list(APPEND TEST_SOURCES test_playerone_switch.cpp)
     list(APPEND TEST_SOURCES test_playerone_concurrency_stress.cpp)

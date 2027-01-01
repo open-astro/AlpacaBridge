@@ -112,6 +112,8 @@ struct QhyCameraSeams {
     /// The slot of the 1 s poll (#2887): the telemetry of a cooled camera, the USB check of an uncooled one (#3897).
     /// Set it before the connect that starts the poll.
     util::TestSpawn telemetry_spawn;
+    /// The exposure body's slot (#3371). Set it while no exposure is running.
+    util::TestSpawn exposure_spawn;
 };
 
 /// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.

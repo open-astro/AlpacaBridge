@@ -276,8 +276,10 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
         rig.mount->clear_log();
         rig.driver->slew_to_alt_az_async(40.0, 0.0);
         // OnStepX turned tracking on with the GOTO; it ends on the RA it was sent, with a stop code (a limit the
-        // tracking then crossed), which the #2296 watch judges by where the mount ended. 6 minutes: the watch takes
-        // an end within 1 degree as landed, and the RA an untracked GOTO would hold moves 1.5 degrees in that time.
+        // tracking then crossed), which the #2296 watch judges by where the mount ended. 6 minutes: the end is on the
+        // RA it was sent (0 arcsec, inside the 600 arcsec the far-miss judge allows), and the RA an untracked GOTO
+        // would hold moves 1.5 degrees in that time (about 1.44 degrees, 5200 arcsec, on the sky at the target's
+        // declination of 16 degrees).
         run_and_end("pEW180#", "NpEW187#", 0.0, 360);
         CHECK_NOTHROW(rig.driver->get_slewing());
         CHECK(rig.mount->count(":Q#") == 0);
@@ -683,6 +685,35 @@ TEST_CASE("OnStep goto-safety - a stop the driver sends that fails is logged at 
         (void)error_code_of([&] { rig.driver->set_connected(true); });
         CHECK(logged.error() >= 1);
     }
+}
+
+// #3371: a poll tick can see the GOTO end, and start the settle time, just before the synchronous slew's own wait
+// looks. The slew still lands: its settle time runs in full from the end that the call itself sees.
+// Falsified by: onstep_telescope_driver.cpp wait_for_slew_complete_locked() "lands" without the settle_.active() half.
+TEST_CASE("OnStep goto safety - a synchronous slew whose end a poll tick saw first still settles in full",
+          "[onstep][telescope][goto-safety][settle]") {
+    Rig rig;
+    connect_paused(rig);
+    show(rig, "NpEW180#");
+    rig.driver->set_slew_settle_time(1);
+    auto* mount = rig.mount.get();
+    rig.mount->set_on_command([mount](const std::string& c) {
+        if (c.rfind(":MS", 0) == 0) mount->set_status(kGotoStatus);
+    });
+    auto slew = alpacacore::test::async_on_clock(
+        rig.clock, [&] { return worker_code_of([&] { rig.driver->slew_to_coordinates(2.0, 20.0); }); });
+    CHECK(rig.tick());  // the frame shows the GOTO running
+    rig.mount->set_position(2.0, 20.0);
+    rig.mount->set_status("NpEW180#");
+    const auto landed = rig.clock.now();
+    CHECK(rig.tick());  // this tick judges the landing; the slew's wait looks 250 ms later
+    CHECK(alpacacore::test::step_until(rig.clock,
+                                       [&] { return slew.wait_for(seconds(0)) == std::future_status::ready; },
+                                       {.step = milliseconds(250), .limit = seconds(10)}));
+    CHECK(slew.get() == 0);
+    CHECK(rig.clock.now() - landed == milliseconds(1250));
+    CHECK_FALSE(rig.driver->get_slewing());
+    rig.mount->set_on_command({});
 }
 
 // A synchronous slew waits with the state lock released, so a client can disconnect and reconnect meanwhile. Its wait

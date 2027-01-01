@@ -164,7 +164,7 @@ TEST_CASE("Player One camera wrapper shares one physical open and initialization
     CHECK(fake::state().count("POACloseCamera") == 1);
 }
 
-TEST_CASE("Player One camera wrapper translates identity and skips one failed enumeration slot",
+TEST_CASE("Player One camera wrapper translates identity and reports a failed enumeration slot",
           "[playerone][camera-c-api]") {
     fake::reset();
     auto& wrapper = PlayerOneSDKWrapper::instance();
@@ -193,7 +193,7 @@ TEST_CASE("Player One camera wrapper translates identity and skips one failed en
     CHECK(wrapper.get_camera_properties_by_id(kCameraId).index == -1);
     CHECK_THROWS_AS(wrapper.get_camera_properties_by_id(-1), AlpacaException);
     fake::state().fail_next("POAGetCameraProperties", POA_ERROR_OPERATION_FAILED);
-    CHECK(wrapper.enumerate_cameras().empty());
+    CHECK_THROWS_AS(wrapper.enumerate_cameras(), AlpacaException);
     camera.properties.userCustomID[0] = '\0';
     CHECK(wrapper.get_camera_properties_by_id(kCameraId).name == "Uranus-C PRO");
     CHECK(wrapper.get_sdk_version() == "3.10.0");
@@ -438,7 +438,7 @@ TEST_CASE("Player One camera wrapper translates SDK error categories and keeps t
 // attachedcameras?vendor=playerone (#2313): the lister reads POAGetCameraProperties, which needs no open, so it lists
 // a camera another holder has open and exposing without a POAOpenCamera and without disturbing it. Index is the
 // position the camera form's cameraIndex selects (the driver's cameras[cameraIndex]), so a slot the SDK cannot read
-// is skipped and the camera after it takes its place.
+// stops the listing before another camera can take its place.
 TEST_CASE("Player One camera wrapper - the camera lister reports name and SN and opens none",
           "[playerone][camera-c-api]") {
     fake::reset();
@@ -472,12 +472,23 @@ TEST_CASE("Player One camera wrapper - the camera lister reports name and SN and
     CHECK(fake::state().cameras[0].open);
     CHECK(fake::state().cameras[0].exposing);
 
+    // Even a pinned entry cannot trust a serial that looked unique only because a read failed.
+    std::strcpy(second.SN, "POA001");
+    fake::state().fail_next("POAGetCameraProperties", POA_ERROR_OPERATION_FAILED);
+    CHECK_THROWS_AS(wrapper.enumerate_cameras(), AlpacaException);
+    std::strcpy(second.SN, "POA002");
     fake::state().fail_next("POAGetCameraProperties", POA_ERROR_OPERATION_FAILED);  // slot 0 unreadable
+    try {
+        (void)catalog.list_cameras("playerone");
+        FAIL("An unreadable SDK slot must fail the listing");
+    } catch (const AlpacaException& error) {
+        CHECK(error.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(error.what()).find("slot 0") != std::string::npos);
+    }
     cameras = catalog.list_cameras("playerone");
     REQUIRE(cameras.has_value());
-    REQUIRE(cameras->size() == 1);
-    CHECK((*cameras)[0].index == 0);
-    CHECK((*cameras)[0].name == "Mars-M");
+    REQUIRE(cameras->size() == 2);
+    CHECK((*cameras)[0].serial == "POA001");
     CHECK(fake::state().count("POAOpenCamera") == opens);
     wrapper.stop_exposure(kCameraId);
 }

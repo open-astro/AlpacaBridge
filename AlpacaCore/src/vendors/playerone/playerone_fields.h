@@ -38,11 +38,13 @@ namespace alpacacore::catalog {
 // a camera by it too. Range 0..INT_MAX so validation refuses a value the
 // static_cast<int> in playerone_catalog.cpp would wrap; the driver still refuses
 // an index past the attached cameras at connect.
-inline const Field<std::int64_t> kPlayerOneCameraIndex{.key = "cameraIndex",
-                                                       .default_value = 0,
-                                                       .role = Role::EnumerationIndex,
-                                                       .min = 0,
-                                                       .max = std::numeric_limits<int>::max()};
+inline const Field<std::int64_t> kPlayerOneCameraIndex{
+    .key = "cameraIndex",
+    .default_value = 0,
+    .role = Role::EnumerationIndex,
+    .min = 0,
+    .max = std::numeric_limits<int>::max(),
+    .repair_saved = [](DeviceConfig& c) { c.set("cameraIndex", std::int64_t{-1}); }};
 
 // 0-based Phoenix wheel enumeration index, same range as above.
 inline const Field<std::int64_t> kPlayerOneFilterwheelIndex{.key = "filterwheelIndex",
@@ -54,8 +56,21 @@ inline const Field<std::int64_t> kPlayerOneFilterwheelIndex{.key = "filterwheelI
 // Slot names. Absent leaves the driver's own defaults ("Filter 1..N").
 inline const Field<std::vector<std::string>> kPlayerOneFilterNames{.key = "filterNames", .default_value = {}};
 
+inline const Field<std::string> kPlayerOneSerial{.key = "serialNumber", .default_value = ""};
+// A damaged serial cannot select an index instead. Keep the camera editable but unbound.
+inline const Field<std::string> kPlayerOneCameraSerial{
+    .key = "serialNumber", .default_value = "", .repair_saved = [](DeviceConfig& c) {
+        c.erase("serialNumber");
+        kPlayerOneCameraIndex.repair_saved(c);
+    }};
+inline const Field<std::string> kPlayerOneCameraName{
+    .key = "cameraName", .default_value = "", .repair_saved = [](DeviceConfig& c) { c.erase("cameraName"); }};
+
+NormalizeResult normalize_playerone_camera(const DeviceConfig& in, Source source);
+
 inline const std::vector<FieldRef>& playerone_camera_fields() {
-    static const std::vector<FieldRef> fields{kPlayerOneCameraIndex.ref()};
+    static const std::vector<FieldRef> fields{kPlayerOneCameraIndex.ref(), kPlayerOneCameraSerial.ref(),
+                                              kPlayerOneCameraName.ref()};
     return fields;
 }
 
@@ -73,13 +88,8 @@ inline const Field<std::int64_t> kPlayerOneSwitchCameraIndex{.key = "cameraIndex
                                                              .min = -1,
                                                              .max = std::numeric_limits<int>::max()};
 
-// Serial (POACameraProperties::SN) of the camera the switch binds; when set it
-// wins over cameraIndex, so a USB reorder cannot move the heater to another
-// camera. Absent or empty binds by cameraIndex.
-inline const Field<std::string> kPlayerOneSwitchSerial{.key = "serialNumber", .default_value = ""};
-
 inline const std::vector<FieldRef>& playerone_switch_fields() {
-    static const std::vector<FieldRef> fields{kPlayerOneSwitchCameraIndex.ref(), kPlayerOneSwitchSerial.ref()};
+    static const std::vector<FieldRef> fields{kPlayerOneSwitchCameraIndex.ref(), kPlayerOneSerial.ref()};
     return fields;
 }
 

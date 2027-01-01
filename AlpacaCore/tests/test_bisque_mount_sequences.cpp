@@ -67,5 +67,7 @@ TEST_CASE("Bisque - shared motion scenarios", "[bisque][telescope][unit][mount-s
                     "Slewing covers only a slew of this session (#3921)"},
                    {alpacacore::test::Scenario::EarlierSlewAbortOutlivesDisconnect,
                     "Slewing covers only a slew of this session (#3921)"}},
-         .one_mount_per_bridge = true});
+         .one_mount_per_bridge = true,
+         // The sequence fake replies to DirectGuide immediately while the model runs on the task clock.
+         .guide_reply_precedes_pulse_end = true});
 }

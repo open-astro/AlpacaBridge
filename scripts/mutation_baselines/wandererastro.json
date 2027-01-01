@@ -1000,5 +1000,170 @@
     "line": "if (resolver && util::serial_endpoint_stale(endpoint.serial_port)) {",
     "classification": "equivalent",
     "reason": "Without a resolver the Connect never re-scans: connect_resolved() calls the lambda once and ignores both `resolved` and the exception type. The mutant rethrows the same message and code as a util::StaleEndpoint (an AlpacaException) and clears resolved, which no caller reads. Only the dynamic type of the exception changes, and nothing catches StaleEndpoint except connect_resolved with a resolver."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp",
+    "at": 113,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (s.humidity && s.ambient_temp && *s.humidity > 0.0 && *s.ambient_temp > -100.0) {",
+    "classification": "equivalent",
+    "reason": "For a humidity of 0 the dew point formula takes the logarithm of 0, and finite() drops the result.",
+    "identity": [
+      1,
+      53,
+      0,
+      54,
+      ">="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp",
+    "at": 113,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (s.humidity && s.ambient_temp && *s.humidity > 0.0 && *s.ambient_temp > -100.0) {",
+    "classification": "skipped-gap",
+    "reason": "The mutant reads an empty optional when a frame lacks one of the two values, so there is no defined result to compare.",
+    "identity": [
+      1,
+      9,
+      0,
+      19,
+      "((void)(s.humidity), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp",
+    "at": 113,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (s.humidity && s.ambient_temp && *s.humidity > 0.0 && *s.ambient_temp > -100.0) {",
+    "classification": "skipped-gap",
+    "reason": "The mutant reads an empty optional when a frame lacks one of the two values, so there is no defined result to compare.",
+    "identity": [
+      1,
+      23,
+      0,
+      37,
+      "((void)(s.ambient_temp), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
+    "at": 179,
+    "mutator": "cxx_assign_const",
+    "line": "calibrator_frame_ = 0;",
+    "classification": "equivalent",
+    "reason": "Frame numbers start at 1, so a first frame of 0 or 1 takes the same frames."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
+    "at": 214,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool faulted = protocol_.link_fault().has_value();",
+    "classification": "equivalent",
+    "reason": "A fault also makes the status not valid, which the same condition tests."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp",
+    "at": 88,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (token_.empty()) {",
+    "classification": "skipped-gap",
+    "reason": "It differs only when a move goes out between two bytes of one token: the frame then counts as one from after the move."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp",
+    "at": 270,
+    "mutator": "cxx_assign_const",
+    "line": "pending_moves_ = moves_sent_.load();  // no move is in flight here, so the scan's frame counts",
+    "classification": "skipped-gap",
+    "reason": "It differs only for a reconnect after a move, seeded from the frame of a port scan: that frame then waits for the next one to count."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp",
+    "at": 270,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "pending_moves_ = moves_sent_.load();  // no move is in flight here, so the scan's frame counts",
+    "classification": "skipped-gap",
+    "reason": "It differs only for a reconnect after a move, seeded from the frame of a port scan: that frame then waits for the next one to count."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp",
+    "at": 270,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "pending_moves_ = moves_sent_.load();  // no move is in flight here, so the scan's frame counts",
+    "classification": "skipped-gap",
+    "reason": "It differs only for a reconnect after a move, seeded from the frame of a port scan: that frame then waits for the next one to count."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
+    "at": 286,
+    "mutator": "cxx_init_const",
+    "line": "double target = 0.0;",
+    "classification": "equivalent",
+    "reason": "Assigned under the lock before the first read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
+    "at": 308,
+    "mutator": "cxx_init_const",
+    "line": "double logical_target = 0.0;",
+    "classification": "equivalent",
+    "reason": "Assigned under the lock before the first read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
+    "at": 325,
+    "mutator": "cxx_init_const",
+    "line": "double new_offset = 0.0;",
+    "classification": "equivalent",
+    "reason": "Assigned under the lock before the first read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
+    "at": 377,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "skipped-gap",
+    "reason": "The state read that follows is not valid without a link and throws NotConnected too. A lost link then gives another text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
+    "at": 405,
+    "mutator": "cxx_init_const",
+    "line": "bool mirrored = false;",
+    "classification": "equivalent",
+    "reason": "Assigned under the lock before the first read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
+    "at": 417,
+    "mutator": "cxx_init_const",
+    "line": "double offset = 0.0;",
+    "classification": "equivalent",
+    "reason": "Assigned under the lock before the first read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
+    "at": 338,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (std::fabs(handshake->mechanical_angle) > kRotatorMiniTravelDegrees) {",
+    "classification": "equivalent",
+    "reason": "It differs only when the reported angle equals the limit to the last bit, and only in a log line."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
+    "at": 426,
+    "mutator": "cxx_init_const",
+    "line": "double current = 0.0;",
+    "classification": "equivalent",
+    "reason": "Assigned under the lock before the first read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
+    "at": 830,
+    "mutator": "cxx_lt_to_le",
+    "line": "(std::fabs(travelled - move_delta_) < kReportRounding ? move_delta_ : travelled);",
+    "classification": "skipped-gap",
+    "reason": "The edit acts only when the report is exactly 0.011 degrees from the commanded distance. The report has hundredths and the distance is a whole number of steps, and no pair that meets this value to the last bit is known. The angle would then differ by 0.011 degrees."
   }
 ]
