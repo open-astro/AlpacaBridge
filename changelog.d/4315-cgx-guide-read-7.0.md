@@ -1,0 +1,5 @@
+### Fixed
+- **Celestron CGX: a slow answer at the end of the pulse guide wait is no longer shown as a bad link** (AlpacaCore, issue #4315): a slew, Park or FindHome that replaces a pulse guide waits up to 3.05 seconds until the mount reports the end of the pulse. The last question to the mount in that time could have only a few milliseconds for its answer. When the answer came later, the command failed with "AUX transaction timed out", and the driver then reported "communications compromised" and needed a new FindHome, on a link that worked. The last question now has the normal time for its answer (0.5 seconds over USB, 1 second over WiFi), as every other one. So the wait can be longer by that time, but only when the mount answers slowly or not at all. A mount that does not answer is still reported as a bad link. The fault was seen only in an automatic test, never on a real mount. The fix was tested with a simulated mount only, not on hardware.
+
+### Added (tests)
+- **Celestron CGX answers to the last question of the pulse guide wait** (issue #4315): a slow answer and no answer, in `test_celestron_cgx_motion_owner.cpp`.

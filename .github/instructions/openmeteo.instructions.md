@@ -13,7 +13,8 @@ for a configured latitude and longitude. The poll, the fault latch, the link los
 and the sensor list.
 
 - The values are weather-model output for the site, not measurements. `time` is the model step they are for (every
-  `interval` seconds, 900 today), and `TimeSinceLastUpdate` counts from it.
+  `interval` seconds, 900 today), and `TimeSinceLastUpdate` counts from it
+  ([WeeWX's rule](weewx.instructions.md#observation-time-issues-3025-and-4327) for a time ahead of the bridge clock).
 - **Pressure** is `surface_pressure`, the pressure at the site's ground level, never `pressure_msl`.
 - **RainRate** is `precipitation` (rain, showers and snow as water, summed over the last `interval`) scaled to mm/h. A
   reply with no `interval` leaves it unset.

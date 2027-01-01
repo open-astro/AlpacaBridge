@@ -15,6 +15,7 @@
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_protocol_wrapper.h>
 
 #include <memory>
@@ -71,6 +72,15 @@ IeafConnectionConfig resolve_ieaf_focuser_by_index(int focuser_index, const std:
 std::unique_ptr<FocuserDriver> create_ieaf_focuser_by_index(int device_number, int focuser_index = 0,
                                                             const std::string& model = "ieaf",
                                                             util::TaskClock& clock = util::default_task_clock());
+
+/// The test seams of one iEAF driver, reached through ieaf_seams_for_testing(); empty in production.
+struct IeafFocuserSeams {
+    /// On a move()'s thread before its :FM asks for the wire, with no driver lock held (issue #3922).
+    util::TestHook<void()> move_before_send;
+};
+
+/// The seams of a focuser from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+IeafFocuserSeams& ieaf_seams_for_testing(FocuserDriver& driver);
 
 /// Test seam: reads and clears the focuser's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
 /// `driver` must come from the factories above (anything else throws std::bad_cast).

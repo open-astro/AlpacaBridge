@@ -379,6 +379,37 @@ TEST_CASE("TelescopeDriver watchdog - a stop one axis refused keeps the MoveAxis
     CHECK_FALSE(book.move_axis_running());
 }
 
+// #3921: the driver took both axis stops, so no MoveAxis is noted any more, but the jog runs on. The retry goes out
+// on the next tick, not at the longer configured interval, until a request arrives.
+TEST_CASE("TelescopeDriver watchdog - the retry after a failed abort_slew keeps the interval that tripped (#3921)",
+          "[telescope][motion-watchdog][move-axis-lease][watchdog][unit]") {
+    using namespace std::chrono_literals;
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+    driver.abort_throw_countdown.store(2);
+    auto& book = driver.move_axis_leases();
+    const auto now = std::chrono::steady_clock::time_point{} + 1s;
+    driver.note_client_activity(now);
+    book.note_move_axis("client-1", 0, 1.0, now, book.generation());
+
+    CHECK(driver.stop_motion_if_client_silent(now + 10s, 30s));
+    REQUIRE(driver.aborts.load() == 1);
+    REQUIRE(driver.slewing.load());
+    REQUIRE_FALSE(book.move_axis_running());
+    CHECK(driver.stop_motion_if_client_silent(now + 11s, 30s));
+    CHECK(driver.aborts.load() == 2);
+
+    // A request ends that, also one that arrives as the retry is about to stop: what still moves gets the configured
+    // interval again.
+    CHECK_FALSE(driver.stop_motion_if_client_silent_impl(now + 12s, 30s,
+                                                         [&]() noexcept { driver.note_client_activity(now + 12s); }));
+    CHECK_FALSE(driver.stop_motion_if_client_silent(now + 41s, 30s));
+    CHECK(driver.aborts.load() == 2);
+    CHECK(driver.stop_motion_if_client_silent(now + 42s, 30s));
+    CHECK(driver.aborts.load() == 3);
+    CHECK_FALSE(driver.slewing.load());
+}
+
 TEST_CASE("TelescopeDriver watchdog - an unarmed silence check sends no stop", "[telescope][watchdog][unit]") {
     using namespace std::chrono_literals;
     WatchdogUnitStubDriver driver;

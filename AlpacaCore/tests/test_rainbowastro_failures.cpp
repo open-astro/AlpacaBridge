@@ -31,6 +31,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <future>
@@ -69,12 +70,15 @@ using namespace std::chrono_literals;
 
 // The send() under util::send_all(): fails the next `g_failing_sends` writes that carry `g_failing_command` with
 // `g_failing_errno` (EHOSTUNREACH by default: a write failure with no hangup evidence, NoReply; EPIPE: a lost link),
-// and holds every write that carries `g_gated_command` until the gate opens.
+// and holds every write that carries `g_gated_command` until the gate opens. A write that carries `g_lost_command` is
+// reported as sent, but does not reach the mount.
 std::atomic<int> g_failing_sends{0};
 std::atomic<int> g_failing_errno{EHOSTUNREACH};
-std::mutex g_seam_mutex;        // guards the two commands: a driver thread may still be in the seam as a case ends
+std::mutex g_seam_mutex;        // guards the commands: a driver thread may still be in the seam as a case ends
 std::string g_failing_command;  // GUARDED_BY(g_seam_mutex)
 std::string g_gated_command;    // GUARDED_BY(g_seam_mutex)
+std::string g_lost_command;     // GUARDED_BY(g_seam_mutex)
+std::atomic<int> g_lost_sends{0};
 std::atomic<bool> g_gate_open{true};
 std::atomic<int> g_gate_held{0};
 
@@ -87,10 +91,12 @@ ssize_t failing_send(int fd, const void* buf, std::size_t len, int flags) {
     const std::string_view bytes(static_cast<const char*>(buf), len);
     std::string failing_command;
     std::string gated_command;
+    std::string lost_command;
     {
         const std::lock_guard<std::mutex> lock(g_seam_mutex);
         failing_command = g_failing_command;
         gated_command = g_gated_command;
+        lost_command = g_lost_command;
     }
     if (!gated_command.empty() && bytes.find(gated_command) != std::string_view::npos) {
         g_gate_held.fetch_add(1);
@@ -106,6 +112,10 @@ ssize_t failing_send(int fd, const void* buf, std::size_t len, int flags) {
                 return -1;
             }
         }
+    }
+    if (!lost_command.empty() && bytes.find(lost_command) != std::string_view::npos) {
+        g_lost_sends.fetch_add(1);
+        return static_cast<ssize_t>(len);
     }
     return ::send(fd, buf, len, flags);
 }
@@ -1873,6 +1883,119 @@ TEST_CASE("Rainbow Astro Telescope Driver - MoveAxis puts Tracking back after th
         FailingSends failing(command, 1, EPIPE);
         CHECK(error_code_of([&] { d.move_axis(0, 0.0); }) == AlpacaError::NotConnected);
     }
+}
+
+namespace {
+
+constexpr double kLimitedRate = 37.0 * kSidereal;
+
+// A mount that ignores every stop: the driver's stops (:Qe#, :Qw#, :Q#, ...) go out and change nothing. The next
+// client command can be made to fail beside it (fail_move_axis()).
+class IgnoredStops {
+public:
+    IgnoredStops() {
+        g_lost_sends.store(0);
+        set_seam_command(g_lost_command, ":Q");
+        alpacacore::util::send_syscall_for_testing().store(&failing_send);
+    }
+    ~IgnoredStops() {
+        alpacacore::util::send_syscall_for_testing().store(nullptr);
+        set_seam_command(g_lost_command, {});
+        g_failing_sends.store(0);
+        set_seam_command(g_failing_command, {});
+    }
+    IgnoredStops(const IgnoredStops&) = delete;
+    IgnoredStops& operator=(const IgnoredStops&) = delete;
+
+    int sent() const { return g_lost_sends.load(); }
+
+    // MoveAxis(0, rate), whose `command` does not go out on a live link: the call fails and the jog runs on.
+    void fail_move_axis(Rig& rig, double rate, const char* command) const {
+        set_seam_command(g_failing_command, command);
+        g_failing_errno.store(EHOSTUNREACH);
+        g_failing_sends.store(1);
+        CHECK(error_code_of([&] { rig.d().move_axis(0, rate); }) == AlpacaError::DriverException);
+        REQUIRE(g_failing_sends.load() == 0);
+        REQUIRE(rig.d().get_connected());
+        REQUIRE(rig.mount.jog_direction(Axis::Ra) != 0);
+    }
+};
+
+// A MoveAxis on RA whose time limit has sent its stop, which the mount ignored: `failed` once the check gave up.
+void run_into_ignored_limit(Rig& rig, const IgnoredStops& stops, bool failed) {
+    REQUIRE(rig.step_until([&] { return failed ? throws([&] { return rig.d().get_slewing(); }) : stops.sent() > 0; },
+                           250ms));
+    REQUIRE(stops.sent() > 0);
+    REQUIRE(rig.mount.jog_direction(Axis::Ra) != 0);
+}
+
+}  // namespace
+
+// #4029: a MoveAxis that cannot be sent gives the jog a new time limit, but does not verify the stop of the old one.
+// Falsified by: rainbowastro_telescope_driver.cpp start_jog_locked() without its write to limit_stop_unverified_ (the
+// renewals), or move_axis_stop_locked() ending the time limit before its stop went out (the stops).
+TEST_CASE(
+    "Rainbow Astro Telescope Driver - an ignored limit stop stays owed after a MoveAxis that cannot be sent (#4029)",
+    "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    enum class Lost : std::uint8_t { Renewal, Stop, TwoRenewals, TwoStops, RenewalThenStop };
+    const auto lost = GENERATE(Lost::Renewal, Lost::Stop, Lost::TwoRenewals, Lost::TwoStops, Lost::RenewalThenStop);
+    const bool failed = GENERATE(false, true);
+    CAPTURE(lost, failed);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    d.set_move_axis_time_limit(std::chrono::seconds(5));
+    rig.connect();
+    d.move_axis(0, kLimitedRate);
+    REQUIRE(rig.sent(":Me#"));
+    {
+        const IgnoredStops stops;
+        run_into_ignored_limit(rig, stops, failed);
+        const auto renewal = [&] { stops.fail_move_axis(rig, kLimitedRate, ":Me#"); };
+        const auto stop = [&] { stops.fail_move_axis(rig, 0.0, ":Qe#"); };
+        if (lost == Lost::Stop || lost == Lost::TwoStops) stop();
+        if (lost != Lost::Stop && lost != Lost::TwoStops) renewal();
+        if (lost == Lost::TwoRenewals) renewal();
+        if (lost == Lost::TwoStops || lost == Lost::RenewalThenStop) stop();
+        rig.call_stepping([&] { d.set_connected(false); });
+        REQUIRE(rig.mount.jog_direction(Axis::Ra) != 0);
+    }
+    REQUIRE(rig.mount.count(":Q#") == 0);
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == 1);
+    CHECK(rig.mount.jog_direction(Axis::Ra) == 0);
+}
+
+// The next Connect sends no stop that nothing needs: a motion that another client started since would end.
+// Falsified by: rainbowastro_telescope_driver.cpp start_jog_locked() without "limit_stop_unverified_[index] = false"
+// (the renewal), limit_stop_unverified_locked() without its jog_[index] (the stop and the new limit), or
+// start_jog_locked() setting limit_stop_unverified_ for a time limit that has not begun its stop (no limit).
+TEST_CASE("Rainbow Astro Telescope Driver - no stop is owed once a MoveAxis was sent after an ignored one (#4029)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    enum class Then : std::uint8_t { Stop, Renewal, NewLimit, NoLimit };
+    const auto then = GENERATE(Then::Stop, Then::Renewal, Then::NewLimit, Then::NoLimit);
+    CAPTURE(then);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    d.set_move_axis_time_limit(std::chrono::seconds(5));
+    rig.connect();
+    d.move_axis(0, kLimitedRate);
+    REQUIRE(rig.sent(":Me#"));
+    {
+        const IgnoredStops stops;
+        if (then != Then::NoLimit) run_into_ignored_limit(rig, stops, true);
+        stops.fail_move_axis(rig, kLimitedRate, ":Me#");
+    }
+    if (then == Then::Stop) d.move_axis(0, 0.0);
+    if (then == Then::Renewal) d.move_axis(0, kLimitedRate);
+    if (then == Then::NewLimit) {
+        REQUIRE(rig.step_until([&] { return throws([&] { return d.get_slewing(); }); }, 250ms));
+    }
+    rig.call_stepping([&] { d.set_connected(false); });
+    REQUIRE(rig.mount.jog_direction(Axis::Ra) == 0);
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == 0);
 }
 
 // Falsified by: rainbowastro_telescope_driver.cpp keep_move_axis_cap_outcome() clearing the jog of a cap whose stop

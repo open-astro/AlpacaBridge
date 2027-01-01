@@ -941,7 +941,7 @@ public:
         // The exposure that owns the session is the one stopped, and its stopping mark (a body failure the stop
         // causes is dropped, not kept, #1745) is set in the same session hold as its token is read (#2043), so a
         // body that has not triggered yet never does. Not under exposure_sdk_mutex_: a body in an SDK stop holds it.
-        stop_token_ = session_.begin_stop();
+        mark_exposure_stopping();
         session_.cancel();
     }
 
@@ -1237,12 +1237,18 @@ private:
         }
     }
 
+    // Marks the exposure that owns the session as stopping and records its token. With none, the last token stays: an
+    // aborted body can still be on its way to a retry, and only that token keeps it from the trigger (#4367).
+    void mark_exposure_stopping() {
+        if (const std::uint64_t token = session_.begin_stop(); token != 0) stop_token_ = token;
+    }
+
     // The driver's SDK stop for a Disconnect or the destructor: marks the exposure that owns the session as
     // stopping (its failure is dropped, not kept) and records its token, so a body that has not triggered yet
     // never does, then stops the camera. Best effort: a failure is logged. Called without mutex_.
     void stop_sdk_exposure(std::optional<int> camera_id) {
         std::lock_guard<std::mutex> sdk_lock(exposure_sdk_mutex_);
-        stop_token_ = session_.begin_stop();
+        mark_exposure_stopping();
         sdk_running_ = false;
         if (!camera_id.has_value()) return;
         try {
@@ -1355,8 +1361,8 @@ private:
     // exposure the driver stopped is never triggered after it, and a stopped one is not stopped twice. Lock order:
     // exposure_sdk_mutex_ -> session mutex -> SDK-wrapper mutex.
     mutable std::mutex exposure_sdk_mutex_;
-    // The session token of the exposure the driver stopped last (CaptureSession::begin_stop(), #2043); 0 when
-    // the stop found no exposure. A body compares it with its own CaptureControl::token().
+    // The session token of the exposure the driver stopped last (CaptureSession::begin_stop(), #2043); 0 before
+    // the first stop. A body compares it with its own CaptureControl::token().
     // Atomic: AbortExposure writes it without exposure_sdk_mutex_ (#2721).
     std::atomic<std::uint64_t> stop_token_{0};
     // A StopExposure arrived for the exposure that is starting or running (#4188). Written under mutex_, cleared as a

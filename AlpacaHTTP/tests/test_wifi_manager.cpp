@@ -70,16 +70,12 @@ public:
     int connection_reads = 0;
     int role_reads = 0;
     int add_calls = 0;
-    int update_calls = 0;
     int patch_calls = 0;
     WifiSettings patched_overrides;
     std::vector<std::string> patched_paths;
     std::string updated_path;
-    bool add_pinned = false;
-    bool update_pinned = false;
     WifiSettings added_settings;
-    WifiSettings updated_settings;
-    // What NetworkManager holds per profile path; Update replaces it whole.
+    // What NetworkManager holds per profile path.
     std::map<std::string, WifiSettings> stored;
 
     std::vector<Connection> wifi_connections() override {
@@ -94,9 +90,8 @@ public:
         return roles;
     }
 
-    void add_connection(const WifiSettings& settings, bool pin_shared_ip4) override {
+    void add_connection(const WifiSettings& settings) override {
         ++add_calls;
-        add_pinned = pin_shared_ip4;
         added_settings = settings;
         if (failure == Failure::Add) throw WifiError("scripted add failure");
     }
@@ -120,15 +115,6 @@ public:
                 }
             }
         }
-        if (failure == Failure::Update) throw WifiError("scripted update failure");
-    }
-
-    void update_connection(const std::string& path, const WifiSettings& settings, bool pin_shared_ip4) override {
-        ++update_calls;
-        updated_path = path;
-        update_pinned = pin_shared_ip4;
-        updated_settings = settings;
-        stored[path] = settings;
         if (failure == Failure::Update) throw WifiError("scripted update failure");
     }
 };
@@ -263,6 +249,60 @@ std::string text_of(const NmSettings& settings, std::string_view section, std::s
     return v ? v->text : std::string("<absent>");
 }
 
+// Every key of a profile with its type and value, to compare a whole profile before and after.
+std::string flat(const DBusValue& v) {
+    std::string out = v.sig + ":" + v.text + ":" + std::to_string(v.number);
+    for (const auto& item : v.items) out += "[" + flat(item) + "]";
+    return out;
+}
+
+std::map<std::string, std::string> flat(const NmSettings& settings) {
+    std::map<std::string, std::string> out;
+    for (const auto& [section, entries] : settings) {
+        for (const auto& [key, value] : entries) out[std::string(section).append(".").append(key)] = flat(value);
+    }
+    return out;
+}
+
+DBusValue string_list(const std::string& value) { return DBusValue::array("s", {DBusValue::s(value)}); }
+
+DBusValue address_data(const std::string& address, std::uint32_t prefix) {
+    return DBusValue::array(
+        "a{sv}", {DBusValue::array(
+                     "{sv}", {DBusValue::entry(DBusValue::s("address"), DBusValue::variant(DBusValue::s(address))),
+                              DBusValue::entry(DBusValue::s("prefix"), DBusValue::variant(DBusValue::u(prefix)))})});
+}
+
+// The hotspot profile an OpenAstro image ships (issue #4355): every setting AlpacaBridge does not own is set.
+NmSettings image_hotspot() {
+    NmSettings hotspot = nm_profile("OpenAstro-AP", "uuid-ap", "OpenAstro-65CD", "ap", "wlan0");
+    add_setting(hotspot, "connection", "autoconnect", DBusValue::b(true));
+    add_setting(hotspot, "connection", "autoconnect-priority", DBusValue::i(-10));
+    add_setting(hotspot, "802-11-wireless", "band", DBusValue::s("bg"));
+    add_setting(hotspot, "802-11-wireless", "channel", DBusValue::u(6));
+    add_setting(hotspot, "802-11-wireless-security", "key-mgmt", DBusValue::s("wpa-psk"));
+    add_setting(hotspot, "802-11-wireless-security", "pmf", DBusValue::i(1));
+    add_setting(hotspot, "802-11-wireless-security", "proto", string_list("rsn"));
+    add_setting(hotspot, "802-11-wireless-security", "pairwise", string_list("ccmp"));
+    add_setting(hotspot, "802-11-wireless-security", "group", string_list("ccmp"));
+    add_setting(hotspot, "802-11-wireless-security", "psk", DBusValue::s("stored-secret"));
+    add_setting(hotspot, "ipv4", "method", DBusValue::s("shared"));
+    add_setting(hotspot, "ipv4", "address-data", address_data("172.24.1.1", 24));
+    add_setting(hotspot, "ipv6", "method", DBusValue::s("disabled"));
+    return hotspot;
+}
+
+void remove_setting(NmSettings& settings, const std::string& section, const std::string& key) {
+    for (auto& [name, entries] : settings) {
+        if (name == section) std::erase_if(entries, [&](const auto& entry) { return entry.first == key; });
+    }
+}
+
+void replace_setting(NmSettings& settings, const std::string& section, const std::string& key, DBusValue value) {
+    remove_setting(settings, section, key);
+    add_setting(settings, section, key, std::move(value));
+}
+
 template <class F>
 std::string wifi_error(F&& f) {
     try {
@@ -364,8 +404,8 @@ int main() {
             EXPECT(backend.connection_reads == 1);
             EXPECT(backend.role_reads == 1);
             EXPECT(backend.add_calls == 1);
-            EXPECT(backend.update_calls == 0);
-            EXPECT(!backend.add_pinned);
+            EXPECT(backend.patch_calls == 0);
+            EXPECT(!has_section(backend.added_settings, "ipv4"));
             const auto& id = setting(backend.added_settings, "connection", "id");
             EXPECT(id.type == 's');
             EXPECT(id.string_value == expected_id);
@@ -403,7 +443,6 @@ int main() {
 
         const auto result = manager.save_profile(std::string("\xff", 1), "", true, 4);
         EXPECT(backend.add_calls == 0);
-        EXPECT(backend.update_calls == 0);
         EXPECT(backend.patch_calls == 1);
         EXPECT(backend.updated_path == "/saved/exact");
         const auto& autoconnect = setting(backend.patched_overrides, "connection", "autoconnect");
@@ -599,7 +638,7 @@ int main() {
             EXPECT(backend.connection_reads == 0);
             EXPECT(backend.role_reads == 0);
             EXPECT(backend.add_calls == 0);
-            EXPECT(backend.update_calls == 0);
+            EXPECT(backend.patch_calls == 0);
         }
         FakeWifiProfileBackend backend;
         WifiManager manager("unused", backend);
@@ -669,7 +708,7 @@ int main() {
         EXPECT(backend.connection_reads == 0);
         EXPECT(backend.role_reads == 0);
         EXPECT(backend.add_calls == 0);
-        EXPECT(backend.update_calls == 0);
+        EXPECT(backend.patch_calls == 0);
     }
 
     {
@@ -703,7 +742,7 @@ int main() {
             message = e.what();
         }
         EXPECT(message == "Passphrase must not contain a NUL byte");
-        EXPECT(backend.connection_reads == 0 && backend.add_calls == 0 && backend.update_calls == 0);
+        EXPECT(backend.connection_reads == 0 && backend.add_calls == 0 && backend.patch_calls == 0);
     }
 
     {
@@ -721,7 +760,7 @@ int main() {
                 message = e.what();
             }
             EXPECT(message.find("Passphrase") != std::string::npos);
-            EXPECT(backend.add_calls == 0 && backend.update_calls == 0);
+            EXPECT(backend.add_calls == 0 && backend.patch_calls == 0);
         }
     }
 
@@ -851,7 +890,7 @@ int main() {
         EXPECT(backend.patched_overrides.size() == 1 && backend.patched_overrides[0].first == "connection" &&
                backend.patched_overrides[0].second.size() == 1);
         EXPECT(setting(backend.patched_overrides, "connection", "interface-name").string_value == "wlan1");
-        EXPECT(backend.add_calls == 0 && backend.update_calls == 0);
+        EXPECT(backend.add_calls == 0);
     }
 
     {
@@ -1916,6 +1955,7 @@ int main() {
         EXPECT(text_of(sent, "802-11-wireless", "ssid") == "Rig");
         EXPECT(text_of(sent, "802-11-wireless-security", "key-mgmt") == "wpa-psk" &&
                text_of(sent, "802-11-wireless-security", "psk") == "password1");
+        EXPECT(find_setting(sent, "ipv4", "addresses") == nullptr);
         EXPECT(text_of(sent, "ipv4", "method") == "shared");
         const DBusValue* address = find_setting(sent, "ipv4", "address-data");
         EXPECT(address && address->sig == "aa{sv}" && address->items.size() == 1 &&
@@ -1977,6 +2017,165 @@ int main() {
     }
 
     {
+        // case: WifiManager renames the hotspot in place and keeps every setting it does not own (#4355)
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        NmSettings expected = image_hotspot();
+        const std::string path = nm.add_connection(expected);
+        {
+            WifiManager manager("unused");
+            const auto result = manager.set_ap("Rig", "", "bg", 6, true);
+            EXPECT(!result.contains("Passphrase"));
+        }
+        replace_setting(expected, "802-11-wireless", "ssid", DBusValue::bytes("Rig"));
+        EXPECT(flat(nm.connection(path)->settings) == flat(expected));
+        EXPECT(nm.connections.size() == 1 && nm.device(wlan0)->active_connection != "/");
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager switches the hotspot off and on and keeps every setting it does not own (#4355)
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        NmSettings expected = image_hotspot();
+        const std::string path = nm.add_connection(expected);
+        nm.activate_on(path, wlan0);
+        WifiManager manager("unused");
+        for (const bool enabled : {false, true}) {
+            manager.set_ap("OpenAstro-65CD", "", "bg", 6, enabled);
+            replace_setting(expected, "connection", "autoconnect", DBusValue::b(enabled));
+            EXPECT(flat(nm.connection(path)->settings) == flat(expected));
+            EXPECT((nm.device(wlan0)->active_connection != "/") == enabled);
+        }
+    }
+
+    {
+        // case: WifiManager writes the requested hotspot channel and removes the stored one for channel 0 (#4355)
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0");
+        const std::string path = nm.add_connection(image_hotspot());
+        WifiManager manager("unused");
+        manager.set_ap("Rig", "", "bg", 11, false);
+        const auto* channel = find_setting(nm.connection(path)->settings, "802-11-wireless", "channel");
+        EXPECT(channel && channel->sig == "u" && channel->number == 11);
+        manager.set_ap("Rig", "", "bg", 0, false);
+        EXPECT(find_setting(nm.connection(path)->settings, "802-11-wireless", "channel") == nullptr);
+        EXPECT(manager.get_ap()["Channel"] == 0);
+    }
+
+    {
+        // case: WifiManager drops a hotspot pin to an interface that is gone, or moves it to the AP one (#4355)
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        NmSettings stale = image_hotspot();
+        replace_setting(stale, "connection", "interface-name", DBusValue::s("wlan9"));
+        const std::string path = nm.add_connection(stale);
+        WifiManager manager("unused");
+        manager.set_ap("Rig", "", "bg", 6, true);  // NetworkManager refuses a profile pinned to another interface
+        EXPECT(find_setting(nm.connection(path)->settings, "connection", "interface-name") == nullptr);
+        EXPECT(nm.device(wlan0)->active_connection != "/");
+
+        nm.add_device("ap0");
+        add_nl_interface(nm, "ap0", 7, NL80211_IFTYPE_AP);
+        nm.active.clear();
+        nm.device(wlan0)->active_connection = "/";
+        nm.connection(path)->settings = stale;
+        manager.set_ap("Rig", "", "bg", 6, true);
+        EXPECT(text_of(nm.connection(path)->settings, "connection", "interface-name") == "ap0");
+        EXPECT(nm.device(wlan0)->active_connection == "/");
+    }
+
+    {
+        // case: WifiManager keeps a wpa-psk or sae hotspot as it is and writes wpa-psk over any other key-mgmt (#4355)
+        for (const auto& [stored, written] : {std::pair{"none", "wpa-psk"}, std::pair{"wpa-eap", "wpa-psk"},
+                                              std::pair{"wpa-psk", "wpa-psk"}, std::pair{"sae", "sae"}}) {
+            auto& nm = fresh_nm();
+            nm.add_device("wlan0");
+            NmSettings hotspot = image_hotspot();
+            replace_setting(hotspot, "802-11-wireless-security", "key-mgmt", DBusValue::s(stored));
+            const std::string path = nm.add_connection(hotspot);
+            WifiManager manager("unused");
+            manager.set_ap("Rig", "", "bg", 6, true);
+            const NmSettings& saved = nm.connection(path)->settings;
+            EXPECT(text_of(saved, "802-11-wireless-security", "key-mgmt") == written);
+            EXPECT(text_of(saved, "802-11-wireless-security", "psk") == "stored-secret");
+            manager.set_ap("Rig", "newpassword1", "bg", 6, true);
+            EXPECT(text_of(saved, "802-11-wireless-security", "key-mgmt") == written);
+            EXPECT(text_of(saved, "802-11-wireless-security", "psk") == "newpassword1");
+        }
+    }
+
+    {
+        // case: WifiManager moves the hotspot to 172.24.1.1/24 when its profile holds the legacy ipv4.addresses (#4355)
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0");
+        NmSettings hotspot = image_hotspot();
+        replace_setting(hotspot, "ipv4", "method", DBusValue::s("manual"));
+        replace_setting(hotspot, "ipv4", "address-data", address_data("10.42.0.1", 24));
+        add_setting(hotspot, "ipv4", "addresses",
+                    DBusValue::array(
+                        "au", {DBusValue::array("u", {DBusValue::u(0x01002a0a), DBusValue::u(24), DBusValue::u(0)})}));
+        const std::string path = nm.add_connection(hotspot);
+        WifiManager manager("unused");
+        manager.set_ap("Rig", "", "bg", 6, true);
+        const NmSettings& saved = nm.connection(path)->settings;
+        const auto* address = find_setting(saved, "ipv4", "address-data");
+        EXPECT(address && flat(*address) == flat(address_data("172.24.1.1", 24)));
+        EXPECT(find_setting(saved, "ipv4", "addresses") == nullptr);
+        EXPECT(text_of(saved, "ipv4", "method") == "shared");
+    }
+
+    {
+        // case: WifiManager secures an open hotspot when it gets a passphrase and only then (#4355)
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0");
+        const std::string path = nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap"));
+        WifiManager manager("unused");
+        manager.set_ap("Rig", "", "bg", 0, false);
+        EXPECT(find_setting(nm.connection(path)->settings, "802-11-wireless-security", "key-mgmt") == nullptr);
+        manager.set_ap("Rig", "password1", "bg", 0, true);
+        const NmSettings& saved = nm.connection(path)->settings;
+        EXPECT(text_of(saved, "802-11-wireless-security", "key-mgmt") == "wpa-psk");
+        EXPECT(text_of(saved, "802-11-wireless-security", "psk") == "password1");
+    }
+
+    {
+        // case: WifiManager limits a hotspot with none of proto, pairwise and group to WPA2 with CCMP (#4355)
+        const auto is_wpa2_ccmp = [](const NmSettings& settings) {
+            const auto is = [&](const char* key, const char* value) {
+                const auto* v = find_setting(settings, "802-11-wireless-security", key);
+                return v && flat(*v) == flat(string_list(value));
+            };
+            return is("proto", "rsn") && is("pairwise", "ccmp") && is("group", "ccmp");
+        };
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0");
+        WifiManager manager("unused");
+        manager.set_ap("Rig", "password1", "bg", 0, true);  // a new profile
+        EXPECT(nm.count("AddConnection") == 1 && is_wpa2_ccmp(nm.connections[0].settings));
+
+        NmSettings bare = image_hotspot();
+        for (const char* key : {"proto", "pairwise", "group"}) remove_setting(bare, "802-11-wireless-security", key);
+        nm.connections[0].settings = bare;
+        manager.set_ap("Rig", "", "bg", 0, true);
+        EXPECT(is_wpa2_ccmp(nm.connections[0].settings));
+        nm.connections[0].settings = nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap");  // open: gets its first psk
+        manager.set_ap("Rig", "password1", "bg", 0, true);
+        EXPECT(is_wpa2_ccmp(nm.connections[0].settings));
+
+        // One stored value of the three is a choice: it stays, and the other two are not added.
+        for (const std::string stored : {"proto", "pairwise", "group"}) {
+            nm.connections[0].settings = bare;
+            add_setting(nm.connections[0].settings, "802-11-wireless-security", stored, string_list("other"));
+            manager.set_ap("Rig", "newpassword1", "bg", 0, true);
+            for (const std::string key : {"proto", "pairwise", "group"}) {
+                const auto* v = find_setting(nm.connections[0].settings, "802-11-wireless-security", key);
+                EXPECT(key == stored ? v && flat(*v) == flat(string_list("other")) : v == nullptr);
+            }
+        }
+    }
+
+    {
         // case: WifiManager refuses a hotspot without a Wi-Fi device and reports NetworkManager's refusals
         auto& nm = fresh_nm();
         {
@@ -1994,7 +2193,7 @@ int main() {
             nm.script("ActivateConnection", {-EACCES});
             EXPECT(wifi_error(set) == "ActivateConnection failed: scripted failure: ActivateConnection");
             nm.script("Update", {-EACCES});
-            EXPECT(wifi_error(set) == "Update failed: scripted failure: Update");
+            EXPECT(wifi_error(set) == "Update (patch) failed: scripted failure: Update");
             nm.script("sd_bus_message_new_method_call", {-ENOMEM});
             EXPECT(wifi_error(set).find("Update new_method_call: ") == 0);
         }

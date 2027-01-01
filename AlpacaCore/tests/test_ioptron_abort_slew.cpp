@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <functional>
+#include <future>
 #include <memory>
 #include <stop_token>
 #include <string>
@@ -1019,6 +1020,134 @@ TEST_CASE("iOptron AbortSlew - a stop that cannot be written keeps the check of 
     CHECK(advance_verify_until(rig.clock, [&] { return !rig.mount.moving(); }));
     CHECK(alpacacore::test::slewing_ends_verified(*rig.driver, rig.clock));
     rig.driver->set_connected(false);
+}
+
+// #3921: a failed retarget took over the running GOTO's deadline and ended it, so no deadline is left to stop the mount
+// when AbortSlew's :Q# cannot be written either. The stop check then sends that stop.
+TEST_CASE("iOptron AbortSlew - a stop that cannot be written is sent again when no deadline bounds the motion",
+          "[ioptron][telescope][abort][unit][goto-safety]") {
+    RunningMount rig;
+    rig.mount.ignore_stops(0);  // the fake runs the GOTO until a :Q#
+    rig.start_slew();
+    REQUIRE(dispatch_ended(*rig.driver));
+    io::poll_state_now_for_testing(*rig.driver);  // the driver's frame shows the motion
+    {
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& cmd) { return cmd == ":Q#" || cmd.rfind(":SRA", 0) == 0; });
+        fault.arm();
+        rig.driver->slew_to_coordinates_async(5.0, 45.0);
+        REQUIRE(alpacacore::test::wait_until([&] { return !slewing_error(*rig.driver).empty(); }));
+        REQUIRE(fault.failed() == 1);
+        alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); },
+                                               alpacacore::AlpacaError::DriverException);
+        REQUIRE(fault.failed() == 2);
+    }
+    REQUIRE(rig.mount.moving());
+    REQUIRE(rig.stops() == 0);
+    CHECK(rig.check.parked(rig.clock));
+    CHECK(advance_verify_until(rig.clock, [&] { return !rig.mount.moving(); }));
+    advance_verify_for(rig.clock, std::chrono::seconds(4));
+    CHECK(rig.stops() == 1);  // verified: no second stop
+    // The retarget's error stays: no AbortSlew went out to clear it.
+    CHECK(slewing_error(*rig.driver).find("SlewToCoordinatesAsync failed") == 0);
+    rig.driver->set_connected(false);
+}
+
+// #4310: a start of the stop check meets an AbortSlew that joins the check before it. The slot refused that start, and
+// Slewing raised "the operations are being stopped; try again" although no stop was lost.
+TEST_CASE("iOptron AbortSlew - a stop check that starts while it ends the older one leaves no Slewing error",
+          "[ioptron][telescope][abort][unit][goto-safety][issue4310]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    mount.ignore_stops(0);  // the fake runs each GOTO until a :Q#
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::MotionWorker watchdog;
+    alpacacore::test::MotionWorker check;
+    alpacacore::test::Latch gap;
+    std::atomic<bool> in_gap{false};
+    std::atomic<bool> gap_body_ended{false};
+    std::atomic<bool> older_ended{false};
+    std::atomic<int> stops_before{1 << 20};    // no stop counts before the second GOTO
+    std::function<void()> hold_in_gap = [&] {  // the watchdog, after its :Q# and before it starts its check
+        if (mount.count(":Q#") <= stops_before) return;
+        after_ioptron_lock_release = nullptr;
+        in_gap = true;
+        gap.block();
+    };
+    std::atomic<int> checks{0};
+    std::atomic<int> abort_code{-2};  // -2: AbortSlew has not returned
+    auto driver = io::create_ioptron_telescope(0, endpoint(mount.port()), clock);
+    std::jthread client;
+    // A promise that dies unset lets its waiter go, so a failing REQUIRE leaves no worker behind. A Latch gives up
+    // after 20 s of real time, too short for a hold that spans a GOTO's whole deadline.
+    std::promise<void> start_older;
+    std::promise<void> end_older;
+    const alpacacore::test::ReleaseLatchOnExit release_gap{gap};
+    auto& seams = io::seams_for_testing(*driver);
+    seams.stop_verify_spawn.set([&, spawn = check.spawn(), start = start_older.get_future().share(),
+                                 end = end_older.get_future().share()](std::function<void()> body) {
+        if (++checks > 1) return spawn(std::move(body));
+        return spawn([&older_ended, start, end, body = std::move(body)] {
+            start.wait();
+            body();
+            older_ended = true;
+            end.wait();
+        });
+    });
+    seams.motion_bound_watchdog_spawn.set([&, spawn = watchdog.spawn()](std::function<void()> body) {
+        return spawn([&, body = std::move(body)] {
+            after_ioptron_lock_release = &hold_in_gap;
+            body();
+            if (after_ioptron_lock_release == nullptr) gap_body_ended = true;
+        });
+    });
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->slew_to_coordinates_async(5.0, 45.0);
+    REQUIRE(wait_for_command(mount, ":MS1#", 1));
+    REQUIRE(dispatch_ended(*driver));
+    driver->abort_slew();
+    REQUIRE(checks.load() == 1);  // the older check, whose thread is held
+
+    watchdog.state->id = std::thread::id{};
+    require_state_lock_wraps([&] { driver->slew_to_coordinates_async(6.0, 45.0); });
+    REQUIRE(wait_for_command(mount, ":MS1#", 2));
+    REQUIRE(dispatch_ended(*driver));
+    REQUIRE(watchdog.parked(clock));
+    stops_before = mount.count(":Q#");
+    io::set_state_poll_paused_for_testing(*driver, true);  // the poll starts a pending check too
+    const auto end = clock.now() + alpacacore::util::kMaxSlewDuration + 5s;
+    while (!in_gap && clock.now() < end) {
+        io::poll_state_now_for_testing(*driver);
+        clock.advance(1s);
+        // The watchdog that is held in the gap does not settle on the clock.
+        REQUIRE(alpacacore::test::wait_until([&] { return in_gap || clock.wait_for_woken_settled(20ms); }, 20s));
+    }
+    REQUIRE(in_gap);
+    REQUIRE(checks.load() == 1);
+    // The older check waits on the clock, which stands still: only the reap of an AbortSlew ends that wait. Its thread
+    // is then held, so that AbortSlew stands in the join.
+    start_older.set_value();
+    REQUIRE(check.parked(clock));
+    client = std::jthread([&] { abort_code = alpacacore::test::worker_code_of([&] { driver->abort_slew(); }); });
+    REQUIRE(alpacacore::test::wait_until([&] { return older_ended.load(); }));
+    gap.release();
+    // Before #4310 the watchdog's start was refused here at once. It now waits for the join, which no event marks: the
+    // bound is short, and its end is no failure.
+    static_cast<void>(alpacacore::test::wait_until([&] { return gap_body_ended.load(); }, 1s));
+    const std::string during = slewing_error(*driver);
+    CHECK(during.find("did not end within") != std::string::npos);  // the deadline's own error stays
+    CHECK(during.find("could not be verified") == std::string::npos);
+
+    end_older.set_value();
+    client.join();
+    REQUIRE(abort_code == 0);
+    REQUIRE(alpacacore::test::wait_until([&] { return gap_body_ended.load(); }, 5s));
+    io::set_state_poll_paused_for_testing(*driver, false);
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
+    CHECK_FALSE(mount.moving());
+    driver->set_connected(false);
 }
 
 // #3921: the clock sync is not the connect. A slot that refuses its thread costs the sync only: the Connect succeeds,

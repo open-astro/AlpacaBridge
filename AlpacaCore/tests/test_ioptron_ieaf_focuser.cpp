@@ -34,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -42,6 +43,7 @@
 #include "fake_ioptron_ieaf.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
+#include "foreign_driver_stubs.h"
 #include "ioptron_refill_clock.h"
 
 namespace {
@@ -1576,4 +1578,43 @@ TEST_CASE("iOptron iEAF - a getter that finds a pull during a Disconnect stamps 
     CHECK(read.get() == kNotConnected);
     disconnect.get();
     CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
+}
+
+// Issue #3922: a Halt could stop the focuser ahead of a move that was still waiting for the wire, and it then moved.
+// Falsified by: ioptron_ieaf_focuser_driver.cpp move() passing no check to move_to() or reading the generation after
+// the hook, or halt() or teardown_locked() not counting it up (:FM goes out).
+TEST_CASE("iOptron iEAF Focuser Driver - a Halt or a Disconnect cancels a move that was not sent yet",
+          "[ioptron][focuser][unit][halt-race]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
+    driver->set_connected(true);
+    auto& move_before_send = alpacacore::vendor::ioptron::ieaf_seams_for_testing(*driver).move_before_send;
+    SECTION("Halt") {
+        move_before_send.set([&] { driver->halt(); });
+        require_alpaca_error([&] { driver->move(5000); }, alpacacore::AlpacaError::InvalidOperation);
+        CHECK(fake.count(":FQ#") == 1);
+    }
+    SECTION("Disconnect") {
+        move_before_send.set([&] { driver->set_connected(false); });
+        require_alpaca_error([&] { driver->move(5000); }, alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("Disconnect and Connect") {
+        move_before_send.set([&] {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        });
+        require_alpaca_error([&] { driver->move(5000); }, alpacacore::AlpacaError::InvalidOperation);
+    }
+    CHECK(fake.count(":FM") == 0);
+
+    move_before_send.set({});
+    if (!driver->get_connected()) driver->set_connected(true);
+    driver->move(5000);  // the next move is not affected
+    CHECK(fake.count(":FM") == 1);
+}
+
+// Falsified by: ioptron_ieaf_focuser_driver.cpp ieaf_seams_for_testing() casting without a check.
+TEST_CASE("iOptron iEAF Focuser Driver - the test seams refuse another vendor's focuser", "[ioptron][focuser][unit]") {
+    alpacacore::test::ForeignFocuser other;
+    CHECK_THROWS_AS(alpacacore::vendor::ioptron::ieaf_seams_for_testing(other), std::bad_cast);
 }

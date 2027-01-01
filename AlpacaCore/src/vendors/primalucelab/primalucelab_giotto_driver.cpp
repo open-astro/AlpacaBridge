@@ -185,8 +185,8 @@ public:
         }
         std::lock_guard<std::mutex> command(command_mutex_);
         unit_.ensure_connected();  // a Disconnect that came in meanwhile: send nothing
-        // The level first, so the panel never lights at the previous one. A Silent answer is no error yet: INDI's
-        // LIGHT set reads no reply, and the next poll checks what the panel holds (check_unanswered()).
+        // The level first, so the panel never lights at the previous one. A Silent or Unclear answer is no error yet:
+        // INDI's LIGHT set reads no reply, and the next poll checks what the panel holds (check_unanswered()).
         const auto level_ack = unit_.link().set_brightness(brightness);
         if (level_ack == PrimaLuceAck::Refused) {
             throw AlpacaException("PrimaLuceLab GIOTTO refused brightness " + std::to_string(brightness),
@@ -196,7 +196,7 @@ public:
         if (light_ack == PrimaLuceAck::Refused) {
             throw AlpacaException("PrimaLuceLab GIOTTO refused to turn its light on", AlpacaError::DriverException);
         }
-        const bool silent = level_ack == PrimaLuceAck::Silent || light_ack == PrimaLuceAck::Silent;
+        const bool silent = level_ack != PrimaLuceAck::Accepted || light_ack != PrimaLuceAck::Accepted;
         // NotReady from here, before a poll has read the fade: the poll that reads "lighting" ends it. A unit that does
         // not report LIGHT_STATUS is Ready at once, as INDI serves it, but not on a command it did not answer.
         const bool fades = silent || unit_.link().reports_fading();
@@ -219,7 +219,7 @@ public:
         if (light_ack == PrimaLuceAck::Refused) {
             throw AlpacaException("PrimaLuceLab GIOTTO refused to turn its light off", AlpacaError::DriverException);
         }
-        note_command(light_ack == PrimaLuceAck::Silent, false, 0, clock_.now());
+        note_command(light_ack != PrimaLuceAck::Accepted, false, 0, clock_.now());
         unit_.state().write([](GiottoStatus& s) {
             s.light = false;
             s.fading = false;  // the rig's GIOTTO goes dark at once: LIGHT_STATUS reads "off", no fade

@@ -165,12 +165,18 @@ datagrams before each send so replies cannot get off-by-one.
     that claim before its dispatch, in both waits and when a call throws, as the synchronous slew does, and ends
     through `end_interrupted_goto_locked()` with no further goto and no error; MoveAxis itself drops the goto's flags
     the same way. The other axis's leg runs on until it lands or the jog ends (#3306), and `axis_busy_locked()`
-    counts it, so a rate write there waits. The end of a Dec jog restarts the RA drive the goto had stopped
-    (`ra_drive_missing_locked()`). The MoveAxis cap restores nothing: `Tracking` then reads false
-    (`note_ra_left_stopped_locked()`). A jog whose start fails for any other reason than a newer command (a failed
+    counts it, so a rate write there waits. `Slewing` holds true until a poll or a stop-wait has seen each axis out of
+    its leg (`ended_leg_axes_`), also when a stop of the jog has already ended the leftover. An axis with a jog of its
+    own is no leftover: the end of the other jog leaves it alone. The end of a Dec jog restarts the RA drive the goto had stopped
+    (`ra_drive_missing_locked()`, not while a rate write waits to start RA itself). The MoveAxis cap restores nothing:
+    `Tracking` then reads false (`leaves_ra_stopped_locked()`), as after a `MoveAxis(axis, 0)` whose stop body gets
+    no thread. A jog whose start fails for any other reason than a newer command (a failed
     AbortSlew that cancelled it counts as such a failure) stops
     its axis, and the goto's other one, through `stop_jog_locked()`, and `Tracking` reads false when that leaves RA
-    stopped. When that stop fails too, the jog keeps `Slewing` and gets a new cap (#3921).
+    stopped. When that stop fails too, the jog keeps `Slewing` and gets a new cap (#3921). If the jog had taken its
+    axis from a goto or a FindHome, the stop check also sends the stop to both axes again: the search of an AutoHome has
+    no target, so its other axis would turn until the cap. The check ends the jog once the axis rests. An AbortSlew that
+    fails takes the axes from that check and starts its own.
     A renewal that a slew or a Tracking write overtook ends the jog: that command owns the axis. `jog_serial_[axis]`
     (`take_over_axis_locked()`) names the MoveAxis command that has the axis; the cap and the stop body check it.
     An AutoHome checks its claim in `autohome_sleep()`: after a jog it sends no further phase and fails with
@@ -179,7 +185,8 @@ datagrams before each send so replies cannot get off-by-one.
     The verified stop at a limit releases the locks, so a jog can start there too: the check then sends no stop, and it
     runs again after the jog (`fail_phase_at_deadline_locked()`).
     A FindHome body still dispatches its first move after a jog that came
-    before it ran.
+    before it ran. When the stop of that jog came before the body too, the body sends no motion and fails with
+    "FindHome failed" (`find_home_overtaken_locked()`); after an AbortSlew it ends without an error.
   - *Tracking and TrackingRate written during a goto* send nothing while the goto owns RA
     (`goto_drives_ra_locked()`, `set_tracking_during_goto_locked()`): the goto reaches its target, and the landing
     tracks at the new rate or leaves RA stopped. An RA stop there would take the goto's claim and end it short.
@@ -189,6 +196,20 @@ datagrams before each send so replies cannot get off-by-one.
   - *A tracking restart that fails in the background* (after a jog, after a landing, in the post-slew rate check)
     goes through `fail_tracking_restore_locked()`: `Tracking` reads false when RA is left stopped, and `Slewing`
     raises the error until the next motion command. A restore that a newer command overtook stores nothing.
+  - *The DeclinationRate offset follows Tracking.* Where RA is left stopped and `Tracking` goes false for it, the
+    offset ends too (`drop_lost_tracking_locked()`): a restore that failed, a jog that `stop_jog_locked()` ended, a
+    `MoveAxis(axis, 0)` with no thread, a pulse that ends on a faulted link. A stop of Dec that fails stays owed
+    (`dec_stop_`) and joins the stored error. The time limit of an RA MoveAxis alone leaves the offset running (#4048
+    below). When a newer command takes RA alone from a restore, the restore still starts the offset while Dec is its own
+    (`start_owed_dec_offset_locked()`), because an RA command never does. A refusal there is only logged: RA is the
+    newer command's, so the restore must not end as one that left RA stopped. A goto whose stop of Dec throws leaves
+    that stop owed (`dec_stop_`), because the offset may still turn Dec. `dec_offset_running_` goes false where a goto,
+    a jog or a pulse that runs on takes Dec, so `dec_offset_missing_locked()` sees an offset that nothing puts back and
+    the same `DeclinationRate` or `Tracking=true` again starts it.
+  - *RA with a commanded rate of zero has no rate to change in place.* After a Dec jog ended a goto, RA stands still or
+    ramps down in GOTO mode, and the `:J` of an in-place RA pulse drove it on to the target of that goto. So
+    `pulse_guide()` takes the stop-wait and the full start (`ra_pulse_restart`) there. Not while a `Tracking=false`
+    waits for RA to stop: the restart would take RA from it (#4034), and the pulse then sends RA nothing.
   - *AtHome* ends in `set_commanded_rate_locked()`, which every speed-mode motion passes (tracking, a rate offset, a
     pulse, a jog); gotos clear it in their initiators. FindHome returns early only with `AtHome` true and both axes
     read within 0.1 degrees of home, so after `Tracking` true it goes home and turns tracking off.
@@ -229,7 +250,13 @@ datagrams before each send so replies cannot get off-by-one.
   held, and `dec_offset_running_` in the same way for Dec, never later. A `Tracking=false` is no no-op while a
   `Tracking=true` or a restore waits for RA or Dec (`tracking_on_pending_`), nor a `Tracking=true` while a `Tracking=false` waits
   (`tracking_off_pending_`): it takes RA, and the older wait ends as superseded. An older restore that lost Dec only
-  leaves Dec to the newer command. Consequences:
+  leaves Dec to the newer command. Open gap: the older wait sleeps on for up to 50 ms after it lost RA and still counts
+  in `tracking_off_pending_`, so a Sync in that time turns a newer `Tracking=true` off. Consequences:
+  - A `RightAscensionRate`, `TrackingRate`, `DeclinationRate` or `SiteLatitude` write while a `Tracking=false` waits for
+    RA is stored and sends nothing (`tracking_effectively_on_locked()`): its start would take RA from that wait. When
+    that `Tracking=false` fails, Tracking stays on, and it applies the DeclinationRate offset of the write to Dec
+    (`dec_write_`, `apply_dec_write_locked()`), unless a newer command has Dec.
+  - A Sync that takes RA from a waiting `Tracking=false` starts no tracking after its write: Tracking reads false.
   - During a GOTO, Park or FindHome that has RA, `Tracking=false` sends nothing. A Park and a FindHome end with Tracking
     off, so the motion goes on to its end. On a faulted link the stop goes out and ends the motion (#2068).
   - `Tracking=true` while Tracking reads true is a repeated value (clients send it as a keep-alive). During a FindHome it
@@ -250,6 +277,26 @@ datagrams before each send so replies cannot get off-by-one.
     start on Dec settles it. A command that takes Dec and cannot stop it (a PulseGuide, a Sync) does not: `dec_stop_`
     stays set, whatever its claim reads. The limit guard runs while the offset runs, whatever Tracking reads
     (`drive_moves_locked()`).
+  - A `RightAscensionRate`, `TrackingRate` or `SiteLatitude` write that turns RA round, or changes its speed mode, stops
+    RA and starts it again (#4388, `note_failed_ra_restart_locked()`). When the board refuses that start, the write
+    raises its own error (`Slewing` raises nothing), Tracking reads false, the offset stops, and `Tracking=true` starts
+    RA again. When the stop itself fails, RA may still turn: Tracking stays true until a poll shows RA at rest
+    (`ra_stop_`), and the offset of the write still goes to Dec. Not over an armed duty rate, because the duty worker
+    drives RA on and RA rests between its bursts. A Dec MoveAxis that ended a goto owes the start of RA, so a refused
+    write under it leaves Tracking on, but not when that MoveAxis has ended before the refusal.
+  - A goto that failed, and whose stop after that failed too, sets `ra_stop_` as well: Tracking reads false once a poll
+    shows RA at rest. A Park or FindHome sets it too, but Tracking does not follow it, because the mount still counts as
+    slewing (`slewing_cached_` stays true). `Slewing` keeps raising the error, and Tracking keeps the value
+    it had before, also over RA at rest. `Tracking=true` still starts RA and `Tracking=false` stops it. A
+    `RightAscensionRate` or `DeclinationRate` write is stored and sends nothing until an AbortSlew or a new motion.
+  - An AbortSlew or a goto that fails and has stopped Dec ends the DeclinationRate offset
+    (`end_stopped_dec_offset_locked()`), so the offset does not hold Tracking true over RA at rest. The stop stays owed
+    (`dec_stop_`), because Dec may answer it and run on (#2407): `Tracking=false` and `DeclinationRate=0` stop Dec
+    again. An offset under the slow-mode floor goes on in its bursts.
+  - Open gap: while Tracking reads false over a stop of RA that is owed (`ra_stop_`), a `DeclinationRate` write other
+    than zero starts Dec, also at the same rate, and Tracking then reads true over RA at rest. `Tracking=true` starts RA.
+  - No poll turns Tracking false while a DeclinationRate offset runs, because the offset ends with `Tracking=false`. An
+    offset whose own stop is owed (`dec_stop_`) does not hold Tracking true.
   - When RA tracks and the start of the DeclinationRate offset fails, the call throws, `tracking_` stays true and
     `dec_offset_running_` goes false. `Tracking=true` or the same `DeclinationRate` again is then no repeated value
     (`dec_offset_missing_locked()`): it starts the offset, or throws again, and leaves RA alone. A stop of Dec is owed
@@ -339,8 +386,19 @@ datagrams before each send so replies cannot get off-by-one.
 - **PulseGuide is also an async initiator**: the axis dispatch (stop-and-wait on a
   ramping axis + possible UDP retries) took 1.79 s synchronously; it now runs inside the
   background pulse task with `IsPulseGuiding` already true at return. A dispatch that fails there
-  is kept in `last_pulse_error_` and `IsPulseGuiding` raises it until the next PulseGuide or a
-  connect (#3907); a pulse the client ended meanwhile keeps nothing.
+  (#3907), and a pulse that cannot stop its axis or put RA back on its drive rate (#4328), are kept in
+  `pulse_errors_`, one text per axis (0 RA, 1 Dec), and `IsPulseGuiding` raises it. The next accepted PulseGuide on
+  that axis, an AbortSlew whose two stops are answered, or a disconnect or connect ends it; `MoveAxis(axis, 0)`, the
+  time limit and a Tracking write do not. A pulse the client ended meanwhile keeps nothing.
+- **A pulse whose stop fails three times leaves its axis to the MoveAxis cap (#4328, fakes only).**
+  `note_pulse_ran_on_locked()` stores the error, holds `Slewing` true and arms the cap, in the lock hold of the last
+  try, so a Tracking write that waited behind that try finds the note and takes RA from the cap. A later stop of the
+  same pulse that lands ends all three. The cap starts as the last thing the pulse body does, with no lock held, and
+  `cancel_async_tasks()` joins the caps after the pulses. No limit guard starts there: its stop calls `move_axis()`,
+  which joins the pulse slot. A verified stop by the cap turns Tracking off when it stopped RA, as for a MoveAxis, and
+  adds no text to `Slewing`. A pulse that did not start leaves the same error and cap when its axis may turn all the
+  same (`axis_unstopped_`): its start failed and so did the stop after it, or it took RA from a failed pulse and could
+  not stop it either. An RA that only misses its drive rate gets the error and no cap: Tracking is on and has RA.
 - **AutoHome (home index sensors)**: the Wave reports feature bit 0x04 (":q" data
   0x000001 -> 0x100C) on both axes. FindHome ports the EQMod AutoHome procedure:
   arm the indexer (":W" data 0x000008), read it (":q" data 0x000000 -> 0 below /
@@ -427,6 +485,20 @@ datagrams before each send so replies cannot get off-by-one.
   without a fault. An EQM-35 Pro that had restarted answered `:J1` with `!4` (not initialized) and still turned RA, so
   `start_speed_motion_locked()` sends `:K` after a `:J` that failed, and `Tracking=false` with tracking already off
   sends `:K1` when the last poll read RA turning at a speed with no command that owns it.
+- **A DeclinationRate offset can outlive its session** (#4394, fakes only). After a link loss shorter than the #521
+  window, or a killed service, a new session finds both axes turning, sends no stop and reads `Tracking` false and
+  `DeclinationRate` 0. The connect notes a Dec that it left turning at a speed (`dec_survived_connect_`), until a
+  stop-wait or a poll reads Dec at rest. Until then every `Tracking` write (also one of the state that already holds)
+  and `DeclinationRate = 0` go through `stop_surviving_dec_locked()`: it asks the board with one `:f2`, not the polled
+  frame, and sends `:K2` when Dec still turns at a speed and no goto, Park, FindHome, MoveAxis or pulse has it. A
+  `Tracking=true` does so before it starts RA, so a stop that fails leaves Tracking as it was and RA alone. A refused
+  `:K2` fails the call, and so does a `:f2` that fails, after which no stop is sent; the next call tries again. A Dec in
+  GOTO mode is left alone. `TrackingRate` and `RightAscensionRate` writes and `MoveAxis(1, 0)` do not stop that Dec, nor
+  does `DeclinationRate = 0` at a `TrackingRate` other than sidereal, which refuses it. A
+  deliberate Disconnect stops both axes. The owed stop of this session's own offset (`dec_stop_`) is another record: it
+  goes out with no look at the board, so it would also stop a Dec at rest or in GOTO mode. `stop_surviving_dec_locked()`
+  does not invalidate the last frame: a `Tracking=false` before the next poll looks for RA in it (#4009), and with a
+  frame that is not current it left RA running.
 - **Locks: getters never wait on the wire** ([decision 0016](../../docs/decisions/0016-getters-never-wait-on-device-io.md),
   #1530). Order: `transition_mutex_` (`set_connected()` against `set_connected()`; no getter takes it) -> `duty_transition_mutex_` (`start_duty_worker()` against `stop_duty_worker()`, held across the duty join; no slot body takes it) -> `io_mutex_`
   (the operation lock) -> `mutex_` (the state lock, a leaf) -> the protocol wrapper's own lock. Every member that
@@ -512,7 +584,7 @@ datagrams before each send so replies cannot get off-by-one.
   A goto, Park or FindHome supersedes both pulses the same way inside `claim_slew_slot_locked()` (#2416),
   and a PulseGuide the older pulse on its axis (the sequence bump plus a claim on the axis, which ends a
   dispatch stop-wait the old pulse is parked in); a slew start the slot refuses after superseding a pulse
-  stops both axes, as for a slew body in flight. `MoveAxis(axis, 0)`, sync, AbortSlew and disconnect still
+  or a MoveAxis (its time limit is gone, #3903) stops both axes, as for a slew body in flight. `MoveAxis(axis, 0)`, sync, AbortSlew and disconnect still
   cancel and join the pulse. Tests:
   `[motion-owner]`, and `SkyWatcher async - a pulse on the other axis does not supersede a MoveAxis
   stop-wait (#2067)`.
@@ -534,7 +606,8 @@ datagrams before each send so replies cannot get off-by-one.
   the lost stop of the other axis is still sent again, and never to the axis the newer command moves. A body cancelled in its settle time ends there too, and does not go on to its own stop of RA.
   An AbortSlew or Unpark that lands before the slot has started the body finds none to cancel: a slew, Park or
   FindHome body reads the cancelled claim (`cancel_body_of_stopped_claim_locked()`) or the dropped flag at its entry and
-  sends no motion, and stops the axes when AbortSlew's own stop failed (#3921).
+  sends no motion, and stops the axes when AbortSlew's own stop failed (#3921). It reads the cancel count, so a
+  `Tracking=true` that took RA from the claim after the AbortSlew does not hide the stop.
   The end of a cancelled goto is logged at DEBUG ("Async slew ended"), a goto that fails at WARN (#4018).
   A goto that fails (a timed-out wait, a refused dispatch, a failed landing), async or
   synchronous, stops both axes before it drops Slewing (open-astro#2407), as a failed Park
@@ -564,7 +637,10 @@ datagrams before each send so replies cannot get off-by-one.
     most. Each non-zero MoveAxis starts a body in that axis's own slot (`util::MoveAxisCap`, #3304) that waits on the
     task clock until the window the move armed has passed; a new MoveAxis call on the axis, or a
     `MoveAxis(axis, 0)` or AbortSlew that the board answered, ends it, a slew, Park or FindHome cancels it, and a
-    disconnect joins it. A stop that failed leaves it running (#3921). On expiry the body runs
+    disconnect joins it. A stop that failed leaves it running (#3921). It starts before the limit guard, and a cap that
+    can neither start nor stop the axis leaves it to that guard (`start_jog_watches()`). A slew, Park or FindHome that
+    took over a MoveAxis (`slew_over_jog_`) and then failed, its stop included, hands both axes to the stop check
+    (`stop_jog_of_failed_slew_locked()`). On expiry the body runs
     `util::run_motion_deadline()`: `:L` on that axis, verified by its running bit and its own axis angle, up to 3
     stops in all. A verified stop leaves RA's drive off (no tracking restore: the client that owned the jog is gone)
     and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving, sets

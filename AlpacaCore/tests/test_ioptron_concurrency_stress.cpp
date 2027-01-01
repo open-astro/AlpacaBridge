@@ -480,9 +480,10 @@ TEST_CASE("iEAF focuser - concurrent connect/disconnect/operate stress", "[ioptr
     REQUIRE(alpacacore::test::settle_connected(*driver, true));
     REQUIRE(fake.connects() >= 1);
 
-    // open-astro#326: one guard per call. Only the default {NotConnected} is
-    // expected: against the fake a storm saw no other code (guard.report() empty).
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    // open-astro#326: one guard per call. A Halt of one thread cancels another
+    // thread's move that was not sent yet (InvalidOperation, #3922).
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
+                                            alpacacore::AlpacaError::InvalidOperation};
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) {
         auto& focuser = static_cast<alpacacore::FocuserDriver&>(d);
         guard([&] { static_cast<void>(focuser.get_position()); });

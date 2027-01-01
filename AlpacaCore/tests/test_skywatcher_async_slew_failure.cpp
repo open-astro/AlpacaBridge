@@ -2234,7 +2234,8 @@ TEST_CASE("SkyWatcher async - an AbortSlew whose status read fails still returns
 }
 
 // #2889: the end of a pulse must stop its axis, or the axis runs on at the guide rate. Three refused stops end the
-// pulse with an error logged and Slewing true, the axis still moving, so a client sees the runaway.
+// pulse with an error logged and raised by IsPulseGuiding (#4328), and Slewing true, the axis still moving, so a client
+// sees the runaway.
 TEST_CASE("SkyWatcher async - a Dec pulse whose stop is refused three times reports the axis still moving",
           "[skywatcher][async][pulse]") {
     alpacacore::test::FakeTaskClock clock;
@@ -2255,14 +2256,18 @@ TEST_CASE("SkyWatcher async - a Dec pulse whose stop is refused three times repo
     REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(1000)));
     mount.reject_ramped_stops(2, 3);
     const int stops_before = mount.frames_seen('K');
-    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(8000)));
+    const auto pulse_code = [&] {
+        return alpacacore::test::error_code_of([&] { static_cast<void>(driver->get_is_pulse_guiding()); });
+    };
+    REQUIRE(run_clock_until(clock, [&] { return pulse_code() != 0; }, std::chrono::milliseconds(8000)));
+    CHECK(pulse_code() == alpacacore::AlpacaError::DriverException);
     CHECK(mount.frames_seen('K') == stops_before + 3);
     CHECK(mount.axis_running(2));
     CHECK(read_slewing(*driver) == SlewingRead::True);
     {
         std::lock_guard<std::mutex> lock(logged_mutex);
         CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& e) {
-            return e.find("PulseGuide STOP FAILED after 3 attempts on axis 2") == 0;
+            return e.find("PulseGuide STOP FAILED after 3 attempts on axis 1") == 0;
         }));
     }
     driver->set_connected(false);

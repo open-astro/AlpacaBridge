@@ -597,6 +597,9 @@ command channel. Nothing scans the network; the host is typed in.
   control `rateCompensation` (refraction/full-model RA-rate compensation, `:Tr#`/`:Tn#`/`:To#`),
   a completely different feature (confirmed via firmware source `Command.ino` and an A/B test on
   real hardware). Do not reuse `:Tr#`/`:Tn#`/`:To#` for tracking on/off.
+- **`Tracking=true` during a park is refused** (#4255) with `InvalidOperation`, from the Park call until `:GU#` shows no `I`;
+  `Tracking=false` is a stop and still goes out. OnStepX takes `:Te#` while it parks, and a servo mount or
+  `MOUNT_ENABLE_IN_STANDBY ON` then tracks on after the park (`Park.cpp` `requestDone()`, `02f95e39`). OnStep 4.x refuses it itself.
 - **Longitude is West-positive on the wire**, despite ASCOM's East-positive convention and
   despite the lenient parser accepting either sign silently. Confirmed empirically on real
   hardware via a GMST/LST cross-check (mount's own `:GS#` vs. independently-computed sidereal

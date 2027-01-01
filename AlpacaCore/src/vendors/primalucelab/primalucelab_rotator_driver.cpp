@@ -455,7 +455,7 @@ private:
             throw AlpacaException("The ARCO refused the move to " + std::to_string(target) + " deg",
                                   AlpacaError::DriverException);
         }
-        // Silent: the answer had no "done" (logged by the link); the move is watched through the status frame.
+        // Silent or Unclear: no "done" came (logged by the link); the move is watched through the status frame.
     }
 
     // Caller holds mutex_. The failed-async rule (ascom-contract.instructions.md, issue #3913): a move that ended off
