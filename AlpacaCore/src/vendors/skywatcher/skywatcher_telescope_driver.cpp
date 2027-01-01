@@ -7627,12 +7627,14 @@ private:
         }
         manual_axis_slewing_[axis] = true;
         const bool leftover = leftover_axes_locked() != 0;
+        bool stop_failed = false;
         try {
             stop_jog_locked(lock, axis);
-            return std::nullopt;
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("SkyWatcher", std::string("MoveAxis: stop after a failed start: ") + e.what());
+            stop_failed = true;
         }
+        if (!stop_failed) return std::nullopt;
         motion_owner_.set_jogging(axis, true);
         const auto cap = move_axis_cap_.arm(axis, move_axis_time_limit());
         if (leftover) {
