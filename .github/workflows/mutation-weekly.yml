@@ -180,7 +180,7 @@ jobs:
             shard: part-4a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_telescope_driver.cpp:1461-1895"
+            ranges: "celestron_telescope_driver.cpp:1461-1896"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -190,7 +190,7 @@ jobs:
             shard: part-4b
             option: CELESTRON
             packages: ""
-            ranges: "celestron_telescope_driver.cpp:1896-2321"
+            ranges: "celestron_telescope_driver.cpp:1897-2322"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -201,7 +201,7 @@ jobs:
             shard: part-5a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_telescope_driver.cpp:2322-2501"
+            ranges: "celestron_telescope_driver.cpp:2323-2502"
             workers: 8
             memory_max: 768M
             libstdcxx_assertions: true
@@ -211,7 +211,7 @@ jobs:
             shard: part-5b
             option: CELESTRON
             packages: ""
-            ranges: "celestron_telescope_driver.cpp:2502-2689"
+            ranges: "celestron_telescope_driver.cpp:2503-2690"
             workers: 8
             memory_max: 768M
             libstdcxx_assertions: true
@@ -221,7 +221,7 @@ jobs:
             shard: part-5c
             option: CELESTRON
             packages: ""
-            ranges: "celestron_telescope_driver.cpp:2690-3139"
+            ranges: "celestron_telescope_driver.cpp:2691-3142"
             workers: 8
             memory_max: 768M
             libstdcxx_assertions: true
@@ -231,7 +231,7 @@ jobs:
             shard: part-6a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_telescope_driver.cpp:3140-3514"
+            ranges: "celestron_telescope_driver.cpp:3143-3523"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -241,7 +241,7 @@ jobs:
             shard: part-6b
             option: CELESTRON
             packages: ""
-            ranges: "celestron_telescope_driver.cpp:3515-3877"
+            ranges: "celestron_telescope_driver.cpp:3524-3899"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -251,7 +251,7 @@ jobs:
             shard: part-7
             option: CELESTRON
             packages: ""
-            ranges: "celestron_telescope_driver.cpp:3878-4699"
+            ranges: "celestron_telescope_driver.cpp:3900-4721"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -261,7 +261,7 @@ jobs:
             shard: part-8a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_telescope_driver.cpp:4700-999999"
+            ranges: "celestron_telescope_driver.cpp:4722-999999"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -733,7 +733,7 @@ jobs:
             shard: 2
             option: BISQUE
             packages: ""
-            ranges: "bisque_telescope_driver.cpp:1-1013"
+            ranges: "bisque_telescope_driver.cpp:1-1010"
             mutant_timeout_ms: 475000
             minutes: 360
           # Run 49766611875: 250 of 284 mutants in 349 minutes, cancelled at the 360-minute limit; two shards of about 142, estimated at 3.3 hours.
@@ -741,14 +741,14 @@ jobs:
             shard: 3a
             option: BISQUE
             packages: ""
-            ranges: "bisque_telescope_driver.cpp:1014-1486"
+            ranges: "bisque_telescope_driver.cpp:1011-1484"
             mutant_timeout_ms: 475000
             minutes: 360
           - vendor: bisque
             shard: 3b
             option: BISQUE
             packages: ""
-            ranges: "bisque_telescope_driver.cpp:1487-2015"
+            ranges: "bisque_telescope_driver.cpp:1485-2015"
             mutant_timeout_ms: 475000
             minutes: 360
           # Run 50470332417: 247 of 249 mutants in 335 minutes, cancelled at the 360-minute limit; two shards of about 125, estimated at 3 hours.
@@ -1118,7 +1118,7 @@ jobs:
             shard: driver-3
             option: IOPTRON
             packages: ""
-            ranges: "ioptron_telescope_driver.cpp:1515-2142"
+            ranges: "ioptron_telescope_driver.cpp:1515-2144"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1128,7 +1128,7 @@ jobs:
             shard: driver-4
             option: IOPTRON
             packages: ""
-            ranges: "ioptron_telescope_driver.cpp:2143-2800"
+            ranges: "ioptron_telescope_driver.cpp:2145-2801"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1138,7 +1138,7 @@ jobs:
             shard: driver-5
             option: IOPTRON
             packages: ""
-            ranges: "ioptron_telescope_driver.cpp:2801-3379"
+            ranges: "ioptron_telescope_driver.cpp:2802-3408"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1148,7 +1148,7 @@ jobs:
             shard: driver-6
             option: IOPTRON
             packages: ""
-            ranges: "ioptron_telescope_driver.cpp:3380-4070"
+            ranges: "ioptron_telescope_driver.cpp:3409-4099"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1158,7 +1158,7 @@ jobs:
             shard: driver-7
             option: IOPTRON
             packages: ""
-            ranges: "ioptron_telescope_driver.cpp:4071-4596"
+            ranges: "ioptron_telescope_driver.cpp:4100-4625"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1168,7 +1168,7 @@ jobs:
             shard: driver-8
             option: IOPTRON
             packages: ""
-            ranges: "ioptron_telescope_driver.cpp:4597-999999"
+            ranges: "ioptron_telescope_driver.cpp:4626-999999"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1301,7 +1301,7 @@ jobs:
             option: ONSTEP
             packages: ""
             libstdcxx_assertions: true
-            ranges: "onstep_telescope_driver.cpp:1194-2730"
+            ranges: "onstep_telescope_driver.cpp:1194-2733"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1311,7 +1311,7 @@ jobs:
             option: ONSTEP
             packages: ""
             libstdcxx_assertions: true
-            ranges: "onstep_telescope_driver.cpp:2731-3939"
+            ranges: "onstep_telescope_driver.cpp:2734-3960"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1321,7 +1321,7 @@ jobs:
             option: ONSTEP
             packages: ""
             libstdcxx_assertions: true
-            ranges: "onstep_telescope_driver.cpp:3940-5193"
+            ranges: "onstep_telescope_driver.cpp:3961-5214"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1331,7 +1331,7 @@ jobs:
             option: ONSTEP
             packages: ""
             libstdcxx_assertions: true
-            ranges: "onstep_telescope_driver.cpp:5194-999999"
+            ranges: "onstep_telescope_driver.cpp:5215-999999"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1394,7 +1394,7 @@ jobs:
             option: SKYWATCHER
             packages: ""
             libstdcxx_assertions: true
-            ranges: "skywatcher_telescope_driver.cpp:1-1756"
+            ranges: "skywatcher_telescope_driver.cpp:1-1757"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1404,7 +1404,7 @@ jobs:
             option: SKYWATCHER
             packages: ""
             libstdcxx_assertions: true
-            ranges: "skywatcher_telescope_driver.cpp:1757-2897"
+            ranges: "skywatcher_telescope_driver.cpp:1758-2898"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1414,7 +1414,7 @@ jobs:
             option: SKYWATCHER
             packages: ""
             libstdcxx_assertions: true
-            ranges: "skywatcher_telescope_driver.cpp:2898-4255"
+            ranges: "skywatcher_telescope_driver.cpp:2899-4263"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1424,7 +1424,7 @@ jobs:
             option: SKYWATCHER
             packages: ""
             libstdcxx_assertions: true
-            ranges: "skywatcher_telescope_driver.cpp:4256-5421"
+            ranges: "skywatcher_telescope_driver.cpp:4264-5436"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1434,7 +1434,7 @@ jobs:
             option: SKYWATCHER
             packages: ""
             libstdcxx_assertions: true
-            ranges: "skywatcher_telescope_driver.cpp:5422-6343"
+            ranges: "skywatcher_telescope_driver.cpp:5437-6359"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1444,7 +1444,7 @@ jobs:
             option: SKYWATCHER
             packages: ""
             libstdcxx_assertions: true
-            ranges: "skywatcher_telescope_driver.cpp:6344-7207"
+            ranges: "skywatcher_telescope_driver.cpp:6360-7223"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1454,7 +1454,7 @@ jobs:
             option: SKYWATCHER
             packages: ""
             libstdcxx_assertions: true
-            ranges: "skywatcher_telescope_driver.cpp:7208-8044"
+            ranges: "skywatcher_telescope_driver.cpp:7224-8066"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1464,7 +1464,7 @@ jobs:
             option: SKYWATCHER
             packages: ""
             libstdcxx_assertions: true
-            ranges: "skywatcher_telescope_driver.cpp:8045-999999 skywatcher_protocol_wrapper.cpp:1-390"
+            ranges: "skywatcher_telescope_driver.cpp:8067-999999 skywatcher_protocol_wrapper.cpp:1-390"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1532,7 +1532,7 @@ jobs:
             shard: driver-4
             option: SYNSCAN
             packages: ""
-            ranges: "synscan_telescope_driver.cpp:2191-2784"
+            ranges: "synscan_telescope_driver.cpp:2191-2786"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1541,7 +1541,7 @@ jobs:
             shard: driver-5
             option: SYNSCAN
             packages: ""
-            ranges: "synscan_telescope_driver.cpp:2785-3441"
+            ranges: "synscan_telescope_driver.cpp:2787-3451"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1550,7 +1550,7 @@ jobs:
             shard: driver-6
             option: SYNSCAN
             packages: ""
-            ranges: "synscan_telescope_driver.cpp:3442-4065"
+            ranges: "synscan_telescope_driver.cpp:3452-4075"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1559,7 +1559,7 @@ jobs:
             shard: driver-7
             option: SYNSCAN
             packages: ""
-            ranges: "synscan_telescope_driver.cpp:4066-4583"
+            ranges: "synscan_telescope_driver.cpp:4076-4593"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1568,7 +1568,7 @@ jobs:
             shard: driver-8
             option: SYNSCAN
             packages: ""
-            ranges: "synscan_telescope_driver.cpp:4584-5054"
+            ranges: "synscan_telescope_driver.cpp:4594-5064"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1577,7 +1577,7 @@ jobs:
             shard: driver-9
             option: SYNSCAN
             packages: ""
-            ranges: "synscan_telescope_driver.cpp:5055-999999"
+            ranges: "synscan_telescope_driver.cpp:5065-999999"
             workers: 16
             memory_max: 768M
             mutant_timeout_ms: 1800000
@@ -1609,7 +1609,7 @@ jobs:
             shard: telescope-2
             option: ZWO
             packages: ""
-            ranges: "zwo_telescope_driver.cpp:790-1868"
+            ranges: "zwo_telescope_driver.cpp:790-1878"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1619,7 +1619,7 @@ jobs:
             shard: telescope-3
             option: ZWO
             packages: ""
-            ranges: "zwo_telescope_driver.cpp:1869-2883"
+            ranges: "zwo_telescope_driver.cpp:1879-2896"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1629,7 +1629,7 @@ jobs:
             shard: telescope-4
             option: ZWO
             packages: ""
-            ranges: "zwo_telescope_driver.cpp:2884-3440"
+            ranges: "zwo_telescope_driver.cpp:2897-3455"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1639,7 +1639,7 @@ jobs:
             shard: telescope-5
             option: ZWO
             packages: ""
-            ranges: "zwo_telescope_driver.cpp:3441-4172"
+            ranges: "zwo_telescope_driver.cpp:3456-4197"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1649,7 +1649,7 @@ jobs:
             shard: mount-1
             option: ZWO
             packages: ""
-            ranges: "zwo_telescope_driver.cpp:4173-999999 zwo_mount_protocol_wrapper.cpp:1-570"
+            ranges: "zwo_telescope_driver.cpp:4198-999999 zwo_mount_protocol_wrapper.cpp:1-570"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1689,7 +1689,7 @@ jobs:
             shard: camera-1
             option: ZWO
             packages: ""
-            ranges: "zwo_camera_driver.cpp:578-1874"
+            ranges: "zwo_camera_driver.cpp:578-1905"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M
@@ -1699,7 +1699,7 @@ jobs:
             shard: devices-1
             option: ZWO
             packages: ""
-            ranges: "zwo_camera_driver.cpp:1875-999999 zwo_camera_identity.cpp zwo_thermal_listing.cpp zwo_switch_driver.cpp zwo_fields.h zwo_schema.cpp zwo_catalog.cpp pwm_gpio.h pwm_gpio_misc_backend.h pwm_gpio_misc_backend.cpp zwo_asiair_plus_switch_driver.cpp:1-91"
+            ranges: "zwo_camera_driver.cpp:1906-999999 zwo_camera_identity.cpp zwo_thermal_listing.cpp zwo_switch_driver.cpp zwo_fields.h zwo_schema.cpp zwo_catalog.cpp pwm_gpio.h pwm_gpio_misc_backend.h pwm_gpio_misc_backend.cpp zwo_asiair_plus_switch_driver.cpp:1-91"
             libstdcxx_assertions: true
             workers: 16
             memory_max: 768M

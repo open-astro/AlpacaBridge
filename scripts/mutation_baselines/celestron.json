@@ -6364,5 +6364,13 @@
     "line": "unstopped_axes_ &= util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, 1 - axis);",
     "classification": "equivalent",
     "reason": "A stop gets here only when the other axis has no unanswered stop (may_run_unstopped_locked() sends it to the stop of both axes), so only the bit of this axis can be set, and every form clears it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 3714,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (limit_stop_ignored && !relink_stop_.stop_owed()) relink_stop_.owe(clock_.now());",
+    "classification": "skipped-gap",
+    "reason": "A stop that is already owed stays owed. The edit only restarts the wait for polls that show the mount at rest."
   }
 ]

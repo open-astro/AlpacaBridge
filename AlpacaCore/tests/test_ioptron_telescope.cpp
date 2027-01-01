@@ -10592,8 +10592,8 @@ struct IgnoredLimitRig {
         cap.attach(*driver);
     }
     void start(int axis) { jog(*driver, clock, cap, axis, driver->get_axis_rate_range(axis).first); }
-    void run_into_limit() {
-        start(0);
+    void run_into_limit(int axis = 0) {
+        start(axis);
         mount.set_system_status(2);
         require_error("the stop failed: ");
     }
@@ -10623,15 +10623,17 @@ TEST_CASE("iOptron MoveAxis - the next Connect sends the stop of a time limit th
         LostAbort,
         JogOverGoto,
         RefusedGoto,
+        RefusedGotoOverDec,
         LostPark,
         LostFindHome,
         LinkLost,
         StopAgain,
         StopAgainLinkLost
     };
-    const auto then = GENERATE(Then::DuringCheck, Then::Nothing, Then::LostRenewal, Then::OtherAxisStopped,
-                               Then::LostAbort, Then::JogOverGoto, Then::RefusedGoto, Then::LostPark,
-                               Then::LostFindHome, Then::LinkLost, Then::StopAgain, Then::StopAgainLinkLost);
+    const auto then =
+        GENERATE(Then::DuringCheck, Then::Nothing, Then::LostRenewal, Then::OtherAxisStopped, Then::LostAbort,
+                 Then::JogOverGoto, Then::RefusedGoto, Then::RefusedGotoOverDec, Then::LostPark, Then::LostFindHome,
+                 Then::LinkLost, Then::StopAgain, Then::StopAgainLinkLost);
     CAPTURE(then);
     IgnoredLimitRig rig;
     auto& driver = *rig.driver;
@@ -10645,7 +10647,7 @@ TEST_CASE("iOptron MoveAxis - the next Connect sends the stop of a time limit th
         for (int n = 0; n < 40 && rig.mount.count(":qR#") == 0; ++n) poll_ticks(rig.clock, 1);
         REQUIRE(rig.mount.count(":qR#") == 1);
     } else {
-        rig.run_into_limit();
+        rig.run_into_limit(then == Then::RefusedGotoOverDec ? 1 : 0);
     }
     const auto lost = [&](const std::string& sent, const std::function<void()>& call) {
         IgnoredLimitRig::SendFault fault(EHOSTUNREACH, [&](const std::string& command) { return command == sent; });
@@ -10664,7 +10666,8 @@ TEST_CASE("iOptron MoveAxis - the next Connect sends the stop of a time limit th
         REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
         for (int n = 0; n < 12; ++n) advance_polling(rig.clock, std::chrono::seconds(1));
     }
-    if (then == Then::RefusedGoto) {  // the mount can ignore the stop in front of it too, and it runs no GOTO
+    // The mount can ignore the stop in front of it too, and it runs no GOTO.
+    if (then == Then::RefusedGoto || then == Then::RefusedGotoOverDec) {
         rig.mount.set_reject_goto(true);
         REQUIRE_NOTHROW(driver.slew_to_coordinates_async(12.0, 20.0));
         REQUIRE(wait_until([&] { return contains(slewing_failure(driver), "mount rejected the target"); }));

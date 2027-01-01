@@ -3004,14 +3004,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5125,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (restore_mode > 0 && restore_error.empty()) clear_replaced_jogs(jogs);",
-    "classification": "skipped-gap",
-    "reason": "With tracking off the replaced jogs are cleared after a blind stop instead of after the answer to the GOTO. It differs only when that GOTO is then lost."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 5295,
     "mutator": "cxx_gt_to_ge",
     "line": "if (const std::chrono::seconds settle{slew_settle_time_seconds_.load()}; settle.count() > 0) {",
@@ -3149,5 +3141,13 @@
       114,
       "((void)(pulse_ops_[0]), false)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 5253,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (restore_mode > 0 && restore_error.empty()) clear_replaced_jogs(jogs, /*by_goto=*/false);",
+    "classification": "skipped-gap",
+    "reason": "With tracking off the replaced jogs are cleared after a blind stop instead of after the answer to the GOTO. It differs only when that GOTO is then lost."
   }
 ]

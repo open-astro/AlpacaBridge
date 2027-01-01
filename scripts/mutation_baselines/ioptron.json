@@ -5239,16 +5239,16 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3360,
+    "at": 3398,
     "mutator": "cxx_remove_void_call",
-    "line": "if (axis_move_active_locked(axis) && move_axis_cap_.stop_begun(axis)) relink_stop_.owe();",
+    "line": "if (limit_stop_unverified_locked(axis)) relink_stop_.owe();",
     "classification": "misreport",
     "reason": "Mull 0.39.1 does not remove a call with a by-value argument here (the std::optional of owe()). The same edit by hand fails 'iOptron Disconnect - after a MoveAxis cap whose stop the mount ignored, the next Connect sends a stop (#4029)'.",
     "identity": [
       1,
-      83,
+      53,
       0,
-      101,
+      71,
       "(void)(relink_stop_)"
     ]
   },

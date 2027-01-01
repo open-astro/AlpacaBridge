@@ -1650,5 +1650,29 @@
     "line": "if (std::none_of(running.begin(), running.end(), [](bool r) { return r; })) return true;",
     "classification": "skipped-gap",
     "reason": "The loop below then finds no running axis. The mutant only reads AtPark once more in the Connect."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 669,
+    "mutator": "cxx_remove_void_call",
+    "line": "motion_error_.clear();  // another axis's outcome kept since goes too, as in started_motion()",
+    "classification": "skipped-gap",
+    "reason": "started_motion() cleared the outcome in the same command. It differs only for the outcome of another axis that comes between the two, which Slewing would then raise."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 1117,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!refused) return;",
+    "classification": "skipped-gap",
+    "reason": "Each stop that the upstream took already ended its jog. To end the jogs again only makes the polls read one more position before they settle a limit stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
+    "at": 1279,
+    "mutator": "cxx_remove_void_call",
+    "line": "rest_check_.restart(proxy_.clock().now());  // a poll that still runs settles no stop of the ended session",
+    "classification": "skipped-gap",
+    "reason": "The stop is already owed, and each stop that ends a jog restarts the check. It differs only for a poll that still runs when the session ends."
   }
 ]

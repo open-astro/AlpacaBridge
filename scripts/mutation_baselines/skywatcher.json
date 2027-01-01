@@ -9087,36 +9087,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 8165,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "manual_axis_slewing_[0] || manual_axis_slewing_[1] || motion_owner_.jogging(0) || motion_owner_.jogging(1);",
-    "classification": "skipped-gap",
-    "reason": "The flag of a started MoveAxis covers the same state. It differs only for one that still waits for its axis to stop.",
-    "identity": [
-      1,
-      67,
-      0,
-      91,
-      "((void)(motion_owner_), (void)(0), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 8165,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "manual_axis_slewing_[0] || manual_axis_slewing_[1] || motion_owner_.jogging(0) || motion_owner_.jogging(1);",
-    "classification": "skipped-gap",
-    "reason": "The flag of a started MoveAxis covers the same state. It differs only for one that still waits for its axis to stop.",
-    "identity": [
-      1,
-      95,
-      0,
-      119,
-      "((void)(motion_owner_), (void)(1), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
     "at": 8227,
     "mutator": "cxx_assign_const",
     "line": "stopped = true;",
@@ -9228,5 +9198,37 @@
       39,
       "= 1;"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8187,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "manual_axis_slewing_[0] || manual_axis_slewing_[1] || motion_owner_.jogging(0) ||",
+    "classification": "skipped-gap",
+    "reason": "The flag of a started MoveAxis covers the same state. It differs only for one that still waits for its axis to stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8188,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "motion_owner_.jogging(1);",
+    "classification": "skipped-gap",
+    "reason": "The flag of a started MoveAxis covers the same state. It differs only for one that still waits for its axis to stop."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8545,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!stop_error.empty() && failure_owns_axes()) {",
+    "classification": "skipped-gap",
+    "reason": "The stop check then also runs after stops that were answered. It sends nothing to an axis at rest."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
+    "at": 8586,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if ((axes & axis_bit(kAxisDec)) != 0) {",
+    "classification": "equivalent",
+    "reason": "42 has the bit of the Dec axis set, so the mask means the same axis."
   }
 ]
