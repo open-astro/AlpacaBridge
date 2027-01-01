@@ -710,6 +710,7 @@ public:
             dec_guide_calibration_in_progress_.store(false);
             axis_move_active_primary_ = false;
             axis_move_active_secondary_ = false;
+            limit_stop_unverified_ = {};
             tracking_state_before_move_.reset();
             park_override_until_ = std::chrono::steady_clock::time_point{};
             park_finalize_pending_ = false;
@@ -857,6 +858,7 @@ public:
         fast_cache_until_ = std::chrono::steady_clock::time_point{};
         axis_move_active_primary_ = false;
         axis_move_active_secondary_ = false;
+        limit_stop_unverified_ = {};
         tracking_state_before_move_.reset();
         park_override_until_ = std::chrono::steady_clock::time_point{};
         park_finalize_pending_ = false;
@@ -1583,10 +1585,14 @@ public:
             }
             // Issue #2522: a stop cancels its axis, so a slew, Park or FindHome body, which owns both, stands down.
             motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
+            const bool limit_stop_unverified = std::exchange(limit_stop_unverified_[axis], false);
             if (parked_per_successful_read_locked()) {
                 tracking_state_before_move_.reset();
                 throw AlpacaException("MoveAxis is not allowed while parked", AlpacaError::InvalidWhileParked);
             }
+            // #4408: after a time limit whose stop was not verified, the mount can ignore this one too. It is owed
+            // until a check or the polls verify it, or the mount takes a new GOTO, Park or FindHome (#4029).
+            if (limit_stop_unverified && !relink_stop_.stop_unanswered()) relink_stop_.owe(clock_.now());
             restore_tracking_when_axes_idle_locked();
         } else {
             // #2770: a new jog starts the floor afresh; a renewal keeps its baseline.
@@ -1601,6 +1607,7 @@ public:
                 tracking_state_before_move_ = known_status_locked().value_or(MountStatus{}).is_tracking;
             }
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
+            limit_stop_unverified_[axis] = false;  // a new motion: the stop of the old limit is not for it
         }
         // open-astro#575: a fresh initiator is a clean start -- a client
         // that jogs an axis after a failed GOTO must not be told the OLD
@@ -1995,7 +2002,7 @@ public:
             // Issue #2420: a mount with a zero sensor search wakes from a power loss at status 7 wherever it points,
             // so status 7 proves nothing there and the search always runs (about 20 s from a true zero too).
             if (!zero_search && status && status->is_at_home) {
-                relink_stop_.stop_sent();  // #4029: at home, as the client asked; an earlier stop is not for that
+                drop_owed_stops_locked();  // #4029: at home, as the client asked; an earlier stop is not for that
                 return;
             }
 
@@ -2009,7 +2016,7 @@ public:
                     protocol.go_to_home();
                 }
             });
-            relink_stop_.stop_sent();  // #4029: a stop from before it is not for this motion
+            drop_owed_stops_locked();  // #4029: a stop from before it is not for this motion
             claim_slew_locked();
             driver_motion_ = zero_search ? DriverMotion::HomeSearch : DriverMotion::Home;
             if (zero_search) {
@@ -2046,7 +2053,7 @@ public:
 
         // A direct read: the already-parked check must not take a frame the last poll sampled before the mount parked.
         if (read_status_direct_locked().is_parked) {
-            relink_stop_.stop_sent();  // #4029, as in find_home()
+            drop_owed_stops_locked();  // #4029, as in find_home()
             return false;
         }
 
@@ -2058,7 +2065,7 @@ public:
             throw AlpacaException(std::string("Failed to park mount: ") + e.what(),
                                   AlpacaError::DriverException);
         }
-        relink_stop_.stop_sent();  // #4029, as in find_home()
+        drop_owed_stops_locked();  // #4029, as in find_home()
         claim_slew_locked();
         driver_motion_ = DriverMotion::Park;
         // #2824: a park still moving at util::park_time_budget() is stopped by the motion bound watchdog, and the stop
@@ -2157,6 +2164,7 @@ public:
         driver_motion_ = DriverMotion::None;
         axis_move_active_primary_ = false;
         axis_move_active_secondary_ = false;
+        limit_stop_unverified_ = {};
         tracking_state_before_move_.reset();
         clear_slew_hold_locked();
         // The stop took: a frame sampled before it must not keep saying slewing (a read right after sends nothing).
@@ -3163,6 +3171,8 @@ private:
     // costs one write timeout. A stop that failed, or one sent to a mount whose poll is failing (the commands are
     // blind), is owed by the next Connect.
     void stop_jogs_before_close_locked() {
+        // #4408: the mount can ignore the stop below as it did that of the time limit.
+        if (limit_stop_unverified_[0] || limit_stop_unverified_[1]) relink_stop_.owe();
         if (!axis_move_active_primary_ && !axis_move_active_secondary_) return;
         std::string error = polled_.fault();
         try {
@@ -3175,6 +3185,12 @@ private:
         if (error.empty()) return;
         ALPACA_LOG_WARN("iOptron", "Disconnect: stopping MoveAxis failed: " + error);
         relink_stop_.note_link_lost(true);
+    }
+
+    // The mount took a GOTO, Park or FindHome, or is there already (#4029, #4408). Under mutex_.
+    void drop_owed_stops_locked() {
+        relink_stop_.stop_sent();
+        limit_stop_unverified_ = {};
     }
 
     void invalidate_slew_error_locked() { last_slew_error_.clear(); }
@@ -3315,7 +3331,7 @@ private:
             }
             throw AlpacaException(failure);
         }
-        relink_stop_.stop_sent();  // #4029: a stop from before it is not for this GOTO
+        drop_owed_stops_locked();  // #4029: a stop from before it is not for this GOTO
     }
 
     // The hand controller can lower the maximum slewing speed while the driver is connected, and a deadline from the
@@ -3807,6 +3823,7 @@ private:
         equatorial_slew_ = false;
         axis_move_active_primary_ = false;
         axis_move_active_secondary_ = false;
+        limit_stop_unverified_ = {};
         move_axis_cap_.cancel_all();
         tracking_state_before_move_.reset();
         driver_motion_ = DriverMotion::None;
@@ -4105,6 +4122,11 @@ private:
                 !axis_move_active_locked(axis)) {
                 return;
             }
+            // #4408: until the check verifies the stop. Not under a GOTO, Park or FindHome that started after the jog:
+            // its motion is no sign that this stop was ignored, and the client can leave it running (#4029).
+            if (!owns_locked(slew_claim_) || (!goto_under_way_locked() && driver_motion_ == DriverMotion::None)) {
+                limit_stop_unverified_[axis] = true;
+            }
             wire().send_command_blind(axis == 0 ? ":qR#" : ":qD#");
         };
         const auto read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
@@ -4146,6 +4168,7 @@ private:
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = false;
+        limit_stop_unverified_[axis] = false;
         try {
             restore_tracking_when_axes_idle_locked();
         } catch (const std::exception& e) {
@@ -5179,6 +5202,9 @@ private:
 
     mutable bool axis_move_active_primary_ = false;
     mutable bool axis_move_active_secondary_ = false;
+    // #4408: per axis, the time limit (or the altitude floor) of the running jog has sent a stop that no check has
+    // verified. Under mutex_.
+    mutable std::array<bool, 2> limit_stop_unverified_{};
     mutable std::optional<bool> tracking_state_before_move_{};
     mutable std::optional<bool> stop_verify_restore_tracking_{};  // under mutex_; the Tracking a bound stop restores
     // Orders the starts of the stop check and its reap (#4057, #4310). Lock order: slew_handoff_mutex_, this, then

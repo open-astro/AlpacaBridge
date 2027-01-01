@@ -1349,6 +1349,7 @@ public:
         clear_home_error_locked();
         static_cast<void>(motion_owner_.claim(util::MotionCommand::MoveAxis, axis));
         manual_axis_slewing_[axis] = true;
+        limit_stop_unverified_[axis] = false;
         // Each nonzero MoveAxis renews the cap: the old body sends no stop from here on (decision 0006 rules 3 and
         // 6). Its stop takes initiator_mutex_, which this call holds, and checks its stop reason there. A start that
         // threw never gets here, and leaves the cap that was running.
@@ -1870,6 +1871,7 @@ private:
         if (motion_owner_.stop_reason(claim) != util::StopReason::None) return;  // a disconnect, during the send
         motion_sent_at_ = sent_at;
         slew_stop_owed_ = false;  // TheSkyX took a new motion
+        limit_stop_unverified_ = {};
         replaced_slew_ = std::exchange(slew_claim_, {});
         slew_hold_.clear();
         slew_poll_error_.clear();
@@ -2370,6 +2372,9 @@ private:
             relink_abort_.note_link_lost(true);
             if ((*owed)->axes[0] || (*owed)->axes[1]) relink_move_stop_.note_link_lost(true);
         }
+        for (bool& unverified : limit_stop_unverified_) {  // #4408
+            if (std::exchange(unverified, false)) relink_move_stop_.note_link_lost(true);
+        }
     }
 
     // Call with `lock` (mutex_) released, right after the handshake: the stop goes out before any other command.
@@ -2578,6 +2583,7 @@ private:
         abort_verify_owed_.reset();
         if (failure.empty()) {
             move_axis_cap_.cancel_all();  // the stop verified: the jogs it ended need no cap
+            if (request.axes[0] || request.axes[1]) limit_stop_unverified_ = {};  // DoCommand(10) went out too
             return;
         }
         restore_motion_after_failed_stop_locked(true, request.axes);
@@ -2625,6 +2631,8 @@ private:
         } catch (const std::exception& e) {
             fail_unconfirmed_slew(lock, who, e.what());
         }
+        const std::lock_guard<std::mutex> relock(mutex_);
+        limit_stop_unverified_ = {};
     }
 
     // #2699: the slew stop is due at once; it runs on its own slot when the caller's SlewStopStarter ends, and Slewing
@@ -3171,6 +3179,7 @@ private:
                             return;
                         }
                         other_at_stop = move_axis_cap_tickets_[1 - axis];
+                        limit_stop_unverified_[axis] = true;
                     }
                     BisqueProtocolWrapper::instance().stop_open_loop_motion();
                 },
@@ -3208,6 +3217,7 @@ private:
             ALPACA_LOG_WARN("Bisque", motion_error_);
             return;
         }
+        limit_stop_unverified_ = {};  // both axes stood still
         // DoCommand(10) stops open loop motion on both axes. The other axis's jog ended with it only while the ticket
         // the last stop recorded is still its latest arm (#3350): a MoveAxis that renewed or started it after the stop
         // went out still runs, under its own cap. Then its cap has nothing left to stop.
@@ -3343,6 +3353,10 @@ private:
     bool replaced_moving_slew_ = false;
     util::HoldWindow slew_hold_;  // under mutex_; Slewing's 8 s hold after a slew command (decision 0022)
     mutable bool manual_axis_slewing_[2] = {false, false};
+    // #4408, under mutex_: an axis's time limit sent its stop, and no check has verified it. Kept after the jog ended:
+    // no later MoveAxis stop is checked, and no poll ends it (TheSkyX reports no open-loop motion). A new motion that
+    // TheSkyX took or a verified DoCommand(10) ends it; a session that ends leaves one to the next connect.
+    std::array<bool, 2> limit_stop_unverified_{};
     // #3350, under mutex_: each axis's latest MoveAxis cap ticket, set by move_axis_under_initiator().
     util::MoveAxisCap::Ticket move_axis_cap_tickets_[2];
     bool jog_pending_[2] = {false, false};  // under mutex_; a non-zero MoveAxis between its gate and its exit (#2503)

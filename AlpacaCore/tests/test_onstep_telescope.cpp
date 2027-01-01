@@ -6607,3 +6607,164 @@ TEST_CASE("OnStep Telescope Driver - the MoveAxis cap verifies its own axis",
     }
     driver->set_connected(false);
 }
+
+// #4408: the mount takes the stops of a MoveAxis time limit and moves on.
+namespace {
+
+struct IgnoredLimitRig : BoundedOnStep {
+    IgnoredLimitRig() { driver->set_move_axis_time_limit(std::chrono::seconds(5)); }
+    void ignore_stops(bool on) { mount->set_status(on ? "NpgEW180#" : "NpEW180#"); }
+    void start_ignoring() {
+        REQUIRE_NOTHROW(driver->move_axis(0, 1.0));
+        ignore_stops(true);
+    }
+    void run_into_limit() {
+        start_ignoring();
+        poll_after(std::chrono::seconds(4));
+        REQUIRE(wait_for_slewing_error("the stop failed: "));
+    }
+    bool wait_for_slewing_error(const std::string& text) {
+        return poll_until([&] { return slewing_error().find(text) != std::string::npos; });
+    }
+    template <typename Done>
+    bool poll_until(Done&& done) {
+        for (int step = 0; step < 40; ++step) {
+            if (done()) return true;
+            poll_after(std::chrono::milliseconds(500));
+        }
+        return false;
+    }
+    std::string slewing_error() const {
+        try {
+            (void)driver->get_slewing();
+        } catch (const alpacacore::AlpacaException& ex) {
+            return ex.what();
+        }
+        return {};
+    }
+    // The ":Q#" that a Connect sends, once the mount obeys again.
+    std::size_t stops_of_next_connect() {
+        ignore_stops(false);
+        const auto stops = mount->count(":Q#");
+        REQUIRE_NOTHROW(driver->set_connected(true));
+        return mount->count(":Q#") - stops;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("OnStep Telescope Driver - the next Connect sends the stop of a time limit that the mount ignored (#4408)",
+          "[onstep][telescope][unit][goto-safety][motion-limits]") {
+    enum class Then : std::uint8_t { DuringCheck, Nothing, Rested, StopAgain };
+    const auto then = GENERATE(Then::DuringCheck, Then::Nothing, Then::Rested, Then::StopAgain);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    if (then == Then::DuringCheck) {
+        rig.start_ignoring();
+        REQUIRE(rig.poll_until([&] { return rig.mount->count(":Qe#") == 1; }));
+    } else {
+        rig.run_into_limit();
+    }
+    if (then == Then::Rested) {  // nothing has ended the MoveAxis, so no poll ends the record
+        rig.ignore_stops(false);
+        for (int n = 0; n < 4; ++n) rig.poll_after(std::chrono::seconds(1));
+    }
+    if (then == Then::StopAgain) REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    driver.set_connected(false);
+    const std::size_t checks = rig.checks_started();
+    REQUIRE(rig.stops_of_next_connect() == 1);
+    if (then != Then::StopAgain) return;
+    REQUIRE(rig.wait_check_parked(checks));
+    rig.run_stop_check();
+    CHECK(rig.slewing_error().empty());
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
+}
+
+TEST_CASE("OnStep Telescope Driver - a failed command or the other axis's stop leaves a time limit's stop owed (#4408)",
+          "[onstep][telescope][unit][goto-safety][motion-limits]") {
+    enum class Then : std::uint8_t { OtherAxisStopped, LostRenewal, LostAbort };
+    const auto then = GENERATE(Then::OtherAxisStopped, Then::LostRenewal, Then::LostAbort);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    rig.run_into_limit();
+    if (then == Then::OtherAxisStopped) {  // by its own time limit, and that stop is verified
+        REQUIRE_NOTHROW(driver.move_axis(1, 1.0));
+        rig.poll_after(std::chrono::seconds(4));
+        REQUIRE(rig.wait_for_slewing_error("MoveAxis on axis 1 ran 5 s, the longest allowed; the driver stopped it"));
+    } else if (then == Then::LostRenewal) {
+        alpacacore::test::SendFaultGuard<OnStepSendSeam> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command.rfind(":M", 0) == 0; });
+        fault.arm();
+        CHECK_THROWS(driver.move_axis(0, 0.5));
+        REQUIRE(fault.failed() == 1);
+    } else {  // no poll ends what a stop that was never sent owes
+        OnStepStopFault fault;
+        fault.arm();
+        CHECK_THROWS(driver.abort_slew());
+        fault.disarm();
+        rig.ignore_stops(false);
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+        for (int n = 0; n < 4; ++n) rig.poll_after(std::chrono::seconds(1));
+    }
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 1);
+}
+
+// #4408: a stop owed to a mount at rest would end what another client started since.
+TEST_CASE("OnStep Telescope Driver - the next Connect owes a mount at rest no stop of a time limit (#4408)",
+          "[onstep][telescope][unit][goto-safety][motion-limits]") {
+    enum class Then : std::uint8_t { Verified, StopObeyed, Ended, NoLimit };
+    const auto then = GENERATE(Then::Verified, Then::StopObeyed, Then::Ended, Then::NoLimit);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    if (then == Then::Verified) {
+        REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+        REQUIRE(rig.wait_for_slewing_error("the driver stopped it"));
+    } else if (then == Then::StopObeyed) {
+        rig.run_into_limit();
+        rig.ignore_stops(false);
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    } else if (then == Then::Ended) {  // ":GU#" loses its 'g' in the check, and the read of Slewing ends the MoveAxis
+        rig.start_ignoring();
+        REQUIRE(rig.poll_until([&] { return rig.mount->count(":Qe#") == 1; }));
+        rig.ignore_stops(false);
+        rig.poll_after(std::chrono::milliseconds(100));
+        CHECK_FALSE(driver.get_slewing());
+    } else {  // MoveAxis(axis, 0) has no check: a stop that went out is the stop
+        rig.start_ignoring();
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    }
+    if (then == Then::StopObeyed || then == Then::Ended) {  // the polls see the mount at rest
+        for (int n = 0; n < 4; ++n) rig.poll_after(std::chrono::seconds(1));
+    }
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
+}
+
+TEST_CASE("OnStep Telescope Driver - a new motion ends the stop that an ignored time limit owes (#4408)",
+          "[onstep][telescope][unit][goto-safety][motion-limits]") {
+    enum class Then : std::uint8_t { Renewed, Goto, Parking, Homing };
+    const auto then = GENERATE(Then::Renewed, Then::Goto, Then::Parking, Then::Homing);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    rig.run_into_limit();
+    rig.ignore_stops(false);
+    if (then == Then::Renewed) {
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.5));
+        REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    } else if (then == Then::Goto) {
+        REQUIRE_NOTHROW(driver.slew_to_coordinates_async(12.0, 45.0));
+        rig.mount->set_status("pEW180#");
+        rig.poll_after(std::chrono::seconds(1));
+    } else {  // the mount does it already
+        rig.mount->set_status(then == Then::Parking ? "nIEW180#" : "NphEW180#");
+        REQUIRE_NOTHROW(then == Then::Parking ? driver.park() : driver.find_home());
+    }
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
+}
