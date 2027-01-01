@@ -521,6 +521,38 @@ TEST_CASE("ZWO camera clock - AbortExposure between a failed frame and its retry
     CHECK_FALSE(camera->get_image_ready());
 }
 
+// #3371: the abort lands on the exposure body's own thread, after the body has begun and before it triggers the camera.
+// Falsified by: zwo_camera_driver.cpp trigger_exposure() without its stop_token_ check (the aborted exposure starts).
+TEST_CASE("ZWO camera clock - AbortExposure before the first trigger starts no exposure (#3371)",
+          "[zwo][camera][unit][clock]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    alpacacore::test::CountedBodies bodies;
+    std::atomic<std::thread::id> body_thread{};
+    std::atomic<bool> aborted{false};
+    alpacacore::vendor::zwo::seams_for_testing(*camera).exposure_spawn.set(
+        [&, spawn = bodies.factory()](std::function<void()> body) {
+            return spawn([&, body = std::move(body)] {
+                body_thread = std::this_thread::get_id();
+                body();
+            });
+        });
+    camera->set_connected(true);
+    // The body reads the clock once before the trigger, for the time the first attempt began.
+    clock.set_before_now([&] {
+        if (std::this_thread::get_id() == body_thread.load() && !aborted.exchange(true)) camera->abort_exposure();
+    });
+    camera->start_exposure(0.001, true);
+    const bool ended = bodies.ended();
+    clock.set_before_now(nullptr);
+    REQUIRE(ended);
+    CHECK(aborted.load());
+    CHECK(sdk.call_count("start_exposure") == 0);
+    CHECK_FALSE(camera->get_image_ready());
+    CHECK(camera->get_camera_state() == alpacacore::CameraState::Idle);
+}
+
 // Falsified by: zwo_camera_driver.cpp mark_exposure_stopping() storing the 0 of a session with no exposure (the aborted
 // retry starts one more exposure inside the Disconnect).
 TEST_CASE("ZWO camera clock - a Disconnect after AbortExposure leaves the aborted retry stopped (#4367)",

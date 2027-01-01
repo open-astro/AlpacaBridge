@@ -4171,6 +4171,42 @@ TEST_CASE("ZWO telescope clock - a GOTO setup sends nothing once Connected reads
     CHECK(rig.mount.count(":MS") == 0);
 }
 
+// #3371: another client's call finds the link silent after the setup has sent the RA target. The setup still holds its
+// claim, but its slot is cancelled: it does not begin the next send.
+// Falsified by: zwo_telescope_driver.cpp send_goto_locked() going on when its owns() check fails (the setup begins
+// ":Sd" on the lost link).
+TEST_CASE("ZWO telescope clock - a GOTO setup whose link is lost between its targets begins no other send (#3371)",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    const alpacacore::test::HostClockTrustGuard trusted(true);
+    alpacacore::test::Latch sent;
+    std::mutex begun_mutex;
+    std::vector<std::string> begun;
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{sent};
+    auto& seams = alpacacore::vendor::zwo::seams_for_testing(*rig.driver);
+    seams.goto_spawn.set(rig.spawn_hooked({}));
+    seams.goto_send.set([&](std::string_view label) {
+        const std::lock_guard<std::mutex> lock(begun_mutex);
+        begun.emplace_back(label);
+    });
+    rig.connect();
+    // Holds the setup after the mount answered the RA target.
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.rfind("CMD :Sr", 0) == 0) sent.block();
+                                       });
+    rig.driver->slew_to_coordinates_async(6.0, 20.0);
+    REQUIRE(sent.wait_entered());
+    rig.lose_link();
+    CHECK_FALSE(rig.driver->get_connected());
+    sent.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.body_returned.load(); }));
+    const std::lock_guard<std::mutex> lock(begun_mutex);
+    REQUIRE_FALSE(begun.empty());
+    CHECK(begun.back() == ":Sr");
+    CHECK(rig.mount.count(":MS") == 0);
+}
+
 // Falsified by: zwo_telescope_driver.cpp send_goto_locked() going on when its owns() check fails (the GOTO slews
 // after its AbortSlew).
 TEST_CASE("ZWO telescope clock - AbortSlew while a GOTO waits for a client's target write keeps the GOTO's target back",
