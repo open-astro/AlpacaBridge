@@ -314,3 +314,58 @@ TEST_CASE("Player One never learns a shifted camera after a failed enumeration r
     REQUIRE(rig.stored.front().has("serialNumber"));
     CHECK(std::get<std::string>(*rig.stored.front().find_value("serialNumber")) == "fake-17");
 }
+
+TEST_CASE("Player One cameras that report no serial are separate cameras, and nothing is saved for them",
+          "[playerone][catalog][4329][mutation]") {
+    Cameras rig;
+    rig.sdk.set_serial("");
+    auto second = rig.sdk.enumerate_cameras().front();
+    second.name = "Second";
+    second.camera_id = 19;
+    rig.sdk.add_listed_camera(second, {});
+    REQUIRE(rig.sdk.enumerate_cameras().size() == 3);  // Main, Guide, Second
+    DeviceConfig slot;
+    slot.set("cameraIndex", std::int64_t{2});
+    auto camera = rig.catalog.bind(kPlayer, {}, 0, rig.context).driver;
+    auto other = rig.catalog.bind(kIcam, slot, 1, rig.context).driver;
+    camera->set_connected(true);
+    CHECK_NOTHROW(other->set_connected(true));
+    CHECK(rig.sdk.open_refs(17) == 1);
+    CHECK(rig.sdk.open_refs(19) == 1);
+    CHECK(rig.stored.empty());
+}
+
+TEST_CASE("Player One camera entries - the limits of a serial, and damaged values in a stored entry",
+          "[playerone][catalog][4329][mutation]") {
+    Cameras rig;
+    const auto normalize = [&](const DeviceConfig& config, Source source) {
+        return rig.catalog.normalize(kPlayer, config, source);
+    };
+    SECTION("a serial may hold each printable character, up to 64 of them") {
+        CHECK_FALSE(normalize(pin("a ~" + std::string(61, 'x')), Source::Api).rejection);
+        const std::string bad = GENERATE(std::string("a\x1f"), std::string("a\x7f"), std::string(65, 'x'));
+        CHECK(normalize(pin(bad), Source::Api).rejection.has_value());
+    }
+    SECTION("a stored serial or name that is no text goes") {
+        DeviceConfig damaged;
+        damaged.set("serialNumber", std::int64_t{5});
+        damaged.set("cameraName", std::int64_t{5});
+        const auto stored = normalize(damaged, Source::Persisted);
+        CHECK_FALSE(stored.warnings.empty());
+        CHECK_FALSE(stored.config.has("serialNumber"));
+        CHECK_FALSE(stored.config.has("cameraName"));
+    }
+    SECTION("a connect with an invalid stored serial names the serial as the cause") {
+        auto camera = rig.catalog.bind(kPlayer, pin("bad\n"), 0, rig.context).driver;
+        const auto [code, reason] = test::thrown_by([&] { camera->set_connected(true); });
+        CHECK(code == AlpacaError::NotConnected);
+        CHECK(reason.find("Invalid saved Player One serial number") != std::string::npos);
+    }
+    SECTION("an entry that has nowhere to save its identity logs no failed save") {
+        test::CaseLog log;
+        auto camera = rig.catalog.bind(kPlayer, {}, 0, {Source::Api, {}}).driver;
+        camera->set_connected(true);
+        CHECK(log.count("Could not store camera identity") == 0);
+        camera->set_connected(false);
+    }
+}

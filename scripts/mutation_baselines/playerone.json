@@ -582,22 +582,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
-    "at": 36,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "static_cast<int>(config.get(kPlayerOneCameraIndex)));",
-    "classification": "equivalent",
-    "reason": "unreachable: The factory binds the real wrapper, and the stub SDK lists no cameras, so the index is invisible."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
-    "at": 36,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "static_cast<int>(config.get(kPlayerOneCameraIndex)));",
-    "classification": "equivalent",
-    "reason": "unreachable: Same; 0 is also the default."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
     "at": 44,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "device_number, static_cast<int>(config.get(kPlayerOneFilterwheelIndex)));",
@@ -625,22 +609,6 @@
     "at": 56,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "std::max(static_cast<int>(config.get(kPlayerOneSwitchCameraIndex)), util::kAutoThermalCamera),",
-    "classification": "equivalent",
-    "reason": "unreachable: Same."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
-    "at": 74,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "static_cast<int>(config.get(kIoptronCameraIndex)));",
-    "classification": "equivalent",
-    "reason": "unreachable: The stub SDK lists no cameras."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
-    "at": 74,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "static_cast<int>(config.get(kIoptronCameraIndex)));",
     "classification": "equivalent",
     "reason": "unreachable: Same."
   },

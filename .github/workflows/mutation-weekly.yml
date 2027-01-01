@@ -696,7 +696,7 @@ jobs:
             minutes: 350
           - vendor: playerone
             shard: devices
-            scope: 'vendors/playerone/playerone_(filterwheel_driver|switch_driver|catalog|schema|fields)[.](cpp|h)$'
+            scope: 'vendors/playerone/(playerone_(filterwheel_driver|switch_driver|catalog|schema|fields|camera_binding)|camera_identity_text)[.](cpp|h)$'
             option: PLAYERONE
             packages: ""
             mutant_timeout_ms: 156600
@@ -1074,7 +1074,7 @@ jobs:
             minutes: 90
           - vendor: ioptron
             shard: catalog
-            scope: 'vendors/ioptron/ioptron_(catalog|schema|fields|camera_fields)[.](cpp|h)$'
+            scope: 'vendors/ioptron/ioptron_(catalog|schema|fields)[.](cpp|h)$'
             option: IOPTRON
             packages: ""
             libstdcxx_assertions: true
