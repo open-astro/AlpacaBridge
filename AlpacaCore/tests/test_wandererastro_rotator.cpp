@@ -2791,6 +2791,41 @@ TEST_CASE("WandererAstro Rotator Driver - firmware 20261025 is never sent past i
     driver->set_connected(false);
 }
 
+TEST_CASE("WandererAstro Rotator Driver - a unit found outside its travel is only told to turn back where it can",
+          "[wandererastro][rotator][unit]") {
+    struct Row {
+        bool limited;
+        double start;
+        bool refused;  // the first move
+    };
+    const Row row = GENERATE(Row{false, 1000.0, false}, Row{true, 400.0, false}, Row{true, 1000.0, true});
+    CAPTURE(row.limited, row.start);
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0, {.limited = row.limited, .start_degrees = row.start, .model = wanderer::kRotatorLiteV2});
+    std::atomic<int> turns_back{0};
+    std::atomic<int> refuses{0};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.find("degrees from its zero") == std::string_view::npos) return;
+            if (message.find("the next moves turn it back") != std::string_view::npos) ++turns_back;
+            if (message.find("refuses a move that ends outside 0 to 360") != std::string_view::npos) ++refuses;
+        });
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    CHECK(turns_back == (row.limited ? 0 : 1));
+    CHECK(refuses == (row.limited ? 1 : 0));
+    driver->move_absolute(90.0);
+    if (row.refused) {
+        CHECK_THROWS_AS(wait_until([&] { return !driver->get_is_moving(); }, std::chrono::seconds(10)),
+                        alpacacore::AlpacaException);
+        CHECK(rotator.twist() == row.start);
+    } else {
+        wait_rotator_idle(*driver);
+        CHECK(std::fabs(rotator.twist()) < row.start);
+    }
+    driver->set_connected(false);
+}
+
 // The driver counts whole steps and the unit reports hundredths, so the two counts drift apart by thousandths. The last
 // move of each sequence would end one thousandth past the limit without the inset.
 TEST_CASE("WandererAstro Rotator Driver - a move onto a limit stays inside the travel when the counts have drifted",
