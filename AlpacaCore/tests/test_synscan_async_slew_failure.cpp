@@ -5895,17 +5895,33 @@ TEST_CASE("SynScan async - a Disconnect during the check of a refused start's st
         [](const std::function<void()>&) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
+    std::atomic<std::thread::id> caller{};
     auto refused = std::async(std::launch::async, [&] {
+        caller = std::this_thread::get_id();
         return alpacacore::test::error_code_of([&] { driver->slew_to_coordinates_async(5.6, 21.0); });
     });
     CHECK(wait_until([&] { return st->command_count('M') > 0; }, 5s));  // no REQUIRE: the call waits on the clock
+    // The check's wait ends while the driver is closing, so it reads nothing and the refused call lets the Disconnect
+    // go on. No step before that: it would let the check read and verify the stop.
+    std::atomic<bool> hook_done{false};
+    std::atomic<bool> woken{false};
+    alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set([&] {
+        if (clock.wait_for_waiter_thread(caller.load(), 5s)) {
+            clock.advance(alpacacore::util::kStopVerifyPollInterval);
+            woken = refused.wait_for(5s) == std::future_status::ready;
+        }
+        hook_done = true;
+    });
     auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
-    CHECK(wait_until(
-        [&] {
-            clock.advance(250ms);
-            return disconnect.wait_for(20ms) == std::future_status::ready;
-        },
-        10s));
+    CHECK(wait_until([&] { return hook_done.load(); }, 20s));  // no other step before the hook's own
+    const auto ended = [&] {
+        return refused.wait_for(0s) == std::future_status::ready &&
+               disconnect.wait_for(0s) == std::future_status::ready;
+    };
+    CHECK(clock.drain_until(ended, 250ms, 20s));
+    disconnect.get();
+    alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set({});
+    CHECK(woken.load());
     CHECK(refused.get() != 0);
     const int stops = st->command_count('M');
     alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });  // it checks the stop itself
@@ -6119,6 +6135,54 @@ TEST_CASE("SynScan disconnect - a Disconnect while the stop of an unconfirmed st
     CHECK(hook_ran);
     CHECK(closed);
     CHECK(closing.load());
+    CHECK(late_reads.load() == 0);
+}
+
+// The same for the stop of a Park that ran past its deadline.
+// Falsified by: synscan_telescope_driver.cpp verify_stop_locked() without its `closing_.load()` check (the check reads
+// the mount after the Disconnect has begun).
+TEST_CASE("SynScan disconnect - a Disconnect while the stop of a failed Park waits to be verified sends no read",
+          "[synscan][telescope][goto-safety][send-fault][issue3371]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    SlewBodyThread body;
+    auto driver = connect_with_hanging_goto(*st, server, clock);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    body.install(*driver);
+    std::atomic<bool> closing{false};
+    std::atomic<bool> woken{false};
+    std::atomic<int> late_reads{0};
+    SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& command) {
+        if (body.on_body_thread() && closing && (command == "L" || command == "e")) ++late_reads;
+        return false;
+    });
+    observe.arm();
+    alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set([&] {
+        closing = true;
+        // The check's wait ends with the driver closing: it must not read.
+        if (clock.wait_for_waiter_thread(body.id(), 5s)) {
+            clock.advance(alpacacore::util::kStopVerifyPollInterval);
+            woken = clock.wait_for_woken_settled(5s);
+        }
+    });
+
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    REQUIRE(body.step_until(clock, [&] { return st->command_count('M') >= 1; }, std::chrono::seconds(1)));
+    std::atomic<bool> disconnected{false};
+    std::jthread disconnect([&] {
+        driver->set_connected(false);
+        disconnected = true;
+    });
+    const bool hook_ran = wait_until([&] { return closing.load(); }, 10s);  // no step before the hook's own
+    const bool closed = clock.drain_until([&] { return disconnected.load(); }, 250ms, 10s);
+    disconnect.join();
+    alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set({});
+    CHECK(hook_ran);
+    CHECK(woken.load());
+    CHECK(closed);
     CHECK(late_reads.load() == 0);
 }
 

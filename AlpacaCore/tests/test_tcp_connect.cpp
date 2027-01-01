@@ -23,6 +23,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -131,6 +132,33 @@ TEST_CASE("TCP connect - a host that never answers fails at the deadline", "[uti
     CHECK(t.result.fd == -1);
     CHECK(t.took >= std::chrono::milliseconds(450));
     CHECK(t.took < std::chrono::milliseconds(1500));
+    CHECK(t.result.error == "no answer within 500 ms");
+}
+
+// Falsified by: tcp_connect.h connect_tcp_address() without `&& errno != EINTR` (the first signal fails the connect
+// with "Interrupted system call").
+TEST_CASE("TCP connect - signals during a pending connect do not end it", "[util][tcp][issue3371]") {
+    SilentListener silent;
+    REQUIRE(silent.ok());
+    struct sigaction ignore_it {};
+    ignore_it.sa_handler = [](int) {};  // no SA_RESTART
+    struct sigaction previous {};
+    REQUIRE(::sigaction(SIGUSR1, &ignore_it, &previous) == 0);
+    std::atomic<bool> done{false};
+    const pthread_t connecting = ::pthread_self();
+    std::thread signaller([&] {
+        while (!done.load()) {
+            ::pthread_kill(connecting, SIGUSR1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    const auto t = timed([&] { return connect_tcp("127.0.0.1", silent.port(), 500); });
+    done.store(true);
+    signaller.join();
+    ::sigaction(SIGUSR1, &previous, nullptr);
+    INFO("error: " << t.result.error);
+    CHECK(t.result.fd == -1);
+    CHECK(t.took >= std::chrono::milliseconds(450));
     CHECK(t.result.error == "no answer within 500 ms");
 }
 
