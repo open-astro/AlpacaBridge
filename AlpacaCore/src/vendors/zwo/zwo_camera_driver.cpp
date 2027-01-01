@@ -950,6 +950,7 @@ private:
     // frame. A NotConnected from a device call (a removal; on_link() has dropped the link) ends it at once.
     void run_exposure(util::CaptureControl& c, const ExposureRequest& request) {
         const int id = request.camera_id;
+        bool sdk_failed = false;  // the exposure ended with the SDK's failed status (#4393)
         try {
             if (!settle_after_usb2_download(c, request)) {
                 return;
@@ -1007,6 +1008,7 @@ private:
                                     std::to_string(request.exposure_us / 1000) + " ms exposure (stale frame discarded)"
                               : "exposure failed (transient SDK/USB error)";
                     if (retries_left <= 0) {
+                        sdk_failed = !early;
                         ALPACA_LOG_ERROR("ZWO", cause + "; no retry left after " + std::to_string(kExposureRetries) +
                                                     " retries; reporting failure to the client");
                         throw AlpacaException(what + " after SDK retries", AlpacaError::DriverException);
@@ -1015,6 +1017,7 @@ private:
                     // the failure came late (the SDK reports it after the exposure's end on the rig).
                     const auto retry_length = std::max<util::TaskClock::clock::duration>(attempt_took, exposure);
                     if (failed_at + kExposureRetryInterval + retry_length > retry_ends_by) {
+                        sdk_failed = !early;
                         ALPACA_LOG_ERROR("ZWO", cause + "; a retry would not end within " +
                                                     std::to_string(kRetryBudget.count()) +
                                                     " s of the exposure's end (this attempt took " +
@@ -1067,6 +1070,7 @@ private:
                 sdk_running_ = false;
             }
             last_download_ns_.store(clock_.now().time_since_epoch().count());
+            frame_since_connect_.store(true);
             ImageArray image = frame_image(buffer, request.frame);
             static_cast<void>(c.image_ready(std::make_shared<const ImageArray>(std::move(image)), stopped_after_s));
         } catch (const std::exception& e) {
@@ -1075,9 +1079,26 @@ private:
                 ALPACA_LOG_DEBUG("ZWO", "exposure body cancelled: " + printable(e.what()));
                 return;
             }
-            throw AlpacaException("ZWO image acquisition failed: " + std::string(e.what()),
-                                  AlpacaError::DriverException);
+            std::string message = "ZWO image acquisition failed: " + std::string(e.what());
+            // A failure after a StopExposure can be the stop's own (kStopKeepsFrameAfter), so it does not count.
+            if (sdk_failed && !stop_requested_.load() && camera_looks_stuck()) {
+                message += std::string("; ") + kReplugAdvice;
+            }
+            throw AlpacaException(message, AlpacaError::DriverException);
         }
+    }
+
+    // Counts an exposure the SDK failed after the driver's retries. True from the second one on while no frame has
+    // arrived since the Connect: the ASI120MM Mini then fails every exposure until its USB cable is unplugged, and no
+    // reconnect, service restart or USB reset from the host clears it (#2850, #4393). Called by the exposure body only.
+    bool camera_looks_stuck() {
+        if (frame_since_connect_.load()) return false;
+        const int failures = failures_since_connect_.fetch_add(1) + 1;
+        if (failures == kStuckAfterFailures) {
+            ALPACA_LOG_ERROR("ZWO", "no frame since the connect and " + std::to_string(failures) +
+                                        " failed exposures in a row: " + kReplugAdvice);
+        }
+        return failures >= kStuckAfterFailures;
     }
 
     // Issue #1349. On a USB 2.0 camera (ASI120MM) a long exposure started 0.3-0.45 s after the
@@ -1288,6 +1309,14 @@ private:
     // TaskClock time (ns since its epoch) of the last successful ASIGetDataAfterExp on this connection, or
     // kNoDownload. Written by the body, read by the next body; reset by a connect and a disconnect.
     mutable std::atomic<std::int64_t> last_download_ns_{kNoDownload};
+    // #4393: whether a frame was read on this connection, and how many exposures the SDK failed before one was.
+    // Written by the exposure body and, with no body running, by the connect.
+    std::atomic<bool> frame_since_connect_{false};
+    std::atomic<int> failures_since_connect_{0};
+    static constexpr int kStuckAfterFailures = 2;
+    static constexpr const char* kReplugAdvice =
+        "the camera has sent no image since it was connected. Unplug its USB cable, plug it in again, then connect "
+        "again";
     static constexpr std::chrono::milliseconds kExposureRetryInterval{250};
     // Issue #2187: a retry starts only when it is expected to end within this of the exposure's own end, measured
     // from the first trigger. PHD2 drops a camera whose frame is not ready 15 s past the exposure; 10 s leaves the
@@ -1651,6 +1680,8 @@ private:
 
     void reset_exposure_state_locked() {
         last_download_ns_.store(kNoDownload);
+        frame_since_connect_.store(false);
+        failures_since_connect_.store(0);
         // A disconnect racing an in-flight pulse must not leave
         // IsPulseGuiding=true for a freshly reconnected client.
         pulse_guiding_.store(false);
