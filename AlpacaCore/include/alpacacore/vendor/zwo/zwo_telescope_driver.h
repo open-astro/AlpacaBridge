@@ -82,8 +82,9 @@ void set_clock_resync_hook_for_testing(TelescopeDriver& driver, std::function<vo
 void set_time_sampled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
 /// Test-only (#2966): the stop check calls it with no driver lock held, with "before_start" in its start gap (the
-/// request is taken, the body not yet started) and with "read_status" before each status read of its body (call
-/// before connecting).
+/// request is taken, the body not yet started) and with "read_status" before each status read of its body. A
+/// Disconnect calls it with "disconnecting" once Connected reads false and before it resets any other state, with
+/// transition_mutex_ held (call before connecting).
 void set_stop_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook);
 
 std::unique_ptr<TelescopeDriver> create_zwo_telescope(int device_number, const ConnectionInfo& connection_info,

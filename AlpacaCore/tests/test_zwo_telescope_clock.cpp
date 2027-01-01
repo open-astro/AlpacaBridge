@@ -18,6 +18,7 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/vendor/zwo/zwo_mount_protocol_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
 #include <sys/socket.h>
 
@@ -2862,6 +2863,45 @@ TEST_CASE("ZWO telescope - a Disconnect stops a MoveAxis whose call has not retu
     CHECK(comes_to_rest(rig.mount));
     latch.release();
     REQUIRE(ready(jog, kReal));
+}
+
+// #4411: the status poll wakes while a Disconnect has ended the connection and has not stopped the MoveAxis yet. The
+// poll ends and leaves the link to the Disconnect, whose stop goes out.
+TEST_CASE("ZWO telescope - a status poll that ends during a Disconnect leaves it the link for the stop (#4411)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    alpacacore::test::Latch disconnecting;  // before the rig, whose driver calls the hook until it is destroyed
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{disconnecting};
+    alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (where == "disconnecting") disconnecting.block();
+    });
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    REQUIRE(rig.mount.jogging());
+    auto& disconnect = rig.call([&] { rig.driver->set_connected(false); });
+    REQUIRE(disconnecting.wait_entered());
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.advance(250ms);  // the poll wakes, sees Connected false and ends
+    disconnecting.release();
+    REQUIRE(ready(disconnect, kReal));
+    CHECK(comes_to_rest(rig.mount));
+    CHECK(rig.mount.count(":Qe") == 1);
+    CHECK_FALSE(connect_sends_stop(rig));  // nothing is owed
+}
+
+// #4411: a silent link is the poll's to close. Nobody sends a Disconnect, and discovery, which passes over an address
+// that a link still holds, finds the mount again.
+TEST_CASE("ZWO telescope - the status poll frees the mount when its link goes silent (#4411)",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    namespace zwo = alpacacore::vendor::zwo;
+    const std::vector<zwo::ZWODeviceInfo> mount{
+        {zwo::ConnectionType::Network, "", "127.0.0.1", rig.mount.port(), "", "loopback"}};
+    REQUIRE(zwo::enumerate_zwo_mounts(mount, 500).empty());  // the link holds the address
+    rig.advance(40s);  // no telemetry for longer than the loss bound: the link is lost, its socket still open
+    REQUIRE_FALSE(rig.driver->get_connected());
+    CHECK(alpacacore::test::wait_until([&] { return zwo::enumerate_zwo_mounts(mount, 500).size() == 1; }));
 }
 
 TEST_CASE("ZWO telescope - a Disconnect that cannot stop the MoveAxis owes the stop to the next Connect (#3904)",
