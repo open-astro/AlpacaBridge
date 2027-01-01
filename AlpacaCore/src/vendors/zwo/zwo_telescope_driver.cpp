@@ -367,6 +367,7 @@ public:
         if (!connected) {
             const bool was_connected = connected_.exchange(false);
             caches_ready_.store(false);
+            if (stop_verify_hook_) stop_verify_hook_("disconnecting");  // test seam
             std::string fault;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -3773,8 +3774,18 @@ private:
                 }
                 if (!ctx.wait_for(250ms)) break;
             }
-            if (!connected_.load()) protocol_.try_disconnect();
+            release_lost_link();
         });
+    }
+
+    // The poll's last step: a lost link gives its port free. A Disconnect closes its link itself, after the stop of a
+    // MoveAxis went out (stop_jogs_before_close(), #4411).
+    void release_lost_link() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (loss_reason_.empty()) return;
+        }
+        protocol_.try_disconnect();
     }
 
     void stop_poll_thread() {
