@@ -32,7 +32,9 @@ vendor's command list and INDI's `drivers/rotator/pegasus_falconv2.cpp`. Conform
   `IsMoving` throws `DriverException` until the next Move, Halt or reconnect.
 - A Move whose answer is lost or odd throws and reads as moving, because the motor may be turning. A Halt or a
   Disconnect cancels a Move that is still waiting to be sent (`motion_generation_`). Halt is sent even while a fault
-  stands, twice when the first is not answered `FH:1`.
+  stands, twice when the first is not answered `FH:1` or cannot be written on a link that is still up.
+- A Move is recorded only in the session that sent it (`session_`): one that a Disconnect overtakes after the send is
+  not judged after the next Connect.
 - Auto-detect probes only ports whose USB descriptor names `FalconRotator2`: the vendor id is Espressif's and the
   manufacturer string is on the maker's other devices too.
 - Field derotation, the speed setting and Wi-Fi are not exposed.
