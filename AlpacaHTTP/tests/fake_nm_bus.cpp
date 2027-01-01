@@ -38,12 +38,36 @@
 
 using alpacahttp::test::DBusValue;
 
+struct sd_bus_slot {
+    sd_bus* bus;
+    std::string path;
+    std::string interface;
+    std::string member;
+    sd_bus_message_handler_t callback;
+    void* userdata;
+};
+
 struct sd_bus {
     // Dropped: the peer is gone and nothing has noticed yet.
     enum class Link : std::uint8_t { Up, Dropped, Closing, Closed };
     int refs = 1;
     Link link = Link::Up;
+    struct Signal {
+        std::string path;
+        std::string interface;
+        std::string member;
+        std::vector<DBusValue> body;
+    };
+    std::vector<sd_bus_slot*> slots;
+    std::vector<Signal> waiting;  // matched and not processed yet, oldest first
 };
+
+namespace {
+template <class Signal>
+bool matches(const sd_bus_slot& slot, const Signal& signal) {
+    return slot.path == signal.path && slot.interface == signal.interface && slot.member == signal.member;
+}
+}  // namespace
 
 struct sd_bus_message {
     struct Frame {
@@ -316,11 +340,13 @@ FakeActiveConnection* active_by_path(FakeNmBus& nm, std::string_view path) {
     return nullptr;
 }
 
-void deactivate(FakeNmBus& nm, const std::string& active_path) {
+// The end of a connection that did not fail, for this NMDeviceStateReason.
+void deactivate(FakeNmBus& nm, const std::string& active_path, std::uint32_t reason) {
     for (auto& d : nm.devices) {
         if (d.active_connection == active_path) {
+            nm.change_state(d.path, 110, reason);
             d.active_connection = "/";
-            d.state = 30;
+            nm.change_state(d.path, 30, reason);
         }
     }
     nm.active.erase(std::remove_if(nm.active.begin(), nm.active.end(),
@@ -465,13 +491,21 @@ int call_method(FakeNmBus& nm, const std::string& path, const std::string& iface
                             "Connection '" + setting_text(c->settings, "connection", "id") +
                                 "' is not available on device " + d->interface);
             }
+            if (nm.activation_waits) {
+                out.push_back(DBusValue::o(path_of("/org/freedesktop/NetworkManager/ActiveConnection", nm.next_id_++)));
+                return 0;
+            }
+            // An activation at need-auth gets its stored passphrase and prepares again, here just before it is
+            // replaced.
+            if (d->state == 60) nm.change_state(d->path, 40);
             for (const auto& a : std::vector<FakeActiveConnection>(nm.active)) {
-                if (a.connection == c->path || a.device == d->path) deactivate(nm, a.path);
+                if (a.connection == c->path || a.device == d->path) deactivate(nm, a.path, 60);  // NEW_ACTIVATION
             }
             const std::string active_path = path_of("/org/freedesktop/NetworkManager/ActiveConnection", nm.next_id_++);
             nm.active.push_back({active_path, c->path, d->path});
             d->active_connection = active_path;
-            d->state = 40;  // NM_DEVICE_STATE_PREPARE: activation never completes by itself
+            nm.change_state(d->path, 40);  // PREPARE, and CONFIG at once: activation never completes by itself
+            nm.change_state(d->path, 50);
             out.push_back(DBusValue::o(active_path));
             return 0;
         }
@@ -480,7 +514,7 @@ int call_method(FakeNmBus& nm, const std::string& path, const std::string& iface
             if (!active_by_path(nm, args[0].text)) {
                 return fail(e, "org.freedesktop.NetworkManager.ConnectionNotActive", "The connection was not active.");
             }
-            deactivate(nm, args[0].text);
+            deactivate(nm, args[0].text, 39);  // USER_REQUESTED
             return 0;
         }
         return unknown_method();
@@ -568,7 +602,7 @@ int call_method(FakeNmBus& nm, const std::string& path, const std::string& iface
         if (member == "Delete") {
             if (!args.empty()) return invalid_args(e, member);
             for (const auto& a : std::vector<FakeActiveConnection>(nm.active)) {
-                if (a.connection == c->path) deactivate(nm, a.path);
+                if (a.connection == c->path) deactivate(nm, a.path, 38);  // CONNECTION_REMOVED
             }
             const std::string gone = c->path;
             nm.connections.erase(std::remove_if(nm.connections.begin(), nm.connections.end(),
@@ -908,6 +942,7 @@ void FakeNmBus::reset() {
     if (live_buses_ != 0) leaks += " bus";
     if (live_messages_ != 0) leaks += " message";
     if (live_errors_ != 0) leaks += " error";
+    if (live_slots_ != 0) leaks += " slot";
     if (nl.open_sockets() != 0) leaks += " netlink-socket";
     for (const auto& [fd, peer] : nl.peers) close(peer);
     *this = FakeNmBus{};
@@ -952,8 +987,28 @@ std::string FakeNmBus::activate_on(const std::string& connection_path, const std
     active.push_back({path, connection_path, device_path});
     FakeDevice* d = device(device_path);
     d->active_connection = path;
-    d->state = 100;
+    change_state(device_path, 40);
+    change_state(device_path, 100);
     return path;
+}
+
+void FakeNmBus::change_state(const std::string& device_path, std::uint32_t state, std::uint32_t reason) {
+    FakeDevice* d = device(device_path);
+    const sd_bus::Signal signal{
+        device_path, kDeviceIface, "StateChanged", {DBusValue::u(state), DBusValue::u(d->state), DBusValue::u(reason)}};
+    d->state = state;
+    for (sd_bus* bus : buses_) {
+        const bool matched = std::any_of(bus->slots.begin(), bus->slots.end(),
+                                         [&](const sd_bus_slot* slot) { return matches(*slot, signal); });
+        if (bus->link == sd_bus::Link::Up && matched) bus->waiting.push_back(signal);
+    }
+}
+
+void FakeNmBus::fail_activation(const std::string& device_path, std::uint32_t reason) {
+    change_state(device_path, 120, reason);
+    std::erase_if(active, [&](const FakeActiveConnection& a) { return a.device == device_path; });
+    device(device_path)->active_connection = "/";
+    change_state(device_path, 30);
 }
 
 FakeDevice* FakeNmBus::device(std::string_view path) {
@@ -1043,7 +1098,37 @@ int sd_bus_process(sd_bus* bus, sd_bus_message** /*ret*/) {
         case sd_bus::Link::Up:
             break;
     }
+    if (bus->waiting.empty()) return 0;
+    const sd_bus::Signal signal = std::move(bus->waiting.front());
+    bus->waiting.erase(bus->waiting.begin());
+    for (const sd_bus_slot* slot : std::vector<sd_bus_slot*>(bus->slots)) {
+        if (!matches(*slot, signal)) continue;
+        sd_bus_message* m = alpacahttp::test::sealed_reply(signal.body);
+        slot->callback(m, slot->userdata, nullptr);
+        sd_bus_message_unref(m);
+    }
+    return 1;
+}
+
+int sd_bus_match_signal(sd_bus* bus, sd_bus_slot** ret, const char* sender, const char* path, const char* interface,
+                        const char* member, sd_bus_message_handler_t callback, void* userdata) {
+    auto& nm = fake_nm_bus();
+    if (!bus || !ret || !path || !interface || !member) return -EINVAL;
+    if (std::string_view(sender) != alpacahttp::test::kNmService) return -EINVAL;
+    if (const int code = nm.scripted("sd_bus_match_signal"); code != FakeNmBus::kPass) return code;
+    *ret = new sd_bus_slot{bus, path, interface, member, callback, userdata};
+    bus->slots.push_back(*ret);
+    ++nm.live_slots_;
     return 0;
+}
+
+sd_bus_slot* sd_bus_slot_unref(sd_bus_slot* slot) {
+    if (slot) {
+        std::erase(slot->bus->slots, slot);
+        delete slot;
+        --fake_nm_bus().live_slots_;
+    }
+    return nullptr;
 }
 
 sd_bus* sd_bus_unref(sd_bus* bus) {

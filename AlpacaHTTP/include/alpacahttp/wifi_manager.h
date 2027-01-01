@@ -160,7 +160,11 @@ public:
     //  "Mode":"infrastructure"|"ap",
     //  "FrequencyMhz":u32, "SignalPercent":u8, "Ip4Address":str,
     //  "Capabilities":{"Freq2GHz":bool,"Freq5GHz":bool,"Ap":bool},
-    //  "ScanSees5GHz":bool, "Country":str}
+    //  "ScanSees5GHz":bool, "Country":str,
+    //  "JoinFailure":{"Uuid":str,"Ssid":display str,"SsidHex":exact bytes,
+    //                 "Reason":"password"|"not-found"|"no-address"|"other"}}
+    // JoinFailure is there only while the last connect_profile() of a client
+    // profile ended in a failure (issue #4415).
     // Capability caveat: some vendor drivers under-report to NM (bcmdhd says
     // 2.4-only while 5 GHz APs work), so ScanSees5GHz reports whether the
     // last scan saw any BSS above 5000 MHz — the UI offers 5 GHz if either
@@ -199,7 +203,8 @@ public:
     void delete_profile(const std::string& uuid);
 
     // Activate a saved profile by UUID (client or AP). The activation is
-    // asynchronous on NM's side; this returns once NM accepts the request.
+    // asynchronous on NM's side; this returns once NM accepts the request, and
+    // status() reports a client join that failed afterwards.
     void connect_profile(const std::string& uuid);
 
     // AP (hotspot) configuration.
@@ -210,12 +215,13 @@ public:
     // set: creates or updates the AP profile (id kApProfileId). An empty
     // passphrase keeps the stored secret on a secured profile; otherwise it is
     // refused, except to turn an existing open profile off (#1715). band
-    // "a"/"bg"; channel 0 lets NM pick. enabled maps to autoconnect +
-    // immediate activate/deactivate. An existing profile is edited in place:
+    // "a"/"bg"; channel 0 lets NM pick. enabled activates or deactivates it
+    // now; autoconnect is whether it starts by itself, and follows enabled when
+    // left out (#4414). An existing profile is edited in place:
     // every setting not listed in docs/wifi-api.md stays as stored (#4355).
     // A new one, or one with none of proto, pairwise and group, is WPA2/CCMP only.
     nlohmann::json set_ap(const std::string& ssid, const std::string& passphrase, const std::string& band,
-                          std::uint32_t channel, bool enabled);
+                          std::uint32_t channel, bool enabled, std::optional<bool> autoconnect = std::nullopt);
 
     // Client adapter preference (issue #856), stored as the adapter's
     // permanent MAC in <state_dir>/wifi_client_adapter, never as an interface

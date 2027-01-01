@@ -5809,7 +5809,14 @@ const WIFI_COUNTRIES = ['', 'US', 'CA', 'MX', 'GB', 'IE', 'DE', 'FR', 'ES', 'IT'
 // younger than WIFI_SCAN_FRESH_MS; Scan again and every change of the WiFi do not.
 const WIFI_SCAN_FRESH_MS = 3 * 60000;
 
-let wifiState = { status: null, ap: null, profiles: [], networks: [], scannedAt: 0, busy: false };
+// A join is asked about this often, this many times: a wrong password takes
+// NetworkManager up to half a minute, or 75 s for a network that worked before.
+const WIFI_JOIN_POLL_MS = 5000;
+const WIFI_JOIN_POLLS = 20;
+const wifiSwitching = (status) => status.State === 'connecting' || status.State === 'deactivating';
+
+// joinText: what wifi-message last said about a join, so only that is replaced.
+let wifiState = { status: null, ap: null, profiles: [], networks: [], scannedAt: 0, busy: false, joinText: '' };
 
 function wifiEl(id) { return document.getElementById(id); }
 
@@ -5873,8 +5880,7 @@ async function wifiRefresh({ scan = true } = {}) {
         } else {
             line.textContent = 'Not connected to any network.';
         }
-        wifiEl('wifi-ap-substate').textContent = status.ApActive
-            ? 'On. Join it and open http://172.24.1.1:6800/' : 'Off';
+        wifiShowJoin(status);
         wifiEl('wifi-ap-toggle').checked = !!status.ApActive;
 
         const has5 = (status.Capabilities || {}).Freq5GHz || status.ScanSees5GHz;
@@ -5892,6 +5898,7 @@ async function wifiRefresh({ scan = true } = {}) {
                 wifiSetBandUi(ap.Band || 'a');
             }
         } catch (e) { /* ap config is optional */ }
+        wifiEl('wifi-ap-substate').textContent = wifiApStateText(status, wifiState.ap);
 
         wifiState.profiles = await wifiApi('/profiles');
         await wifiRenderNetworks(scan);
@@ -5903,6 +5910,47 @@ async function wifiRefresh({ scan = true } = {}) {
         }
         wifiEl('wifi-status-line').textContent = 'WiFi status unavailable: ' + e.message;
     }
+}
+
+function wifiJoinMessage(text, isError) {
+    wifiState.joinText = text;
+    wifiMessage(text, isError);
+}
+
+// How the last join ended. The phone that asked loses the page while a box with
+// one radio switches, so the words come from the status reply of its next visit
+// (issue #4415). Another message in that line stays.
+function wifiShowJoin(status) {
+    const shown = wifiEl('wifi-message').textContent;
+    if (shown && shown !== wifiState.joinText) return;
+    if (status.JoinFailure) wifiJoinMessage(wifiJoinFailureText(status.JoinFailure), true);
+    else if (shown && !wifiSwitching(status)) wifiJoinMessage('');
+}
+
+// Reads the WiFi again once the join has ended. A request that fails means the
+// box is switching networks, so it asks again.
+async function wifiFollowJoin() {
+    for (let i = 0; i < WIFI_JOIN_POLLS; i++) {
+        await new Promise((resolve) => setTimeout(resolve, WIFI_JOIN_POLL_MS));
+        try {
+            const status = await wifiApi('/status');
+            wifiShowJoin(status);
+            if (!wifiSwitching(status)) break;  // a failed join ends when the box is back on a network
+        } catch (e) { /* not back yet */ }
+    }
+    await wifiRefresh();
+}
+
+// Asks for the join and follows it. No answer (a TypeError from fetch) is no
+// refusal: a box with one radio can leave the browser's network before it replies.
+async function wifiStartJoin(uuid, text) {
+    try {
+        await wifiApi('/connect', 'PUT', { Uuid: uuid });
+    } catch (e) {
+        if (e.name !== 'TypeError') throw e;
+    }
+    wifiJoinMessage(text);
+    wifiFollowJoin();
 }
 
 // Issue #856: the Client adapter select, rebuilt from the status reply. Left
@@ -5999,7 +6047,8 @@ async function wifiRenderNetworks(scan) {
     const profiles = wifiState.profiles || [];
     const savedBySsid = new Map();
     for (const p of profiles) {
-        if (p.Mode !== 'ap') savedBySsid.set(wifiSsidKey(p), p);
+        // The first of two for one network, as the server picks when it saves a password.
+        if (p.Mode !== 'ap' && !savedBySsid.has(wifiSsidKey(p))) savedBySsid.set(wifiSsidKey(p), p);
     }
     const activeSsid = wifiClientConnected(status) ? wifiSsidKey(status) : null;
 
@@ -6017,15 +6066,17 @@ async function wifiRenderNetworks(scan) {
         inRange.add(key);
         const saved = savedBySsid.get(key);
         const isActive = key === activeSsid;
+        // The saved password may be the wrong one: ask again rather than fail again (issue #4415).
+        const askAgain = saved && status.JoinFailure && n.Security !== 'Open' && wifiSsidKey(status.JoinFailure) === key;
         list.appendChild(wifiNetworkRow({
             label: wifiSsidLabel(n, displayKeys.get(n.Ssid).size),
             facts: (n.FrequencyMhz > 5000 ? '5' : '2.4') + ' GHz, ' + wifiSignalWord(n.SignalPercent) +
                 (n.Security === 'Open' ? ', no password' : '') + (saved && !isActive ? ', saved' : ''),
             percent: n.SignalPercent,
             active: isActive,
-            onJoin: isActive ? null : () => (saved ?
+            onJoin: isActive ? null : () => (saved && !askAgain ?
                 wifiConnectSaved(saved, displayKeys.get(saved.Ssid).size) :
-                wifiJoinNew(n, displayKeys.get(n.Ssid).size)),
+                wifiJoinNew(n, displayKeys.get(n.Ssid).size, saved)),
             onForget: saved ? () => wifiForget(saved, displayKeys.get(saved.Ssid).size) : null,
         }));
     }
@@ -6063,11 +6114,13 @@ async function wifiScanClicked() {
     button.removeAttribute('aria-disabled');
 }
 
-async function wifiJoinNew(network, displayCount) {
+// Also a saved network whose last join failed: `saved` is its profile, which takes the new password.
+async function wifiJoinNew(network, displayCount, saved) {
     const label = wifiSsidLabel(network, displayCount);
     let passphrase = '';
     if (network.Security !== 'Open') {
         passphrase = await promptDialog({ title: 'Join "' + label + '"',
+                                          body: saved ? 'The last try to join this network failed. Enter its password again, or leave it empty to try the saved one.' : '',
                                           input: { label: 'Password', type: 'password' }, confirmLabel: 'Join' });
         if (passphrase === null) return;
     }
@@ -6075,12 +6128,11 @@ async function wifiJoinNew(network, displayCount) {
     try {
         await wifiApi('/profiles', 'PUT', Object.assign(
             network.SsidHex ? { SsidHex: network.SsidHex } : { Ssid: network.Ssid },
-            { Passphrase: passphrase, Autoconnect: true, Priority: 0 }));
+            { Passphrase: passphrase, Autoconnect: saved ? saved.Autoconnect : true, Priority: saved ? saved.Priority : 0 }));
         const profiles = await wifiApi('/profiles');
         const match = profiles.find((p) => wifiSsidKey(p) === wifiSsidKey(network) && p.Mode !== 'ap');
-        if (match) await wifiApi('/connect', 'PUT', { Uuid: match.Uuid });
-        wifiMessage('Joining ' + label + '...');
-        setTimeout(wifiRefresh, 8000);
+        if (!match) throw new Error('the network was not saved');
+        await wifiStartJoin(match.Uuid, 'Joining ' + label + '...');
     } catch (e) {
         wifiMessage('Could not join: ' + e.message, true);
     }
@@ -6090,9 +6142,7 @@ async function wifiConnectSaved(profile, displayCount) {
     const label = wifiSsidLabel(profile, displayCount);
     if (!(await wifiConfirmSwitch('switch to "' + label + '"'))) return;
     try {
-        await wifiApi('/connect', 'PUT', { Uuid: profile.Uuid });
-        wifiMessage('Connecting to ' + label + '...');
-        setTimeout(wifiRefresh, 8000);
+        await wifiStartJoin(profile.Uuid, 'Connecting to ' + label + '...');
     } catch (e) {
         wifiMessage('Could not connect: ' + e.message, true);
     }
@@ -6107,8 +6157,7 @@ async function wifiForget(profile, displayCount) {
                                  confirmLabel: 'Forget', danger: true }))) return;
     try {
         await wifiApi('/profiles/' + encodeURIComponent(profile.Uuid), 'DELETE');
-        wifiState.profiles = await wifiApi('/profiles');
-        await wifiRenderNetworks();
+        await wifiRefresh({ scan: false });  // the status too: a failed join of this network is gone with it
     } catch (e) {
         wifiMessage('Could not forget: ' + e.message, true);
     }
@@ -6196,7 +6245,8 @@ function wifiSelectedBand() {
 }
 
 // Apply the hotspot config. Called by the toggle and by field changes; field
-// changes keep whatever on/off state the toggle shows (auto-save). Every
+// changes keep whatever on/off state the toggle shows (auto-save), and whether
+// the hotspot starts by itself: only the toggle changes that (issue #4414). Every
 // change that can drop the browser's connection asks first: turning the
 // hotspot on or off, and editing a running hotspot (it restarts). Editing a
 // hotspot that is off cannot drop anything, so it saves without asking.
@@ -6208,9 +6258,17 @@ async function wifiApplyAp(enabled, fromToggle, revert) {
         if (fromToggle) { const t = wifiEl('wifi-ap-toggle'); if (t) t.checked = !enabled; }
         else if (revert) revert();
     };
+    // Not read yet: the name and the band on the page are not the hotspot's, so saving would change them.
+    if (!wifiState.ap) {
+        undo();
+        await wifiRefresh({ scan: false });
+        wifiApMessage(wifiState.ap ? 'The hotspot settings were not loaded yet. Make the change again.' :
+            'The hotspot settings could not be read. Try again later.', true);
+        return;
+    }
     // Nothing is configured yet: the setup fields are filled one at a time, so a
     // validation return keeps what was typed (reverting would clear the other field).
-    const configured = wifiState.ap && wifiState.ap.Configured;
+    const configured = wifiState.ap.Configured;
     const undoInvalid = () => { if (fromToggle || configured) undo(); };
     if (wifiState.busy) { undo(); return; }
     const ssid = (wifiEl('wifi-ap-ssid') || {}).value || '';
@@ -6240,15 +6298,17 @@ async function wifiApplyAp(enabled, fromToggle, revert) {
         const band = wifiSelectedBand();
         const stored = wifiState.ap || {};
         const channel = stored.Band === band ? stored.Channel || 0 : 0;
-        const apBody = { Ssid: ssid, Passphrase: passphrase, Band: band, Channel: channel, Enabled: enabled };
+        const autoconnect = fromToggle || !configured ? enabled : stored.Autoconnect;
+        const apBody = { Ssid: ssid, Passphrase: passphrase, Band: band, Channel: channel, Enabled: enabled, Autoconnect: autoconnect };
         // Keep the exact configured bytes when the user leaves the displayed SSID text unchanged.
         if (wifiState.ap && wifiState.ap.Configured && ssid === wifiState.ap.Ssid && wifiState.ap.SsidHex) {
             apBody.SsidHex = wifiState.ap.SsidHex;
         }
         await wifiApi('/ap', 'PUT', apBody);
+        stored.Autoconnect = autoconnect;  // an edit made before the next read of the hotspot sends this one
         const passInput = wifiEl('wifi-ap-pass');
         if (passInput) passInput.value = '';
-        wifiApMessage(fromToggle ? (enabled ? 'Hotspot starting...' : 'Hotspot turned off.') : 'Saved.');
+        wifiApMessage(fromToggle ? (enabled ? 'Hotspot starting...' : 'Hotspot turned off. It stays off after a restart.') : 'Saved.');
         setTimeout(wifiRefresh, enabled && fromToggle ? 5000 : 2000);
     } catch (e) {
         wifiApMessage('Hotspot: ' + e.message, true);

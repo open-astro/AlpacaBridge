@@ -2324,6 +2324,28 @@ int main() {
     }
 
     {
+        // case: PUT wifi/ap stores Autoconnect apart from Enabled, and follows Enabled without it (#4414)
+        const ScratchCwd cwd("wifi-autoconnect");
+        auto& nm = alpacahttp::test::fake_nm_bus();
+        nm.reset();
+        nm.add_device("wlan0");
+        {
+            alpacahttp::Router router;
+            for (const auto& [fields, expected] : std::vector<std::pair<std::string, bool>>{
+                     {R"("Enabled":false,"Autoconnect":true)", true},
+                     {R"("Enabled":false)", false},
+                     {R"("Enabled":true)", true},
+                     {R"("Enabled":false,"Autoconnect":"true")", false}}) {  // a wrong type is left out
+                const auto put = route(router, "PUT", "/management/v1/wifi/ap",
+                                       R"({"Ssid":"Rig","Passphrase":"password1","Band":"bg",)" + fields + "}");
+                EXPECT(error_number(put) == 0 && json_of(put)["Value"]["Autoconnect"] == expected);
+                EXPECT(json_of(route(router, "GET", "/management/v1/wifi/ap"))["Value"]["Autoconnect"] == expected);
+            }
+        }
+        nm.reset();
+    }
+
+    {
         // case: a wifi failure that is not a WiFi error is answered as an internal one
         const ScratchCwd cwd("wifi-internal");
         auto& nm = alpacahttp::test::fake_nm_bus();
