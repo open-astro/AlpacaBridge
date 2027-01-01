@@ -842,7 +842,7 @@ TEST_CASE("Remote Alpaca Focuser Driver - a loss a getter latched is stamped whe
     Rig rig;
     rig.connect();
     remote::set_poll_paused_for_testing(*rig.driver, true);
-    rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+    rig.poll(alpacacore::util::kLinkStalenessBound);  // returns once the woken, paused poll waits again
     require_alpaca_error([&] { (void)rig.driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(remote::consume_link_lost_at_for_testing(*rig.driver).has_value());  // no poll has run since
     remote::set_poll_paused_for_testing(*rig.driver, false);

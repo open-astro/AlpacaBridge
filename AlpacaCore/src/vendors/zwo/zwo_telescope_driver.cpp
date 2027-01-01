@@ -1563,8 +1563,7 @@ public:
                 // #3905: a stop that threw never gets here, and leaves the jog, with a new cap.
                 end_caps(lock, util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
                 client_tracking_writes = client_tracking_writes_;  // after the wait in end_caps(), with the saved state
-                motion_owner_.set_jogging(axis, false);
-                manual_axis_slewing_[axis] = false;
+                end_jog_locked(axis);
                 restore_tracking = manual_axis_tracking_restore_[axis];
                 manual_axis_tracking_restore_[axis] = std::nullopt;
                 const int other = 1 - axis;
@@ -1732,7 +1731,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         move_axis_leases().note_axis_stopped(axis);  // #2856: the MoveAxis throws, so no route notes this stop
         motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
-        manual_axis_slewing_[axis] = false;
+        end_jog_locked(axis);
         hand_tracking_restore_to_other_axis_locked(axis);
         // As MoveAxis(axis, 0) ends the window (decision 0022 rule 2): with the other axis still jogging no ":Q" went
         // out and that jog keeps it.
@@ -1746,8 +1745,8 @@ public:
         return manual_axis_slewing_[axis] && (limit_stop_unverified_[axis] || move_axis_cap_.stop_begun(axis));
     }
 
-    // Ends the cap of `axis` for a MoveAxis that is not sent yet. The jog runs on when that send fails, and a new cap
-    // does not know that the stop of the old one was not verified. Under mutex_.
+    // Ends the cap of `axis`, and keeps whether its stop was not verified: a new cap does not know it when the jog runs
+    // on after a send that failed, and end_jog_locked() asks for it. Under mutex_.
     void retire_cap_locked(int axis) {
         limit_stop_unverified_[axis] = limit_stop_unverified_locked(axis);
         move_axis_cap_.cancel(axis);
@@ -1799,11 +1798,22 @@ public:
         }
     }
 
+    // The jog of `axis` ends once a stop went out. #4396: after a time limit whose stop was not verified, the mount can
+    // ignore this one too. It is owed until a check or the polls verify it, or the mount takes a new GOTO, Park or
+    // FindHome (#4029). The cap has ended with retire_cap_locked(). Under mutex_.
+    void end_jog_locked(int axis) {
+        manual_axis_slewing_[axis] = false;
+        motion_owner_.set_jogging(axis, false);
+        if (std::exchange(limit_stop_unverified_[axis], false) && !relink_stop_.stop_unanswered()) {
+            relink_stop_.owe(clock_.now());
+        }
+    }
+
     // Ends the caps of `axes`, whose jogs were stopped, and waits for a cap stop already past its gate: the next
     // command follows it on the wire. `lock` (mutex_) is released while it waits.
     void end_caps(std::unique_lock<std::mutex>& lock, std::uint8_t axes) {
         for (int axis = 0; axis < 2; ++axis) {
-            if (has_axis(axes, axis)) move_axis_cap_.cancel(axis);
+            if (has_axis(axes, axis)) retire_cap_locked(axis);
         }
         pulse_send_cv_.wait(lock, [this] { return cap_stops_in_flight_ == 0; });
     }
@@ -1917,7 +1927,8 @@ public:
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
-        manual_axis_slewing_[axis] = false;
+        limit_stop_unverified_[axis] = false;
+        end_jog_locked(axis);
         hand_tracking_restore_to_other_axis_locked(axis);
         write_frame_locked();
         ALPACA_LOG_INFO("ZWO", last_slew_error_);
@@ -2243,7 +2254,8 @@ public:
         protocol_.abort_motion();
         std::unique_lock<std::mutex> lock(mutex_);
         end_caps(lock, util::MotionOwner::kBothAxes);  // #3905: a ":Q" that threw leaves the jogs and their caps
-        clear_jogs_locked();
+        end_jog_locked(0);
+        end_jog_locked(1);
         end_goto_watch_locked();
         manual_axis_tracking_restore_[0] = std::nullopt;
         manual_axis_tracking_restore_[1] = std::nullopt;
@@ -2742,11 +2754,12 @@ public:
             }
             pulse_send_cv_.wait(lock, [this] { return cap_stops_in_flight_ == 0; });
             if (slew_error_epoch_ != sync_epoch) return;  // a command came during the wait
-            move_axis_cap_.cancel_all();
             for (const int axis : {0, 1}) {  // #2856: no route notes this stop
+                retire_cap_locked(axis);
                 if (manual_axis_slewing_[axis]) move_axis_leases().note_axis_stopped(axis);
             }
-            clear_jogs_locked();
+            end_jog_locked(0);
+            end_jog_locked(1);
             client_tracking_writes = client_tracking_writes_;
             for (auto& saved : manual_axis_tracking_restore_) {
                 if (saved.has_value()) restore_tracking = std::exchange(saved, std::nullopt);
@@ -3199,7 +3212,9 @@ private:
         util::refuse_pulse_in_settle_time(settle_.active(now));
     }
 
+    // A new session, or the end of one, forgets the jogs. A stop ends them with end_jog_locked().
     void clear_jogs_locked() {
+        limit_stop_unverified_ = {};
         for (int axis = 0; axis < 2; ++axis) {
             manual_axis_slewing_[axis] = false;
             motion_owner_.set_jogging(axis, false);
@@ -3747,8 +3762,18 @@ private:
                 }
                 if (!ctx.wait_for(250ms)) break;
             }
-            if (!connected_.load()) protocol_.try_disconnect();
+            release_lost_link();
         });
+    }
+
+    // The poll's last step: a lost link gives its port free. A Disconnect closes its link itself, after the stop of a
+    // MoveAxis went out (stop_motion_before_close(), #4411).
+    void release_lost_link() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (loss_reason_.empty()) return;
+        }
+        protocol_.try_disconnect();
     }
 
     void stop_poll_thread() {
@@ -4392,7 +4417,8 @@ private:
         }
         std::unique_lock<std::mutex> lock(mutex_);
         end_caps(lock, util::MotionOwner::kBothAxes);
-        clear_jogs_locked();
+        end_jog_locked(0);
+        end_jog_locked(1);
         manual_axis_tracking_restore_[0] = std::nullopt;
         manual_axis_tracking_restore_[1] = std::nullopt;
     }

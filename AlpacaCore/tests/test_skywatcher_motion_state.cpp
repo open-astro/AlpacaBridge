@@ -4618,7 +4618,7 @@ TEST_CASE("SkyWatcher state - a refused offset leaves RA to the command that too
     rig.driver->set_connected(false);
 }
 
-// A goto stops Dec first, and the board refuses that stop and the one after the failure. The DeclinationRate offset
+// A goto stops Dec first, and the board refuses that stop and those after the failure. The DeclinationRate offset
 // runs on, so the commands that end it must stop Dec.
 TEST_CASE("SkyWatcher state - a goto that cannot stop Dec leaves the DeclinationRate offset to be stopped (#3903)",
           "[skywatcher][async][goto-safety]") {
@@ -4628,7 +4628,7 @@ TEST_CASE("SkyWatcher state - a goto that cannot stop Dec leaves the Declination
     CAPTURE(sync, answered, next);
     OffsetRig rig;
     rig.mount.reject_ramped_stops(2, 1);
-    rig.mount.reject_instant_stop(answered ? 1 : 2, 1);
+    rig.mount.reject_instant_stop(answered ? 1 : 2, answered ? 1 : 100);  // the stop check repeats it (#4395)
     const double ra = std::fmod(rig.driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
     const int code = error_code_of([&] {
         rig.call([&] {
@@ -4640,7 +4640,7 @@ TEST_CASE("SkyWatcher state - a goto that cannot stop Dec leaves the Declination
     if (!sync) CHECK_FALSE(rig.slewing_error().empty());
     REQUIRE_FALSE(rig.mount.axis_running(1));
     REQUIRE(rig.mount.axis_running(2) == !answered);
-    const bool restarts = next == "DeclinationRate again" || next == "Tracking=true";
+    const bool restarts = next == "Tracking=true";  // Tracking is off after the failure, so a rate is only stored
     rig.call([&] {
         if (next == "Tracking=false") rig.driver->set_tracking(false);
         if (next == "DeclinationRate 0") rig.driver->set_declination_rate(0.0);
@@ -4648,8 +4648,8 @@ TEST_CASE("SkyWatcher state - a goto that cannot stop Dec leaves the Declination
         if (next == "Tracking=true") rig.driver->set_tracking(true);
     });
     rig.run_for(2s);
-    CHECK(rig.mount.axis_running(2) == restarts);
-    if (next == "Tracking=false") CHECK_FALSE(rig.driver->get_tracking());
+    CHECK(rig.mount.axis_running(2) == (restarts || (next == "DeclinationRate again" && !answered)));
+    CHECK(rig.driver->get_tracking() == restarts);
     if (next == "Tracking=true") CHECK(rig.ra_tracks());
     if (restarts) {
         const double before = rig.mount.physical_degrees(2);
@@ -4829,7 +4829,7 @@ TEST_CASE("SkyWatcher state - Tracking reads false after a failed goto has stopp
     CHECK((code != 0) == sync);
     REQUIRE(rig.until([&] { return !rig.mount.axis_running(2); }, 10s));
     rig.run_for(1s);
-    CHECK(rig.driver->get_tracking());  // RA still reads running
+    CHECK_FALSE(rig.driver->get_tracking());  // also while RA still reads running (#4395)
     rig.mount.hold_running(1, false);
     rig.run_for(1s);
     CHECK_FALSE(rig.driver->get_tracking());
@@ -4898,7 +4898,7 @@ TEST_CASE("SkyWatcher state - Dec takes a stop after one that it answered and ra
     CAPTURE(aborted, rate_write);
     OffsetRig rig;
     rig.mount.reject_instant_stop(1, 1);
-    rig.mount.ignore_instant_stops(2, 1);
+    rig.mount.ignore_instant_stops(2, aborted ? 1 : 100);  // the stop check of a failed goto repeats it (#4395)
     if (aborted) {
         CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
         rig.mount.set_axis_running(1, false);

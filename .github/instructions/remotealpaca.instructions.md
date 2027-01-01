@@ -306,16 +306,39 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   reply that gets an error answer or none. There is no cap after a failed cap stop or emergency stop: the next
   `MoveAxis`, stop, replacing command, Disconnect, removal or relink ends the jog. The end of a session clears
   `axis_moving_` too, after the Disconnect's stops or with the relink stop owed.
+- **A time limit's stop is owed until it is known to have worked** (#4421; fake-only). An upstream can answer a stop
+  and turn on, and do the same with the next one. `limit_stop_unverified_` (per axis) is set as the cap's stop goes
+  out, so a Disconnect during the check counts. A session that ends with it set, by a Disconnect or a lost link, owes
+  the relink stop below.
+  - It ends with a verified check, with a GoTo, `Park` or `FindHome` the upstream took, and with a non-zero `MoveAxis`
+    of that axis that the upstream took and whose cap started. The stop of a cap that could not start is only answered,
+    so it settles nothing. The new `MoveAxis` marks the axis as its own again once its cap has replaced the older
+    one, whose check can end the jog until then. A `SideOfPier` write does not end it: an upstream that is on that side already (OnStep's
+    driver, for one) answers and moves nothing.
+  - The stop that ends the `MoveAxis` after it (`MoveAxis(axis, 0)`, `AbortSlew`, the one before a replacing command, the
+    Disconnect's) leaves it set. From then on the polls end it, by the test of the stop check
+    (`settle_limit_stops_locked()`): two still positions read after that stop, and `Slewing` false. `Slewing` false alone
+    is no proof, since an upstream may not count a `MoveAxis` as a slew. No poll ends it for axis 2, which
+    `RightAscension` and `Declination` do not show, nor while `RightAscension` drifts with Tracking off at a poll period
+    of 2 s or more.
+  - While the jog is still this server's (no stop or replacing command was taken since the limit's stop), no poll ends
+    it, also when the axis has come to rest since.
+  - A relink stop the upstream took ends it. One that was refused, or that got no reply, leaves it set. So does the cap
+    that the Connect then starts for that axis (below), until the check of that cap verified its stop.
+  - A relink or cap stop refused by a mount whose live `AtPark` reads true ends it (#4022): a parked mount runs no
+    `MoveAxis`.
 - **Relink stop.** A link lost while this server's GoTo, Park, FindHome, flip or `MoveAxis` ran (and no poll since
-  read `Slewing` false), or while any axis ran this server's `MoveAxis`, owes the stop (`util::RelinkMotionStop`,
-  kept across a Disconnect): the next Connect sends `AbortSlew` and `MoveAxis(axis, 0)` on every movable axis before
-  the first frame, whatever `Slewing` reads. An upstream error answer counts as sent; a call with no reply fails the
-  Connect and keeps it owed. An axis that was this server's jog (`relink_axes_`) and whose `AbortSlew` and
-  `MoveAxis(axis, 0)` were both refused stays its jog in the new session, with the normal cap, which the Connect starts
+  read `Slewing` false), or while any axis ran this server's `MoveAxis`, owes the stop, as does an unverified time limit
+  stop (above) at the end of any session (`util::RelinkMotionStop`, kept across a Disconnect): the next Connect sends
+  `AbortSlew` and `MoveAxis(axis, 0)` on every movable axis before the first frame, whatever `Slewing` reads. An
+  upstream error answer counts as sent; a call with no reply fails the Connect and keeps it owed. An axis that was this
+  server's jog or had an unverified time limit stop (`relink_axes_`) and whose `AbortSlew` and `MoveAxis(axis, 0)` were
+  both refused stays its jog in the new session, with the normal cap, which the Connect starts
   (#4022), unless a live `AtPark` then reads true (an error or no reply is not parked): the axis is then no jog, and no
   cap starts. A cap that cannot start fails the Connect, and a Connect that fails after the refused stops still owes them.
   A stop the upstream took takes the axis out of `relink_axes_` at once, and a Disconnect's stop that was taken ends the
-  jog although another axis's stop owes the relink stop, so no later relink takes it for a jog. A motion PUT makes the motion this server's before it goes out (a PUT with no reply may
+  jog although another axis's stop owes the relink stop, so no later relink takes it for a jog (unless its time limit's
+  stop is unverified). A motion PUT makes the motion this server's before it goes out (a PUT with no reply may
   have started the mount); only an upstream error answer gives it back. A `MoveAxis` PUT with no reply also gets a
   best-effort stop at once, and stays capped when that stop is refused or gets no reply either.
 - **Disconnect** stops each axis this server's `MoveAxis` still runs, before the forwarded Disconnect. The stops run
@@ -515,7 +538,8 @@ Tests use the loopback `FakeAlpacaServer` (`AlpacaCore/tests/fake_alpaca_server.
 drop, HTTP 500, bad JSON and no-ErrorNumber modes) over the real libcurl client, and `FakeHttpClient` where a case
 counts calls. The device tests (`test_remotealpaca_observingconditions.cpp`, `test_remotealpaca_safetymonitor.cpp`,
 `test_remotealpaca_rotator.cpp`, `test_remotealpaca_filterwheel.cpp`, `test_remotealpaca_switch.cpp`,
-`test_remotealpaca_telescope.cpp` (its `[goto-safety]` cases cover the cap and the relink stop),
+`test_remotealpaca_telescope.cpp` (its `[goto-safety]` cases cover the cap, the relink stop
+and, with `(#4421)`, a time limit's stop that the upstream only answered),
 `test_remotealpaca_focuser.cpp`, `test_remotealpaca_covercalibrator.cpp`, `test_remotealpaca_dome.cpp`, `test_remotealpaca_camera.cpp`, the contract sweep and the `[stress]` cases
 in `test_remotealpaca_concurrency_stress.cpp`) answer from `AlpacaUpstreamScript`
 (`AlpacaCore/tests/alpaca_upstream_script.h`, a responder for `FakeHttpClient`; `Kind::SafetyMonitor` scripts a
