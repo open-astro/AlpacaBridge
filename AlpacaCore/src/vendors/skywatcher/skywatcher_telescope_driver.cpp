@@ -3342,6 +3342,9 @@ public:
                     return;
                 }
                 manual_axis_slewing_[axis] = false;
+                if (stopped) {
+                    limit_stop_unverified_[axis].reset();
+                }
                 // A getter may have filled the position cache while the axis still
                 // ramped down; the mount coasted on after it. The next motion from
                 // rest seeds its limit-guard baseline from the cache, and a stale
@@ -3749,7 +3752,8 @@ private:
         // keeps only motion the driver cannot attribute (tracking, most likely).
         // Cleared only once every axis found running took its stop (#3072 review): a stop that fails stays owed.
         const bool lost_driver_motion = relink_stop_.stop_owed();
-        const bool driver_motion_owed_stop = lost_driver_motion || driver_stop_unverified_;
+        const bool driver_stop_owed = driver_stop_unverified_ || limit_stop_unverified_[0] || limit_stop_unverified_[1];
+        const bool driver_motion_owed_stop = lost_driver_motion || driver_stop_owed;
         bool stops_sent = true;
         relink_stop_unverified_ = false;
         bool motion_preserved = false;
@@ -3766,6 +3770,7 @@ private:
         for (int axis = 0; axis < 2; ++axis) {
             const AxisStatus& status = entry_status[axis];
             if (!status.running) {
+                limit_stop_unverified_[axis].reset();
                 continue;
             }
             const int channel = axis == 0 ? kAxisRa : kAxisDec;
@@ -3850,9 +3855,8 @@ private:
                 message += where;
                 message += (lost_driver_motion || goto_after_loss)
                                ? " still running after a driver GoTo or MoveAxis lost its link; stopping it"
-                           : driver_stop_unverified_
-                               ? " still running after a driver stop that was not confirmed; stopping it"
-                               : " still running and nobody in control; stopping it";
+                           : driver_stop_owed ? " still running after a driver stop that was not confirmed; stopping it"
+                                              : " still running and nobody in control; stopping it";
                 ALPACA_LOG_WARN("SkyWatcher", message);
                 stops_sent = stop_surviving_axis_locked(channel, stop_confirm_deadline) && stops_sent;
             }
@@ -3891,6 +3895,7 @@ private:
             try {
                 if (!protocol.inquire_status(channel).running) {
                     cmd_axis_rate_deg_s_[channel - 1] = 0.0;
+                    limit_stop_unverified_[channel - 1].reset();
                     return true;
                 }
             } catch (const std::exception& e) {
@@ -4899,6 +4904,13 @@ private:
             if (!frame.dec_running) note_axis_at_rest_locked(kAxisDec);
         }
         if (!frame.dec_running) dec_survived_ = false;
+        for (const int axis : {0, 1}) {
+            // #4408: not while the MoveAxis runs, whose failure Slewing still raises.
+            if (!(axis == 0 ? frame.ra_running : frame.dec_running) && !manual_axis_slewing_[axis] &&
+                limit_stop_unverified_[axis] < sampled_at) {
+                limit_stop_unverified_[axis].reset();
+            }
+        }
         if (snapshot_.publish(token, frame)) {  // false: a write landed since the sample
             adopt_frame_locked(frame, sampled_at, /*force=*/false);
         }
@@ -5378,6 +5390,7 @@ private:
             AxisStatus status = protocol.inquire_status(channel);
             if (!status.running) {
                 note_axis_at_rest_locked(channel);
+                limit_stop_unverified_[channel - 1].reset();
                 return true;
             }
             lock.unlock();
@@ -7473,6 +7486,7 @@ private:
             if (!move_axis_cap_owns_locked(axis, owner, ctx)) {
                 return;  // a newer command or a disconnect owns the axis: it sends nothing
             }
+            limit_stop_unverified_[axis] = clock_.now();
             wire().instant_stop(channel);
             stop_leftover_axis_locked(&Wire::instant_stop);  // #3306: the cap ends the jog as MoveAxis(axis, 0) does
         };
@@ -7502,7 +7516,7 @@ private:
     // What the cap kept, only while the body still owns its move. The stop verified: the axis is at rest, with no
     // tracking restore (the client that owned the jog is gone, so the drive stays off), and the next Slewing read
     // raises why (INFO, decision 0007 rule 9: any client jog of 60 s reaches it). The stop did not verify: the flag
-    // stays, the axis may still move, and a stop owed to the next connect is recorded (driver_stop_unverified_).
+    // stays, the axis may still move, and the next connect owes a stop (limit_stop_unverified_).
     // Lease book (#2856): note_axis_stopped() stays here, under the state lock beside the flag write.
     void keep_move_axis_cap_outcome(int axis, std::uint64_t owner, const util::OperationContext& ctx,
                                     util::MoveAxisCap::Outcome outcome, const std::string& text) {
@@ -7517,10 +7531,10 @@ private:
             last_slew_error_ = text;
         }
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
-            driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
             ALPACA_LOG_WARN("SkyWatcher", text);
             return;
         }
+        limit_stop_unverified_[axis].reset();
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         const int channel = axis == 0 ? kAxisRa : kAxisDec;
         advance_model_anchor_locked();
@@ -7669,7 +7683,12 @@ private:
                 driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
                 leave_axes_to_client_locked(held);
                 ALPACA_LOG_ERROR("SkyWatcher", last_slew_error_);
-            } else if (held == watch.axes) {
+                return;
+            }
+            for (const int axis : {0, 1}) {
+                if ((held & axis_bit(axis + 1)) != 0) limit_stop_unverified_[axis].reset();
+            }
+            if (held == watch.axes) {
                 // Every axis that should rest does: a stop that failed, or that a relink could not send, is made good
                 // (#3921).
                 relink_stop_.stop_sent();
@@ -8718,10 +8737,15 @@ private:
     // adopt_surviving_motion_locked() clears it once its stops went out, as do an answered AbortSlew, the stop check
     // once it verifies the stop, and a disconnect whose stops are acked.
     util::RelinkMotionStop relink_stop_;
-    // A driver stop (a failure, cancelled-body, Unpark, AbortSlew or cap stop) that did not reach or did not verify on
+    // A driver stop (a failure, cancelled-body, Unpark or AbortSlew stop) that did not reach or did not verify on
     // the board, with no link loss (#3072 review): the next connect stops any axis it finds running, as for
     // relink_stop_, and what clears that clears this. Survives reset_runtime_state_locked() too.
     bool driver_stop_unverified_ = false;
+    // #4408: per axis (0 RA, 1 Dec), when a MoveAxis time limit last sent its stop, until the axis has been read at
+    // rest after it. The board can ignore that stop and the next one, which ends the MoveAxis or the session, so the
+    // next connect owes a stop as for driver_stop_unverified_. A poll clears it only once the MoveAxis is over. A
+    // disconnect does not, and neither does reset_runtime_state_locked(). Under mutex_.
+    std::array<std::optional<std::chrono::steady_clock::time_point>, 2> limit_stop_unverified_;
     // This connect's stop was not seen to take effect: AbortSlew's stop check follows it (#3348). Under mutex_.
     bool relink_stop_unverified_ = false;
     // Orders the starts of the stop check: held from the check that the watch still holds an axis to the slot start, so

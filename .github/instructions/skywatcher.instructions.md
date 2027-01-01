@@ -579,12 +579,15 @@ datagrams before each send so replies cannot get off-by-one.
 - **The rest of #2407's motion-safety rules** (#2396 AB-4, AB-7, AB-9; all fake-only, no Sky-Watcher hardware):
   - *Relink stop.* A GoTo, Park, FindHome or MoveAxis the driver had under way when the link dropped, or a
     failed disconnect stop (judged on the flags sampled before `cancel_async_tasks()`, since a cancelled body
-    clears them), sets `relink_stop_`. A failure stop, cancelled-body stop, Unpark stop or cap stop that did not
-    reach the board, or an AbortSlew check that ran out of stops, is no link loss and sets
+    clears them), sets `relink_stop_`. A failure stop, cancelled-body stop, Unpark stop or the stop of a
+    MoveAxis whose cap could not start that did not reach the board, or an AbortSlew check that ran out of
+    stops, is no link loss and sets
     `driver_stop_unverified_` instead (#3072 review). Both survive `reset_runtime_state_locked()`, and the next
     connect stops every axis it finds running, however short the outage, and clears both only once every such stop
     went out (a relink stop that fails stays owed); a disconnect whose two stops are acked, an answered AbortSlew, or
-    a stop check that saw every axis it started with at rest (#3921), clears both. A stop that fails, or
+    a stop check that saw every axis it started with at rest (#3921), clears both. The stop that a MoveAxis cap sends at
+    its time limit has its own record, which an acked stop does not clear (`limit_stop_unverified_`, #4408, below).
+    A stop that fails, or
     an axis still running after the 2 s connect budget, is handed to AbortSlew's stop check
     (`relink_stop_unverified_`, #3348): Slewing reads true until it verifies and raises when it does not. The check
     stops both axes, so it does not run beside an axis the window kept running. A GOTO-mode axis found running after a link loss is stopped too: it is never
@@ -601,8 +604,20 @@ datagrams before each send so replies cannot get off-by-one.
     #4395). On expiry the body runs
     `util::run_motion_deadline()`: `:L` on that axis, verified by its running bit and its own axis angle, up to 3
     stops in all. A verified stop leaves RA's drive off (no tracking restore: the client that owned the jog is gone)
-    and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving, sets
-    `driver_stop_unverified_` and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
+    and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving
+    and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
+    *The owed stop* (#4408). Each `:L` of the cap to the axis of the MoveAxis records that axis in
+    `limit_stop_unverified_` (one to a leftover GOTO axis does not), because the board can answer that stop and the next
+    one and turn on. The next connect then stops what it finds running, as for
+    `driver_stop_unverified_`. Only the axis read at rest ends the record: by the cap's check, by the stop check, by the
+    stop of a `MoveAxis(axis, 0)`, by the stop-and-wait that each start from rest and a Tracking=false or
+    DeclinationRate=0 write make (`stop_axis_and_wait_locked()`), by a connect, or by a poll that sampled it after
+    the `:L` once the MoveAxis is over. An acked `:K` does not end it, and
+    neither does a Disconnect. So a cap stop that the check could not verify is owed after a Disconnect also when the axis
+    has come to rest since (a maintainer decision): the next connect stops an axis that turns then, whoever started it.
+    A `MoveAxis(axis, 0)` that the board ignores with no cap stop before it owes nothing, and that includes the one the
+    motion limits send. Keep the record per axis, and do not set it anywhere but at the `:L` of the cap: with no record
+    the #521 window keeps healthy tracking and a Dec offset over a short link loss.
     A start the slot refuses stops the axis just started and MoveAxis throws. Every place where the driver itself ends
     a jog also ends it in the lease book (`note_axis_stopped()`), since a call that throws is noted by no route. Seam:
     `set_move_axis_cap_spawn_for_testing()`.
