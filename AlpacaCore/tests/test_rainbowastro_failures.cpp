@@ -1010,8 +1010,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - a synchronous slew returns when its 
 }
 
 // Falsified by: rainbowastro_telescope_driver.cpp goto_tick() landing or waiting forever on a mount that never
-// starts the GOTO (the start check must stop it and keep "did not start"), or stop_and_fail() not keeping the stop's
-// own failure.
+// starts the GOTO (the start check must stop it and keep "did not start"), WatchProgress::moved() measuring from the
+// last frame, or stop_and_fail() not keeping the stop's own failure.
 TEST_CASE("Rainbow Astro Telescope Driver - a GOTO the mount never starts is stopped and kept",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
@@ -1028,6 +1028,14 @@ TEST_CASE("Rainbow Astro Telescope Driver - a GOTO the mount never starts is sto
         const std::string text = alpaca_error_message([&] { (void)d.get_slewing(); }, AlpacaError::DriverException);
         CHECK(contains(text, "did not start the GOTO; the driver stopped the mount"));
         CHECK(rig.sent(":Q#", 1));
+    }
+    SECTION("the mount moved since the last frame: that is no start") {
+        // As after an AbortSlew: the last frame is from before the stop, and no poll has run since.
+        rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -45.0);
+        start_motion(rig, Motion::Goto);
+        REQUIRE(step_parked(rig, [&] { return throws([&] { return d.get_slewing(); }); }, 250ms));
+        CHECK(contains(alpaca_error_message([&] { (void)d.get_slewing(); }, AlpacaError::DriverException),
+                       "did not start the GOTO; the driver stopped the mount"));
     }
     SECTION("no position read: settling past the start check bound") {
         start_motion(rig, Motion::Goto);
@@ -1404,6 +1412,14 @@ TEST_CASE("Rainbow Astro Telescope Driver - the GOTO and home end codes", "[rain
     }
     SECTION("a mount that never starts the search") {
         rig.mount.set_rst_series(false);  // :Ch# and :GH# go unanswered and nothing moves
+        d.find_home();
+        REQUIRE(step_parked(rig, [&] { return throws([&] { return d.get_at_home(); }); }, 250ms));
+        CHECK(alpaca_error_message([&] { (void)d.get_at_home(); }, AlpacaError::DriverException) ==
+              "FindHome failed: the mount did not start the home search");
+    }
+    SECTION("the same, and the mount moved since the last frame") {
+        rig.mount.set_rst_series(false);
+        rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -45.0);
         d.find_home();
         REQUIRE(step_parked(rig, [&] { return throws([&] { return d.get_at_home(); }); }, 250ms));
         CHECK(alpaca_error_message([&] { (void)d.get_at_home(); }, AlpacaError::DriverException) ==

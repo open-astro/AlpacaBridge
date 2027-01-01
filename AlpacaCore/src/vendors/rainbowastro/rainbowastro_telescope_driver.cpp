@@ -296,8 +296,7 @@ struct MotionPlan {
     util::MountPosition target{};  // as GotoWatch::target
     bool pre_stop = false;         // Park over a running GOTO: a verified :Q# first, in the body
     bool tracking_at_dispatch = false;
-    std::optional<util::MountPosition> start;  // the stationary position before the dispatch (start evidence)
-    std::optional<HomeEnd> home_before;        // :GH# before :Ch#
+    std::optional<HomeEnd> home_before;  // :GH# before :Ch#
     std::chrono::nanoseconds budget{};
     util::HoldWindow deadline;  // armed at the dispatch
     util::MotionTime dispatched_at{};
@@ -2487,7 +2486,6 @@ public:
         plan.family = MotionFamily::Home;
         plan.who = "FindHome";
         plan.tracking_at_dispatch = frame.tracking;
-        plan.start = stationary_position(frame, frame.tracking);
         if (before.ok()) {
             plan.home_before = before.value;
         }
@@ -2979,15 +2977,6 @@ private:
         return util::MountPosition{util::wrap_degrees(azimuth) / util::kPointingHoursToDegrees, altitude};
     }
 
-    // The position that stands still while the mount does not move: RA/Dec while it tracks, Alt/Az while it does not.
-    static std::optional<util::MountPosition> stationary_position(const PolledFrame& frame, bool tracking) {
-        if (tracking) {
-            return util::MountPosition{frame.ra_hours, frame.dec_degrees};
-        }
-        return frame.alt_az_known ? std::optional(alt_az_position(frame.altitude_degrees, frame.azimuth_degrees))
-                                  : std::nullopt;
-    }
-
     std::pair<double, double> target_or_throw(const char* who) const {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();  // before the unset target (#2075)
@@ -3281,7 +3270,6 @@ private:
         plan.second = dec;
         plan.target = util::MountPosition{ra, dec};
         plan.tracking_at_dispatch = frame.tracking;
-        plan.start = stationary_position(frame, frame.tracking);
         const double distance =
             util::angular_separation_arcsec(frame.ra_hours * util::kPointingHoursToDegrees, frame.dec_degrees,
                                             ra * util::kPointingHoursToDegrees, dec) /
@@ -3307,7 +3295,6 @@ private:
         plan.second = util::wrap_degrees(azimuth);
         plan.target = alt_az_position(altitude, azimuth);
         plan.tracking_at_dispatch = frame.tracking;
-        plan.start = stationary_position(frame, frame.tracking);
         double distance = -1.0;  // no Alt/Az in the frame yet: slew_time_budget() gives the kMaxSlewDuration cap
         if (frame.alt_az_known) {
             distance =
@@ -3580,7 +3567,6 @@ private:
         apply_events_locked(wire_->take_events());
         if (const auto frame = polled_.read()) {
             plan.tracking_at_dispatch = frame->value.tracking;
-            plan.start = stationary_position(frame->value, frame->value.tracking);
         }
         send_motion_locked(claim, plan);
         return true;
@@ -3603,6 +3589,15 @@ private:
         std::optional<util::LandingGate> landing;
         std::optional<util::LandingGate> start_check;
         std::optional<util::PositionReading> landed_at;
+        std::optional<util::MountPosition> first_position;  // the baseline of moved()
+
+        // Start evidence: the position left the first one this body read. Not the one of the last frame: that can be
+        // from before a stop, and the way the mount went until the stop would count as the start of a lost command.
+        bool moved(const std::optional<util::PositionReading>& reading) {
+            if (!reading) return false;
+            if (!first_position) first_position = reading->position;
+            return util::axis_movement_arcsec(reading->position, *first_position) > kStartMoveToleranceArcsec;
+        }
     };
 
     // The body's loop: every kMotionBodyPoll one tick under the I/O lock, then the deadline (util::kMaxSlewDuration
@@ -3732,8 +3727,7 @@ private:
         // Not started yet: the stationary position (RA/Dec while tracking, Alt/Az otherwise) moving is start evidence.
         const auto stationary =
             plan.tracking_at_dispatch ? read_equatorial_locked(plan.who) : read_horizontal_locked(plan.who);
-        if (stationary && plan.start &&
-            util::axis_movement_arcsec(stationary->position, *plan.start) > kStartMoveToleranceArcsec) {
+        if (progress.moved(stationary)) {
             progress.started = true;
             if (goto_watch_) goto_watch_->moved = true;  // the read above dropped mutex_
             return {};
@@ -3806,8 +3800,7 @@ private:
         if (homing.ok() && homing.value) {
             progress.homing_seen = true;
         }
-        const bool moved = position && plan.start &&
-                           util::axis_movement_arcsec(position->position, *plan.start) > kStartMoveToleranceArcsec;
+        const bool moved = progress.moved(position);
         const bool result_changed = result.ok() && plan.home_before && result.value != *plan.home_before;
         progress.started = progress.started || progress.homing_seen || goto_watch_->cl_seen || moved || result_changed;
         goto_watch_->moved = goto_watch_->moved || progress.started;

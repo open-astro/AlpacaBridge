@@ -798,7 +798,7 @@ struct PolledOnStep {
     alpacacore::test::FakeMountServer server{alpacacore::test::onstep_responder(mount)};
 };
 
-// The OnStep telescope on the PolledRig: 1 s poll, a site in the config, replies bounded at 300 ms.
+// The OnStep telescope on the PolledRig: 1 s poll, a site in the config, replies bounded at `response_timeout_ms`.
 struct OnStepPolledRig : alpacacore::test::PolledRig<PolledOnStep, alpacacore::TelescopeDriver> {
     explicit OnStepPolledRig(int response_timeout_ms = 300)
         : PolledRig({seconds(1), milliseconds(2000)}, [response_timeout_ms](PolledOnStep& fake, FakeTaskClock& clock) {
