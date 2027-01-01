@@ -3129,6 +3129,7 @@ TEST_CASE("ZWO telescope - a GOTO the mount refuses leaves no MoveAxis running (
     rig.driver->move_axis(0, 1.0);
     REQUIRE(rig.mount.jogging());
     // No client command from here on: the 60 s limit of axis 0 stops the mount.
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
     rig.advance_until([&] { return !rig.mount.jogging(); }, 1s, 75s);
     CHECK(rig.mount.jogging_axes() == 0);
 }
@@ -3159,6 +3160,7 @@ TEST_CASE("ZWO telescope - a command that cannot stop the MoveAxis is refused an
     }
     SECTION("the MoveAxis time limit stops the axis") {
         rig.await_poll_resumed();
+        REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
         rig.advance_until([&] { return !rig.mount.jogging(); }, 1s, 75s);
         CHECK(rig.mount.jogging_axes() == 0);
     }
@@ -3186,6 +3188,7 @@ TEST_CASE("ZWO telescope clock - a Sync, SetPark or Unpark during a MoveAxis lea
     CHECK(rig.driver->get_slewing());
     // No client command from here on: the 60 s limit stops the axis.
     rig.await_poll_resumed();
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
     rig.advance_until([&] { return !rig.mount.jogging(); }, 1s, 75s);
     CHECK_FALSE(rig.mount.jogging());
     std::string text;

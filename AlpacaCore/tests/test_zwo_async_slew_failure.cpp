@@ -3631,3 +3631,203 @@ TEST_CASE("ZWO goto-safety - a Park of a parked mount ends the stop that was owe
     rig.connect();
     CHECK(count_exact(rig.mount, ":Q") == stops);
 }
+
+// #4396: the mount takes the stops of a MoveAxis time limit and moves on.
+namespace {
+
+// It answers a blind command that it ignores with a '#': the driver waits 240 ms of real time for one.
+struct IgnoredLimitRig : Rig {
+    IgnoredLimitRig() {
+        connect();
+        driver->set_move_axis_time_limit(5s);
+        mount.override_reply(":Rv", "");
+    }
+    void ignore_stops(bool on) { mount.override_reply(":Q", "", on ? -1 : 0); }
+    // One step once the poll and the other body (the time limit's, or the stop check's) wait on the clock.
+    void step(std::chrono::nanoseconds duration) {
+        REQUIRE(clock.wait_for_waiters(2, 5s));
+        clock.advance(duration);
+        REQUIRE(clock.wait_for_woken_settled(5s));
+    }
+    // Steps the stop check to its end; it verifies the stop of a mount that obeys.
+    void finish_check() {
+        step(250ms);
+        for (int i = 0; i < 20 && clock.waiter_count() > 1; ++i) step(250ms);
+    }
+    void run_into_limit() {
+        REQUIRE_NOTHROW(driver->move_axis(1, 1.0));
+        ignore_stops(true);
+        wait_for_slewing_error("the stop failed: ");
+    }
+    void wait_for_slewing_error(const std::string& text) {
+        std::string message;
+        for (int i = 0; i < 4; ++i) step(1s);
+        for (int i = 0; i < 40 && message.find(text) == std::string::npos; ++i) {
+            step(250ms);
+            (void)read_slewing(*driver, &message);
+        }
+        REQUIRE(message.find(text) != std::string::npos);
+    }
+    void lose_link(bool silent) {
+        if (silent) {
+            mount.go_silent("");
+        } else {
+            REQUIRE(mount.drop_link());
+        }
+        for (int i = 0; i < 20 && driver->get_connected(); ++i) {
+            REQUIRE(clock.wait_for_waiters(1, 5s));
+            clock.advance(silent ? 4s : 1s);
+            REQUIRE(clock.wait_for_woken_settled(10s));
+        }
+        REQUIRE_FALSE(driver->get_connected());
+        mount.override_reply("", "", 0);
+    }
+    // The ":Q" that a Connect sends, once the mount obeys again.
+    int stops_of_next_connect() {
+        ignore_stops(false);
+        const int stops = count_exact(mount, ":Q");
+        connect();
+        return count_exact(mount, ":Q") - stops;
+    }
+};
+
+void refuse_caps(alpacacore::TelescopeDriver& driver) {
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(
+        driver, [](const std::function<void()>&) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+}
+
+}  // namespace
+
+TEST_CASE("ZWO goto-safety - the next Connect sends the :Q of a time limit that the mount ignored (#4396)",
+          "[zwo][telescope][async][goto-safety][motion-limits]") {
+    enum class Then : std::uint8_t {
+        DuringCheck,
+        AtRestSince,
+        LostRenewal,
+        OtherAxisStopped,
+        LostAbort,
+        Goto,
+        // The rest end the MoveAxis and lose the link. A lost link owes the stop of a running one anyway (#2408), and
+        // one after a refused GOTO until a poll sees the mount at rest.
+        StopAgain,
+        RefusedCap,
+        Park,
+        Home,
+        Sync
+    };
+    const auto then =
+        GENERATE(Then::DuringCheck, Then::AtRestSince, Then::LostRenewal, Then::OtherAxisStopped, Then::LostAbort,
+                 Then::Goto, Then::StopAgain, Then::RefusedCap, Then::Park, Then::Home, Then::Sync);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    if (then == Then::DuringCheck) {
+        REQUIRE_NOTHROW(driver.move_axis(1, 1.0));
+        rig.ignore_stops(true);
+        for (int i = 0; i < 10 && rig.mount.count(":Qn") == 0; ++i) rig.step(1s);
+        REQUIRE(rig.mount.count(":Qn") == 1);
+    } else {
+        rig.run_into_limit();
+    }
+    if (then == Then::AtRestSince) {  // Slewing raises the failure all that time, and no poll ends what is owed
+        rig.ignore_stops(false);
+        (void)rig.mount.respond_to(":Q");
+        run_polls(rig, 12s, 1s);
+        CHECK(read_slewing(driver) == SlewingRead::Threw);
+    }
+    if (then == Then::StopAgain) REQUIRE_NOTHROW(driver.move_axis(1, 0.0));
+    if (then == Then::LostRenewal || then == Then::RefusedCap) {
+        if (then == Then::RefusedCap) refuse_caps(driver);
+        alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command.rfind(":Rv", 0) == 0; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of([&] { driver.move_axis(1, 0.5); }) != 0);
+        REQUIRE(fault.failed() == 1);
+    }
+    if (then == Then::OtherAxisStopped) {  // by its own time limit, and that stop is verified
+        REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+        rig.wait_for_slewing_error("MoveAxis on axis 0 ran 5 s, the longest allowed; the driver stopped it");
+    }
+    if (then == Then::LostAbort) {  // no poll ends what a stop that was never sent owes
+        alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command.rfind(":Q", 0) == 0 && command[2] == '#'; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of([&] { driver.abort_slew(); }) != 0);
+        REQUIRE(fault.failed() == 1);
+        fault.disarm();
+        rig.ignore_stops(false);
+        REQUIRE_NOTHROW(driver.move_axis(1, 0.0));
+        run_polls(rig, 12s, 1s);
+    }
+    if (then == Then::Goto) {
+        rig.mount.reject_goto("e3", 1);
+        REQUIRE_NOTHROW(driver.slew_to_coordinates_async(6.0, 22.0));
+        REQUIRE(wait_until([&] { return read_slewing(driver) == SlewingRead::Threw; }, 10s));
+        REQUIRE(rig.mount.count(":MS") == 1);
+    }
+    if (then == Then::Park) {
+        rig.mount.set_alt_az(true);
+        alpacacore::test::require_alpaca_error([&] { driver.park(); }, alpacacore::AlpacaError::InvalidOperation);
+    }
+    if (then == Then::Home) {
+        alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command.rfind(":hC", 0) == 0; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of([&] { driver.find_home(); }) != 0);
+        REQUIRE(fault.failed() == 1);
+    }
+    if (then == Then::Sync) {  // the mount ignores its ":Q" too, but reads as stopped, which ends the jog
+        rig.mount.set_position(12.0, 45.0);
+        rig.mount.set_second_axis_drift(0.02);  // 72 arcsec with each read, so no poll shows the mount at rest
+        rig.mount.override_reply(":GU", "NG");
+        rig.mount.override_reply(":SMMC", "e4", 1);
+        rig.clock.set_sleeps_advance(true);  // the Sync steps its own wait
+        REQUIRE_NOTHROW(driver.sync_to_coordinates(12.0, 45.0));
+    }
+    if (then >= Then::StopAgain) {
+        rig.lose_link(/*silent=*/then == Then::StopAgain);
+    } else {
+        REQUIRE_NOTHROW(driver.set_connected(false));
+    }
+    CHECK(rig.stops_of_next_connect() == 1);
+    rig.finish_check();
+    CHECK(read_slewing(driver) == SlewingRead::False);
+    REQUIRE_NOTHROW(driver.set_connected(false));
+    CHECK(rig.stops_of_next_connect() == 0);
+}
+
+// #4396: a stop owed to a mount at rest, or to a motion that is over, would end what another client started since.
+TEST_CASE("ZWO goto-safety - the next Connect owes no :Q once a time limit's stop is done with (#4396)",
+          "[zwo][telescope][async][goto-safety][motion-limits]") {
+    enum class Then : std::uint8_t { Verified, StopObeyed, Aborted, Renewed, Goto };
+    const auto then = GENERATE(Then::Verified, Then::StopObeyed, Then::Aborted, Then::Renewed, Then::Goto);
+    CAPTURE(then);
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    if (then == Then::Verified) {
+        REQUIRE_NOTHROW(driver.move_axis(1, 1.0));
+        rig.wait_for_slewing_error("the driver stopped it");
+    } else {
+        rig.run_into_limit();
+        rig.ignore_stops(false);
+    }
+    if (then == Then::StopObeyed) {
+        REQUIRE_NOTHROW(driver.move_axis(1, 0.0));
+        run_polls(rig, 12s, 1s);  // the polls see the mount at rest
+    }
+    if (then == Then::Aborted) {
+        REQUIRE_NOTHROW(driver.abort_slew());
+        rig.finish_check();
+    }
+    if (then == Then::Renewed) {
+        REQUIRE_NOTHROW(driver.move_axis(1, 0.5));
+        REQUIRE_NOTHROW(driver.move_axis(1, 0.0));
+    }
+    if (then == Then::Goto) {
+        start_held_goto(rig);
+    }
+    REQUIRE_NOTHROW(driver.set_connected(false));
+    CHECK(rig.stops_of_next_connect() == 0);
+}
