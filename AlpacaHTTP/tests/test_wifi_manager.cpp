@@ -215,7 +215,8 @@ FakeNmBus& fresh_nm() {
 
 // Nothing the manager took from the bus or the kernel is still held.
 bool quiet(const FakeNmBus& nm) {
-    return nm.live_buses() == 0 && nm.live_messages() == 0 && nm.live_errors() == 0 && nm.nl.open_sockets() == 0;
+    return nm.live_buses() == 0 && nm.live_messages() == 0 && nm.live_errors() == 0 && nm.live_slots() == 0 &&
+           nm.nl.open_sockets() == 0;
 }
 
 NmSettings nm_profile(const std::string& id, const std::string& uuid, const std::string& ssid,
@@ -1251,7 +1252,7 @@ int main() {
         EXPECT(activate(pinned, kNmRoot + std::string("/Devices/99")).empty());
         EXPECT(nm.active.empty());
         const std::string first = activate(pinned, wlan0);
-        EXPECT(!first.empty() && nm.device(wlan0)->active_connection == first && nm.device(wlan0)->state == 40);
+        EXPECT(!first.empty() && nm.device(wlan0)->active_connection == first && nm.device(wlan0)->state == 50);
         char* text = nullptr;
         EXPECT(sd_bus_get_property_string(bus, kNm, first.c_str(), kActiveIface, "Uuid", &err, &text) >= 0);
         EXPECT(std::string(text) == "uuid-home");
@@ -1281,6 +1282,40 @@ int main() {
         EXPECT(sd_bus_call_method(bus, kNm, kNmRoot, kNm, "DeactivateConnection", &err, nullptr, "s", first.c_str()) ==
                -EINVAL);
         sd_bus_error_free(&err);
+        sd_bus_unref(bus);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: FakeNmBus hands a matched device state change to sd_bus_process only, in order, as libsystemd does
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        const std::string wlan1 = nm.add_device("wlan1").path;
+        sd_bus* bus = nullptr;
+        sd_bus_open_system(&bus);
+        std::vector<std::vector<std::uint32_t>> seen;
+        const auto collect = [](sd_bus_message* m, void* userdata, sd_bus_error*) {
+            std::uint32_t a = 0, b = 0, c = 0;
+            EXPECT(sd_bus_message_read(m, "uuu", &a, &b, &c) > 0);
+            static_cast<std::vector<std::vector<std::uint32_t>>*>(userdata)->push_back({a, b, c});
+            return 0;
+        };
+        nm.change_state(wlan0, 40);  // nothing matched it yet
+        sd_bus_slot* slot = nullptr;
+        EXPECT(sd_bus_match_signal(bus, &slot, kNm, wlan0.c_str(), kDeviceIface, "StateChanged", collect, &seen) >= 0);
+        nm.change_state(wlan1, 40);  // another device
+        nm.change_state(wlan0, 60);
+        nm.fail_activation(wlan0, 7);
+        EXPECT(sd_bus_call_method(bus, kNm, kNmRoot, kNm, "GetDevices", nullptr, nullptr, "") > 0);
+        EXPECT(seen.empty());
+        EXPECT(sd_bus_process(bus, nullptr) == 1 && seen.size() == 1);
+        while (sd_bus_process(bus, nullptr) > 0) {
+        }
+        EXPECT((seen == std::vector<std::vector<std::uint32_t>>{{60, 40, 0}, {120, 60, 7}, {30, 120, 0}}));
+        nm.change_state(wlan0, 40);
+        EXPECT(nm.live_slots() == 1);
+        sd_bus_slot_unref(slot);
+        EXPECT(sd_bus_process(bus, nullptr) == 1 && seen.size() == 3);  // one that waited for a released match
         sd_bus_unref(bus);
         EXPECT(quiet(nm));
     }
@@ -1886,7 +1921,7 @@ int main() {
             EXPECT(text_of(nm.connection(home)->settings, "connection", "interface-name") == "wlan0");
             const auto* call = nm.last("ActivateConnection");
             EXPECT(call && call->args[0].text == home && call->args[1].text == wlan0 && call->args[2].text == "/");
-            EXPECT(nm.device(wlan0)->state == 40);
+            EXPECT(nm.device(wlan0)->state == 50);
             manager.connect_profile("uuid-ap");
             EXPECT(nm.last("ActivateConnection")->args[1].text == ap0 && nm.device(ap0)->active_connection != "/");
             EXPECT(wifi_error([&] { manager.connect_profile("uuid-none"); }) == "no profile with that Uuid");
@@ -1896,6 +1931,133 @@ int main() {
             nm.devices.clear();
             nm.active.clear();
             EXPECT(wifi_error([&] { manager.connect_profile("uuid-home"); }) == "no wifi device");
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager status reports a failed join until that network is joined after all (#4415)
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        const std::string home = nm.add_connection(nm_profile("Home", "uuid-home", "Home"));
+        const std::string hotspot = nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap"));
+        nm.activate_on(hotspot, wlan0);  // one radio: the join takes it from the hotspot
+        {
+            WifiManager manager("unused");
+            manager.connect_profile("uuid-home");
+            EXPECT(nm.live_slots() == 1);
+            auto status = manager.status();
+            EXPECT(status["State"] == "connecting" && !status.contains("JoinFailure"));
+            nm.change_state(wlan0, 60);      // the access point refused the key
+            nm.fail_activation(wlan0, 7);    // no agent has another one
+            nm.activate_on(hotspot, wlan0);  // and the hotspot is back before anybody asks
+            status = manager.status();
+            EXPECT(status["ApActive"] == true && status["State"] == "connected");
+            EXPECT((status["JoinFailure"] ==
+                    nlohmann::json{
+                        {"Uuid", "uuid-home"}, {"Ssid", "Home"}, {"SsidHex", "486f6d65"}, {"Reason", "password"}}));
+            EXPECT(manager.status().contains("JoinFailure"));  // still there for the next visit
+            EXPECT(nm.live_slots() == 0);                      // nothing collects signals once it is settled
+            // A new try withdraws it, and a good one leaves nothing.
+            manager.connect_profile("uuid-home");
+            EXPECT(!manager.status().contains("JoinFailure"));
+            nm.change_state(wlan0, 100);
+            EXPECT(!manager.status().contains("JoinFailure") && nm.live_slots() == 0);
+            // A failed one that NetworkManager later joins by itself is over too.
+            manager.connect_profile("uuid-home");
+            nm.fail_activation(wlan0, 53);
+            EXPECT(manager.status().contains("JoinFailure"));
+            nm.activate_on(home, wlan0);
+            EXPECT(!manager.status().contains("JoinFailure"));
+            nm.change_state(wlan0, 30);
+            EXPECT(!manager.status().contains("JoinFailure"));
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager status names why a join failed from NetworkManager's device state reason (#4415)
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        nm.add_connection(nm_profile("Home", "uuid-home", "Home"));
+        WifiManager manager("unused");
+        for (const auto& [reason, word] : std::vector<std::pair<std::uint32_t, std::string>>{{7, "password"},
+                                                                                             {53, "not-found"},
+                                                                                             {5, "no-address"},
+                                                                                             {15, "no-address"},
+                                                                                             {16, "no-address"},
+                                                                                             {17, "no-address"},
+                                                                                             {11, "other"}}) {
+            manager.connect_profile("uuid-home");
+            nm.fail_activation(wlan0, reason);
+            EXPECT(manager.status()["JoinFailure"]["Reason"] == word);
+        }
+    }
+
+    {
+        // case: WifiManager blames a join only for its own failure and forgets one whose profile is gone (#4415)
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        nm.add_connection(nm_profile("Home", "uuid-home", "Home"));
+        nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap"));
+        WifiManager manager("unused");
+        // The hotspot takes the radio during the join, and then fails itself.
+        manager.connect_profile("uuid-home");
+        manager.connect_profile("uuid-ap");
+        nm.fail_activation(wlan0, 7);
+        EXPECT(!manager.status().contains("JoinFailure"));
+        manager.connect_profile("uuid-home");
+        nm.fail_activation(wlan0, 7);
+        EXPECT(manager.status().contains("JoinFailure"));
+        manager.delete_profile("uuid-home");
+        EXPECT(!manager.status().contains("JoinFailure"));
+    }
+
+    {
+        // case: WifiManager follows its own join when that replaces one NetworkManager had just started (#4415)
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        const std::string home = nm.add_connection(nm_profile("Home", "uuid-home", "Home"));
+        WifiManager manager("unused");
+        nm.activate_on(home, wlan0);
+        nm.change_state(wlan0, 60);  // a saved profile that starts by itself, at need-auth
+        manager.connect_profile("uuid-home");
+        nm.fail_activation(wlan0, 7);
+        EXPECT(manager.status()["JoinFailure"]["Reason"] == "password");
+        // NetworkManager can also reply first: then the old connection ends, and only then does the join start.
+        nm.activate_on(home, wlan0);
+        nm.activation_waits = true;
+        manager.connect_profile("uuid-home");
+        for (const std::uint32_t state : {110U, 30U, 40U}) nm.change_state(wlan0, state);
+        EXPECT(!manager.status().contains("JoinFailure"));
+        nm.fail_activation(wlan0, 53);
+        EXPECT(manager.status()["JoinFailure"]["Reason"] == "not-found");
+    }
+
+    {
+        // case: WifiManager joins without the signal match, and a refused activation is no join to follow (#4415)
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        nm.add_connection(nm_profile("Home", "uuid-home", "Home"));
+        {
+            WifiManager manager("unused");
+            nm.script("sd_bus_match_signal", {-ENOMEM});
+            manager.connect_profile("uuid-home");
+            EXPECT(nm.count("ActivateConnection") == 1 && nm.live_slots() == 0);
+            nm.fail_activation(wlan0, 7);
+            EXPECT(!manager.status().contains("JoinFailure"));
+            // Refused at once: the caller has the error, and what the device does next is not this join.
+            nm.script("ActivateConnection", {-EACCES});
+            EXPECT(!wifi_error([&] { manager.connect_profile("uuid-home"); }).empty());
+            nm.change_state(wlan0, 40);
+            nm.fail_activation(wlan0, 7);
+            EXPECT(!manager.status().contains("JoinFailure") && nm.live_slots() == 0);
+            // A bus that drops during a join takes the match with it.
+            manager.connect_profile("uuid-home");
+            nm.drop_buses();
+            EXPECT(!manager.status().contains("JoinFailure"));
+            EXPECT(nm.live_buses() == 1 && nm.live_slots() == 0);
+            manager.connect_profile("uuid-home");  // still open when the manager goes
         }
         EXPECT(quiet(nm));
     }
@@ -1945,9 +2107,12 @@ int main() {
             WifiManager manager("unused");
             result = manager.set_ap("Rig", "password1", "bg", 6, true);
         }
-        EXPECT(
-            (result == nlohmann::json{
-                           {"Ssid", "Rig"}, {"SsidHex", "526967"}, {"Band", "bg"}, {"Channel", 6}, {"Enabled", true}}));
+        EXPECT((result == nlohmann::json{{"Ssid", "Rig"},
+                                         {"SsidHex", "526967"},
+                                         {"Band", "bg"},
+                                         {"Channel", 6},
+                                         {"Enabled", true},
+                                         {"Autoconnect", true}}));
         const NmSettings sent = sent_settings(nm, "AddConnection");
         EXPECT(text_of(sent, "connection", "id") == "OpenAstro-AP" &&
                text_of(sent, "connection", "type") == "802-11-wireless");
@@ -2052,6 +2217,36 @@ int main() {
             EXPECT(flat(nm.connection(path)->settings) == flat(expected));
             EXPECT((nm.device(wlan0)->active_connection != "/") == enabled);
         }
+    }
+
+    {
+        // case: WifiManager edits a hotspot on standby and keeps it starting by itself (#4414)
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        const std::string home = nm.add_connection(nm_profile("Home", "uuid-home", "Home"));
+        NmSettings expected = image_hotspot();
+        const std::string path = nm.add_connection(expected);
+        nm.activate_on(home, wlan0);  // one radio, on a network: the hotspot is off
+        const std::string joined = nm.device(wlan0)->active_connection;
+        WifiManager manager("unused");
+        const auto result = manager.set_ap("Rig", "", "bg", 6, false, true);
+        EXPECT(result["Enabled"] == false && result["Autoconnect"] == true);
+        replace_setting(expected, "802-11-wireless", "ssid", DBusValue::bytes("Rig"));
+        EXPECT(flat(nm.connection(path)->settings) == flat(expected));  // autoconnect is still true
+        EXPECT(nm.device(wlan0)->active_connection == joined && nm.count("ActivateConnection") == 0);
+        EXPECT(manager.get_ap()["Autoconnect"] == true && manager.get_ap()["Active"] == false);
+        // Running now and not by itself is the other half.
+        manager.set_ap("Rig", "", "bg", 6, true, false);
+        EXPECT(manager.get_ap()["Autoconnect"] == false && manager.get_ap()["Active"] == true);
+    }
+
+    {
+        // case: set_ap refuses to leave an open hotspot starting by itself (#4414)
+        FakeWifiProfileBackend backend;
+        backend.connections.emplace_back("/saved/ap", saved_profile("Hotspot", "ap"));
+        WifiManager manager("unused", backend);
+        EXPECT(wifi_error([&] { manager.set_ap("Hotspot", "", "bg", 0, false, true); }).find("Passphrase") == 0);
+        EXPECT(backend.patch_calls == 0);
     }
 
     {

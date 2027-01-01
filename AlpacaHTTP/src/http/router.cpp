@@ -4341,7 +4341,11 @@ Response Router::handle_wifi(const Request& request, const RouteMatch& match, st
             if (const auto* e = find_json_value(body, "Enabled"); e && e->is_boolean()) {
                 enabled = e->get<bool>();
             }
-            value = wifi.set_ap(ssid, passphrase, band, channel, enabled);
+            std::optional<bool> autoconnect;  // left out: as Enabled
+            if (const auto* a = find_json_value(body, "Autoconnect"); a && a->is_boolean()) {
+                autoconnect = a->get<bool>();
+            }
+            value = wifi.set_ap(ssid, passphrase, band, channel, enabled, autoconnect);
         } else if (sub == "adapter" && is_put) {
             // Issue #856: the client adapter preference, a permanent MAC or "" to
             // clear. The manager validates the form before it touches the bus; the
