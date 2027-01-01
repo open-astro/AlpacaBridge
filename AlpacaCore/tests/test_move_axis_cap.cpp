@@ -357,6 +357,26 @@ TEST_CASE("MoveAxisCap - an early stop that does not verify reports StopFailed w
           std::string("MoveAxis stopped at the floor; the stop failed: ") + alpacacore::util::kStopNotVerifiedText);
 }
 
+// Falsified by: move_axis_cap.h run() ignoring a false run_verified_stop() after an early stop (the cancelled body
+// reports Stopped over the newer command's move).
+TEST_CASE("MoveAxisCap - a cancel during an early stop's check ends the body with no outcome",
+          "[move-axis-cap][issue3371]") {
+    CapRig rig;
+    rig.moving = true;  // the check goes on until the cancel
+    auto body = rig.body();
+    body.early_stop = [](alpacacore::util::OperationContext&) { return std::optional<std::string>("too low"); };
+    body.early_stop_interval = 1s;
+    rig.cap.start(rig.cap.arm(0, 60s), body);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    rig.advance(1s);
+    REQUIRE(rig.stops.load() == 1);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    rig.cap.cancel(0);
+    rig.cap.join();
+    CHECK(rig.stops.load() == 1);
+    CHECK(rig.outcome_count() == 0);
+}
+
 TEST_CASE("MoveAxisCap - a body with no early stop waits out its window in one wait", "[move-axis-cap]") {
     CapRig rig;
     auto body = rig.body();

@@ -23,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -214,6 +215,8 @@ public:
      *            While an axis runs under MoveAxis (move_axis_leases())
      *            the limit is the shorter of this and
      *            util::kMoveAxisSilenceStopInterval (open-astro#2771).
+     *            The retry after an AbortSlew that threw keeps the limit
+     *            that tripped until a request arrives (#3921).
      * @return true if this call found the mount slewing with no client
      *         activity for at least @p interval and then either AbortSlew
      *         returned, or at least one axis stop was sent and none failed.
@@ -241,6 +244,11 @@ protected:
         // GoTo keeps the configured one.
         if (move_axis_leases_.move_axis_running()) {
             interval = std::min(interval, std::chrono::milliseconds(util::kMoveAxisSilenceStopInterval));
+        }
+        // #3921: with no request since the stop whose AbortSlew threw, the retry keeps the interval that tripped. The
+        // axis stops may have ended every noted MoveAxis, and the configured interval would then hold the retry back.
+        if (last_client_activity_.load() == failed_abort_activity_.load()) {
+            interval = std::min(interval, failed_abort_interval_.load());
         }
         if (in_flight_requests_.load() > 0) {
             // A request for this device (one that
@@ -365,6 +373,8 @@ protected:
         // A GoTo may still run after an AbortSlew that threw, whatever the axis stops answered: the next tick probes
         // again, for the same reason a throwing probe does (red-team finding on #547).
         if (!aborted) {
+            failed_abort_interval_.store(interval);
+            failed_abort_activity_.store(last.time_since_epoch().count());
             silence_check_pending_.store(true);
         }
         if (!aborted && (axes_failed > 0 || axes_stopped == 0)) {
@@ -959,7 +969,7 @@ private:
     // called from HTTP worker threads on the hot path, and
     // stop_motion_if_client_silent() from the server's timer thread; a new
     // lock here would sit outside the documented driver-mutex_ order
-    // (driver-lifecycle.instructions.md concurrency checklist). The three watchdog atomics use the
+    // (driver-lifecycle.instructions.md concurrency checklist). The watchdog atomics use the
     // default sequentially consistent ordering, not relaxed: the timer
     // thread's clear-then-recheck of silence_check_pending_ relies on
     // seeing a request thread's timestamp store no later than its flag
@@ -974,6 +984,11 @@ private:
     // True once this silence episode's probe failure has been logged; reset
     // by note_client_activity() and by any probe that returns normally.
     std::atomic<bool> probe_failure_logged_{false};
+    // #3921: the last_client_activity_ stamp of the silence episode in which AbortSlew threw, and the interval that
+    // tripped. A newer stamp ends the episode, so nothing clears them; min() is no stamp.
+    std::atomic<std::chrono::steady_clock::rep> failed_abort_activity_{
+        std::numeric_limits<std::chrono::steady_clock::rep>::min()};
+    std::atomic<std::chrono::milliseconds> failed_abort_interval_{std::chrono::milliseconds::zero()};
     // Count of requests for THIS device currently inside dispatch (issue
     // #547 review finding). Incremented/decremented by the router's
     // begin_client_request()/end_client_request() RAII guard around

@@ -535,8 +535,10 @@ echo "Diff base: ${BASE} (merge-base ${MERGE_BASE})"
 read_lines CHANGED < <(git diff --name-only "${MERGE_BASE}" HEAD)
 
 # C/C++ files anywhere in the diff (for clang-format).
+# No `grep -q` on ${CHANGED}: it exits at the first match, and with pipefail a long list then reads as no match
+# (printf gets SIGPIPE), which skips the gate (#4401).
 have_cpp_changes() {
-  printf '%s\n' ${CHANGED[@]+"${CHANGED[@]}"} | grep -qE '\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$'
+  printf '%s\n' ${CHANGED[@]+"${CHANGED[@]}"} | grep -E '\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$' >/dev/null
 }
 
 # C/C++ files under our authored src/include trees (for clang-tidy / cppcheck).
@@ -551,7 +553,7 @@ read_lines SH_FILES < <(
   {
     printf '%s\n' ${CHANGED[@]+"${CHANGED[@]}"} | grep -E '\.sh$' | grep -v '^AlpacaCore/external/'
     for f in debian/alpacabridge.postinst debian/alpacabridge.postrm debian/alpacabridge.prerm debian/alpacabridge-software-update debian/alpacabridge-set-update-channel debian/alpacabridge-suite-install; do
-      printf '%s\n' ${CHANGED[@]+"${CHANGED[@]}"} | grep -qx "${f}" && echo "${f}"
+      printf '%s\n' ${CHANGED[@]+"${CHANGED[@]}"} | grep -x "${f}" >/dev/null && echo "${f}"
     done
   } | sort -u
 )
@@ -562,7 +564,7 @@ read_lines JS_FILES < <(
 )
 
 have_workflow_changes() {
-  printf '%s\n' ${CHANGED[@]+"${CHANGED[@]}"} | grep -qE '^\.github/workflows/'
+  printf '%s\n' ${CHANGED[@]+"${CHANGED[@]}"} | grep -E '^\.github/workflows/' >/dev/null
 }
 
 # --- gate 1: clang-format (changed lines) ----------------------------------
@@ -853,7 +855,8 @@ elif ensure_tool clang-tidy clang-tidy; then
   else
     if git diff -U0 --no-color "${MERGE_BASE}" -- \
       AlpacaCore/src AlpacaCore/include AlpacaHTTP/src AlpacaHTTP/include \
-      | check_tidy_diagnostics python3 "${tidy_diff}" -p1 -path AlpacaHTTP/build -clang-tidy-binary clang-tidy; then
+      | check_tidy_diagnostics python3 "${tidy_diff}" -p1 -j "${PARALLEL}" -path AlpacaHTTP/build \
+        -clang-tidy-binary clang-tidy; then
       echo "clang-tidy OK."
       record PASS "clang-tidy"
     else

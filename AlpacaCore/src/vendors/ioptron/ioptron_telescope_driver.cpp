@@ -1572,6 +1572,8 @@ public:
         std::optional<util::MoveAxisCap::Ticket> cap;
         // The operation lock keeps pulses out until the rate command has succeeded (#2522, #2503).
         if (rate == 0.0) {
+            // #2856: here too, because no route notes a stop that throws below or a refused cap's emergency stop.
+            move_axis_leases().note_axis_stopped(axis);
             motion_owner_.set_jogging(axis, false);
             (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = false;
             motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
@@ -2244,7 +2246,14 @@ public:
             throw_if_link_lost();
             // #3921: the motion goes on, so its claim (its deadline) and a stored error stay. An earlier stop's check
             // was joined by the reap above: start it again.
-            if (stop_unverified_locked()) stop_verify_pending_.store(true);
+            if (stop_unverified_locked()) {
+                stop_verify_pending_.store(true);
+            } else if (relink_stop_.stop_owed() && !slew_in_progress_ && driver_motion_ == DriverMotion::None &&
+                       !axis_move_active_primary_ && !axis_move_active_secondary_) {
+                // No deadline is left: a GOTO that failed, or that the reap above dropped unsent, had taken over the
+                // motion that still runs. The stop check sends this stop.
+                request_stop_verify_locked(/*stop_went_out=*/false);
+            }
             throw AlpacaException(std::string("AbortSlew failed: ") + e.what(),
                                   AlpacaError::DriverException);
         }
@@ -4171,6 +4180,8 @@ private:
             stop_went_out = stop_verify_went_out_;
         }
         try {
+            // Waits for the join of an AbortSlew or a disconnect, which would refuse this start (issue #4310).
+            const std::lock_guard<std::mutex> reap_lock(stop_verify_reap_mutex_);
             stop_verify_.start([this, claim, stop_went_out](util::OperationContext& ctx) {
                 run_stop_verify(ctx, claim, stop_went_out);
             });
@@ -5179,9 +5190,11 @@ private:
     // its reapers to be serialized across the whole join.
     // open-astro#768: only the stop paths (abort, disconnect, the destructor) fence the dispatch through this; a
     // motion command supersedes it (rule 3).
-    // Also ends the stop check (#2760): an AbortSlew or a disconnect owns the mount, so no resend may follow.
+    // Also ends the stop check (#2760): an AbortSlew or a disconnect owns the mount, so no resend may follow. Its
+    // starts do not hold slew_handoff_mutex_, so this join takes stop_verify_reap_mutex_ against them (#4310).
     void reap_slew_dispatch() {
         slew_.cancel_all_and_join();
+        const std::lock_guard<std::mutex> reap_lock(stop_verify_reap_mutex_);
         stop_verify_.cancel_all_and_join();
     }
 
@@ -5493,6 +5506,10 @@ private:
     // Orders a newer stop check's start after an older one's (issue #4057). Lock order: this, then mutex_. No stop
     // check body and no holder of mutex_ takes it.
     mutable std::mutex stop_verify_start_mutex_;
+    // Held over the slot's start and over the join in reap_slew_dispatch() (issue #4310). Not stop_verify_start_mutex_:
+    // an AbortSlew must not wait behind a start that has not reached the slot. Taken after it; no stop check body takes
+    // either.
+    mutable std::mutex stop_verify_reap_mutex_;
     // Issue #2760: a stop that went out asked for a check (request_stop_verify_locked()); the flag is read without a
     // lock, the observed claim under mutex_.
     mutable std::atomic<bool> stop_verify_pending_{false};

@@ -69,6 +69,7 @@ set(TEST_SOURCES
     test_hold_window.cpp
     test_slew_settle.cpp
     test_shared_link_registry.cpp
+    test_observation_age.cpp
     test_rate_offset_model.cpp
     test_pointing_math.cpp
     test_fake_mount_motion_model.cpp

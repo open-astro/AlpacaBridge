@@ -131,7 +131,7 @@ constexpr std::chrono::milliseconds kHomeStartConfirmWindow{500};
 constexpr double kHomeTravelBoundDegrees = 270.0;
 constexpr double kHomeRehomeTravelLimitDegrees = kHomeTravelBoundDegrees - 180.0;
 // Added to every stop verification budget over TCP (slice 3): one WiFi status poll of both axes with a recovered
-// re-send. USB keeps its 500 ms cleanup and 3 s AbortSlew budgets.
+// re-send. USB keeps its budgets: 500 ms for a cleanup, 3 s for AbortSlew, Unpark and a Connect's stop (#3908).
 constexpr std::chrono::milliseconds kTcpStopVerifyAllowance{600};
 
 // The raw encoder pair the poll or a control path measured, and the host time it was read at. Sky values are
@@ -618,7 +618,8 @@ private:
     void publish_guide_end_frame(util::OperationContext& context, const util::MotionClaim& claim);
     // A slew, Park or FindHome's wait for the guide packet of each pulse it superseded (`axes`, RA then Dec): reads
     // the mount's MC_AUX_GUIDE_ACTIVE until it reports the packet inactive, never the pulse slot, bounded by
-    // kGuidePacketMax plus kGuideEndMargin on the task clock; an AbortSlew or Unpark accepted meanwhile ends it.
+    // kGuidePacketMax plus kGuideEndMargin on the task clock and the normal timeout of the last read; an AbortSlew or
+    // Unpark accepted meanwhile ends it.
     // Runs with no driver lock but transition_mutex_ held.
     void wait_for_guide_end(const std::array<bool, 2>& axes);
     // #2640: MC_LEVEL_DONE reads done whenever no search runs (home_done=1 on a stopped axis,
@@ -685,7 +686,13 @@ private:
                                   std::chrono::milliseconds poll_interval = std::chrono::milliseconds(200),
                                   bool may_coast = false);
     bool wait_for_slew_settle(util::OperationContext& context) const;
+    // Waits up to 100 ms for the stop worker to return once it has released the axes (#3621). Caller holds
+    // motion_start_mutex_, not mutex_, and has found motion_transition_ and disconnecting_ false: that excludes a stop
+    // still waiting for transition_mutex_ and a Disconnect joining the slot, so only the return is left. An AbortSlew
+    // or Unpark arriving meanwhile waits for motion_start_mutex_, up to 100 ms too.
+    bool wait_for_stop_return() { return stop_slot_.wait_for_return(std::chrono::milliseconds(100)); }
     void require_site_change_allowed_locked() const;
+    void write_site_coordinate(std::optional<double>& coordinate, double value);
     void set_tracking_rate_locked(int rate, std::unique_lock<std::mutex>& lock);
     CgxHemisphere hemisphere_locked() const;
     bool reference_valid_locked() const {
@@ -793,10 +800,8 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
         throw AlpacaException("Celestron CGX is changing motion ownership", AlpacaError::InvalidOperation);
     }
     if (driver_.stop_slot_.running()) {
-        // The motion_transition_ check above excludes a stop still waiting for transition_mutex_.
-        // Only publication remains. Sync, Tracking and TrackingRate may wait, never a new motion (#3621).
-        // The wait holds motion_start_mutex_, so an AbortSlew or Unpark arriving meanwhile waits up to 100 ms too.
-        if (kind != Initiator::Write || !driver_.stop_slot_.wait_for_return(std::chrono::milliseconds(100)))
+        // Sync, Tracking and TrackingRate may wait, never a new motion (#3621).
+        if (kind != Initiator::Write || !driver_.wait_for_stop_return())
             throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
     }
     // An accepted jog may have ended the settle while the old body is still returning.
@@ -900,8 +905,9 @@ void CelestronCgxTelescopeDriver::wait_for_guide_end(const std::array<bool, 2>& 
         if (!axes[pulse_index(axis)]) continue;
         // A timeout on the RA axis throws before Dec is read: the command is refused either way, so a Dec read
         // would only spend time. A stop accepted meanwhile owns cleanup, and MotionTransition refuses the displaced
-        // command. The deadline is checked before each read, and the read gets only the time left, so a read that
-        // blocks near its I/O timeout cannot carry the wait past the bound.
+        // command. The deadline is checked before each read. A read gets the time left, but never less than the
+        // transport's normal timeout: a read cut short would take a slow answer for a lost link (#4315). So the last
+        // read can carry the wait past the bound, by that timeout at most.
         const auto timed_out = [&] {
             return AlpacaException(
                 std::string("Celestron CGX still reports a ") + (axis == CgxAxis::RightAscension ? "RA" : "Dec") +
@@ -911,8 +917,9 @@ void CelestronCgxTelescopeDriver::wait_for_guide_end(const std::array<bool, 2>& 
         while (!stop_pending_.load()) {
             const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - clock_.now());
             if (remaining <= std::chrono::milliseconds::zero()) throw timed_out();
-            seams_.guide_end_read(remaining);
-            if (!protocol_.is_aux_guide_active(axis, remaining)) break;
+            const CelestronCgxProtocol::Timeout read_timeout = std::max(remaining, protocol_.normal_timeout());
+            seams_.guide_end_read(read_timeout);
+            if (!protocol_.is_aux_guide_active(axis, read_timeout)) break;
             if (clock_.now() >= deadline) throw timed_out();
             clock_.sleep_for(std::chrono::milliseconds(20));
         }
@@ -1182,8 +1189,10 @@ void CelestronCgxTelescopeDriver::set_connected(bool connected) {
         }
         // Over TCP the adapter may have served another client (the SkyPortal app) since this driver last saw the
         // mount, so every Connect takes it over with a verified stop; USB stops only after unverified motion, which a
-        // new driver's first Connect always has (#3908). The mount may be in a full-speed GOTO, which needs more than
-        // the 500 ms cleanup budget to stop (failure 0014).
+        // new driver's first Connect and one after a lost link always have (#3908). The mount may be in a full-speed
+        // GOTO, which needs more than the 500 ms cleanup budget to stop (failure 0014). The status is enough here (no
+        // still-encoder check): this stop runs only where no reference is kept, so nothing is computed from an axis
+        // that still slows down.
         if (motion_state_unverified || tcp_) stop_axes_checked(std::chrono::seconds(3));
         const std::string firmware =
             "RA " + motor_version(ra_version.payload) + ", Dec " + motor_version(dec_version.payload);
@@ -1315,6 +1324,10 @@ void CelestronCgxTelescopeDriver::teardown_locked() {
         } catch (...) {
             stop_failure = std::current_exception();
         }
+    } else {
+        // A lost link takes no stop, and the mount keeps tracking or moving without it: the next Connect stops it.
+        std::lock_guard<std::mutex> lock(mutex_);
+        motion_state_unverified_ = true;
     }
     {
         std::lock_guard<std::mutex> lock(firmware_mutex_);
@@ -1692,8 +1705,17 @@ bool CelestronCgxTelescopeDriver::finish_slew_operation(util::OperationContext& 
                     " DecErrorArcsec=" + std::to_string(dec_error_degrees * 3600.0) +
                     " corrections=" + std::to_string(corrections);
                 ALPACA_LOG_DEBUG("Celestron CGX", arrival_diagnostic);
-                if (ra_error_degrees <= kSlewArrivalToleranceDegrees &&
-                    dec_error_degrees <= kSlewArrivalToleranceDegrees) {
+                const bool no_more_corrections = ra_error_degrees > kMaxSlewCorrectionDegrees ||
+                                                 dec_error_degrees > kMaxSlewCorrectionDegrees ||
+                                                 corrections >= kMaxSlewCorrections;
+                // #4147: where the slew would fail, the distance on the sky counts too. Near the pole a large RA angle
+                // is a short distance, and at the pole itself RA reads 12 h off once the encoders show the other side.
+                const util::MountPosition landed{actual.right_ascension_hours, actual.declination_degrees};
+                const util::MountPosition wanted{right_ascension_hours, declination_degrees};
+                const double miss_arcsec = util::landing_miss_arcsec(landed, wanted);
+                if ((ra_error_degrees <= kSlewArrivalToleranceDegrees &&
+                     dec_error_degrees <= kSlewArrivalToleranceDegrees) ||
+                    (no_more_corrections && miss_arcsec <= kSlewArrivalToleranceDegrees * 3600.0)) {
                     // Tracking is restored. The slot alone keeps Slewing true through settle, which a jog
                     // may end (decision 0022). Park and FindHome still need their final label writes.
                     slew_in_progress_ = false;
@@ -1704,8 +1726,7 @@ bool CelestronCgxTelescopeDriver::finish_slew_operation(util::OperationContext& 
                 // Off before a further GOTO_SLOW or the failure stop. TODO: whether MC_GOTO_SLOW while the axis tracks
                 // ends or adds to the tracking is not established on the controller.
                 set_tracking_locked(false, lock);
-                if (ra_error_degrees > kMaxSlewCorrectionDegrees || dec_error_degrees > kMaxSlewCorrectionDegrees ||
-                    corrections >= kMaxSlewCorrections) {
+                if (no_more_corrections) {
                     ALPACA_LOG_ERROR("Celestron CGX", arrival_diagnostic + " bounded refinement failed");
                     throw AlpacaException(
                         "Celestron CGX reported slew completion outside the bounded 3-arcsecond target tolerance: " +
@@ -1857,23 +1878,28 @@ void CelestronCgxTelescopeDriver::require_site_change_allowed_locked() const {
                               AlpacaError::InvalidOperation);
 }
 
-void CelestronCgxTelescopeDriver::set_site_latitude(double latitude) {
-    util::validate_latitude(latitude);
+void CelestronCgxTelescopeDriver::write_site_coordinate(std::optional<double>& coordinate, double value) {
     std::lock_guard<std::mutex> start_lock(motion_start_mutex_);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        require_connected();
+        if (coordinate == value) return;
+    }
+    // A stop that has released the axes and only has to return is no motion to refuse for (#3621).
+    if (!motion_transition_ && !disconnecting_) static_cast<void>(wait_for_stop_return());
     std::lock_guard<std::mutex> lock(mutex_);
     require_connected();
-    if (info_.site_latitude_degrees == latitude) return;
     require_site_change_allowed_locked();
-    info_.site_latitude_degrees = latitude;
+    coordinate = value;
+}
+
+void CelestronCgxTelescopeDriver::set_site_latitude(double latitude) {
+    util::validate_latitude(latitude);
+    write_site_coordinate(info_.site_latitude_degrees, latitude);
 }
 void CelestronCgxTelescopeDriver::set_site_longitude(double longitude) {
     util::validate_longitude(longitude);
-    std::lock_guard<std::mutex> start_lock(motion_start_mutex_);
-    std::lock_guard<std::mutex> lock(mutex_);
-    require_connected();
-    if (info_.site_longitude_degrees == longitude) return;
-    require_site_change_allowed_locked();
-    info_.site_longitude_degrees = longitude;
+    write_site_coordinate(info_.site_longitude_degrees, longitude);
 }
 bool CelestronCgxTelescopeDriver::get_slewing() const {
     require_connected();
@@ -2556,57 +2582,70 @@ void CelestronCgxTelescopeDriver::stop_motion_worker_checked(const util::MotionC
 void CelestronCgxTelescopeDriver::stop_axes_checked(std::chrono::milliseconds verification_budget,
                                                     bool require_still_encoders) {
     const std::array axes{CgxAxis::RightAscension, CgxAxis::Declination};
+    // Sends one frame of the stop and returns why its ACK failed, null for none.
+    const auto send_checked = [this](CgxAxis axis, std::uint8_t command, std::vector<std::uint8_t> payload,
+                                     const char* operation) -> std::exception_ptr {
+        try {
+            require_cgx_ack(protocol_.exchange({0x00, static_cast<std::uint8_t>(axis), command, std::move(payload)}),
+                            operation);
+            return nullptr;
+        } catch (...) {
+            const auto failure = std::current_exception();
+            try {
+                // AUX synchronization is shared: a missing reply must not prevent the axis's next frame, or the
+                // responsive other controller, receiving its stop.
+                // resync() only flushes the fd already held: a closed (lost) link throws NotConnected and is
+                // never reopened here (decision 0009 rule 4), so no probe wait either (#1457).
+                protocol_.resync();
+            } catch (const std::exception& error) {
+                ALPACA_LOG_WARN(
+                    "Celestron CGX",
+                    std::string("Could not resynchronize AUX before retrying the axis stop: ") + error.what());
+            } catch (...) {
+                ALPACA_LOG_WARN("Celestron CGX", "Could not resynchronize AUX before retrying the axis stop");
+            }
+            if (tcp_) {
+                // Over TCP the status could not confirm this stop: the stop and a zero rate go out at once,
+                // without waiting for replies, before the other axis and the next round (they cost no wait).
+                try {
+                    protocol_.send_stop(axis);
+                } catch (const std::exception& error) {
+                    ALPACA_LOG_WARN("Celestron CGX", std::string("Send-only TCP stop failed: ") + error.what());
+                }
+            }
+            return failure;
+        }
+    };
     bool stop_acknowledged = false;
+    // Per axis, why no round's zero rate was ACKed; null once one was.
+    std::array<std::exception_ptr, axes.size()> zero_rate_failure;
     // The stop write pair runs with mutex_ free (decision 0016) and tracking state is published once after it, so a
     // tracking read sees the state before the stop or after it. Unknown is a retained failure state, not an
     // observable normal-dispatch transient.
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        std::exception_ptr acknowledgement_failure;
-        for (const auto axis : axes) {
-            try {
-                const auto address = static_cast<std::uint8_t>(axis);
-                require_cgx_ack(protocol_.exchange({0x00, address, 0x24, {0}}), "axis stop");
-                // The stop ends a slew, a home or a jog and leaves the axis tracking, with its status reading done
-                // (#3908, rig 2026-12-28): only a zero rate ends the tracking.
-                require_cgx_ack(protocol_.exchange({0x00, address, 0x06, {0, 0, 0}}), "tracking stop");
-            } catch (...) {
-                if (!acknowledgement_failure) acknowledgement_failure = std::current_exception();
-                try {
-                    // AUX synchronization is shared: a missing RA reply must
-                    // not prevent the responsive Dec controller receiving stop.
-                    // resync() only flushes the fd already held: a closed (lost) link throws NotConnected and is
-                    // never reopened here (decision 0009 rule 4), so no probe wait either (#1457).
-                    protocol_.resync();
-                } catch (const std::exception& error) {
-                    ALPACA_LOG_WARN(
-                        "Celestron CGX",
-                        std::string("Could not resynchronize AUX before retrying the axis stop: ") + error.what());
-                } catch (...) {
-                    ALPACA_LOG_WARN("Celestron CGX", "Could not resynchronize AUX before retrying the axis stop");
-                }
-                if (tcp_) {
-                    // Over TCP the status could not confirm this stop: the stop and a zero rate go out at once,
-                    // without waiting for replies, before the other axis and the next round (they cost no wait).
-                    try {
-                        protocol_.send_stop(axis);
-                    } catch (const std::exception& error) {
-                        ALPACA_LOG_WARN("Celestron CGX", std::string("Send-only TCP stop failed: ") + error.what());
-                    }
-                }
-            }
-        }
-        if (!acknowledgement_failure) {
-            stop_acknowledged = true;
-            break;
+    for (int attempt = 0; attempt < 3 && !stop_acknowledged; ++attempt) {
+        stop_acknowledged = true;
+        for (std::size_t i = 0; i < axes.size(); ++i) {
+            // The stop ends a slew, a home or a jog and leaves the axis tracking, with its status reading done
+            // (#3908, rig 2026-12-28): only a zero rate ends the tracking, so it goes out even when the stop's reply
+            // was lost.
+            const auto stop_failure = send_checked(axes[i], 0x24, {0}, "axis stop");
+            const auto rate_failure = send_checked(axes[i], 0x06, {0, 0, 0}, "tracking stop");
+            if (attempt == 0 || zero_rate_failure[i]) zero_rate_failure[i] = rate_failure;
+            if (stop_failure || rate_failure) stop_acknowledged = false;
         }
     }
+    // The status below confirms a stop whose reply was lost, but it cannot show tracking: an axis that never ACKed a
+    // zero rate may still track, so the stop fails and the next Connect sends it again (#3908).
+    const auto tracking_failure = zero_rate_failure[0] ? zero_rate_failure[0] : zero_rate_failure[1];
     std::array<bool, 2> jogs{};
     {
         std::lock_guard<std::mutex> lock(mutex_);
         tracking_ = false;
         tracking_state_valid_ = stop_acknowledged;
         jogs = jogging_;
+        if (tracking_failure) motion_state_unverified_ = true;
     }
+    if (tracking_failure) std::rethrow_exception(tracking_failure);
     std::exception_ptr verification_failure;
     // Over TCP one status poll of both axes can take one recovered re-send (6-8 exchanges at the WiFi p99 of 33 ms plus
     // the 300 ms re-send point), so the budget grows by that much; it never verifies a status that reads busy.

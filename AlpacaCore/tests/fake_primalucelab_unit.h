@@ -81,6 +81,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         ignored_.emplace_back(needle, count);
     }
+    /// Requests containing @p needle are carried out and answered with @p line instead of the usual reply.
+    void answer_with(const std::string& needle, const std::string& line) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        answers_.emplace_back(needle, line);
+    }
     /// Every request is answered again.
     void clear_ignored() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -234,6 +239,9 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             reply = reply_locked(req);
+            for (const auto& [needle, line] : answers_) {
+                if (has(req, needle)) reply = line;
+            }
         }
         if (reply.empty()) return;
         pty_write_bounded(pty_.master_fd(), reply + "\r\n", stop_);
@@ -250,6 +258,7 @@ private:
     std::vector<std::string> requests_;
     std::vector<std::pair<std::string, std::string>> refused_;  // needle, reason
     std::vector<std::pair<std::string, int>> ignored_;          // needle, requests left to lose
+    std::vector<std::pair<std::string, std::string>> answers_;  // needle, reply line
     std::vector<std::pair<std::string, std::string>> overrides_;
 };
 

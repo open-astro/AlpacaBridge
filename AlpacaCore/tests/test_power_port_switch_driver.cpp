@@ -213,7 +213,7 @@ TEST_CASE("PowerPortSwitchDriver - a power-on write that throws is logged and th
     CHECK(capture.warns[0].second == "Could not apply the power-on state: scripted set failure");
 }
 
-// Issue #3922. Falsified by: power_port_switch_driver.h write_port() without its write_mutex_ lock.
+// Issue #3922. Falsified by: power_port_switch_driver.h set_switch_value() without its write_mutex_ lock.
 TEST_CASE("PowerPortSwitchDriver - of two concurrent writes the last one on the port is reported and saved",
           "[util][switch][power-port][unit]") {
     const alpacacore::test::TempPowerPortDir dir;
@@ -266,4 +266,44 @@ TEST_CASE("PowerPortSwitchDriver - a sensor port reads true above its own minimu
     CHECK(driver.get_switch(0));
     state.reported = 0;
     CHECK(driver.get_switch(0));
+}
+
+// Issue #3922. Falsified by: power_port_switch_driver.h set_switch_value() without the ensure_connected() under
+// write_mutex_.
+TEST_CASE("PowerPortSwitchDriver - a write that waited for another one past a Disconnect leaves the port alone",
+          "[util][switch][power-port][unit]") {
+    const alpacacore::test::TempPowerPortDir dir;
+    TwoStepOutput state;
+    alpacacore::test::Latch latch;
+    std::atomic<bool> first{true};
+    state.between = [&] {
+        if (first.exchange(false)) latch.block();
+    };
+    auto profile = make_profile(1);
+    profile.ports[0].pwm_enabled = true;
+    PowerPortSwitchDriver<TwoStepPorts> driver(0, profile, state);
+    driver.set_connected(true);
+
+    std::thread older([&] { driver.set_switch_value(0, 30.0); });
+    const alpacacore::test::ReleaseLatchOnExit release{latch};
+    const bool held = latch.wait_entered();
+    std::atomic<bool> started{false};
+    int code = 0;
+    std::thread waiting([&] {
+        started = true;
+        code = alpacacore::test::worker_code_of([&] { driver.set_switch_value(0, 70.0); });
+    });
+    const bool ran = alpacacore::test::wait_until([&] { return started.load(); }, std::chrono::seconds(20));
+    // Time for the second write to reach the lock. One that comes later is refused all the same.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    driver.set_connected(false);
+    latch.release();
+    older.join();
+    waiting.join();
+
+    REQUIRE(held);
+    REQUIRE(ran);
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(state.output == 30);
+    CHECK(alpacacore::util::PowerPortStateStore::load(driver.get_unique_id()).at(0) == 30.0);
 }

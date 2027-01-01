@@ -1,0 +1,5 @@
+### Fixed
+- **WeeWX and OpenWeather: a feed that stopped no longer reads as fresh while the host clock is behind** (AlpacaCore, issue #4327): when the feed's observation time was ahead of the clock of the bridge, `TimeSinceLastUpdate` counted from the fetch. A station that stopped still serves its last observation, so each fetch set the age back to 0, and a client took old values for new ones. This needs a board with no clock battery and no network time, or a station clock that is ahead. An observation time more than 60 s ahead now counts as new only at the first fetch that sees it; the age then grows until the feed reports another one, also over a reconnect and over a step of the host clock. Nothing changes for an observation time that is behind the host clock or up to 60 s ahead of it, or for a feed that reports none. Tested with fake feeds and fake clocks, not with a real station or on a board with a wrong clock.
+
+### Added (tests)
+- **Age of a weather reading** (issue #4327): `test_observation_age.cpp` tests the rule with host clock steps in both directions, and two cases for each driver run the polls of a stopped feed and of a live feed on the fake clock.

@@ -467,7 +467,7 @@ public:
                     pulse.hold.clear();
                     pulse.sent_end = std::chrono::steady_clock::time_point::min();
                 }
-                pulse.queue.clear();
+                drop_unsent_pulses_locked(pulse);  // a real connect zeroes the offsets below
                 pulse.queue_end = drain_kept ? pulse.task_end : std::chrono::steady_clock::time_point{};
                 if (!keep_telemetry_caches) pulse.drain_active = false;
             }
@@ -907,6 +907,7 @@ public:
             (void)protocol_.send_command(checked, false);
         } else {
             protocol_.send_command_blind(checked);
+            note_raw_command(checked);
         }
         return "";
     }
@@ -916,6 +917,7 @@ public:
         const std::string checked = util::checked_raw_command(util::RawCommandProtocol::ZwoAm, util::kCommandBoolMember,
                                                               command, allow_raw_motion_commands());
         const std::string response = protocol_.send_command(checked, false);
+        note_raw_command(checked);
         if (response.empty()) {
             return false;
         }
@@ -927,7 +929,9 @@ public:
         check_connected();
         const std::string checked = util::checked_raw_command(
             util::RawCommandProtocol::ZwoAm, util::kCommandStringMember, command, allow_raw_motion_commands());
-        return protocol_.send_command(checked, false);
+        std::string response = protocol_.send_command(checked, false);
+        note_raw_command(checked);
+        return response;
     }
 
     AlignmentMode get_alignment_mode() const override {
@@ -1039,6 +1043,7 @@ private:
     void note_client_tracking_write_locked(bool tracking) {
         ++client_tracking_writes_;
         client_tracking_ = tracking;
+        tracking_to_restore_ = tracking;  // newer than a restore that is still to come
         bool held = false;
         for (int axis = 0; axis < 2; ++axis) {
             if (manual_axis_slewing_[axis] && manual_axis_tracking_restore_[axis].has_value()) {
@@ -1506,7 +1511,13 @@ public:
         // open-astro#2094, #2263: a stop cancels and a jog claims this axis only, ending its queued and running guide
         // pulses, so no ":Mg" on this axis follows the command; a pulse on the other axis keeps running.
         if (stop) {
-            stop_axes(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
+            // #3905: the cap ends with the cancel, so one that comes due while the stop is on the wire keeps no text
+            // for a stop that succeeds. A stop that cannot be sent starts a new cap below.
+            const std::uint8_t axes = util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis);
+            end_pulses(axes, [&] {
+                motion_owner_.cancel_keep_jogs(axes);
+                retire_cap_locked(axis);
+            });
         } else {
             claim_move_axis(axis, jog);
         }
@@ -1525,18 +1536,23 @@ public:
                 other_axis_jogging = manual_axis_slewing_[1 - axis];
             }
             std::optional<GotoEnder> ender(std::in_place, *this);
-            if (axis == 0) {
-                protocol.stop_move_east();
-                protocol.stop_move_west();
-            } else {
-                protocol.stop_move_north();
-                protocol.stop_move_south();
-            }
-            if (!other_axis_jogging) {
-                // No rig evidence that the directional stops alone halt a jog on
-                // this firmware (the original driver also sent ":Q"). With the
-                // other axis idle, the generic stop affects nothing else.
-                protocol.abort_motion();
+            try {
+                if (axis == 0) {
+                    protocol.stop_move_east();
+                    protocol.stop_move_west();
+                } else {
+                    protocol.stop_move_north();
+                    protocol.stop_move_south();
+                }
+                if (!other_axis_jogging) {
+                    // No rig evidence that the directional stops alone halt a jog on
+                    // this firmware (the original driver also sent ":Q"). With the
+                    // other axis idle, the generic stop affects nothing else.
+                    protocol.abort_motion();
+                }
+            } catch (...) {
+                start_cap_of_kept_jog(axis);
+                throw;
             }
             seams_.initiator("MoveAxis stopped");  // test seam
 
@@ -1544,7 +1560,7 @@ public:
             std::uint64_t client_tracking_writes = 0;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                // #3905: a stop that threw never gets here, and leaves the jog and its cap.
+                // #3905: a stop that threw never gets here, and leaves the jog, with a new cap.
                 end_caps(lock, util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
                 client_tracking_writes = client_tracking_writes_;  // after the wait in end_caps(), with the saved state
                 motion_owner_.set_jogging(axis, false);
@@ -1571,6 +1587,7 @@ public:
                     end_goto_watch_locked();
                     home_stopped_ = true;
                 }
+                begin_tracking_restore_locked(restore_tracking);
                 write_frame_locked();
             }
             ender.reset();  // the tracking restore below can wait for a pulse
@@ -1592,7 +1609,10 @@ public:
             const int other = 1 - axis;
             if (!manual_axis_slewing_[axis] &&
                 !(manual_axis_slewing_[other] && manual_axis_tracking_restore_[other].has_value())) {
-                if (tracking_state_valid_) {
+                // #3921: until the end of an earlier jog has put Tracking back, the cache is what that jog dropped.
+                if (tracking_restores_pending_ != 0) {
+                    tracking_before_move = tracking_to_restore_;
+                } else if (tracking_state_valid_) {
                     tracking_before_move = tracking_state_cached_;
                 }
             }
@@ -1633,16 +1653,7 @@ public:
         } catch (...) {
             poll_pause_.store(false);
             restore_slew_hold(hold);
-            // #3905: the claim ended the cap of the jog this call renews, which may still run.
-            util::MoveAxisCap::Ticket kept;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (manual_axis_slewing_[axis]) kept = move_axis_cap_.arm(axis, move_axis_time_limit());
-            }
-            try {
-                move_axis_cap_.start(kept, move_axis_cap_body(axis));  // a default ticket starts nothing
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the send's own error is thrown
-            }
+            start_cap_of_kept_jog(axis);
             throw;
         }
 
@@ -1657,6 +1668,7 @@ public:
             manual_axis_slewing_[axis] = true;
             // #2408, #2651: each non-zero MoveAxis restarts the dead-man, from the command's return.
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
+            limit_stop_unverified_[axis] = false;  // a new motion: the stop of the old limit is not for it
             if (tracking_before_move.has_value()) {
                 manual_axis_tracking_restore_[axis] = tracking_before_move;
             }
@@ -1687,9 +1699,10 @@ public:
     // util::MoveAxisCap owns the per-axis slots, the start guard and the deadline run. The driver supplies one start's
     // body: the verified stop's hooks of that axis, the outcome it keeps for Slewing until the next motion command or a
     // reconnect, and the stop of a refused start (fail closed). The body owns the move only while it is neither
-    // cancelled nor superseded, and it takes no initiator_mutex_ (decision 0006). A renewal ends it at its claim; a
-    // stop, a slew, Park, FindHome and AbortSlew once the jog's stop went out (end_caps(), #3905); so does a
-    // disconnect.
+    // cancelled nor superseded, and it takes no initiator_mutex_ (decision 0006). A renewal and MoveAxis(axis, 0) end
+    // it at their claim or cancel, and start a new one when they cannot be sent (start_cap_of_kept_jog()); a slew,
+    // Park, FindHome and AbortSlew once the jog's stop went out (end_caps(), #3905), as does a Sync whose ":Q" stopped
+    // the jog; so does a disconnect.
     util::MoveAxisCap::Body move_axis_cap_body(int axis) {
         return {
             .hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); },
@@ -1717,6 +1730,7 @@ public:
         }
         if (!other_axis_jogging) protocol_.abort_motion();
         std::lock_guard<std::mutex> lock(mutex_);
+        move_axis_leases().note_axis_stopped(axis);  // #2856: the MoveAxis throws, so no route notes this stop
         motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         manual_axis_slewing_[axis] = false;
         hand_tracking_restore_to_other_axis_locked(axis);
@@ -1727,10 +1741,53 @@ public:
         return true;
     }
 
-    // Tracking can be dropped by stop/abort commands after manual motion: puts back the state the jog saved.
+    // #4029: the time limit of the jog on `axis` has begun a stop that no check has verified. Under mutex_.
+    bool limit_stop_unverified_locked(int axis) const {
+        return manual_axis_slewing_[axis] && (limit_stop_unverified_[axis] || move_axis_cap_.stop_begun(axis));
+    }
+
+    // Ends the cap of `axis` for a MoveAxis that is not sent yet. The jog runs on when that send fails, and a new cap
+    // does not know that the stop of the old one was not verified. Under mutex_.
+    void retire_cap_locked(int axis) {
+        limit_stop_unverified_[axis] = limit_stop_unverified_locked(axis);
+        move_axis_cap_.cancel(axis);
+    }
+
+    // #3905: a MoveAxis command that could not be sent ended the cap of the jog on `axis` at its claim or its cancel.
+    // That jog may still run, so while its flag stands it gets a new cap. The caller holds initiator_mutex_.
+    void start_cap_of_kept_jog(int axis) {
+        util::MoveAxisCap::Ticket kept;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (manual_axis_slewing_[axis]) kept = move_axis_cap_.arm(axis, move_axis_time_limit());
+        }
+        try {
+            move_axis_cap_.start(kept, move_axis_cap_body(axis));  // a default ticket starts nothing
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the send's own error is thrown
+        }
+    }
+
+    // #3921: the stop of a jog took the state `saved` out of it, and restore_tracking_after_jog() puts it back once the
+    // caller has released its locks. Until then a new MoveAxis saves this state, not the cached Tracking. Under mutex_,
+    // in the section that ends the jog.
+    void begin_tracking_restore_locked(const std::optional<bool>& saved) {
+        if (!saved.has_value()) return;
+        ++tracking_restores_pending_;
+        tracking_to_restore_ = *saved;
+    }
+
+    // Tracking can be dropped by stop/abort commands after manual motion: puts back the state the jog saved, after
+    // begin_tracking_restore_locked() and with no driver lock held.
     // `client_writes` is client_tracking_writes_ when `saved` was taken: a newer client write wins (#4169).
     void restore_tracking_after_jog(const std::optional<bool>& saved, std::uint64_t client_writes) {
         if (!saved.has_value()) return;
+        struct EndRestore {
+            ZWOTelescopeDriver& driver;
+            ~EndRestore() {
+                std::lock_guard<std::mutex> lock(driver.mutex_);
+                --driver.tracking_restores_pending_;
+            }
+        } end_restore{*this};
         try {
             write_tracking(*saved, TrackingWriter::JogEnd, client_writes);
         } catch (const std::exception& ex) {
@@ -2319,7 +2376,8 @@ public:
                 std::lock_guard<std::mutex> lock(pulse_mutex_);
                 std::lock_guard<std::mutex> state_lock(mutex_);
                 auto& pulse = pulse_[axis];
-                pulse.queue.clear();
+                // #3907: a connect since the queue section has dropped this pulse already, and its offset with it.
+                drop_unsent_pulses_locked(pulse);
                 pulse.queue_end = std::chrono::steady_clock::time_point{};
                 pulse.drain_active = false;
                 // decision 0022 rule 2: no ":Mg" goes out, so the pulse window is given back as this call found it.
@@ -2669,19 +2727,36 @@ public:
         }
         std::optional<bool> restore_tracking;
         std::uint64_t client_tracking_writes = 0;
+        // A MoveAxis is wholly before this step, and has moved the epoch, or after it, and finds the state to put back
+        // (begin_tracking_restore_locked()).
+        std::unique_lock<std::mutex> initiator_lock(initiator_mutex_);
         {
             std::unique_lock<std::mutex> lock(mutex_);
             if (slew_error_epoch_ != sync_epoch) return;
-            end_caps(lock, util::MotionOwner::kBothAxes);
+            // A cap stop already past its gate is waited for first, with the caps left alone: a PulseGuide that comes
+            // during the wait owns the axes, and the jog it leaves keeps its cap. The caps then end with the flags.
+            if (cap_stops_in_flight_ != 0) {
+                lock.unlock();
+                seams_.initiator("Sync waits");  // test seam
+                lock.lock();
+            }
+            pulse_send_cv_.wait(lock, [this] { return cap_stops_in_flight_ == 0; });
             if (slew_error_epoch_ != sync_epoch) return;  // a command came during the wait
+            move_axis_cap_.cancel_all();
+            for (const int axis : {0, 1}) {  // #2856: no route notes this stop
+                if (manual_axis_slewing_[axis]) move_axis_leases().note_axis_stopped(axis);
+            }
             clear_jogs_locked();
             client_tracking_writes = client_tracking_writes_;
             for (auto& saved : manual_axis_tracking_restore_) {
                 if (saved.has_value()) restore_tracking = std::exchange(saved, std::nullopt);
             }
+            begin_tracking_restore_locked(restore_tracking);
             slew_hold_.clear();
             write_frame_locked();
         }
+        initiator_lock.unlock();
+        seams_.initiator("Sync restoring");  // test seam
         restore_tracking_after_jog(restore_tracking, client_tracking_writes);
     }
 
@@ -3103,7 +3178,7 @@ private:
             jog.claim(motion_owner_, axis);
             // #2651 (decision 0006 rules 3 and 6): the cap of the jog this one renews sends no stop from here on; a cap
             // stop already past its gate is waited for in end_pulses().
-            move_axis_cap_.cancel(axis);
+            retire_cap_locked(axis);
             end_stop_verify_locked();  // #2966, as in claim_slew()
         });
     }
@@ -3131,8 +3206,8 @@ private:
         }
     }
 
-    // Sync, SetPark and Unpark only end pulses: a jog and its cap run on (#3905). A stop keeps both until its wire
-    // commands succeed.
+    // Sync, SetPark and Unpark only end pulses: a jog and its cap run on (#3905). AbortSlew keeps both until its ":Q"
+    // returned; MoveAxis(axis, 0) does not use this, it ends the cap of its axis with the cancel.
     uint64_t stop_axes(std::uint8_t axes) {
         return end_pulses(axes, [&] { motion_owner_.cancel_keep_jogs(axes); });
     }
@@ -3714,6 +3789,16 @@ private:
         unsigned sends_in_flight = 0;
     };
 
+    // #3907: drops the queued pulses that no drain has taken, with the motion that each one added to the RA or Dec
+    // offset when it was queued: the mount never gets it. Caller holds pulse_mutex_ and mutex_.
+    void drop_unsent_pulses_locked(PulseAxis& pulse) {
+        for (const PulseTask& task : pulse.queue) {
+            ra_offset_hours_ -= task.expected_ra_hours;
+            dec_offset_deg_ = bound_dec_offset(dec_offset_deg_ - task.expected_dec_degrees);
+        }
+        pulse.queue.clear();
+    }
+
     // The pulse drain body of one axis (#2263): sends that axis's queued pulses in order, under the axis claim the
     // PulseGuide that started it took. pulse_guide() starts it when it finds no drain running on the axis
     // (drain_active); the drain clears that flag in the section where it finds the queue empty. A cancelled drain
@@ -3912,6 +3997,14 @@ private:
         std::lock_guard<std::mutex> target_lock(target_write_mutex_);
         std::lock_guard<std::mutex> lock(mutex_);
         ++slew_error_epoch_;
+    }
+
+    // #3907: a raw command that is not a read can stop or replace a FindHome, so where the mount stops is no failure of
+    // that one. Call after the send, with mutex_ free.
+    void note_raw_command(const std::string& checked) {
+        if (util::allowed_raw_read(util::RawCommandProtocol::ZwoAm, checked)) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        home_stopped_ = true;
     }
 
     // open-astro#575: every clear of the stored slew failure (new initiator,
@@ -4319,9 +4412,7 @@ private:
             if (jogging(0)) stops.insert(stops.end(), {":Qe", ":Qw"});
             if (jogging(1)) stops.insert(stops.end(), {":Qn", ":Qs"});
             // #4029: a time limit's stop that is not verified: the mount can ignore the one below too.
-            if ((jogging(0) && move_axis_cap_.stop_begun(0)) || (jogging(1) && move_axis_cap_.stop_begun(1))) {
-                relink_stop_.owe();
-            }
+            if (limit_stop_unverified_locked(0) || limit_stop_unverified_locked(1)) relink_stop_.owe();
             jogs = !stops.empty();
             if (!jogs && !stop_unsent_) return;
             if (stop_unsent_ || (!own_goto_in_flight_locked() && !park_command_active_ && !home_command_active_)) {
@@ -4678,7 +4769,14 @@ private:
     mutable bool timezone_valid_;
 
     std::array<bool, 2> manual_axis_slewing_;
+    // #4029: per axis, the running jog had an earlier time limit whose stop no check has verified; mutex_. Read it with
+    // limit_stop_unverified_locked().
+    std::array<bool, 2> limit_stop_unverified_{};
     std::array<std::optional<bool>, 2> manual_axis_tracking_restore_;
+    // #3921, under mutex_: the jog ends that still put Tracking back (begin_tracking_restore_locked()), and the state
+    // that the newest of them, or a client Tracking write since, leaves behind.
+    int tracking_restores_pending_ = 0;
+    bool tracking_to_restore_ = false;
     // The Slewing force window (decision 0022, util::HoldWindow): armed for 2 s / 5 s by the initiators, read by
     // get_slewing() and the frame until the first mandatory status after the command; landing never reads it (#3693).
     // Under mutex_.
@@ -4710,8 +4808,9 @@ private:
     std::chrono::steady_clock::time_point home_command_started_{};  // #2823: when ":hC" went out; under mutex_
     // Under mutex_: until when a FindHome that stopped may still report home (#3907). Empty while the mount moves.
     mutable std::optional<std::chrono::steady_clock::time_point> home_deadline_;
-    // Under mutex_: MoveAxis(axis, 0) or a Sync sent a ":Q" for this FindHome (#4051). It ends where the mount stops,
-    // with no error; until a poll sees that, it may go on, so its record and its time limit stay.
+    // Under mutex_: MoveAxis(axis, 0) or a Sync sent a ":Q" for this FindHome (#4051), or a client a raw command that
+    // is not a read (#3907). It ends where the mount stops, with no error; until a poll sees that, it may go on, so its
+    // record and its time limit stay.
     bool home_stopped_ = false;
     // open-astro#575: an async slew that fails AFTER the initiator returned
     // (mount rejects the GOTO, logged and forgotten by the setup body) used
@@ -4780,12 +4879,12 @@ private:
     std::condition_variable pulse_send_cv_;
     // Orders initiators (open-astro#2073): SlewAsync holds it across the claim and goto_slot_.start(); Park, FindHome,
     // MoveAxis, Unpark and AbortSlew from before fence_goto() until their own command is sent, so no GOTO claims in
-    // between; Tracking=true across its ":Te" and SetPark across its check and its command (#3921). Lock order: first,
-    // then pulse_start_mutex_, target_write_mutex_, pulse_mutex_, the protocol mutex and mutex_ last (the leaf). Not a
-    // state lock: no getter takes it, so it may be held across wire I/O, including the pulse-send wait in end_pulses().
-    // Never taken by a body, fence_goto(), a getter or set_connected(), except the host clock re-sync body
-    // (run_clock_resync()) and the poll body's motion bounds (enforce_motion_bounds(), #2408), which only try_lock it
-    // and so never wait for it.
+    // between; Tracking=true across its ":Te" and SetPark across its check and its command (#3921); a Sync whose ":Q"
+    // stopped a jog while it ends that jog (#3905). Lock order: first, then pulse_start_mutex_, target_write_mutex_,
+    // pulse_mutex_, the protocol mutex and mutex_ last (the leaf). Not a state lock: no getter takes it, so it may be
+    // held across wire I/O, including the pulse-send wait in end_pulses(). Never taken by a body, fence_goto(), a
+    // getter or set_connected(), except the host clock re-sync body (run_clock_resync()) and the poll body's motion
+    // bounds (enforce_motion_bounds(), #2408), which only try_lock it and so never wait for it.
     std::mutex initiator_mutex_;
     // Test seams, bound in the constructor; empty in production. The destructor joins every body that runs a hook
     // before any member dies.

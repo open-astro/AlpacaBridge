@@ -67,8 +67,10 @@ once spends the free plan's budget (1000 calls a day) for nothing.
 #### Observation time
 
 `TimeSinceLastUpdate` counts from the reply's `dt`, OpenWeather's observation time. The fetch time stands in when the
-reply has no usable `dt`, or one ahead of the bridge clock (the WeeWX rule, issue #3025): the comparison runs on the
-parsed number, so no epoch can overflow and the age is never negative.
+reply has no usable `dt`, or one ahead of the bridge clock by up to 60 s (the WeeWX rule, issue #3025): the comparison
+runs on the parsed number, so no epoch can overflow and the age is never negative. An unchanged `dt` more than 60 s
+ahead ages on the task clock from the first fetch that saw it (issue #4327): `util::ObservationAge` holds the rule, and
+the [WeeWX file](weewx.instructions.md#observation-time-issues-3025-and-4327) states it in full.
 
 #### Served state
 

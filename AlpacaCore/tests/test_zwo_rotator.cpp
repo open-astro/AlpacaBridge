@@ -969,6 +969,39 @@ TEST_CASE("ZWO CAA Rotator Driver - an angle keeps the direction it was read in"
     CHECK(driver->get_mechanical_position() == 260.0);  // a fresh frame, read in the new direction
 }
 
+// Issue #3922: a Disconnect clears Reverse while a status read is still on the wire. That read keeps its direction.
+// Falsified by: zwo_rotator_driver.cpp fetch_status() reading reverse_ after the SDK calls (100 for a reversed 100).
+TEST_CASE("ZWO CAA Rotator Driver - an angle read during a Disconnect keeps its direction",
+          "[zwo][rotator][unit][fake-sdk]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    FakeCAASDK sdk;
+    sdk.degree = 100.0;
+    auto driver = alpacacore::vendor::zwo::create_zwo_caa_rotator_by_index(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_reverse(true);
+    const std::string connected_id = driver->get_unique_id();
+    sdk.read_entered = false;
+    sdk.read_delay = alpacacore::test::kHoldOpen;
+    double angle = -1.0;
+    std::thread reader([&] {
+        try {
+            angle = driver->get_mechanical_position();
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): angle stays -1 and the check fails
+        }
+    });
+    const bool reading = alpacacore::test::wait_for_flag(sdk.read_entered);
+    std::thread disconnect([&] { driver->set_connected(false); });
+    // The serial goes in the same section as Reverse. The Disconnect then waits for the read.
+    const bool cleared = alpacacore::test::wait_until([&] { return driver->get_unique_id() != connected_id; });
+    const bool in_flight = sdk.busy.load() > 0;
+    reader.join();
+    disconnect.join();
+    REQUIRE(reading);
+    REQUIRE(cleared);
+    REQUIRE(in_flight);
+    CHECK(angle == 260.0);
+}
+
 // Issue #3922: a Halt could stop the CAA ahead of a move that was still waiting, and the rotator then turned.
 // Falsified by: zwo_rotator_driver.cpp send_move_absolute() or move_mechanical() dropping refuse_cancelled_move(),
 // initiate_move() reading the generation after initiator_mutex_, or halt() or set_connected() not counting it up.
