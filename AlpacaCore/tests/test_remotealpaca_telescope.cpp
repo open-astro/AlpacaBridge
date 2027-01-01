@@ -3569,9 +3569,11 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - only polls of a mount at rest end 
     };
     bool owed = true;
     SECTION("at rest after the next stop") {
-        limit.ignore_limit();
+        const int axis = GENERATE(0, 1);
+        CAPTURE(axis);
+        limit.ignore_limit(axis);
         limit.stops.mode = StopFaults::Mode::Taken;
-        t.move_axis(0, 0.0);
+        t.move_axis(axis, 0.0);
         limit.polls(2);
         owed = false;
     }

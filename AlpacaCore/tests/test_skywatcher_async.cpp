@@ -12092,6 +12092,36 @@ TEST_CASE("SkyWatcher async - the position stands still once the check of a refu
     rig.driver->set_connected(false);
 }
 
+// #4395: the check then gives up on the axis that took no stop. The MoveAxis on the other axis keeps the rate that the
+// reported position is counted with between two polls.
+TEST_CASE("SkyWatcher async - a refused stop that the check gives up on leaves the rate of the other axis (#4395)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const int axis = GENERATE(0, 1);  // the axis of the MoveAxis
+    CAPTURE(axis);
+    GotoRig rig(FakeMountProfile::eqm35_pro());
+    rig.mount.jump_axis_degrees(1, kFarFromHomeDeg);
+    rig.run_for(1s);
+    fail_with_refused_stop(rig, "GoTo", /*at_dispatch=*/false, /*refused_axis=*/2 - axis, 100);
+    REQUIRE(rig.jog(axis, 1.0) == 0);
+    rig.run_for(10s);
+    REQUIRE(rig.mount.axis_running(1));
+    REQUIRE(rig.mount.axis_running(2));
+    const auto position = [&] {
+        return axis == 0 ? (rig.driver->get_sidereal_time() - rig.driver->get_right_ascension()) * 15.0
+                         : rig.driver->get_declination();
+    };
+    double last = position();
+    int still = 0;
+    for (int i = 0; i < 40; ++i) {
+        rig.run_for(kClockStep);
+        const double now = position();
+        if (std::abs(now - last) < 0.0001) ++still;
+        last = now;
+    }
+    CHECK(still == 0);
+    rig.driver->set_connected(false);
+}
+
 // #4395: the board answers the stop of an AbortSlew and does not obey it. The client can stop that Dec too, when the
 // check of the stop gives up and when it has no thread to run on. The AbortSlew ends a home sensor search, because one
 // that ends anything else turns Tracking on again and starts Dec for its DeclinationRate offset (#3749).

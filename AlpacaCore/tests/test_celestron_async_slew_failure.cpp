@@ -4944,3 +4944,22 @@ TEST_CASE("Celestron MoveAxis - the next Connect owes no stop once a time limit'
     CHECK(rig.stops_of_next_connect() == 0);
     driver.set_connected(false);
 }
+
+// #4396: a GOTO with no answer owes the stop of the MoveAxis that it replaced only when that one's time limit was
+// ignored.
+TEST_CASE(
+    "Celestron MoveAxis - a lost GOTO over a MoveAxis inside its time limit owes the next Connect no stop (#4396)",
+    "[celestron][telescope][async][goto-safety][motion-limits]") {
+    IgnoredLimitRig rig;
+    auto& driver = *rig.driver;
+    driver.set_move_axis_time_limit(300s);
+    start_cap(rig.clock, [&] { REQUIRE_NOTHROW(driver.move_axis(0, 1.0)); });
+    rig.st->reject_goto.store(true);
+    REQUIRE_NOTHROW(driver.slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
+    REQUIRE(wait_until([&] { return read_slewing(driver) == SlewingRead::Threw; }, 10s));
+    REQUIRE(wait_until([&] { return axis_stop_count(*rig.st, 1) == 4; }, 10s));
+    rig.st->reject_goto.store(false);
+    driver.set_connected(false);
+    CHECK(rig.stops_of_next_connect() == 0);
+    driver.set_connected(false);
+}

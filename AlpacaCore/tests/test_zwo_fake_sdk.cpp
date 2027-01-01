@@ -1022,6 +1022,16 @@ TEST_CASE("ZWO fake SDK - an aborted, stopped, stale or lost exposure does not c
         CHECK(rig.advice_logged == 0);
         CHECK(rig.failure_advises());
     }
+    SECTION("a stale frame with no time left for a retake") {
+        sdk.script_frame_ready_after({std::chrono::seconds(15)});
+        rig.camera.start_exposure(20.0, true);
+        CHECK_FALSE(step_until_image_ready(rig.timed, std::chrono::milliseconds(500)).has_value());
+        const std::string message = kept_failure(rig.camera);
+        CHECK(message.find("; a retry would run past the client's exposure wait") != std::string::npos);
+        CHECK(message.find(kReplugAdvice) == std::string::npos);
+        CHECK(rig.advice_logged == 0);
+        CHECK(rig.failure_advises());
+    }
     SECTION("lost camera") {
         rig.camera.start_exposure(5.0, true);
         REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
