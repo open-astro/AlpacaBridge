@@ -21,6 +21,7 @@ Symbol: `StateSnapshot`
 | QHY Q-Focuser | `PolledState` | `AlpacaCore/src/vendors/qhy/qhy_focuser_driver.cpp` | adopted | #1310 | 250 ms; [QHY instructions](../../.github/instructions/qhy.instructions.md) |
 | SVBONY SV242 focuser | `PolledState` | `AlpacaCore/src/vendors/svbony/svbony_sv242_focuser_driver.cpp` | adopted |  | 250 ms; [SVBONY instructions](../../.github/instructions/svbony.instructions.md) |
 | Astroasis focuser | `PolledState` | `AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp` | adopted | #1327 | 100 ms; [Astroasis instructions](../../.github/instructions/astroasis.instructions.md) |
+| Alnitak flat panel | `PolledState` | `AlpacaCore/src/vendors/alnitak/alnitak_covercalibrator_driver.cpp` | adopted |  | 500 ms; [Alnitak instructions](../../.github/instructions/alnitak.instructions.md) |
 | Deep Sky Dad flat panel | `PolledState` | `AlpacaCore/src/vendors/deepskydad/deepskydad_covercalibrator_driver.cpp` | adopted |  | 500 ms; [Deep Sky Dad instructions](../../.github/instructions/deepskydad.instructions.md) |
 | Pegasus Astro Falcon Rotator v2 | `PolledState` | `AlpacaCore/src/vendors/pegasusastro/pegasusastro_rotator_driver.cpp` | adopted |  | 250 ms; [Pegasus Astro instructions](../../.github/instructions/pegasusastro.instructions.md) |
 | PrimaLuceLab ALTO cover motor | `PolledState` | `AlpacaCore/src/vendors/primalucelab/primalucelab_alto_driver.cpp` | adopted |  | 500 ms; [PrimaLuceLab instructions](../../.github/instructions/primalucelab.instructions.md) |

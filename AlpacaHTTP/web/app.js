@@ -3678,6 +3678,8 @@ document.getElementById('vendor').addEventListener('change', function() {
     
     if (vendor === 'astroasis') {
         document.getElementById('astroasis-config').style.display = 'block';
+    } else if (vendor === 'alnitak') {
+        document.getElementById('alnitak-config').style.display = 'block';
     } else if (vendor === 'deepskydad') {
         document.getElementById('deepskydad-config').style.display = 'block';
     } else if (vendor === 'pegasusastro') {
@@ -5424,6 +5426,11 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (deviceData.connectionType === 'auto') {
             const coverIndex = readOptionalNumber(formData, 'wandererastroCoverIndex');
             deviceData.coverIndex = coverIndex !== null ? coverIndex : 0;
+        }
+    } else if (deviceData.vendor === 'alnitak') {
+        if (deviceData.connectionType !== 'serial') {
+            const panelIndex = readOptionalNumber(formData, 'alnitakPanelIndex');
+            deviceData.panelIndex = panelIndex !== null ? panelIndex : 0;
         }
     } else if (deviceData.vendor === 'deepskydad') {
         if (deviceData.connectionType !== 'serial') {

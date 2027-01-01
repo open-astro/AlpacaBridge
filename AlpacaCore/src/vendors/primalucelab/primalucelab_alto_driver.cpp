@@ -292,7 +292,6 @@ private:
         // A target still set means no poll since the command found the motor still at the wanted end: note_settled()
         // drops it on the first one that does, before that frame is published.
         const auto now = clock_.now();
-        const bool fresh = reading.measured_at > cover_command_at_;  // polled after the command
         if (now - cover_command_at_ > kMoveTimeout) {
             cover_failure_ = "the ALTO did not reach its end within " +
                              std::to_string(std::chrono::duration_cast<std::chrono::seconds>(kMoveTimeout).count()) +
@@ -300,7 +299,8 @@ private:
             ALPACA_LOG_WARN(kLog, "ALTO cover move failed: " + *cover_failure_);
             return CoverState::Error;
         }
-        if (!fresh || s.moving || now - cover_command_at_ < kMoveStartGrace) {
+        // The frame's age, not the clock's: an early frame stays served while polls go unanswered.
+        if (s.moving || reading.measured_at - cover_command_at_ < kMoveStartGrace) {
             return CoverState::Moving;
         }
         cover_failure_ = "the ALTO stopped at position " + std::to_string(s.position) + " before reaching its end";

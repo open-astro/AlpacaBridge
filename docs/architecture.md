@@ -118,6 +118,7 @@ See the [Development Guide](development.md) for step-by-step implementation.
 | OnStep | Telescope (generic DIY/retrofit mounts), Focuser (OnStepX focusers 1-6), Rotator (OnStepX), Switch (OnStepX auxiliary features), each sharing the controller's one link with the telescope | Protocol wrapper | Production |
 | Losmandy Gemini | Focuser, CoverCalibrator (Astro Flat Panel Cover Lite, Astro Automatic FlatPanel v2, Motorized Flat Panel V3), Switch (Power & Data Hubs Advanced 3) | Protocol wrapper | Production |
 | WandererAstro | CoverCalibrator (WandererCover V4), Rotator (WandererRotator Mini V1/V2, Lite V2), FilterWheel (SFW50/SFW50S/SFW36S), Switch (WandererBox Pro V3) | Protocol wrapper | Production |
+| Alnitak | CoverCalibrator (flat panels and dust covers on the Alnitak serial commands: the DIY ArduinoFlatBox, Optec Flip-Flat and Flat-Man) | Protocol wrapper | In development (untested on hardware) |
 | Astroasis | Focuser (Oasis Focuser) | Protocol wrapper | Production |
 | Jackery | SafetyMonitor (battery charge threshold), Switch (read-only power station gauges), both sharing one Bluetooth LE session (Explorer 1000 v2) | Protocol wrapper (BlueZ over the system D-Bus) | Production |
 | WeeWX | ObservingConditions | HTTP client | Production |
@@ -264,6 +265,7 @@ AlpacaBridge/
 |   |   +- iOptron/ SynScan/         # Protocol documentation
 |   |   +- Celestron/ Losmandy/
 |   |   +- WandererAstro/            # WandererCover V4 serial protocol docs
+|   |   +- Alnitak/                  # Alnitak generic commands notes
 |   |   +- Gemini/                   # Power & Data Hubs Advanced 3 protocol notes
 |   |   +- Bisque/                   # In development
 |   +- tests/                        # Catch2 unit tests

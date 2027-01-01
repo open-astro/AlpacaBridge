@@ -16,6 +16,7 @@ Symbol: `SerialLink`
 | Celestron NexStar | `AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp` | adopted | #1448 | Ported from #1435 |
 | Celestron CGX mount, AUX focuser | `AlpacaCore/src/vendors/celestron/celestron_cgx_protocol_wrapper.cpp` | adopted | #1448 | `main` only; one owner name per device; `SerialExclusive::Required`; keeps its link across a logical disconnect ([decision 0011](../decisions/0011-cgx-logical-reference-continuity.md) rule 1) |
 | Celestron dew heater | `AlpacaCore/src/vendors/celestron/celestron_dew_heater_scan.cpp` | adopted |  | auto-detect probe: a Probe claim with owner `Celestron dew heater`; ports another device holds are skipped unopened |
+| Alnitak flat panel | `AlpacaCore/src/vendors/alnitak/alnitak_protocol_wrapper.cpp` | adopted |  | Opens its probe and link with `SerialLink` from the start; keeps its link across a logical disconnect |
 | Deep Sky Dad flat panel | `AlpacaCore/src/vendors/deepskydad/deepskydad_flatpanel_protocol_wrapper.cpp` | adopted |  | Opens its probe and link with `SerialLink` from the start |
 | Pegasus Astro Falcon Rotator v2 | `AlpacaCore/src/vendors/pegasusastro/pegasusastro_falcon_protocol_wrapper.cpp` | adopted |  | Opens its probe and link with `SerialLink` from the start |
 | Gemini focuser, flat panel, PDH | `AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp`, `AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp`, `AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp` | adopted | #1448 | Ported from #1435 |

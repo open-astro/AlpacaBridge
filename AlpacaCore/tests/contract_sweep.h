@@ -176,6 +176,9 @@
 #ifdef ALPACACORE_ENABLE_PEGASUSASTRO
 #include <alpacacore/vendor/pegasusastro/pegasusastro_rotator_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_ALNITAK
+#include <alpacacore/vendor/alnitak/alnitak_covercalibrator_driver.h>
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #include <alpacacore/vendor/deepskydad/deepskydad_covercalibrator_driver.h>
 #endif
@@ -1200,6 +1203,17 @@ inline ContractEntry contract_entry_pegasusastro_rotator() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_ALNITAK
+inline ContractEntry contract_entry_alnitak_covercalibrator() {
+    return make_entry(
+        "alnitak_covercalibrator", "alnitak", "covercalibrator", DeviceType::CoverCalibrator,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            return vendor::alnitak::create_alnitak_covercalibrator(n, "/dev/ttyACM0");
+        },
+        kSrcAgents);
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 inline ContractEntry contract_entry_deepskydad_covercalibrator() {
     return make_entry(
@@ -1484,6 +1498,11 @@ inline ContractEntry contract_entry_rainbowastro_telescope() {
 #else
 #define CS_PEGASUSASTRO(X)
 #endif
+#ifdef ALPACACORE_ENABLE_ALNITAK
+#define CS_ALNITAK(X) X(alnitak_covercalibrator)
+#else
+#define CS_ALNITAK(X)
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #define CS_DEEPSKYDAD(X) X(deepskydad_covercalibrator)
 #else
@@ -1525,6 +1544,7 @@ inline ContractEntry contract_entry_rainbowastro_telescope() {
     CS_ALTAIR(X) \
     CS_WANDERERASTRO(X) \
     CS_ASTROASIS(X) \
+    CS_ALNITAK(X) \
     CS_DEEPSKYDAD(X) \
     CS_PEGASUSASTRO(X) \
     CS_PRIMALUCELAB(X) \
@@ -1619,6 +1639,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"openmeteo", "observingconditions", "fake_http_client.h"},     // a scripted Open-Meteo reply
     {"openweather", "observingconditions", "fake_http_client.h"},   // a scripted OpenWeather reply
     {"allsky", "observingconditions", "fake_http_client.h"},        // a scripted camera server (HEAD, then the frame)
+    {"alnitak", "covercalibrator", "fake_alnitak_flatpanel.h"},
     {"deepskydad", "covercalibrator", "fake_deepskydad_flatpanel.h"},
     {"pegasusastro", "rotator", "fake_pegasusastro_falcon.h"},
     {"gemini", "focuser", "fake_gemini_focuser.h"},
@@ -1700,6 +1721,7 @@ inline constexpr SnapshotAdopterRow kSnapshotAdopterRoster[] = {
     {"remotealpaca_covercalibrator", "remotealpaca",
      "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp"},
     {"pegasusastro_rotator", "pegasusastro", "AlpacaCore/src/vendors/pegasusastro/pegasusastro_rotator_driver.cpp"},
+    {"alnitak_covercalibrator", "alnitak", "AlpacaCore/src/vendors/alnitak/alnitak_covercalibrator_driver.cpp"},
     {"deepskydad_covercalibrator", "deepskydad",
      "AlpacaCore/src/vendors/deepskydad/deepskydad_covercalibrator_driver.cpp"},
     {"primalucelab_covercalibrator", "primalucelab",

@@ -56,6 +56,7 @@ if(ALPACACORE_BUILD_TESTS AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$"
 endif()
 option(ALPACACORE_ENABLE_WANDERERASTRO "Enable WandererAstro CoverCalibrator vendor support" OFF)
 option(ALPACACORE_ENABLE_ASTROASIS "Enable Astroasis Oasis Focuser vendor support" OFF)
+option(ALPACACORE_ENABLE_ALNITAK "Enable Alnitak protocol flat panel and dust cover (CoverCalibrator) vendor support" OFF)
 option(ALPACACORE_ENABLE_DEEPSKYDAD "Enable Deep Sky Dad flat panel (CoverCalibrator) vendor support" OFF)
 option(ALPACACORE_ENABLE_PEGASUSASTRO "Enable Pegasus Astro Falcon Rotator v2 vendor support" OFF)
 option(ALPACACORE_ENABLE_PRIMALUCELAB "Enable PrimaLuceLab ESATTO / SESTO SENSO 3 focuser and ARCO rotator support" OFF)
@@ -97,6 +98,7 @@ if(ALPACACORE_ENABLE_ALL_VENDORS)
     set(ALPACACORE_ENABLE_PLAYERONE ON)
     set(ALPACACORE_ENABLE_WANDERERASTRO ON)
     set(ALPACACORE_ENABLE_ASTROASIS ON)
+    set(ALPACACORE_ENABLE_ALNITAK ON)
     set(ALPACACORE_ENABLE_DEEPSKYDAD ON)
     set(ALPACACORE_ENABLE_PEGASUSASTRO ON)
     set(ALPACACORE_ENABLE_PRIMALUCELAB ON)
@@ -172,6 +174,7 @@ endif()
 # register_builtin_factories() are added per vendor below.
 add_library(alpacacore_builtins STATIC
     src/catalog/builtin_catalog.cpp
+    src/vendors/alnitak/alnitak_schema.cpp
     src/vendors/altair/altair_schema.cpp
     src/vendors/astroasis/astroasis_schema.cpp
     src/vendors/deepskydad/deepskydad_schema.cpp
@@ -458,6 +461,15 @@ if(ALPACACORE_ENABLE_ASTROASIS)
     endif()
 endif()
 
+if(ALPACACORE_ENABLE_ALNITAK)
+    add_subdirectory(src/vendors/alnitak)
+    if(TARGET alpacacore_alnitak)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_alnitak)
+        # register_builtin_factories() guards its Alnitak factory behind this macro.
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_ALNITAK)
+    endif()
+endif()
+
 if(ALPACACORE_ENABLE_DEEPSKYDAD)
     add_subdirectory(src/vendors/deepskydad)
     if(TARGET alpacacore_deepskydad)
@@ -683,6 +695,15 @@ endif()
 
 if(ALPACACORE_ENABLE_ASTROASIS AND TARGET alpacacore_astroasis)
     install(TARGETS alpacacore_astroasis
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
+if(ALPACACORE_ENABLE_ALNITAK AND TARGET alpacacore_alnitak)
+    install(TARGETS alpacacore_alnitak
         EXPORT AlpacaCoreTargets
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib

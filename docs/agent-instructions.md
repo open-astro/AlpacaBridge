@@ -46,6 +46,7 @@ These hold the cross-vendor rules. Read every one the task touches.
 | Celestron NexStar | [Celestron](../.github/instructions/celestron.instructions.md) |
 | Bisque, Paramount, TheSkyX | [Bisque](../.github/instructions/bisque.instructions.md) |
 | Astroasis Oasis | [Astroasis](../.github/instructions/astroasis.instructions.md) |
+| Alnitak protocol flat panels and dust covers (ArduinoFlatBox, Optec Flip-Flat, Flat-Man) | [Alnitak](../.github/instructions/alnitak.instructions.md) |
 | Deep Sky Dad FP1/FP2 flat panels | [Deep Sky Dad](../.github/instructions/deepskydad.instructions.md) |
 | Pegasus Astro Falcon Rotator v2 | [Pegasus Astro](../.github/instructions/pegasusastro.instructions.md) |
 | PrimaLuceLab ESATTO, SESTO SENSO 3 focusers, the ARCO rotator, the ALTO cover motor and the GIOTTO flat panel | [PrimaLuceLab](../.github/instructions/primalucelab.instructions.md) |
