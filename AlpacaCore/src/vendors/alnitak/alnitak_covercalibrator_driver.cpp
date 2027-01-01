@@ -383,18 +383,18 @@ private:
         }
         // note_settled() drops the target of a finished move before its frame is served, so this one is not finished.
         const auto elapsed = clock_.now() - cover_command_at_;
+        std::string failure;
         if (elapsed > kMoveTimeout) {
-            cover_failure_ = "the cover did not reach its end within " +
-                             std::to_string(std::chrono::duration_cast<std::chrono::seconds>(kMoveTimeout).count()) +
-                             " s";
+            failure = "the cover did not reach its end within " +
+                      std::to_string(std::chrono::duration_cast<std::chrono::seconds>(kMoveTimeout).count()) + " s";
         } else if (!s.motor_running && reading.measured_at - cover_command_at_ >= kMoveStartGrace) {
             // The frame's age, not the clock's: an early frame stays served while polls go unanswered.
-            cover_failure_ =
-                s.cover == AlnitakCover::TimedOut ? kTimedOut : "the cover stopped before reaching its end";
+            failure = s.cover == AlnitakCover::TimedOut ? kTimedOut : "the cover stopped before reaching its end";
         } else {
             return CoverState::Moving;
         }
-        ALPACA_LOG_WARN(kLog, "Cover move failed: " + *cover_failure_);
+        ALPACA_LOG_WARN(kLog, "Cover move failed: " + failure);
+        cover_failure_ = std::move(failure);
         return CoverState::Error;
     }
 
