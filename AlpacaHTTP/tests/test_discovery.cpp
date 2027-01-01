@@ -29,6 +29,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <optional>
@@ -315,6 +316,36 @@ int main() {
         alpacahttp::Discovery discovery(ephemeral, std::move(calls));
         discovery.start();
         EXPECT(wait_for_reply(port) == port_reply(11111));
+    }
+
+    {
+        // case: a stop during a discovery receive ends the listener without another wait (#3371)
+        alpacahttp::Config ephemeral = config;
+        ephemeral.set_discovery_port(0);
+        alpacahttp::Discovery* listener = nullptr;
+        std::promise<void> receiving;
+        int waits = 0;  // the listener's; read after stop() has joined it
+        alpacahttp::Discovery::SocketCalls calls;
+        calls.select = [&](int, fd_set*, fd_set*, fd_set*, timeval*) {
+            ++waits;
+            return 1;
+        };
+        calls.receive = [&](int, void*, std::size_t, int, sockaddr*, socklen_t*) -> ssize_t {
+            if (waits == 1) {
+                receiving.set_value();
+            }
+            while (listener->is_running()) {
+                std::this_thread::yield();
+            }
+            errno = EAGAIN;  // the datagram is gone: back to the head of the loop
+            return -1;
+        };
+        alpacahttp::Discovery discovery(ephemeral, std::move(calls));
+        listener = &discovery;
+        discovery.start();
+        EXPECT(receiving.get_future().wait_for(std::chrono::seconds(30)) == std::future_status::ready);
+        discovery.stop();
+        EXPECT(waits == 1);
     }
 
     {

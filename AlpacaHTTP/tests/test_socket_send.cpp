@@ -19,6 +19,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "test_assert.h"
 
@@ -255,6 +256,20 @@ int main(int argc, char** argv) {
         }
     }
     {
+        // case: a graceful close drains at most four reads from a peer that keeps sending (#3371)
+        if (selected == "drain") {
+            SocketPair sockets;
+            const std::string bytes(5 * 2048, 'x');
+            EXPECT(::send(sockets.fd[1], bytes.data(), bytes.size(), MSG_DONTWAIT | MSG_NOSIGNAL) ==
+                   static_cast<ssize_t>(bytes.size()));
+            alpacahttp::util::socket_close_graceful(std::exchange(sockets.fd[0], -1));
+            // The fifth 2 KB was still queued at the close, so the peer reads a reset and not the end of the stream.
+            char byte;
+            EXPECT(::recv(sockets.fd[1], &byte, 1, MSG_DONTWAIT) == -1);
+            EXPECT(errno == ECONNRESET);
+        }
+    }
+    {
         // case: only ENOTSOCK reads as not a socket
         if (selected == "notsock") {
             EXPECT(alpacahttp::util::socket_not_socket(ENOTSOCK));
@@ -264,6 +279,6 @@ int main(int argc, char** argv) {
     }
     EXPECT(selected == "expired" || selected == "retry" || selected == "interrupted" || selected == "nonpositive" ||
            selected == "three" || selected == "late" || selected == "pollerror" || selected == "nothing" ||
-           selected == "invalid" || selected == "notsock");
+           selected == "invalid" || selected == "drain" || selected == "notsock");
     std::cout << selected << ": passed\n";
 }
