@@ -32,6 +32,7 @@
 #include <alpacahttp/config.h>
 #include <alpacahttp/software_update.h>
 #include <alpacahttp/suite_install.h>
+#include <alpacahttp/tailscale.h>
 
 #include <atomic>
 #include <chrono>
@@ -67,8 +68,9 @@ class ClientConnectionLedger;  // src/http/client_connection_ledger.h: per-clien
 class Router;
 struct ManagementRoute;
 
-// open-astro#2648: one known sub-path of a sub-routed management row (wifi/{sub}, update/{sub}, suite/{sub}) and the
-// verbs it accepts. `sub` is the tail; a tail written "prefix/{arg}" is every tail that starts "prefix/".
+// open-astro#2648: one known sub-path of a sub-routed management row (wifi/{sub}, update/{sub}, suite/{sub},
+// tailscale/{sub}) and the verbs it accepts. `sub` is the tail; a tail written "prefix/{arg}" is every tail that starts
+// "prefix/".
 struct ManagementSubRoute {
     const char* sub;
     unsigned verbs;
@@ -77,7 +79,8 @@ struct ManagementSubRoute {
 struct RouteMatch {
     std::string device_type;
     std::uint32_t device_number = 0;
-    // A device method, or the tail of a management path (logfiles/<name>, wifi/<sub>, update/<sub>, suite/<sub>).
+    // A device method, or the tail of a management path (logfiles/<name>, wifi/<sub>, update/<sub>, suite/<sub>,
+    // tailscale/<sub>).
     std::string method_name;
     // open-astro#2485: the management route table row the path matched, null for a device path.
     const ManagementRoute* management = nullptr;
@@ -324,6 +327,11 @@ public:
     // /management/v1/suite/*, installed the same way.
     void set_suite_install_manager(std::unique_ptr<util::SuiteInstallManager> manager);
 
+    // Remote access (docs/remote-access.md): the manager behind
+    // /management/v1/tailscale/*, installed the same way. With the Host check
+    // on, its own_dns_name() is an allowed Host.
+    void set_tailscale_manager(std::unique_ptr<util::TailscaleManager> manager);
+
     // Set shutdown callback (called when shutdown endpoint is requested)
     void set_shutdown_callback(std::function<void()> callback);
     // Set restart callback (called when restart endpoint is requested)
@@ -426,6 +434,7 @@ private:
     // /management/v1/update/* request; the manager serializes internally.
     std::unique_ptr<util::SoftwareUpdateManager> software_update_;
     std::unique_ptr<util::SuiteInstallManager> suite_install_;  // the same for /management/v1/suite/*
+    std::unique_ptr<util::TailscaleManager> tailscale_;         // and for /management/v1/tailscale/*
 
     // Parse route from path
     RouteMatch parse_route(const std::string& path);
@@ -473,6 +482,8 @@ private:
     // Suite install (docs/suite-install.md); match.method_name carries the
     // sub-endpoint (status/check/install).
     Response handle_suite_install(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id);
+    // Remote access (docs/remote-access.md); the same.
+    Response handle_tailscale(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id);
     Response handle_log_level(const Request& request, std::uint32_t server_tx_id);
     Response handle_logs(const Request& request, std::uint32_t server_tx_id);
     Response handle_log_files_list(const Request& request, std::uint32_t server_tx_id);

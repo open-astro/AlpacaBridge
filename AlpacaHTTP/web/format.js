@@ -1382,6 +1382,167 @@ function logLevelChoices(supported) {
     return names ? LOG_LEVELS.filter(l => names.includes(l.level)) : LOG_LEVELS;
 }
 
+// ---- Remote access with Tailscale (docs/remote-access.md) ----
+
+// What the section shows for a status: `line` in words, `buttons` by action, `login` while somebody has to log in.
+function remoteAccessView(status) {
+    const s = status || {};
+    const view = { line: '', hint: '', error: s.ErrorText || '', login: false, details: false, buttons: {} };
+    const account = s.Account ? ' to ' + s.Account : '';
+    switch (s.State) {
+    case 'unavailable':
+        view.line = 'Not available on this installation.';
+        break;
+    case 'not_installed':
+        view.line = 'Off.';
+        view.hint = 'Turning it on installs Tailscale. This box needs internet for that. You need a Tailscale account, which is free for personal use.';
+        view.buttons = { on: 'Turn on' };
+        break;
+    case 'installing':
+        view.line = 'Installing Tailscale...';
+        break;
+    case 'off':
+        view.line = s.Linked ? 'Off. This box is still linked' + account + '.' : 'Off.';
+        view.buttons = s.Linked ? { on: 'Turn on', unlink: 'Unlink' } : { on: 'Turn on' };
+        break;
+    case 'connecting':
+        view.line = 'Connecting...';
+        view.buttons = { off: 'Cancel' };
+        break;
+    case 'needs_login':
+        view.line = 'Log in to Tailscale to finish.';
+        view.hint = 'Open the link, or scan the code with your phone. Do not share it: whoever logs in with it links this box to their account.';
+        view.login = true;
+        view.buttons = { off: 'Cancel' };
+        break;
+    case 'needs_approval':
+        view.line = 'Linked' + account + '. An administrator of that Tailscale network has to approve this box.';
+        view.buttons = { off: 'Turn off', unlink: 'Unlink' };
+        break;
+    case 'connected':
+        view.line = 'On. This box is linked' + account + '.';
+        view.details = true;
+        view.hint = remoteKeyText(s);
+        view.buttons = { off: 'Turn off', unlink: 'Unlink' };
+        break;
+    case 'expired':
+        view.line = 'The login has expired, so this box cannot be reached from elsewhere.';
+        view.buttons = { on: 'Log in again', unlink: 'Unlink' };
+        break;
+    default:
+        view.line = 'This page does not know the state "' + (s.State || '') + '". Reload it.';
+    }
+    if (s.Action) {
+        view.buttons = {};
+        if (s.Action === 'off') view.line = 'Turning off...';
+        if (s.Action === 'unlink') view.line = 'Unlinking...';
+    }
+    return view;
+}
+
+function remoteKeyText(status) {
+    if (status.KeyNeverExpires) return 'The login does not expire.';
+    if (!status.KeyExpiresAt) return '';
+    const day = new Date(status.KeyExpiresAt * 1000)
+        .toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+    return 'The login is good until ' + day + '. Then somebody has to log in again here, on the network of this box. ' +
+        'You can turn that off in your Tailscale account.';
+}
+
+// The question before an action, or null when it needs none.
+function remoteAccessQuestion(action, status) {
+    const s = status || {};
+    const cutOff = s.ViaTailscale
+        ? 'You are using this page through Tailscale, so it stops working. You can turn remote access on again only from the network of this box.'
+        : '';
+    if (action === 'on' && !s.Linked) {
+        return { title: 'Turn on remote access?', confirmLabel: 'Turn on',
+                 body: 'This box joins the Tailscale account that you log in with. Everybody in that Tailscale network ' +
+                     'can then use this box from anywhere, the mount included, as if they were on your own network.' };
+    }
+    if (action === 'off' && cutOff) return { title: 'Turn off remote access?', body: cutOff, confirmLabel: 'Turn off', danger: true };
+    if (action === 'unlink') {
+        return { title: 'Unlink this box' + (s.Account ? ' from ' + s.Account : '') + '?', confirmLabel: 'Unlink', danger: true,
+                 body: cutOff || 'It cannot be reached from elsewhere until somebody logs in again.' };
+    }
+    return null;
+}
+
+// True while the status changes without a press here.
+function remoteAccessMoves(status) {
+    return !!status && (!!status.Action || ['installing', 'connecting', 'needs_login', 'needs_approval'].includes(status.State));
+}
+
+// A QR code as rows of true (dark) and false, or null for a text that does not fit: bytes, error correction L,
+// versions 1 to 5 (up to 106 bytes), which need one block of error correction and no version field. The page must work
+// without the internet and the link must not leave it, so no library and no service draws the code.
+function qrMatrix(text) {
+    const data = Array.from(new TextEncoder().encode(text));
+    const version = [17, 32, 53, 78, 106].findIndex(most => data.length <= most) + 1;
+    if (version === 0) return null;
+    const [dataSize, checkSize] = [[19, 7], [34, 10], [55, 15], [80, 20], [108, 26]][version - 1];
+
+    // Mode 4 (bytes), the length, the bytes, a 4 bit end: all shifted by half a byte. Then the padding.
+    const words = [0x40 | (data.length >> 4)];
+    [...data, 0].forEach((byte, i) => words.push((((i ? data[i - 1] : data.length) & 15) << 4) | (byte >> 4)));
+    words.length = data.length + 2;
+    for (let pad = 0xec; words.length < dataSize; pad ^= 0xfd) words.push(pad);
+
+    // Reed-Solomon over GF(256) with the polynomial 0x11d.
+    const times = (a, b) => {
+        let out = 0;
+        for (let bit = 7; bit >= 0; --bit) out = (out << 1) ^ ((out >> 7) * 0x11d) ^ (((b >> bit) & 1) * a);
+        return out;
+    };
+    let divisor = [1];
+    for (let i = 0, root = 1; i < checkSize; ++i, root = times(root, 2)) {
+        divisor = [...divisor, 0].map((value, k) => value ^ (k ? times(divisor[k - 1], root) : 0));
+    }
+    const rest = [...words, ...new Array(checkSize).fill(0)];
+    for (let i = 0; i < dataSize; ++i) {
+        const factor = rest[i];
+        divisor.forEach((value, k) => { rest[i + k] ^= times(value, factor); });
+    }
+    const bits = [...words, ...rest.slice(dataSize)].flatMap(word => [7, 6, 5, 4, 3, 2, 1, 0].map(bit => (word >> bit) & 1));
+
+    const size = 17 + 4 * version;
+    const dark = Array.from({ length: size }, () => new Array(size).fill(null));
+    const set = (x, y, on) => { if (x >= 0 && y >= 0 && x < size && y < size) dark[y][x] = !!on; };
+    // A square of rings around (cx, cy), dark by its distance from the middle.
+    const rings = (cx, cy, radius, isDark) => {
+        for (let y = -radius; y <= radius; ++y) {
+            for (let x = -radius; x <= radius; ++x) set(cx + x, cy + y, isDark(Math.max(Math.abs(x), Math.abs(y))));
+        }
+    };
+    for (let i = 0; i < size; ++i) {
+        set(6, i, i % 2 === 0);
+        set(i, 6, i % 2 === 0);
+    }
+    for (const [x, y] of [[3, 3], [size - 4, 3], [3, size - 4]]) rings(x, y, 4, distance => distance !== 2 && distance !== 4);
+    if (version > 1) rings(size - 7, size - 7, 2, distance => distance !== 1);
+    // Level L with mask 0, as the standard encodes those five bits.
+    const format = 0b111011111000100;
+    for (let i = 0; i < 15; ++i) {
+        const on = (format >> i) & 1;
+        set(8, i < 6 ? i : i < 8 ? i + 1 : size - 15 + i, on);
+        set(i < 8 ? size - 1 - i : i === 8 ? 7 : 14 - i, 8, on);
+    }
+    set(8, size - 8, true);
+
+    // The bits go up and down in columns of two, from the right, around what is there. Mask 0 is a chessboard.
+    let next = 0;
+    for (let right = size - 1, up = true; right > 0; right -= 2, up = !up) {
+        if (right === 6) right = 5;
+        for (let i = 0; i < size; ++i) {
+            const y = up ? size - 1 - i : i;
+            for (const x of [right, right - 1]) {
+                if (dark[y][x] === null) dark[y][x] = ((bits[next++] || 0) ^ ((x + y) % 2 === 0 ? 1 : 0)) === 1;
+            }
+        }
+    }
+    return dark;
+}
+
 // The menu's places. Each has its own address (#wifi); WiFi, Updates and Logs
 // are sections of the This box page, whose panel is still named "server".
 const MENU_VIEWS = {
@@ -1676,6 +1837,7 @@ if (typeof module !== 'undefined' && module.exports) {
                         HOST_CHECK_LOCKOUT_NOTE, CLIENT_REQUEST_FRESH_MS, WEB_UI_CLIENT_HEADER,
                         CLOCK_DRIFT_MS, clockFace, clockDriftText, boxClockState, UPDATE_CHECK_FRESH_MS, boxUpdateState,
                         wifiClientConnected, wifiApStateText, wifiJoinFailureText, boxWifiHeadline, boxHeadline, wifiSignalWord, logFileDay, logFilePartEnd, LOG_LEVELS, logLevelChoices,
+                        remoteAccessView, remoteAccessQuestion, remoteAccessMoves, qrMatrix,
                         MENU_VIEWS, menuView, menuViewName, DEVICE_TYPE_INFO, deviceTypeInfo, deviceNoun, pluggedInEntries,
                         couldBeText, addFormSteps, fieldWords, newDeviceTitle, connectionText, CGX_SKYPORTAL_DEFAULT_HOST, cgxConnectionType, skyPortalAdapterOptions,
                         THEME_STORAGE_KEY, setNightTheme };

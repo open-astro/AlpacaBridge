@@ -1,0 +1,98 @@
+{
+  "not_installed": {
+    "ContractVersion": 1,
+    "State": "not_installed",
+    "Action": null,
+    "ErrorCode": null,
+    "ErrorText": null,
+    "Linked": false,
+    "LoginUrl": null,
+    "Account": null,
+    "DnsName": null,
+    "Addresses": [],
+    "KeyExpiresAt": null,
+    "KeyNeverExpires": false,
+    "ViaTailscale": false
+  },
+  "installing": {
+    "ContractVersion": 1,
+    "State": "installing",
+    "Action": "on",
+    "ErrorCode": null,
+    "ErrorText": null,
+    "Linked": false,
+    "LoginUrl": null,
+    "Account": null,
+    "DnsName": null,
+    "Addresses": [],
+    "KeyExpiresAt": null,
+    "KeyNeverExpires": false,
+    "ViaTailscale": false
+  },
+  "needs_login": {
+    "ContractVersion": 1,
+    "State": "needs_login",
+    "Action": null,
+    "ErrorCode": null,
+    "ErrorText": null,
+    "Linked": false,
+    "LoginUrl": "https://login.tailscale.com/a/0123456789abcdef",
+    "Account": null,
+    "DnsName": null,
+    "Addresses": [],
+    "KeyExpiresAt": null,
+    "KeyNeverExpires": false,
+    "ViaTailscale": false
+  },
+  "connected": {
+    "ContractVersion": 1,
+    "State": "connected",
+    "Action": null,
+    "ErrorCode": null,
+    "ErrorText": null,
+    "Linked": true,
+    "LoginUrl": null,
+    "Account": "observer@example.com",
+    "DnsName": "openastro.tail1234.ts.net",
+    "Addresses": [
+      "100.101.102.103",
+      "fd7a:115c:a1e0::1"
+    ],
+    "KeyExpiresAt": 1814400000,
+    "KeyNeverExpires": false,
+    "ViaTailscale": true
+  },
+  "off_linked": {
+    "ContractVersion": 1,
+    "State": "off",
+    "Action": null,
+    "ErrorCode": null,
+    "ErrorText": null,
+    "Linked": true,
+    "LoginUrl": null,
+    "Account": "observer@example.com",
+    "DnsName": "openastro.tail1234.ts.net",
+    "Addresses": [
+      "100.101.102.103",
+      "fd7a:115c:a1e0::1"
+    ],
+    "KeyExpiresAt": 1814400000,
+    "KeyNeverExpires": false,
+    "ViaTailscale": false
+  },
+  "failed_install": {
+    "ContractVersion": 1,
+    "State": "not_installed",
+    "Action": null,
+    "ErrorCode": "no_internet",
+    "ErrorText": "This computer has no internet connection.",
+    "Linked": false,
+    "LoginUrl": null,
+    "Account": null,
+    "DnsName": null,
+    "Addresses": [],
+    "KeyExpiresAt": null,
+    "KeyNeverExpires": false,
+    "ViaTailscale": false
+  }
+}

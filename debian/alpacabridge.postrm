@@ -7,11 +7,13 @@ case "$1" in
         rm -rf /var/lib/alpacabridge
         # What the suite unit kept of the last update (systemd StateDirectory=)
         rm -rf /var/lib/alpacabridge-suite
+        # What the remote access unit saved (systemd StateDirectory=)
+        rm -rf /var/lib/alpacabridge-tailscale
         # The beta apt source the web UI's channel switch wrote (not owned by dpkg)
         rm -f /etc/apt/sources.list.d/alpacabridge-beta.sources
         # Log directories of the units (systemd LogsDirectory=): not owned by
         # dpkg, so Debian Policy 10.8 leaves their removal to purge
-        rm -rf /var/log/AlpacaBridge /var/log/alpacabridge-update
+        rm -rf /var/log/AlpacaBridge /var/log/alpacabridge-update /var/log/alpacabridge-tailscale
         # The gpio group stays on purpose: other software may use it
         # Remove the system user created during install
         if getent passwd alpacabridge > /dev/null 2>&1; then

@@ -30,7 +30,7 @@
             // No storage: the default theme.
         }
     </script>
-    <link rel="stylesheet" href="/web/style.css?v=41">
+    <link rel="stylesheet" href="/web/style.css?v=42">
 </head>
 <body>
     <!-- The page's icons, drawn once here and used by reference. Colours come from style.css. -->
@@ -3407,6 +3407,7 @@
                     </div>
                 </section>
 
+                <div class="box-column">
                 <section id="rig-section" class="box-section" aria-labelledby="rig-title">
                     <div class="box-title">
                         <svg class="icon" aria-hidden="true"><use href="#i-box"/></svg>
@@ -3429,6 +3430,26 @@
                     </div>
                     <p id="server-info-status" class="box-status" role="status"></p>
                 </section>
+
+                <section id="remote-section" class="box-section" aria-labelledby="remote-title">
+                    <div class="box-title">
+                        <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>
+                        <h2 id="remote-title" tabindex="-1">Remote access</h2>
+                        <button class="info-btn" type="button" aria-label="About remote access" data-info-title="Remote access" data-info-text="Reach this box from anywhere with Tailscale, without opening a port on your router. Install Tailscale on your phone or computer too and log in there with the same account. Everybody in that Tailscale network can use this box, the mount included. Everybody on the network of this box can turn remote access on and off and link it to an account, so give your WiFi and the hotspot a good password.">i</button>
+                    </div>
+                    <p id="remote-line" role="status">...</p>
+                    <p id="remote-error" class="box-status error" role="status"></p>
+                    <div id="remote-login" class="remote-login" hidden>
+                        <a id="remote-login-link" class="btn btn-primary" href="#" target="_blank" rel="noopener noreferrer">Log in to Tailscale</a>
+                        <svg id="remote-login-code" class="remote-code" role="img" aria-label="QR code with the login link"></svg>
+                    </div>
+                    <dl id="remote-details" class="remote-details" hidden></dl>
+                    <p id="remote-hint" class="box-hint"></p>
+                    <p id="remote-key-help" class="box-hint" hidden><a href="https://tailscale.com/docs/features/access-control/key-expiry" target="_blank" rel="noopener noreferrer">How to turn off the expiry</a></p>
+                    <div id="remote-buttons" class="box-buttons remote-buttons"></div>
+                    <p id="remote-message" class="box-status" role="status"></p>
+                </section>
+                </div>
             </div>
 
             <section id="logging-section" class="box-section log-layout" aria-labelledby="logging-title">
@@ -3512,9 +3533,9 @@
     </dialog>
     <div id="toast-region" class="toast-region"></div>
 
-    <script src="/web/format.js?v=25"></script>
+    <script src="/web/format.js?v=26"></script>
     <script src="/web/catalog_schema.js?v=3"></script>
     <script src="/web/add_page.js?v=1"></script>
-    <script src="/web/app.js?v=63"></script>
+    <script src="/web/app.js?v=64"></script>
 </body>
 </html>

@@ -2596,7 +2596,8 @@ async function saveDiscoveryPortSetting(text) {
 // Reads every part of This box again: at page start, each time noticeBoxPage()
 // says so, and when the box answers again. Returns the loads.
 function refreshServerInfo() {
-    return [loadServerInfo(), loadLogSettings(), loadLogFiles(), updateRefresh(), wifiRefresh({ scan: false })];
+    return [loadServerInfo(), loadLogSettings(), loadLogFiles(), updateRefresh(), wifiRefresh({ scan: false }),
+            remoteRefresh()];
 }
 
 // The networks and the log files are drawn new after each read. These two put
@@ -2647,6 +2648,130 @@ function noticeBoxPage(event) {
         keepSectionInView(refreshServerInfo());
     }
     boxPageOpen = open;
+}
+
+// ---------------------------------------------------------------------------
+// Remote access with Tailscale (docs/remote-access.md)
+// ---------------------------------------------------------------------------
+
+let remoteStatus = null;
+let remotePollTimer = null;
+
+async function remoteApi(sub, method) {
+    const response = await fetch(API_BASE + '/management/v1/tailscale/' + sub, { method: method || 'GET' });
+    const result = await response.json();
+    if (result.ErrorNumber !== 0) throw new Error(result.ErrorMessage || 'unknown error');
+    return result.Value;
+}
+
+function remoteMessage(text, isError) {
+    const el = document.getElementById('remote-message');
+    el.textContent = text;
+    el.classList.toggle('error', !!isError);
+}
+
+// One path for the dark squares, with the white edge that a camera needs.
+function drawQrCode(svg, text) {
+    const rows = qrMatrix(text);
+    svg.toggleAttribute('hidden', !rows);
+    if (!rows) return;
+    const size = rows.length + 8;
+    svg.setAttribute('viewBox', '0 0 ' + size + ' ' + size);
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', rows.flatMap((row, y) => row.map((on, x) => (on ? `M${x + 4} ${y + 4}h1v1h-1z` : ''))).join(''));
+    svg.replaceChildren(path);
+}
+
+function remoteRender(status) {
+    const view = remoteAccessView(status);
+    const shownLink = remoteStatus && remoteStatus.LoginUrl;
+    remoteStatus = status;
+    document.getElementById('remote-line').textContent = view.line;
+    document.getElementById('remote-error').textContent = view.error;
+    document.getElementById('remote-hint').textContent = view.hint;
+    document.getElementById('remote-key-help').hidden = !(view.details && status.KeyExpiresAt);
+
+    document.getElementById('remote-login').hidden = !view.login;
+    if (view.login && status.LoginUrl !== shownLink) {
+        document.getElementById('remote-login-link').href = status.LoginUrl;
+        drawQrCode(document.getElementById('remote-login-code'), status.LoginUrl);
+    }
+
+    const details = document.getElementById('remote-details');
+    details.hidden = !view.details;
+    const port = window.location.port ? ':' + window.location.port : '';
+    const rows = view.details
+        ? [['Address', status.DnsName ? 'http://' + status.DnsName + port : ''], ['IP address', (status.Addresses || [])[0]]]
+        : [];
+    details.replaceChildren(...rows.filter(row => row[1]).flatMap(([name, value]) => {
+        const dt = document.createElement('dt');
+        const dd = document.createElement('dd');
+        dt.textContent = name;
+        dd.textContent = value;
+        return [dt, dd];
+    }));
+
+    // Drawn new only when they change, so a poll does not take the focus off one.
+    const buttons = document.getElementById('remote-buttons');
+    const wanted = JSON.stringify(view.buttons);
+    if (buttons.dataset.shown !== wanted) {
+        buttons.dataset.shown = wanted;
+        buttons.replaceChildren(...Object.entries(view.buttons).map(([action, label]) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = action === 'on' ? 'btn btn-primary' : 'btn';
+            button.textContent = label;
+            button.addEventListener('click', () => remoteClicked(action));
+            return button;
+        }));
+    }
+
+    clearTimeout(remotePollTimer);
+    if (remoteAccessMoves(status)) remotePollTimer = setTimeout(remotePoll, 2000);
+}
+
+// Goes on while the page is open and in front; noticeBoxPage() starts it again.
+async function remotePoll() {
+    if (!boxPageOpen) return;
+    if (document.hidden) {
+        document.addEventListener('visibilitychange', remotePoll, { once: true });
+        return;
+    }
+    await remoteRefresh();
+}
+
+async function remoteRefresh() {
+    clearTimeout(remotePollTimer);
+    try {
+        remoteRender(await remoteApi('status'));
+        remoteMessage('');
+    } catch (error) {
+        remoteMessage('Could not read the state of remote access: ' + error.message, true);
+        // The box may be back in a moment; a page that was cut off for good says why.
+        if (remoteAccessMoves(remoteStatus)) remotePollTimer = setTimeout(remotePoll, 2000);
+    }
+}
+
+async function remoteClicked(action) {
+    const before = remoteStatus;
+    const question = remoteAccessQuestion(action, before);
+    if (question && !(await confirmDialog(question))) return;
+    const cutsOff = action !== 'on' && before.ViaTailscale;
+    clearTimeout(remotePollTimer);
+    remoteMessage('');
+    try {
+        const status = await remoteApi(action, 'POST');
+        remoteRender(status);
+    } catch (error) {
+        if (!cutsOff) {
+            await remoteRefresh();
+            remoteMessage(error.message, true);
+        }
+    }
+    if (cutsOff) {
+        clearTimeout(remotePollTimer);
+        remoteMessage('This page is cut off now. Open it again from the network of this box.');
+    }
 }
 
 // ---------------------------------------------------------------------------

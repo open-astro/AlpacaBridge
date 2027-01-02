@@ -1141,6 +1141,10 @@ std::uint32_t refused_client_tx_id(const Request& request) {
 // open-astro#392: DNS rebinding. After a rebind the browser addresses this
 // server by the attacker's name, sends it as Host (and as Origin, so the
 // Origin==Host guard below passes), and treats the server as same-origin.
+bool is_own_dns_name(const Request& request, const std::string& own_name) {
+    return !own_name.empty() && normalize_host(request.get_header("Host")) == own_name;
+}
+
 // Refuse any Host that is not allowed, for every method and path. A missing or
 // empty Host is allowed: HTTP/1.0 clients omit it, a browser never does.
 // Logged at DEBUG only: a page under attack repeats the request.
@@ -1467,8 +1471,10 @@ Response Router::route(const Request& request, std::uint32_t server_transaction_
                 std::lock_guard<std::mutex> lock(allowed_hosts_mutex_);
                 allowed_hosts = allowed_hosts_;
             }
-            if (auto refused =
-                    reject_disallowed_host(request, server_transaction_id, *allowed_hosts, machine_hostname_)) {
+            auto refused = reject_disallowed_host(request, server_transaction_id, *allowed_hosts, machine_hostname_);
+            // The board's own name in Tailscale: nobody else can make that name point elsewhere. Asked for last,
+            // because Tailscale has to answer it.
+            if (refused && !(tailscale_ && is_own_dns_name(request, tailscale_->own_dns_name()))) {
                 return *refused;
             }
         }
@@ -1608,6 +1614,12 @@ bool match_suite_tail(const std::string& path, std::string& tail) {
     return match_tail(path, kSuiteRegex, tail);
 }
 
+// Remote access: /management/v1/tailscale/<status|on|off|unlink>.
+bool match_tailscale_tail(const std::string& path, std::string& tail) {
+    static const std::regex kTailscaleRegex(R"(^/management/(?:v1/)?tailscale/([a-z]+)/?$)");
+    return match_tail(path, kTailscaleRegex, tail);
+}
+
 // A table handler is one signature; these adapt the handlers that take less.
 template <Response (Router::*Handle)(const Request&, std::uint32_t)>
 Response call(Router& router, const Request& request, const RouteMatch& /*match*/, std::uint32_t server_tx_id) {
@@ -1702,6 +1714,12 @@ const std::vector<ManagementRoute>& Router::management_routes() {
         {"check", kWrite},
         {"install", kWrite},
     };
+    static const ManagementSubRoute kTailscaleSubs[] = {
+        {"status", kGet},
+        {"on", kWrite},
+        {"off", kWrite},
+        {"unlink", kWrite},
+    };
     // clang-format off
     static const std::vector<ManagementRoute> kRoutes = {
         // Root endpoint: server information (JSON API). Reads only.
@@ -1785,6 +1803,10 @@ const std::vector<ManagementRoute>& Router::management_routes() {
         {"/management/v1/suite/{sub}", "/management/suite/{sub}", &match_suite_tail, kGet | kWrite,
          G::BeforeVerbCheck, "suite install", W::MethodNotAllowed, "Unsupported HTTP method for suite endpoint",
          false, &call_with_match<&Router::handle_suite_install>, kSuiteSubs},
+        // Links the board to a Tailscale account, or cuts it off: who reaches this server changes.
+        {"/management/v1/tailscale/{sub}", "/management/tailscale/{sub}", &match_tailscale_tail, kGet | kWrite,
+         G::BeforeVerbCheck, "remote access", W::MethodNotAllowed, "Unsupported HTTP method for tailscale endpoint",
+         false, &call_with_match<&Router::handle_tailscale>, kTailscaleSubs},
     };
     // clang-format on
     return kRoutes;
@@ -2036,7 +2058,10 @@ Response Router::handle_description(const Request& request, std::uint32_t server
                 const std::string host = request.get_header("Host");
                 if (!host.empty()) {
                     const auto name = normalize_host(host);
-                    if (!name || name->empty() || !host_allowed(*name, resulting_hosts, machine_hostname_)) {
+                    const bool stays_in = name && !name->empty() &&
+                                          (host_allowed(*name, resulting_hosts, machine_hostname_) ||
+                                           (tailscale_ && is_own_dns_name(request, tailscale_->own_dns_name())));
+                    if (!stays_in) {
                         std::string shown = host.substr(0, 255);
                         std::replace_if(
                             shown.begin(), shown.end(), [](unsigned char c) { return c < 0x20 || c > 0x7e; }, '?');
@@ -4466,7 +4491,37 @@ std::optional<util::SuiteBlock> suite_rig_check() {
     return util::SuiteBlock{busy->activity == RigBusy::Activity::Tracking ? "tracking" : "busy", busy->text()};
 }
 
+// One program that installs packages at a time.
+constexpr const char* kTailscaleAtWork = "Remote access is being turned on; try again when it has finished";
+
 }  // namespace
+
+void Router::set_tailscale_manager(std::unique_ptr<util::TailscaleManager> manager) { tailscale_ = std::move(manager); }
+
+Response Router::handle_tailscale(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id) {
+    // Unauthenticated like handle_software_update() (decision 0007): whoever reaches this server may link the board,
+    // and take a link away. No field of the request is read, and the unit comes from a fixed table.
+    const ManagementCall call(request, server_tx_id);
+    if (!tailscale_) return call.error(util::ErrorCode::NOT_IMPLEMENTED, "Remote access not configured");
+
+    const std::string& sub = match.method_name;
+    try {
+        // The route table has refused every other verb of these four.
+        if (sub == "status") return call.ok(tailscale_->status(request.remote_address()));
+        const auto* action = std::find(util::kTailscaleActions.begin(), util::kTailscaleActions.end(), sub);
+        if (action == util::kTailscaleActions.end()) {
+            return call.error(util::ErrorCode::INVALID_VALUE, "Unknown tailscale endpoint: " + sub);
+        }
+        const bool update_running =
+            (suite_install_ && suite_install_->running()) || (software_update_ && software_update_->running());
+        return call.ok(tailscale_->perform(static_cast<util::TailscaleAction>(action - util::kTailscaleActions.begin()),
+                                           update_running, request.remote_address()));
+    } catch (const util::SoftwareUpdateError& e) {
+        return call.error(e.alpaca_error(), e.what());
+    } catch (const std::exception& e) {
+        return call.error(util::ErrorCode::DRIVER_ERROR, std::string("Remote access (internal): ") + e.what());
+    }
+}
 
 void Router::set_suite_install_manager(std::unique_ptr<util::SuiteInstallManager> manager) {
     suite_install_ = std::move(manager);
@@ -4484,7 +4539,12 @@ Response Router::handle_suite_install(const Request& request, const RouteMatch& 
         // The route table has refused every other verb of these three.
         if (sub == "status") return call.ok(suite_install_->status(suite_rig_check));
         if (sub == "check") return call.ok(suite_install_->check(suite_rig_check));
-        if (sub == "install") return call.ok(suite_install_->install(suite_rig_check));
+        if (sub == "install") {
+            if (tailscale_ && tailscale_->turning_on()) {
+                return call.error(util::ErrorCode::INVALID_OPERATION, kTailscaleAtWork);
+            }
+            return call.ok(suite_install_->install(suite_rig_check));
+        }
         return call.error(util::ErrorCode::INVALID_VALUE, "Unknown suite endpoint: " + sub);
     } catch (const util::SoftwareUpdateError& e) {
         return call.error(e.alpaca_error(), e.what());
@@ -4498,8 +4558,9 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
     // threat model, see handle_sync_time). What a caller can make happen is
     // bounded outside this process: the helper unit installs one fixed
     // package from the host's own signed apt sources, and the polkit rule
-    // lets the service user start four units and nothing else: the update
-    // unit, the two channel instances and the suite unit. The channel route takes no request
+    // lets the service user start seven units and nothing else: the update
+    // unit, the two channel instances, the suite unit and the three remote
+    // access instances. The channel route takes no request
     // text into a unit name (a two-entry table picks it). The check is
     // read-only.
     const ManagementCall call(request, server_tx_id);
@@ -4518,6 +4579,9 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
         // One root helper at a time: apt would keep the second waiting and then fail it.
         if ((sub == "install" || sub == "channel") && is_put && suite_install_ && suite_install_->running()) {
             return fail(util::ErrorCode::INVALID_OPERATION, "Ara is being installed; try again when it has finished");
+        }
+        if ((sub == "install" || sub == "channel") && is_put && tailscale_ && tailscale_->turning_on()) {
+            return fail(util::ErrorCode::INVALID_OPERATION, kTailscaleAtWork);
         }
         nlohmann::json value;
         if (sub == "status" && is_get) {

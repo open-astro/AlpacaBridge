@@ -157,18 +157,20 @@ the operation needs, never add a fourth without changing
   `debian/alpacabridge-software-update` + `debian/alpacabridge-update.polkit-rules`,
   `docs/software-update.md`; the suite install,
   `debian/alpacabridge-suite.service` + `debian/alpacabridge-suite-install` +
-  `debian/alpacabridge-suite-repair.service`, `docs/suite-install.md`). Use this for anything that must run as root and
+  `debian/alpacabridge-suite-repair.service`, `docs/suite-install.md`; remote access,
+  `debian/alpacabridge-tailscale@.service` + `debian/alpacabridge-tailscale`, `docs/remote-access.md`). Use this for anything that must run as root and
   has no D-Bus API (apt, dpkg, mount, mkfs). Rules that came out of building it:
   - **The daemon passes no arguments.** What runs is fixed in the unit's
     `ExecStart`; parameters travel through a file the daemon writes and the
-    helper reads if they ever must, never through the D-Bus call. The one
-    exception is the update channel switch (`alpacabridge-channel@.service`,
-    `debian/alpacabridge-set-update-channel`, issue #1103): its template
+    helper reads if they ever must, never through the D-Bus call. The
+    exceptions are the two template units, the update channel switch
+    (`alpacabridge-channel@.service`, `debian/alpacabridge-set-update-channel`,
+    issue #1103) and remote access (`alpacabridge-tailscale@.service`): the
     instance name is the argument, which is safe only because the polkit rule
-    names each allowed instance by exact string (`stable`, `beta`), the daemon
-    takes the unit from a two-entry table and never builds it from request
-    text, and the helper rejects any other argument before it touches apt. A
-    new template unit needs all three.
+    names each allowed instance by exact string (`stable`, `beta`; `on`, `off`,
+    `unlink`), the daemon takes the unit from a fixed table and never builds it
+    from request text, and the helper rejects any other argument before it does
+    anything. A new template unit needs all three.
   - **Pass only `alpacabridge.service` to `dh_installsystemd`**
     (`override_dh_installsystemd` in `debian/rules`). It otherwise generates
     enable/start/restart snippets for EVERY non-template unit in the package,

@@ -1,0 +1,3 @@
+### Added
+
+- **Remote access with Tailscale** (HTTP, web UI, packaging): **This box** has a new **Remote access** section that connects the board to your own Tailscale network, so you can reach it from anywhere without opening a port on your router. Turning it on installs Tailscale and shows a login link and a QR code. The page names the linked account and can turn remote access off or unlink the board. Everybody in that Tailscale network can then use the board, the mount included. The Ara app uses the same endpoints, `/management/v1/tailscale/status`, `on`, `off` and `unlink`. See `docs/remote-access.md`.

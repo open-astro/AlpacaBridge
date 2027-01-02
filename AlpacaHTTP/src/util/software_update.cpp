@@ -859,6 +859,10 @@ nlohmann::json SoftwareUpdateManager::install(const RigBusyCheck& rig_busy) {
     return status_locked(started, channel_switch, channel);
 }
 
+bool SoftwareUpdateManager::running() {
+    return backend_->installer_state().state == "running" || backend_->channel_switch_state().state == "running";
+}
+
 nlohmann::json SoftwareUpdateManager::set_channel(UpdateChannel channel) {
     if (overridden()) {
         throw SoftwareUpdateError(ErrorCode::INVALID_OPERATION,

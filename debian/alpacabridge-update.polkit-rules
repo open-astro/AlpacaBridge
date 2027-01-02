@@ -2,17 +2,20 @@
 // update unit for the web UI's "Install Update" button
 // (/management/v1/update/install), the two update channel units for its
 // Stable/Beta switch (/management/v1/update/channel; docs/software-update.md)
-// and the suite unit that installs and updates the Ara parts
-// (/management/v1/suite/install; docs/suite-install.md).
+// the suite unit that installs and updates the Ara parts
+// (/management/v1/suite/install; docs/suite-install.md) and the three remote
+// access units (/management/v1/tailscale/on, off and unlink;
+// docs/remote-access.md).
 // systemctl and the daemon's own sd-bus call both ask systemd over D-Bus, and
 // systemd asks polkit; this rule answers. The daemon's unit runs with
 // NoNewPrivileges=true, so sudo/setuid cannot be used for this.
 //
-// Scoped to exactly four units and one verb, each by string equality (no
+// Scoped to exactly seven units and one verb, each by string equality (no
 // prefix, regex or indexOf match, so alpacabridge-channel@evil.service and
 // every other instance stay refused): alpacabridge-update.service,
-// alpacabridge-channel@stable.service, alpacabridge-channel@beta.service and
-// alpacabridge-suite.service.
+// alpacabridge-channel@stable.service, alpacabridge-channel@beta.service,
+// alpacabridge-suite.service, alpacabridge-tailscale@on.service,
+// alpacabridge-tailscale@off.service and alpacabridge-tailscale@unlink.service.
 // Stop, restart, mask, edit and every other unit stay NOT_HANDLED, which falls
 // through to the default (admin authentication, i.e. denied for a service
 // user). Same shape as 50-alpacabridge-wifi.rules.
@@ -27,7 +30,10 @@ polkit.addRule(function(action, subject) {
     if (unit !== "alpacabridge-update.service" &&
         unit !== "alpacabridge-channel@stable.service" &&
         unit !== "alpacabridge-channel@beta.service" &&
-        unit !== "alpacabridge-suite.service") {
+        unit !== "alpacabridge-suite.service" &&
+        unit !== "alpacabridge-tailscale@on.service" &&
+        unit !== "alpacabridge-tailscale@off.service" &&
+        unit !== "alpacabridge-tailscale@unlink.service") {
         return polkit.Result.NOT_HANDLED;
     }
     if (action.lookup("verb") === "start") {
