@@ -490,6 +490,10 @@ void run_connect_and_device_numbers() {
             // Suite install (docs/suite-install.md): the same two.
             {"POST", "/management/v1/suite/check", "{}", "suite install"},
             {"POST", "/management/v1/suite/install", "{}", "suite install"},
+            // Remote access (docs/remote-access.md): who can reach this server.
+            {"POST", "/management/v1/tailscale/on", "{}", "remote access"},
+            {"POST", "/management/v1/tailscale/off", "{}", "remote access"},
+            {"POST", "/management/v1/tailscale/unlink", "{}", "remote access"},
             {"DELETE", "/management/v1/logfiles/alpaca.log", "", "log file"},
             // The collection form deletes EVERY log file. Guarding the
             // per-file DELETE and not this one would have been exactly the

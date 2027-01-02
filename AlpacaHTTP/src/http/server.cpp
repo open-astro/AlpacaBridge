@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -96,6 +97,16 @@ Server::Server(const Config& config, SystemCalls calls)
         std::make_unique<util::SystemSoftwareUpdateBackend>(util::kDefaultInstallerUnit, util::kUpdateLogPath,
                                                             util::kChannelDropInPath, util::kChannelLogPath),
         alpacacore::util::make_curl_http_client(std::string("AlpacaBridge/") + alpacahttp::kVersion)));
+    // Remote access (docs/remote-access.md): three helper units with one transcript, and Tailscale's socket.
+    util::TailscaleManager::Units tailscale_units;
+    for (std::size_t i = 0; i < tailscale_units.size(); ++i) {
+        tailscale_units.at(i) = std::make_unique<util::SystemSoftwareUpdateBackend>(
+            util::kTailscaleUnits.at(i), util::kTailscaleLogPath, util::kChannelDropInPath, util::kChannelLogPath);
+    }
+    router_.set_tailscale_manager(std::make_unique<util::TailscaleManager>(
+        util::TailscaleSettings{}, std::move(tailscale_units),
+        std::bind_front(&util::read_tailscale_socket, std::string(util::kTailscaleSocketPath),
+                        util::TailscaleManager::kSocketTimeout)));
 
     // The reactor's wake pipe lives as long as the Server. Non-blocking on
     // both ends: a wake is one byte, and a full pipe already means a wake is

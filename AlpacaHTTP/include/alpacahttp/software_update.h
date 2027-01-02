@@ -325,6 +325,9 @@ public:
     // Returns status() afterwards.
     nlohmann::json set_channel(UpdateChannel channel);
 
+    // The installer or a channel switch is at work, so another package install must wait.
+    bool running();
+
 private:
     // `installer` / `channel_switch` are the backend's answers and `channel`
     // its channel, read by the caller BEFORE taking mutex_ (an sd-bus round

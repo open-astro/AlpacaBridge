@@ -212,7 +212,10 @@ unit, `alpacabridge-suite.service`: for the Ara app, under `/management/v1/suite
 it installs the Ara packages that the board does not have and updates all three
 parts together. When an update fails or loses its power, the old versions and
 settings come back where possible. Besides the rig check above the daemon asks Ara Server on
-`127.0.0.1:5555` whether it is busy.
+`127.0.0.1:5555` whether it is busy. Remote access (`src/util/tailscale.cpp`,
+[remote-access.md](remote-access.md)) uses it with the three instances of
+`alpacabridge-tailscale@.service`, under `/management/v1/tailscale/`, and reads
+Tailscale's status in-process from its Unix socket.
 
 Every state-changing management request carries a CSRF guard (browser
 `Origin` header must match `Host`, else 403); the surface is otherwise

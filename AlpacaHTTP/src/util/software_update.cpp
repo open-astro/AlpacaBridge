@@ -408,7 +408,10 @@ void start_systemd_unit(const SoftwareUpdateSystemCalls& calls, const std::strin
 
 }  // namespace
 
-void SystemSoftwareUpdateBackend::start_installer() { start_systemd_unit(*calls_, unit_, "Update install"); }
+void SystemSoftwareUpdateBackend::start_installer() {
+    // The suite install and remote access start their units here too.
+    start_systemd_unit(*calls_, unit_, unit_ == kDefaultInstallerUnit ? "Update install" : "Start of the root helper");
+}
 
 void SystemSoftwareUpdateBackend::start_channel_switch(UpdateChannel channel) {
     start_systemd_unit(*calls_, channel_unit_name(channel), "Channel switch");
@@ -857,6 +860,10 @@ nlohmann::json SoftwareUpdateManager::install(const RigBusyCheck& rig_busy) {
     const InstallerState channel_switch = backend_->channel_switch_state();
     std::lock_guard<std::mutex> lock(mutex_);
     return status_locked(started, channel_switch, channel);
+}
+
+bool SoftwareUpdateManager::running() {
+    return backend_->installer_state().state == "running" || backend_->channel_switch_state().state == "running";
 }
 
 nlohmann::json SoftwareUpdateManager::set_channel(UpdateChannel channel) {

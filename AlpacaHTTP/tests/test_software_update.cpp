@@ -22,6 +22,7 @@
 #include <alpacahttp/software_update.h>
 #include <alpacahttp/software_update_calls.h>
 #include <alpacahttp/suite_install.h>
+#include <alpacahttp/tailscale.h>
 #include <alpacahttp/util/error_mapping.h>
 #include <alpacahttp/version.h>
 #include <sys/wait.h>
@@ -1363,7 +1364,7 @@ int main() {
     };
 
     {
-        // case: polkit rule names the four units by exact string and nothing else
+        // case: polkit rule names the seven units by exact string and nothing else
         const std::string rules = read_file(repo_root / "debian" / "alpacabridge-update.polkit-rules");
         EXPECT(!rules.empty());
         EXPECT(rules.find("unit !== \"alpacabridge-update.service\"") != std::string::npos);
@@ -1372,8 +1373,11 @@ int main() {
         }
         EXPECT(rules.find(std::string("unit !== \"") + alpacahttp::util::kSuiteInstallerUnit + "\"") !=
                std::string::npos);
+        for (const char* unit : alpacahttp::util::kTailscaleUnits) {
+            EXPECT(rules.find(std::string("unit !== \"") + unit + "\"") != std::string::npos);
+        }
         EXPECT(rules.find("action.lookup(\"verb\") === \"start\"") != std::string::npos);
-        // Exactly four unit names appear in the code (comments excluded).
+        // Exactly seven unit names appear in the code (comments excluded).
         std::string code;
         std::istringstream lines(rules);
         for (std::string line; std::getline(lines, line);) {
@@ -1388,7 +1392,7 @@ int main() {
             for (std::size_t pos = 0; (pos = code.find(needle, pos)) != std::string::npos; ++pos) ++n;
             return n;
         };
-        EXPECT(count("alpacabridge-") == 4);
+        EXPECT(count("alpacabridge-") == 7);
         // YES for the start verb only: one YES, one verb read, and the YES is the start branch's body.
         EXPECT(count("polkit.Result.YES") == 1);
         EXPECT(count("action.lookup(\"verb\")") == 1);
@@ -2011,6 +2015,10 @@ int main() {
         // Not installed: kDefaultInstallerUnit is not a unit this fake systemd knows.
         auto [what, code] = failure([&] { backend.start_installer(); });
         EXPECT(contains(what, "Update install failed: could not start alpacabridge-update.service: Unit "));
+        // The suite install and remote access start their units here too, and are no update.
+        alpacahttp::util::SystemSoftwareUpdateBackend other("other.service", "", "", "", fake.calls());
+        EXPECT(contains(failure([&] { other.start_installer(); }).first,
+                        "Start of the root helper failed: could not start other.service"));
         EXPECT(contains(what, deb_hint));
         EXPECT(!contains(what, polkit_hint));
         EXPECT(code == alpacahttp::util::ErrorCode::DRIVER_ERROR);

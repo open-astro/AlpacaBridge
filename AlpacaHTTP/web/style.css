@@ -67,6 +67,9 @@
     --sky: #1a2050;
     --halo-a: rgba(108, 140, 255, 0.34);
     --halo-b: rgba(56, 120, 255, 0.12);
+    /* A QR code: a camera reads dark squares on a light ground only. */
+    --code-light: #ffffff;
+    --code-dark: #000000;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     /* Issue #1764 item 3: the touch target and the type scale. Menu links,
        buttons, info buttons and toggles are at least --tap high (or have a --tap
@@ -131,6 +134,8 @@
     --sky: #000000;
     --halo-a: transparent;
     --halo-b: transparent;
+    --code-light: #f3170b;
+    --code-dark: #000000;
 }
 
 * {
@@ -2720,6 +2725,44 @@ input[type="checkbox"] {
     display: flex;
     flex-wrap: wrap;
     gap: 10px;
+}
+
+/* ---- Remote access ---- */
+.remote-login {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 20px;
+    margin-top: 16px;
+}
+
+.remote-code {
+    flex: none;
+    width: 190px;
+    height: 190px;
+    border-radius: 8px;
+    background: var(--code-light);
+    fill: var(--code-dark);
+    shape-rendering: crispEdges;
+}
+
+.remote-details {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 6px 16px;
+    margin-top: 12px;
+}
+
+.remote-details dt {
+    color: var(--dim);
+}
+
+.remote-details dd {
+    overflow-wrap: anywhere;
+}
+
+.remote-buttons {
+    margin-top: 16px;
 }
 
 /* ---- WiFi and hotspot ---- */

@@ -70,13 +70,15 @@ cannot run `apt` and cannot use `sudo`. The feature is split along that line:
   verb falls through to the default (admin authentication), which a service
   user cannot satisfy. This is the same shape as the WiFi feature's
   NetworkManager rule and requires the `polkitd` package. The same rule also
-  answers `YES` for the `start` verb on exactly three more units (string
+  answers `YES` for the `start` verb on exactly six more units (string
   equality, no prefix or pattern match):
   `alpacabridge-channel@stable.service` and `alpacabridge-channel@beta.service`,
-  described under [Update channel](#update-channel), and
+  described under [Update channel](#update-channel),
   `alpacabridge-suite.service`, which installs and updates the Ara parts
-  ([suite-install.md](suite-install.md)). An update and a channel switch are
-  refused while that one runs.
+  ([suite-install.md](suite-install.md)), and the three instances of
+  `alpacabridge-tailscale@.service` ([remote-access.md](remote-access.md)). An
+  update and a channel switch are refused while the suite unit or
+  `alpacabridge-tailscale@on.service` runs.
 
 The helper unit is outside `alpacabridge.service`'s control group, so it
 survives the restart that the new package's `postinst` performs part-way

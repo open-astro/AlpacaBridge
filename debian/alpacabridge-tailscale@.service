@@ -1,0 +1,29 @@
+[Unit]
+Description=AlpacaBridge remote access with Tailscale (%i)
+Documentation=https://github.com/open-astro/AlpacaBridge
+# Root-side half of the web UI's Remote access section (docs/remote-access.md).
+# The daemon runs as the alpacabridge user with NoNewPrivileges=true and can
+# neither install a package nor command tailscaled, so it asks systemd over
+# D-Bus to start exactly one of three instances: on, off or unlink. The polkit
+# rule in 50-alpacabridge-update.rules names them by exact string. The instance
+# name is the helper's only argument; the helper refuses any other value.
+#
+# No [Install] section on purpose: started on demand only, and debian/rules
+# keeps dh_installsystemd from generating enable/start/restart snippets for it.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/alpacabridge/tailscale %i
+# Root-owned, never the daemon's own directory. Keep in step with
+# kTailscaleLogPath in AlpacaHTTP/include/alpacahttp/tailscale.h; test_tailscale checks it.
+LogsDirectory=alpacabridge-tailscale
+LogsDirectoryMode=0755
+PrivateTmp=true
+# A stop reaches the helper alone: a running dpkg may finish, for up to
+# TimeoutStopSec. Killed in the middle, it would stop every later installation.
+TimeoutStartSec=20min
+KillMode=mixed
+TimeoutStopSec=5min
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alpacabridge-tailscale

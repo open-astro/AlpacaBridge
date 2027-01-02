@@ -1,0 +1,371 @@
+#!/bin/bash
+# AlpacaBridge remote access helper (docs/remote-access.md).
+#
+# Runs as root under alpacabridge-tailscale@<on|off|unlink>.service, which the
+# daemon starts over D-Bus for POST /management/v1/tailscale/<on|off|unlink>.
+# The instance name is the only argument and anything but these three is
+# refused:
+#   on      installs Tailscale when the host has none, then connects. On a host
+#           that is not linked it ends as soon as Tailscale has a login link.
+#   off     disconnects and keeps the link to the account.
+#   unlink  logs the host out of the account.
+#
+# A login link is a key to this board: whoever opens it links the board to
+# their own account. So it is never written here. The daemon reads it from
+# Tailscale's own socket. Neither `tailscale down` nor `tailscale logout` makes
+# a link that was not used yet useless (1.94.2 and 1.106.6); a restart of
+# tailscaled does, and that is what off and unlink do then.
+#
+# The transcript goes to the unit's own LogsDirectory= (root:root 0755), never
+# to a directory the alpacabridge user owns (see alpacabridge-software-update).
+# The daemon parses these kinds of line (AlpacaHTTP/src/util/tailscale.cpp;
+# test_tailscale checks that both sides name the same steps and codes):
+#   === AlpacaBridge Tailscale <on|off|unlink> started <time>
+#   === STEP: <install|connect> <time>
+#   === RESULT: success <time>
+#   === RESULT: failure <time> code=<code> <text>
+
+set -u
+
+case "${1:-}" in
+    on | off | unlink) ACTION="$1" ;;
+    *)
+        echo "usage: $0 on|off|unlink" >&2
+        exit 2
+        ;;
+esac
+
+LOG=/var/log/alpacabridge-tailscale/tailscale.log
+SHIPPED_KEY=/usr/share/alpacabridge/tailscale-archive-keyring.asc
+KEYRING=/usr/share/keyrings/tailscale-archive-keyring.gpg
+MAIN_SOURCES=/etc/apt/sources.list
+SOURCES=/etc/apt/sources.list.d
+SOURCE="$SOURCES/tailscale.list"
+OS_RELEASE=/etc/os-release
+TUN=/dev/net/tun
+PACKAGE_HOST=pkgs.tailscale.com
+DEBIAN_HOST=deb.debian.org
+LOGIN_HOST=controlplane.tailscale.com
+DPKG_UPDATES=/var/lib/dpkg/updates
+DPKG_LOCK=/var/lib/dpkg/lock-frontend
+LOCKS=/proc/locks
+SPARE_KB=204800
+SOCKET_WAIT=30
+LOGIN_WAIT=45
+LOCK_TRIES=12
+APT_OPTS=(-y -q -o DPkg::Lock::Timeout=0 -o Dpkg::Options::=--force-confold -o Dpkg::Use-Pty=0
+    -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+
+: >"$LOG"
+chmod 0644 "$LOG"
+exec >>"$LOG" 2>&1 </dev/null
+
+stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+step() { echo "=== STEP: $1 $(stamp)"; }
+succeed() {
+    echo "=== RESULT: success $(stamp)"
+    exit 0
+}
+fail() {
+    echo "=== RESULT: failure $(stamp) code=$1 $2"
+    exit 1
+}
+
+# With KillMode=mixed only this shell gets the signal, and bash handles it when the
+# command that runs has ended: dpkg is not stopped in the middle.
+trap 'fail interrupted "The change was stopped before it finished."' TERM INT HUP
+
+echo "=== AlpacaBridge Tailscale $ACTION started $(stamp)"
+
+# ---- what Tailscale says ----
+
+STATUS=""
+# Reads it into STATUS; 1 when tailscaled does not answer.
+read_status() { STATUS="$(timeout 10 tailscale status --json --peers=false 2>/dev/null)" && [ -n "$STATUS" ]; }
+# The top-level fields are indented by two spaces, and no other field has these names.
+in_state() { grep -qE "^[[:space:]]*\"BackendState\": \"($1)\"" <<<"$STATUS"; }
+linked() { grep -qE '^[[:space:]]*"HaveNodeKey": true' <<<"$STATUS"; }
+# It keeps the key of an account but does not use it: a logout that did not reach the server.
+logged_out() { timeout 10 tailscale debug prefs 2>/dev/null | grep -qE '^[[:space:]]*"LoggedOut": true'; }
+has_link() { grep -qE '^[[:space:]]*"AuthURL": "[^"]' <<<"$STATUS"; }
+
+# wait_for <command...>: until it is true for what Tailscale says; 1 after SOCKET_WAIT seconds.
+wait_for() {
+    local second
+    for ((second = 0; second < SOCKET_WAIT; second++)); do
+        read_status && "$@" && return 0
+        sleep 1
+    done
+    return 1
+}
+
+restart_tailscaled() { systemctl restart tailscaled.service && wait_for true; }
+
+# ---- why something did not work ----
+
+# connects <host> <port>: something accepts a connection there.
+connects() {
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$2" 2>/dev/null
+}
+
+# fail_network <host>: ends the run with the reason why <host> was no use. The
+# server's time is read over plain HTTP, which works with a wrong clock here.
+fail_network() {
+    local host="$1" date server whose="Tailscale's server"
+    [ "$host" != "$DEBIAN_HOST" ] || whose="Debian's package server"
+    if ! timeout 20 getent ahosts "$host" >/dev/null; then
+        fail no_internet "This computer has no internet connection."
+    fi
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    date="$(timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/80" &&
+        printf "HEAD / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" "$1" >&3 && cat <&3' _ "$host" 2>/dev/null |
+        tr -d '\r' | sed -n 's/^[Dd]ate: *//p' | head -n 1)"
+    if [ -n "$date" ] && server="$(date -d "$date" +%s)"; then
+        server=$((server - $(date +%s)))
+        if [ "${server#-}" -gt 3600 ]; then
+            fail clock_wrong "The clock of this computer is wrong. Set the time, then try again."
+        fi
+    elif ! connects "$host" 443 && ! connects "$DEBIAN_HOST" 80; then
+        fail no_internet "This computer has no internet connection."
+    fi
+    fail server_unreachable "$whose does not answer as it should. Try again later."
+}
+
+# ---- installation ----
+
+# store <file>: what it reads, world-readable, in place of <file> in one step.
+store() {
+    local new
+    new="$(mktemp "$1.XXXXXX")" || return 1
+    cat >"$new" && [ -s "$new" ] && chmod 0644 "$new" && mv -f "$new" "$1" && return 0
+    rm -f "$new"
+    return 1
+}
+
+# apt_get <arguments...>: while another apt works (the daily timer), it waits
+# and tries again, two minutes in all: apt's own wait does not cover the lock of the lists.
+OUTPUT=""
+apt_get() {
+    local try rc
+    for ((try = 1; try <= LOCK_TRIES; try++)); do
+        OUTPUT="$(apt-get "${APT_OPTS[@]}" "$@" 2>&1)"
+        rc=$?
+        printf '%s\n' "$OUTPUT"
+        [ "$rc" != 0 ] || return 0
+        case "$OUTPUT" in
+            *"No space left on device"* | *"enough free space"*)
+                fail not_enough_space "The disk of this computer is full."
+                ;;
+            *"Could not get lock"* | *"Unable to lock"* | *"Unable to acquire"*) ;;
+            *) return 1 ;;
+        esac
+        echo "=== another package tool is working, waiting ($try)"
+        sleep 10
+    done
+    fail other_update_running "Another installation is running on this computer. Try again when it has finished."
+}
+
+# The apt files in use that name Tailscale's server. Two that name different keys
+# for it would stop every apt run, so one that is there is never doubled.
+tailscale_sources() {
+    local file
+    for file in "$MAIN_SOURCES" "$SOURCES"/*.list "$SOURCES"/*.sources; do
+        if grep -qsE "^[^#]*://$PACKAGE_HOST/" "$file" &&
+            ! grep -qsiE '^Enabled:[[:space:]]*(no|false|without|off|disable)' "$file"; then
+            echo "$file"
+        fi
+    done
+}
+
+add_source() {
+    local codename
+    # A source that somebody made by hand stays as it is.
+    [ -z "$(tailscale_sources)" ] || return 0
+    codename="$(sed -n 's/^VERSION_CODENAME=//p' "$OS_RELEASE" | tr -d '"')"
+    case "$codename" in
+        bookworm | trixie) ;;
+        *) fail not_supported "Tailscale cannot be installed on this system from here." ;;
+    esac
+    if [ ! -e "$KEYRING" ]; then
+        # The armour around the key: its first and last line, its headers and its checksum.
+        sed -e '1,/^$/d' -e '/^[-=]/d' "$SHIPPED_KEY" | base64 -d | store "$KEYRING" ||
+            fail internal "The key of Tailscale's packages could not be stored."
+    fi
+    echo "deb [signed-by=$KEYRING] https://$PACKAGE_HOST/stable/debian $codename main" | store "$SOURCE" ||
+        fail internal "Tailscale's package source could not be stored."
+}
+
+# Those sources, refreshed strictly, whatever another source does.
+refresh_tailscale() {
+    local file
+    while read -r file; do
+        apt_get update --error-on=any -o Dir::Etc::sourcelist="$file" -o Dir::Etc::sourceparts=/dev/null \
+            -o APT::Get::List-Cleanup=0 || return 1
+    done < <(tailscale_sources)
+}
+
+# Its program is there before dpkg has set the package up.
+has_tailscale() {
+    command -v tailscale >/dev/null || return 1
+    case "$(dpkg-query -W -f='${db:Status-Status}' tailscale 2>/dev/null)" in
+        half-* | unpacked | triggers-*) return 1 ;;
+    esac
+}
+
+# apt and dpkg hold this lock from before the first package until after the last.
+dpkg_works() {
+    local inode
+    inode="$(stat -c %i "$DPKG_LOCK" 2>/dev/null)" && grep -q ":$inode " "$LOCKS"
+}
+
+# A power cut in the middle of an installation stops every later one until dpkg
+# has finished it. It may restart services, so AlpacaBridge and Ara are left to
+# the suite install, which asks first whether the rig is busy. An installation
+# that is still running looks the same, and is waited for as in apt_get.
+finish_packages() {
+    local try unfinished
+    for ((try = 1; try <= LOCK_TRIES; try++)); do
+        if ! dpkg_works; then
+            unfinished="$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' |
+                awk '$1 ~ /^(unpacked|half-configured|triggers-)/ {print $2}')"
+            [ -n "$unfinished$(find "$DPKG_UPDATES" -name '[0-9]*')" ] || return 0
+            # One that began while this was read has the lock now.
+            if ! dpkg_works; then
+                if grep -qE '^(alpacabridge|openastroara-server|openastro-guider)$' <<<"$unfinished"; then
+                    fail apt_failed "An update of Ara was cut off. Install it again first, then turn on remote access."
+                fi
+                echo "=== an earlier installation was cut off, finishing it"
+                OUTPUT="$(dpkg --force-confold --configure -a 2>&1)" && return 0
+                printf '%s\n' "$OUTPUT"
+                [[ "$OUTPUT" == *' was locked by '* ]] ||
+                    fail apt_failed "An earlier installation was cut off and cannot be finished."
+            fi
+        fi
+        echo "=== another package tool is working, waiting ($try)"
+        sleep 10
+    done
+    fail other_update_running "Another installation is running on this computer. Try again when it has finished."
+}
+
+install_tailscale() {
+    local free
+    free="$(df --output=avail -k /usr /var | tail -n +2 | sort -n | head -n 1)"
+    if [ "$free" -lt "$SPARE_KB" ]; then
+        fail not_enough_space "Tailscale needs $((SPARE_KB / 1024)) MB of free disk space and $((free / 1024)) MB is free."
+    fi
+    finish_packages
+    add_source
+    refresh_tailscale || fail_network "$PACKAGE_HOST"
+    # A new image has no list of Debian's own packages, which Tailscale needs one of.
+    if ! apt_get install --simulate tailscale; then
+        apt_get update || true
+        apt_get install --simulate tailscale || fail apt_failed "The system refused to install Tailscale."
+    fi
+    ! grep -q '^Remv ' <<<"$OUTPUT" || fail apt_failed "Installing Tailscale would remove other software."
+    apt_get install tailscale && return 0
+    # An old list names packages that the mirror no longer has.
+    case "$OUTPUT" in
+        *"Failed to fetch"*)
+            apt_get update || true
+            apt_get install tailscale && return 0
+            ;;
+    esac
+    case "$OUTPUT" in
+        *"Failed to fetch "*"$PACKAGE_HOST"*) fail_network "$PACKAGE_HOST" ;;
+        *"Failed to fetch"*) fail_network "$DEBIAN_HOST" ;;
+    esac
+    fail apt_failed "The system could not install Tailscale."
+}
+
+# ---- the three actions ----
+
+# Whoever uses a login link decides who gets a shell through Tailscale SSH, which
+# is more than this board's own network gives. So there is no link while it is on.
+no_ssh() { tailscale set --ssh=false --accept-risk=all; }
+
+turn_on() {
+    local second pid output options=()
+    if [ ! -c "$TUN" ] && ! modprobe tun; then
+        fail not_supported "The system of this board cannot run Tailscale."
+    fi
+    if ! has_tailscale; then
+        step install
+        install_tailscale
+    fi
+    step connect
+    if ! systemctl enable --now tailscaled.service || ! wait_for true; then
+        fail start_failed "Tailscale is installed but does not start."
+    fi
+    if ! linked || logged_out; then
+        # This board's name service and routes stay as they are, and nobody gets
+        # a shell on it. They must go with `up`, which resets what `set` did.
+        options=(--reset --accept-dns=false --accept-routes=false --ssh=false)
+    elif in_state NeedsLogin; then
+        # The login has expired. `up` refuses a linked board unless it is told every
+        # setting that somebody made, except a bare one on a board that is off. A
+        # board that started with the expired login is off only after one more start.
+        if ! no_ssh || ! tailscale down --accept-risk=all || ! restart_tailscaled || ! wait_for in_state Stopped; then
+            fail start_failed "Tailscale does not react. Restart this computer, then try again."
+        fi
+    fi
+    # It prints the login link, and waits until somebody has used it.
+    output="$(mktemp)"
+    tailscale up "${options[@]}" >"$output" 2>&1 &
+    pid=$!
+    for ((second = 0; second < LOGIN_WAIT; second++)); do
+        sleep 1
+        read_status || continue
+        if in_state 'Running|NeedsMachineAuth' || { in_state NeedsLogin && has_link; }; then
+            kill "$pid" 2>/dev/null
+            in_state Running || no_ssh || fail internal "Tailscale refused a setting."
+            succeed
+        fi
+        kill -0 "$pid" 2>/dev/null || wait "$pid" || break
+    done
+    if ! kill "$pid" 2>/dev/null && ! wait "$pid"; then
+        sed -E 's#https?://[^[:space:]]+#(link)#g' "$output"
+        fail start_failed "Tailscale refused to connect. The log of remote access says why."
+    fi
+    # It is linked and connects by itself once there is a network.
+    if linked && in_state 'Starting|NoState'; then succeed; fi
+    linked || tailscale down --accept-risk=all
+    fail_network "$LOGIN_HOST"
+}
+
+# For off and unlink. Without an answer nobody knows whether this board is
+# connected, and it may be again after the next start: that is no success.
+reach_tailscale() {
+    command -v tailscale >/dev/null || succeed
+    # The answer to the request may travel through Tailscale.
+    sleep 2
+    read_status || restart_tailscaled ||
+        fail start_failed "Tailscale does not answer, so nothing was changed. Restart this computer, then try again."
+}
+
+turn_off() {
+    reach_tailscale
+    tailscale down --accept-risk=all || fail internal "Tailscale could not be turned off."
+    if has_link; then
+        restart_tailscaled || fail start_failed "Tailscale does not start again."
+    fi
+    succeed
+}
+
+unlink() {
+    reach_tailscale
+    ! linked || timeout 30 tailscale logout
+    tailscale down --accept-risk=all
+    restart_tailscaled || fail start_failed "Tailscale does not start again."
+    # The server did not hear of it, so the key is still good.
+    ! linked || fail_network "$LOGIN_HOST"
+    succeed
+}
+
+case "$ACTION" in
+    on) turn_on ;;
+    off) turn_off ;;
+    unlink) unlink ;;
+esac

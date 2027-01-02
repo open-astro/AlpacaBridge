@@ -399,6 +399,7 @@ set(ALPACAHTTP_SOURCES
     src/util/wifi_manager.cpp
     src/util/software_update.cpp
     src/util/suite_install.cpp
+    src/util/tailscale.cpp
     src/util/url_password.cpp
     src/discovery/discovery.cpp
 )
@@ -921,6 +922,15 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_compile_definitions(test_suite_install PRIVATE
         ALPACAHTTP_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
     add_test(NAME test_suite_install COMMAND test_suite_install)
+
+    # Remote access: Tailscale's status, the helper's transcript, the
+    # manager's policy over scripted units, the socket, and the shipped helper,
+    # unit and polkit rule (docs/remote-access.md).
+    add_executable(test_tailscale tests/test_tailscale.cpp)
+    target_link_libraries(test_tailscale alpacahttp)
+    target_compile_definitions(test_tailscale PRIVATE
+        ALPACAHTTP_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+    add_test(NAME test_tailscale COMMAND test_tailscale)
 
     # Issue #1015: the server binary's command line. --help and --version must
     # print and exit before anything starts (TIMEOUT: a regression that starts
