@@ -47,6 +47,8 @@ PACKAGE_HOST=pkgs.tailscale.com
 DEBIAN_HOST=deb.debian.org
 LOGIN_HOST=controlplane.tailscale.com
 DPKG_UPDATES=/var/lib/dpkg/updates
+DPKG_LOCK=/var/lib/dpkg/lock-frontend
+LOCKS=/proc/locks
 SPARE_KB=204800
 SOCKET_WAIT=30
 LOGIN_WAIT=45
@@ -85,6 +87,8 @@ read_status() { STATUS="$(timeout 10 tailscale status --json --peers=false 2>/de
 # The top-level fields are indented by two spaces, and no other field has these names.
 in_state() { grep -qE "^[[:space:]]*\"BackendState\": \"($1)\"" <<<"$STATUS"; }
 linked() { grep -qE '^[[:space:]]*"HaveNodeKey": true' <<<"$STATUS"; }
+# It keeps the key of an account but does not use it: a logout that did not reach the server.
+logged_out() { timeout 10 tailscale debug prefs 2>/dev/null | grep -qE '^[[:space:]]*"LoggedOut": true'; }
 has_link() { grep -qE '^[[:space:]]*"AuthURL": "[^"]' <<<"$STATUS"; }
 
 # wait_for <command...>: until it is true for what Tailscale says; 1 after SOCKET_WAIT seconds.
@@ -211,19 +215,39 @@ has_tailscale() {
     esac
 }
 
+# apt and dpkg hold this lock from before the first package until after the last.
+dpkg_works() {
+    local inode
+    inode="$(stat -c %i "$DPKG_LOCK" 2>/dev/null)" && grep -q ":$inode " "$LOCKS"
+}
+
 # A power cut in the middle of an installation stops every later one until dpkg
 # has finished it. It may restart services, so AlpacaBridge and Ara are left to
-# the suite install, which asks first whether the rig is busy.
+# the suite install, which asks first whether the rig is busy. An installation
+# that is still running looks the same, and is waited for as in apt_get.
 finish_packages() {
-    local unfinished
-    unfinished="$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' |
-        awk '$1 ~ /^(unpacked|half-configured|triggers-)/ {print $2}')"
-    [ -n "$unfinished$(find "$DPKG_UPDATES" -name '[0-9]*')" ] || return 0
-    if grep -qE '^(alpacabridge|openastroara-server|openastro-guider)$' <<<"$unfinished"; then
-        fail apt_failed "An update of Ara was cut off. Install it again first, then turn on remote access."
-    fi
-    echo "=== an earlier installation was cut off, finishing it"
-    dpkg --force-confold --configure -a || fail apt_failed "An earlier installation was cut off and cannot be finished."
+    local try unfinished
+    for ((try = 1; try <= LOCK_TRIES; try++)); do
+        if ! dpkg_works; then
+            unfinished="$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' |
+                awk '$1 ~ /^(unpacked|half-configured|triggers-)/ {print $2}')"
+            [ -n "$unfinished$(find "$DPKG_UPDATES" -name '[0-9]*')" ] || return 0
+            # One that began while this was read has the lock now.
+            if ! dpkg_works; then
+                if grep -qE '^(alpacabridge|openastroara-server|openastro-guider)$' <<<"$unfinished"; then
+                    fail apt_failed "An update of Ara was cut off. Install it again first, then turn on remote access."
+                fi
+                echo "=== an earlier installation was cut off, finishing it"
+                OUTPUT="$(dpkg --force-confold --configure -a 2>&1)" && return 0
+                printf '%s\n' "$OUTPUT"
+                [[ "$OUTPUT" == *' was locked by '* ]] ||
+                    fail apt_failed "An earlier installation was cut off and cannot be finished."
+            fi
+        fi
+        echo "=== another package tool is working, waiting ($try)"
+        sleep 10
+    done
+    fail other_update_running "Another installation is running on this computer. Try again when it has finished."
 }
 
 install_tailscale() {
@@ -275,14 +299,15 @@ turn_on() {
     if ! systemctl enable --now tailscaled.service || ! wait_for true; then
         fail start_failed "Tailscale is installed but does not start."
     fi
-    if ! linked; then
+    if ! linked || logged_out; then
         # This board's name service and routes stay as they are, and nobody gets
         # a shell on it. They must go with `up`, which resets what `set` did.
         options=(--reset --accept-dns=false --accept-routes=false --ssh=false)
     elif in_state NeedsLogin; then
         # The login has expired. `up` refuses a linked board unless it is told every
-        # setting that somebody made, except a bare one on a board that is off.
-        if ! no_ssh || ! tailscale down --accept-risk=all || ! wait_for in_state Stopped; then
+        # setting that somebody made, except a bare one on a board that is off. A
+        # board that started with the expired login is off only after one more start.
+        if ! no_ssh || ! tailscale down --accept-risk=all || ! restart_tailscaled || ! wait_for in_state Stopped; then
             fail start_failed "Tailscale does not react. Restart this computer, then try again."
         fi
     fi
@@ -305,7 +330,7 @@ turn_on() {
         fail start_failed "Tailscale refused to connect. The log of remote access says why."
     fi
     # It is linked and connects by itself once there is a network.
-    if linked && in_state Starting; then succeed; fi
+    if linked && in_state 'Starting|NoState'; then succeed; fi
     linked || tailscale down --accept-risk=all
     fail_network "$LOGIN_HOST"
 }
@@ -331,13 +356,11 @@ turn_off() {
 
 unlink() {
     reach_tailscale
-    if linked; then
-        timeout 30 tailscale logout
-        read_status
-        ! linked || fail_network "$LOGIN_HOST"
-    fi
+    ! linked || timeout 30 tailscale logout
     tailscale down --accept-risk=all
     restart_tailscaled || fail start_failed "Tailscale does not start again."
+    # The server did not hear of it, so the key is still good.
+    ! linked || fail_network "$LOGIN_HOST"
     succeed
 }
 

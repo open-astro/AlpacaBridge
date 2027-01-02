@@ -109,5 +109,20 @@
     "KeyExpiresAt": null,
     "KeyNeverExpires": false,
     "ViaTailscale": false
+  },
+  "needs_login_hidden": {
+    "ContractVersion": 1,
+    "State": "needs_login",
+    "Action": null,
+    "ErrorCode": null,
+    "ErrorText": null,
+    "Linked": false,
+    "LoginUrl": null,
+    "Account": null,
+    "DnsName": null,
+    "Addresses": [],
+    "KeyExpiresAt": null,
+    "KeyNeverExpires": false,
+    "ViaTailscale": false
   }
 }

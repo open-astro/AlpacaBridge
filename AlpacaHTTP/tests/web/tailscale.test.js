@@ -38,6 +38,9 @@ test('each state of remote access offers only what works in it', () => {
     assert.strictEqual(buttons({ State: 'expired', Linked: true }), 'on unlink');
     assert.strictEqual(buttons({ State: 'unavailable' }), '');
     assert.strictEqual(buttons(samples.not_answering), 'on off unlink');
+    assert.strictEqual(buttons(samples.needs_login_hidden), 'on off');
+    assert.strictEqual(buttons({ ...samples.off_linked, State: 'connecting' }), 'off unlink');
+    assert.strictEqual(buttons({ State: 'connecting' }), 'off');
     // While a unit works, another press would be refused.
     assert.strictEqual(buttons({ ...samples.connected, Action: 'off' }), '');
 });
@@ -55,6 +58,7 @@ test('the login link is shown only while somebody has to log in, with the warnin
         assert.strictEqual(remoteAccessView(status).login, name === 'needs_login', name);
     }
     assert.match(remoteAccessView(samples.needs_login).hint, /Do not share it/);
+    assert.match(remoteAccessView(samples.needs_login_hidden).line, /the link is not shown/);
 });
 
 test('a failure is told in its own words and a state from the future is not guessed', () => {
@@ -80,7 +84,7 @@ test('the page asks before it links, unlinks or cuts itself off', () => {
 });
 
 test('only a state that changes by itself is read again and again', () => {
-    for (const name of ['installing', 'needs_login']) assert.ok(remoteAccessMoves(samples[name]), name);
+    for (const name of ['installing', 'needs_login', 'not_answering']) assert.ok(remoteAccessMoves(samples[name]), name);
     for (const name of ['not_installed', 'connected', 'off_linked', 'failed_install']) {
         assert.ok(!remoteAccessMoves(samples[name]), name);
     }

@@ -19,6 +19,8 @@ RECORD = 'echo "$(basename "$0") $*" >>"$BOX/calls"\n'
 # As the real one behaves (1.94.2 and 1.106.6, seen with a Headscale server). `up` refuses a board that was set up
 # before unless it names every setting, or is bare on a board that is off, or resets them. It makes a link, or connects,
 # and waits. Neither `down` nor `logout` takes an unused link away. $BOX/prefs: the settings, one option a line.
+# A board that started with an expired login ($BOX/cold) says "NeedsLogin" after `down` too, until it starts again. A
+# `logout` that does not reach the server (no $BOX/after_logout) keeps the key and remembers only that it is logged out.
 TAILSCALE = (
     "#!/bin/bash\n"
     + RECORD
@@ -37,10 +39,16 @@ case "$1" in
                 exit 1
             done <"$BOX/prefs"
         fi
+        rm -f "$BOX/down" "$BOX/logged_out"
         [ ! -e "$BOX/after_up" ] || cp "$BOX/after_up" "$BOX/node"
         exec sleep 30 ;;
-    down) if grep -q HaveNodeKey "$BOX/node"; then state Stopped; fi ;;
-    logout) [ ! -e "$BOX/after_logout" ] || cp "$BOX/after_logout" "$BOX/node" ;;
+    down)
+        : >"$BOX/down"
+        if grep -q HaveNodeKey "$BOX/node" && [ ! -e "$BOX/cold" ]; then state Stopped; fi ;;
+    logout)
+        if [ -e "$BOX/after_logout" ]; then cp "$BOX/after_logout" "$BOX/node"; exit 0; fi
+        : >"$BOX/logged_out"; state Stopped; exit 1 ;;
+    debug) if [ -e "$BOX/logged_out" ]; then echo '	"LoggedOut": true,'; else echo '	"LoggedOut": false,'; fi ;;
 esac
 """
 )
@@ -50,7 +58,10 @@ SYSTEMCTL = (
     + """
 [ "$1" = restart ] || exit 0
 [ ! -e "$BOX/wakes" ] || rm -f "$BOX/dead"
-grep -q HaveNodeKey "$BOX/node" || cp "$BOX/fresh" "$BOX/node"
+if ! grep -q HaveNodeKey "$BOX/node"; then cp "$BOX/fresh" "$BOX/node"
+elif [ -e "$BOX/logged_out" ]; then sed -i 's/"Stopped"/"NeedsLogin"/' "$BOX/node"
+elif [ -e "$BOX/down" ]; then rm -f "$BOX/cold"; sed -i 's/"NeedsLogin"/"Stopped"/' "$BOX/node"
+fi
 """
 )
 APT = (
@@ -87,6 +98,8 @@ class TailscaleHelper(unittest.TestCase):
         self.write("calls", "")
         self.write("prefs", "")
         self.write("packages", "installed bash\n")
+        self.write("lock", "")
+        self.write("locks", "1: POSIX  ADVISORY  WRITE 1 00:5a:1 0 EOF\n")
         self.write("node", node("NeedsLogin"))
         self.write("fresh", node("NeedsLogin"))
         self.command("tailscale", TAILSCALE)
@@ -101,8 +114,14 @@ class TailscaleHelper(unittest.TestCase):
         self.command("bin/df", '#!/bin/sh\necho Avail; cat "$BOX/free"\n')
         self.command("bin/getent", '#!/bin/sh\n[ ! -e "$BOX/offline" ]\n')
         self.write("free", "9000000\n")
-        # Only the waits for somebody else; `up` waits by itself.
-        self.command("bin/sleep", '#!/bin/sh\n[ "$1" = 30 ] && exec /bin/sleep 5\nexec /bin/sleep 0.02\n')
+        # Only the waits for somebody else; `up` waits by itself. With $BOX/ends, the other installation ends meanwhile.
+        self.command(
+            "bin/sleep",
+            '#!/bin/sh\n[ "$1" = 30 ] && exec /bin/sleep 5\n'
+            'if [ "$1" = 10 ] && [ -e "$BOX/ends" ]; then\n'
+            '    : >"$BOX/locks"; echo "installed bash" >"$BOX/packages"; rm -f "$BOX"/updates/*\nfi\n'
+            "exec /bin/sleep 0.02\n",
+        )
 
     def write(self, name, text):
         (self.box / name).write_text(text)
@@ -120,6 +139,8 @@ class TailscaleHelper(unittest.TestCase):
         for name, value in (
             ("LOG", self.box / "log/tailscale.log"),
             ("DPKG_UPDATES", self.box / "updates"),
+            ("DPKG_LOCK", self.box / "lock"),
+            ("LOCKS", self.box / "locks"),
             ("MAIN_SOURCES", self.box / "sources.list"),
             ("SHIPPED_KEY", ROOT / "debian/tailscale-archive-keyring.asc"),
             ("KEYRING", self.box / "keyrings/tailscale.gpg"),
@@ -136,7 +157,7 @@ class TailscaleHelper(unittest.TestCase):
         if not tools.exists():
             tools.mkdir()
             for tool in (
-                "awk bash basename base64 cat chmod cp cut date find grep head mktemp mv rm sed sort tail timeout tr"
+                "awk bash basename base64 cat chmod cp cut date find grep head mktemp mv rm sed sort stat tail timeout tr"
             ).split():
                 (tools / tool).symlink_to(shutil.which(tool))
         env = {"PATH": f"{self.box / 'bin'}:{tools}", "BOX": str(self.box)}
@@ -193,8 +214,10 @@ class TailscaleHelper(unittest.TestCase):
 
     def test_an_expired_login_gets_a_new_link_without_a_shell_for_whoever_uses_it(self):
         self.installed()
-        for state in ("NeedsLogin", "Stopped"):
-            with self.subTest(state=state):
+        for state, cold in (("NeedsLogin", False), ("NeedsLogin", True), ("Stopped", False)):
+            with self.subTest(state=state, cold=cold):
+                if cold:
+                    self.write("cold", "")
                 self.write("calls", "")
                 self.write("prefs", "--accept-dns=false\n--hostname=roof\n--ssh\n")
                 # After a restart an expired board has a link already.
@@ -204,6 +227,20 @@ class TailscaleHelper(unittest.TestCase):
                 self.assert_success()
                 self.assertEqual((self.box / "prefs").read_text(), "--accept-dns=false\n--hostname=roof\n")
                 self.assertEqual(self.called("tailscale up"), ["tailscale up"])
+
+    def test_on_after_an_unlink_that_did_not_reach_the_server(self):
+        self.installed()
+        self.write("prefs", "--hostname=roof\n")
+        for state in ("NeedsLogin", "Stopped"):
+            with self.subTest(state=state):
+                self.write("calls", "")
+                self.write("logged_out", "")
+                self.write("cold", "")
+                self.write("node", node(state, key=True))
+                self.write("after_up", node("Running", key=True))
+                self.run_helper("on")
+                self.assert_success()
+                self.assertIn(" --reset ", self.called("tailscale up")[0])
 
     def test_a_refusal_of_tailscale_is_in_the_log_without_a_link(self):
         self.installed()
@@ -257,6 +294,37 @@ class TailscaleHelper(unittest.TestCase):
         self.assert_failure("apt_failed")
         self.assertEqual(self.calls, [])
 
+    def other_installation(self):
+        self.write("locks", f"1: POSIX  ADVISORY  WRITE 7 00:5a:{(self.box / 'lock').stat().st_ino} 0 EOF\n")
+        self.write("updates/0001", "")
+
+    def test_on_waits_for_an_installation_that_is_still_running(self):
+        self.write("ends", "")
+        self.write("after_up", node("NeedsLogin", link=LINK))
+        for package in ("openastroara-server", "tailscale"):
+            with self.subTest(package=package):
+                self.write("calls", "")
+                self.write("packages", f"unpacked {package}\n")
+                self.other_installation()
+                self.run_helper("on")
+                self.assert_success()
+                self.assertEqual(self.called("dpkg "), [])
+
+    def test_on_gives_up_when_the_other_installation_does_not_end(self):
+        self.write("packages", "unpacked openastroara-server\n")
+        self.other_installation()
+        self.run_helper("on")
+        self.assert_failure("other_update_running")
+        self.assertEqual(self.calls, [])
+
+    def test_on_tries_again_when_dpkg_was_locked_out(self):
+        self.write("packages", "unpacked bash\n")
+        self.write("ends", "")
+        self.write("after_up", node("NeedsLogin", link=LINK))
+        self.command("bin/dpkg", "#!/bin/sh\necho 'dpkg: error: dpkg frontend lock was locked by apt-get process'; exit 2\n")
+        self.run_helper("on")
+        self.assert_success()
+
     def test_on_refreshes_old_lists_of_debian(self):
         self.write("old_list", "")
         self.write("after_up", node("NeedsLogin", link=LINK))
@@ -305,9 +373,12 @@ class TailscaleHelper(unittest.TestCase):
         self.installed()
         self.write("offline", "")
         self.write("node", node("Stopped", key=True))
-        self.write("after_up", node("Starting", key=True))
-        self.run_helper("on")
-        self.assert_success()
+        for state in ("Starting", "NoState"):
+            with self.subTest(state=state):
+                self.write("node", node("Stopped", key=True))
+                self.write("after_up", node(state, key=True))
+                self.run_helper("on")
+                self.assert_success()
 
     def test_a_service_that_does_not_start_is_reported(self):
         self.installed()
@@ -365,6 +436,12 @@ class TailscaleHelper(unittest.TestCase):
         self.installed()
         self.write("offline", "")
         self.write("node", node("Running", key=True))
+        self.run_helper("unlink")
+        self.assert_failure("no_internet")
+        # Also when Tailscale does not answer right after the logout, but only once it is restarted.
+        self.write("node", node("Running", key=True))
+        self.write("wakes", "")
+        self.command("bin/tailscale", TAILSCALE.replace("state Stopped; exit 1", 'state Stopped; : >"$BOX/dead"; exit 1'))
         self.run_helper("unlink")
         self.assert_failure("no_internet")
 

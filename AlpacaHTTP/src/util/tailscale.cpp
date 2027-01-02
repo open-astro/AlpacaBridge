@@ -118,9 +118,14 @@ std::string node_state(const TailscaleNode& node, bool turning_on) {
     if (node.backend_state == "Running") return "connected";
     if (node.backend_state == "NeedsMachineAuth") return "needs_approval";
     if (node.backend_state == "NeedsLogin" && !node.login_url.empty()) return "needs_login";
-    if (node.backend_state == "Starting" || turning_on) return "connecting";
+    // "NoState": a linked board that is on and has not reached the server since it started. It connects by itself.
+    if (node.backend_state == "Starting" || (node.backend_state == "NoState" && node.linked) || turning_on) {
+        return "connecting";
+    }
     // Turned off, a board with a good key is "Stopped".
-    return node.backend_state == "NeedsLogin" && node.linked ? "expired" : "off";
+    if (node.backend_state == "NeedsLogin" && node.linked && !node.logged_out) return "expired";
+    // Not "off": whoever has the link that is not given here can still link the board.
+    return node.login_open && !node.linked ? "needs_login" : "off";
 }
 
 }  // namespace
@@ -132,7 +137,9 @@ std::optional<TailscaleNode> parse_tailscale_status(std::string_view body) {
     if (node.backend_state.empty()) return std::nullopt;
     const auto& have_key = member(status, "HaveNodeKey");
     node.linked = have_key.is_boolean() && have_key.get<bool>();
-    node.login_url = safe_link(text_of(member(status, "AuthURL")));
+    const std::string link = text_of(member(status, "AuthURL"));
+    node.login_open = !link.empty();
+    node.login_url = safe_link(link);
     append_texts(member(status, "TailscaleIPs"), node.addresses);
 
     const auto& self = member(status, "Self");
@@ -149,13 +156,17 @@ std::optional<TailscaleNode> parse_tailscale_status(std::string_view body) {
     return node;
 }
 
-void read_tailscale_prefs(std::string_view body, TailscaleNode& node) {
+bool read_tailscale_prefs(std::string_view body, TailscaleNode& node) {
     const auto prefs = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false);
     const auto& ssh = member(prefs, "RunSSH");
-    if (!ssh.is_boolean() || ssh.get<bool>()) node.login_url.clear();
+    if (!ssh.is_boolean()) return false;
+    if (ssh.get<bool>()) node.login_url.clear();
+    const auto& logged_out = member(prefs, "LoggedOut");
+    node.logged_out = logged_out.is_boolean() && logged_out.get<bool>();
     if (node.linked && node.account.empty()) {
         node.account = text_of(member(member(member(prefs, "Config"), "UserProfile"), "LoginName"));
     }
+    return true;
 }
 
 void TailscaleTranscript::read_line(std::string_view text) {
@@ -224,9 +235,10 @@ TailscaleManager::Reading TailscaleManager::read() {
     if (const auto body = ask_(kStatus)) now.node = parse_tailscale_status(*body);
     std::error_code unknown;
     now.installed = now.node || std::filesystem::exists(settings_.program_path, unknown);
-    // Once restarted, a board that is off or expired names its account only here.
-    if (now.node && (!now.node->login_url.empty() || (now.node->linked && now.node->account.empty()))) {
-        read_tailscale_prefs(ask_(kPrefs).value_or(""), *now.node);
+    // Half an answer is none: the preferences say whether a link may be given, and whether a key is in use.
+    if (now.node && now.node->backend_state != "Running" && (now.node->login_open || now.node->linked) &&
+        !read_tailscale_prefs(ask_(kPrefs).value_or(""), *now.node)) {
+        now.node.reset();
     }
     return now;
 }
@@ -267,14 +279,14 @@ nlohmann::json TailscaleManager::describe(const Reading& now, const std::string&
     value["ErrorCode"] = null_if_empty(error_code);
     value["ErrorText"] = null_if_empty(error_text);
     value["Linked"] = node.linked;
-    value["LoginUrl"] = state == "needs_login" ? nlohmann::json(node.login_url) : nlohmann::json(nullptr);
+    value["LoginUrl"] = null_if_empty(state == "needs_login" ? node.login_url : "");
     value["Account"] = null_if_empty(node.linked ? node.account : "");
     value["DnsName"] = null_if_empty(node.linked ? node.dns_name : "");
     value["Addresses"] = node.linked ? nlohmann::json(node.addresses) : nlohmann::json::array();
     value["KeyExpiresAt"] =
         node.linked && node.key_expires_at ? nlohmann::json(*node.key_expires_at) : nlohmann::json(nullptr);
     value["KeyNeverExpires"] = node.key_never_expires;
-    value["ViaTailscale"] = state == "connected" && is_tailscale_address(remote_address);
+    value["ViaTailscale"] = (state == "connected" || state == "not_answering") && is_tailscale_address(remote_address);
     return value;
 }
 
@@ -310,9 +322,13 @@ nlohmann::json TailscaleManager::perform(TailscaleAction action, bool update_run
     const std::string state = value["State"];
     // A board that does not answer may be connected, so every action has something to do there.
     const bool is_off = state == "off" || state == "not_installed";
-    const bool nothing_to_do = action == TailscaleAction::On ? !is_off && state != "expired" && state != "not_answering"
-                               : action == TailscaleAction::Off ? is_off
-                                                                : is_off && !value["Linked"].get<bool>();
+    // A login that is open can be taken back, whatever the state says. With a link that is not given, on gives one.
+    const bool login_open = now.node && now.node->login_open;
+    const bool needs_on = is_off || state == "expired" || state == "not_answering" ||
+                          (state == "needs_login" && value["LoginUrl"].is_null());
+    const bool nothing_to_do = action == TailscaleAction::On    ? !needs_on
+                               : action == TailscaleAction::Off ? is_off && !login_open
+                                                                : is_off && !login_open && !value["Linked"].get<bool>();
     if (nothing_to_do) return value;
     if (action == TailscaleAction::On && update_running) {
         throw SoftwareUpdateError(ErrorCode::INVALID_OPERATION,

@@ -59,7 +59,9 @@ inline constexpr const char* kTailscaleProgramPath = "/usr/sbin/tailscaled";
 struct TailscaleNode {
     std::string backend_state;  // "Running", "Stopped", "NeedsLogin", ...
     bool linked = false;        // it holds a key of an account, also an expired one
-    std::string login_url;      // empty when nobody is asked to log in
+    bool logged_out = false;    // it keeps that key but does not use it: an unlink that did not reach the server
+    bool login_open = false;    // a login link works now, also when login_url does not give it
+    std::string login_url;      // empty when nobody is asked to log in, or the link may not be given
     std::string account;
     std::string dns_name;  // the full name, lower case, without the final dot
     std::vector<std::string> addresses;
@@ -70,9 +72,9 @@ struct TailscaleNode {
 // promised by Tailscale, so a field that is missing or of another type reads as empty.
 std::optional<TailscaleNode> parse_tailscale_status(std::string_view body);
 
-// Adds what only Tailscale's preferences say. The account of a linked board, when the status does not name it. And no
-// login link while Tailscale SSH is on, or not known to be off: who uses the link would decide who gets a shell.
-void read_tailscale_prefs(std::string_view body, TailscaleNode& node);
+// Adds what only Tailscale's preferences say; false when `body` is none. The account of a linked board, when the status
+// does not name it. And no login link while Tailscale SSH is on: who uses the link would decide who gets a shell.
+bool read_tailscale_prefs(std::string_view body, TailscaleNode& node);
 
 // What the helper's transcript says.
 struct TailscaleTranscript {

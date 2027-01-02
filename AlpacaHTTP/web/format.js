@@ -1411,9 +1411,16 @@ function remoteAccessView(status) {
         break;
     case 'connecting':
         view.line = 'Connecting...';
-        view.buttons = { off: 'Cancel' };
+        view.hint = s.Linked ? 'This box connects by itself as soon as it has internet.' : '';
+        view.buttons = s.Linked ? { off: 'Turn off', unlink: 'Unlink' } : { off: 'Cancel' };
         break;
     case 'needs_login':
+        if (!s.LoginUrl) {
+            view.line = 'Somebody began to log in on this box itself, with a remote shell for that Tailscale network. So the link is not shown here.';
+            view.hint = 'Turn on gives a link without the remote shell. Cancel makes the open link useless.';
+            view.buttons = { on: 'Turn on', off: 'Cancel' };
+            break;
+        }
         view.line = 'Log in to Tailscale to finish.';
         view.hint = 'Open the link, or scan the code with your phone. Do not share it: whoever logs in with it links this box to their account.';
         view.login = true;
@@ -1474,7 +1481,7 @@ function remoteAccessQuestion(action, status) {
 
 // True while the status changes without a press here.
 function remoteAccessMoves(status) {
-    return !!status && (!!status.Action || ['installing', 'connecting', 'needs_login', 'needs_approval'].includes(status.State));
+    return !!status && (!!status.Action || ['installing', 'connecting', 'needs_login', 'needs_approval', 'not_answering'].includes(status.State));
 }
 
 // A QR code as rows of true (dark) and false, or null for a text that does not fit: bytes, error correction L,

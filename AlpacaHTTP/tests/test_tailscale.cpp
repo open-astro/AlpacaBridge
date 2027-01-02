@@ -238,6 +238,10 @@ int main() {
         board.tailscale.reset();
         board.write("tailscaled", "");
         EXPECT(board.status() == samples["not_answering"]);
+
+        board.tailscale = unlinked(kLink);
+        board.prefs = preferences(true);
+        EXPECT(board.status() == samples["needs_login_hidden"]);
     }
 
     {
@@ -250,6 +254,9 @@ int main() {
         EXPECT(state() == "off");
         board.tailscale = linked("Starting");
         EXPECT(state() == "connecting");
+        // Started without internet, a linked board that is on says "NoState" until it has reached the server.
+        board.tailscale = restarted("NoState");
+        EXPECT(state() == "connecting" && board.status()["Linked"] == true);
         board.tailscale = linked("NeedsMachineAuth");
         EXPECT(state() == "needs_approval");
         board.tailscale = linked("NeedsLogin");
@@ -306,16 +313,54 @@ int main() {
     }
 
     {
-        // case: no login link is given while Tailscale SSH is on or not known to be off
+        // case: no login link is given while Tailscale SSH is on, and every action still works
+        for (const auto action : {TailscaleAction::On, TailscaleAction::Off, TailscaleAction::Unlink}) {
+            Board board;
+            board.tailscale = unlinked(kLink);
+            EXPECT(board.status()["LoginUrl"] == kLink);
+            board.prefs = preferences(true);
+            EXPECT(board.status()["State"] == "needs_login" && board.status()["LoginUrl"].is_null());
+            EXPECT(board.perform(action) == 0 && board.unit(action).starts == 1);
+        }
+        Board expired;
+        expired.prefs = preferences(true);
+        expired.tailscale = linked("NeedsLogin");
+        (*expired.tailscale)["AuthURL"] = kLink;
+        EXPECT(expired.status()["State"] == "expired" && expired.status()["LoginUrl"].is_null());
+        expired.tailscale = linked("Stopped");
+        (*expired.tailscale)["AuthURL"] = kLink;
+        EXPECT(expired.status()["State"] == "off");
+        EXPECT(expired.perform(TailscaleAction::Off) == 0 && expired.starts() == 1);
+    }
+
+    {
+        // case: a status without readable preferences is no answer
         Board board;
         board.tailscale = unlinked(kLink);
-        EXPECT(board.status()["LoginUrl"] == kLink);
-        for (const auto& prefs : {preferences(true), nlohmann::json::object(), nlohmann::json("no")}) {
+        for (const auto& prefs : {nlohmann::json::object(), nlohmann::json("no")}) {
             board.prefs = prefs;
-            EXPECT(board.status()["State"] == "off" && board.status()["LoginUrl"].is_null());
+            EXPECT(board.status()["State"] == "not_answering" && board.status()["LoginUrl"].is_null());
         }
-        // The helper turns it off and offers the link then, so "on" starts it.
-        EXPECT(board.perform(TailscaleAction::On) == 0 && board.starts() == 1);
+        EXPECT(board.perform(TailscaleAction::Off) == 0 && board.starts() == 1);
+    }
+
+    {
+        // case: a board whose unlink did not reach the server is off and still linked
+        Board board;
+        board.prefs["LoggedOut"] = true;
+        for (const char* backend_state : {"Stopped", "NeedsLogin"}) {
+            board.tailscale = restarted(backend_state);
+            EXPECT(board.status()["State"] == "off" && board.status()["Linked"] == true);
+        }
+        // Its key is still good, so on connects it to the same account and unlink can be tried again.
+        EXPECT(board.perform(TailscaleAction::Unlink) == 0 && board.starts() == 1);
+    }
+
+    {
+        // case: a page that came through Tailscale is known as such also when Tailscale does not answer
+        Board board;
+        board.write("tailscaled", "");
+        EXPECT(board.status(kTailnet)["ViaTailscale"] == true && board.status(kLan)["ViaTailscale"] == false);
     }
 
     {
