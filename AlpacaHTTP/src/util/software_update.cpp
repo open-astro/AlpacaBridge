@@ -408,7 +408,10 @@ void start_systemd_unit(const SoftwareUpdateSystemCalls& calls, const std::strin
 
 }  // namespace
 
-void SystemSoftwareUpdateBackend::start_installer() { start_systemd_unit(*calls_, unit_, "Update install"); }
+void SystemSoftwareUpdateBackend::start_installer() {
+    // The suite install and remote access start their units here too.
+    start_systemd_unit(*calls_, unit_, unit_ == kDefaultInstallerUnit ? "Update install" : "Start of the root helper");
+}
 
 void SystemSoftwareUpdateBackend::start_channel_switch(UpdateChannel channel) {
     start_systemd_unit(*calls_, channel_unit_name(channel), "Channel switch");

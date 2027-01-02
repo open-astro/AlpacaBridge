@@ -41,14 +41,18 @@ constexpr std::string_view kFailureTag = "=== RESULT: failure ";
 constexpr std::string_view kCodeTag = "code=";
 
 // Every failure code the helper gives; another one is "internal".
-constexpr std::array<std::string_view, 9> kFailureCodes{
+constexpr std::array<std::string_view, 10> kFailureCodes{
     "no_internet",          "server_unreachable", "clock_wrong",  "not_enough_space", "not_supported",
-    "other_update_running", "apt_failed",         "start_failed", "internal"};
+    "other_update_running", "apt_failed",         "start_failed", "interrupted",      "internal"};
 
 // More than any status without the peers; the answer is read into memory.
 constexpr std::size_t kMaxStatusBytes = std::size_t{1024} * 1024;
 // A longer link, or one with other than printable ASCII in it, is not shown.
 constexpr std::size_t kMaxLinkBytes = 512;
+
+// What is asked on the socket. The peers are other people's devices: left out.
+constexpr const char* kStatus = "status?peers=false";
+constexpr const char* kPrefs = "prefs";
 
 bool starts_with(std::string_view text, std::string_view tag) { return text.substr(0, tag.size()) == tag; }
 
@@ -145,6 +149,15 @@ std::optional<TailscaleNode> parse_tailscale_status(std::string_view body) {
     return node;
 }
 
+void read_tailscale_prefs(std::string_view body, TailscaleNode& node) {
+    const auto prefs = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false);
+    const auto& ssh = member(prefs, "RunSSH");
+    if (!ssh.is_boolean() || ssh.get<bool>()) node.login_url.clear();
+    if (node.linked && node.account.empty()) {
+        node.account = text_of(member(member(member(prefs, "Config"), "UserProfile"), "LoginName"));
+    }
+}
+
 void TailscaleTranscript::read_line(std::string_view text) {
     empty = false;
     if (starts_with(text, kStepTag)) {
@@ -174,14 +187,15 @@ bool is_tailscale_address(const std::string& address) {
            std::equal(kPrefix.begin(), kPrefix.end(), std::begin(v6.s6_addr));
 }
 
-std::optional<std::string> read_tailscale_socket(const std::string& socket_path, std::chrono::milliseconds timeout) {
+std::optional<std::string> read_tailscale_socket(const std::string& socket_path, std::chrono::milliseconds timeout,
+                                                 const std::string& what) {
     static std::once_flag curl_ready;
     std::call_once(curl_ready, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
     const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), &curl_easy_cleanup);
     if (!curl) return std::nullopt;
     std::string body;
-    // Tailscale answers under this name only. The peers are other people's devices: not asked for.
-    curl_easy_setopt(curl.get(), CURLOPT_URL, "http://local-tailscaled.sock/localapi/v0/status?peers=false");
+    // Tailscale answers under this name only.
+    curl_easy_setopt(curl.get(), CURLOPT_URL, ("http://local-tailscaled.sock/localapi/v0/" + what).c_str());
     curl_easy_setopt(curl.get(), CURLOPT_UNIX_SOCKET_PATH, socket_path.c_str());
     curl_easy_setopt(curl.get(), CURLOPT_PROXY, "");
     curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
@@ -193,8 +207,8 @@ std::optional<std::string> read_tailscale_socket(const std::string& socket_path,
     return body;
 }
 
-TailscaleManager::TailscaleManager(TailscaleSettings settings, Units units, ReadStatus read_status)
-    : settings_(std::move(settings)), units_(std::move(units)), read_status_(std::move(read_status)) {}
+TailscaleManager::TailscaleManager(TailscaleSettings settings, Units units, Ask ask)
+    : settings_(std::move(settings)), units_(std::move(units)), ask_(std::move(ask)) {}
 
 TailscaleManager::Reading TailscaleManager::read() {
     Reading now;
@@ -207,18 +221,12 @@ TailscaleManager::Reading TailscaleManager::read() {
     // After the units: a run that ends in between has written its result by now.
     std::ifstream log(settings_.transcript_path);
     for (std::string line; std::getline(log, line);) now.transcript.read_line(line);
-    if (const auto body = read_status_()) now.node = parse_tailscale_status(*body);
+    if (const auto body = ask_(kStatus)) now.node = parse_tailscale_status(*body);
     std::error_code unknown;
     now.installed = now.node || std::filesystem::exists(settings_.program_path, unknown);
-    // What it does not say of a linked board, because it is off, it said before.
-    if (now.node && now.node->linked && (now.node->account.empty() || now.node->dns_name.empty())) {
-        std::ifstream file(settings_.saved_path);
-        const std::string body{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-        if (auto saved = parse_tailscale_status(body); saved && saved->linked) {
-            saved->backend_state = now.node->backend_state;
-            saved->login_url = now.node->login_url;
-            now.node = std::move(saved);
-        }
+    // Once restarted, a board that is off or expired names its account only here.
+    if (now.node && (!now.node->login_url.empty() || (now.node->linked && now.node->account.empty()))) {
+        read_tailscale_prefs(ask_(kPrefs).value_or(""), *now.node);
     }
     return now;
 }
@@ -226,7 +234,7 @@ TailscaleManager::Reading TailscaleManager::read() {
 nlohmann::json TailscaleManager::describe(const Reading& now, const std::string& remote_address) const {
     const bool turning_on = now.running == TailscaleAction::On;
     const TailscaleNode node = now.node.value_or(TailscaleNode{});
-    std::string state = "off";
+    std::string state;
     if (!now.available) {
         state = "unavailable";
     } else if (turning_on && now.transcript.step == "install") {
@@ -235,8 +243,8 @@ nlohmann::json TailscaleManager::describe(const Reading& now, const std::string&
         state = node_state(node, turning_on);
     } else if (turning_on) {
         state = "connecting";
-    } else if (!now.installed) {
-        state = "not_installed";
+    } else {
+        state = now.installed ? "not_answering" : "not_installed";
     }
 
     std::string error_code;
@@ -300,8 +308,9 @@ nlohmann::json TailscaleManager::perform(TailscaleAction action, bool update_run
                                   "Remote access is being changed; try again when that has finished");
     }
     const std::string state = value["State"];
+    // A board that does not answer may be connected, so every action has something to do there.
     const bool is_off = state == "off" || state == "not_installed";
-    const bool nothing_to_do = action == TailscaleAction::On    ? !is_off && state != "expired"
+    const bool nothing_to_do = action == TailscaleAction::On ? !is_off && state != "expired" && state != "not_answering"
                                : action == TailscaleAction::Off ? is_off
                                                                 : is_off && !value["Linked"].get<bool>();
     if (nothing_to_do) return value;
@@ -327,15 +336,17 @@ std::string TailscaleManager::own_dns_name() {
         // Taken before the read, so that requests meanwhile do not ask as well.
         name_read_at_ = now;
     }
+    const auto body = ask_(kStatus);
     std::string name;
-    if (const auto body = read_status_()) {
+    if (body) {
         if (const auto node = parse_tailscale_status(*body); node && node->backend_state == "Running") {
             name = node->dns_name;
         }
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    name_ = name;
-    return name;
+    // A slow answer does not take the name away from somebody who comes by it.
+    if (body) name_ = name;
+    return name_;
 }
 
 }  // namespace alpacahttp::util

@@ -2660,7 +2660,8 @@ let remotePollTimer = null;
 async function remoteApi(sub, method) {
     const response = await fetch(API_BASE + '/management/v1/tailscale/' + sub, { method: method || 'GET' });
     const result = await response.json();
-    if (result.ErrorNumber !== 0) throw new Error(result.ErrorMessage || 'unknown error');
+    // `refused`: the box has answered, so the connection is still there.
+    if (result.ErrorNumber !== 0) throw Object.assign(new Error(result.ErrorMessage || 'unknown error'), { refused: true });
     return result.Value;
 }
 
@@ -2756,14 +2757,15 @@ async function remoteClicked(action) {
     const before = remoteStatus;
     const question = remoteAccessQuestion(action, before);
     if (question && !(await confirmDialog(question))) return;
-    const cutsOff = action !== 'on' && before.ViaTailscale;
+    let cutsOff = action !== 'on' && before.ViaTailscale;
     clearTimeout(remotePollTimer);
     remoteMessage('');
     try {
         const status = await remoteApi(action, 'POST');
         remoteRender(status);
     } catch (error) {
-        if (!cutsOff) {
+        if (!cutsOff || error.refused) {
+            cutsOff = false;
             await remoteRefresh();
             remoteMessage(error.message, true);
         }

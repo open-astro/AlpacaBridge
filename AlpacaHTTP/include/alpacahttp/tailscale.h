@@ -23,7 +23,7 @@
 // systemd to start one and passes nothing.
 //
 // The login link is a key to this board: whoever opens it links the board to
-// their account. It goes into the answer and nowhere else, not into a log.
+// their account. It goes into the answer and nowhere else, not into our logs.
 
 #include <array>
 #include <chrono>
@@ -50,10 +50,8 @@ inline constexpr std::array<const char*, kTailscaleActionCount> kTailscaleAction
 inline constexpr std::array<const char*, kTailscaleActionCount> kTailscaleUnits{
     "alpacabridge-tailscale@on.service", "alpacabridge-tailscale@off.service", "alpacabridge-tailscale@unlink.service"};
 
-// Written by debian/alpacabridge-tailscale, in directories of the unit that only root can write.
+// Written by debian/alpacabridge-tailscale, in a directory of the unit that only root can write.
 inline constexpr const char* kTailscaleLogPath = "/var/log/alpacabridge-tailscale/tailscale.log";
-// Tailscale's status from when it was last connected: switched off, it no longer names the account.
-inline constexpr const char* kTailscaleSavedPath = "/var/lib/alpacabridge-tailscale/status.json";
 inline constexpr const char* kTailscaleSocketPath = "/run/tailscale/tailscaled.sock";
 inline constexpr const char* kTailscaleProgramPath = "/usr/sbin/tailscaled";
 
@@ -72,6 +70,10 @@ struct TailscaleNode {
 // promised by Tailscale, so a field that is missing or of another type reads as empty.
 std::optional<TailscaleNode> parse_tailscale_status(std::string_view body);
 
+// Adds what only Tailscale's preferences say. The account of a linked board, when the status does not name it. And no
+// login link while Tailscale SSH is on, or not known to be off: who uses the link would decide who gets a shell.
+void read_tailscale_prefs(std::string_view body, TailscaleNode& node);
+
 // What the helper's transcript says.
 struct TailscaleTranscript {
     bool empty = true;
@@ -86,14 +88,14 @@ struct TailscaleTranscript {
 // An address that Tailscale gives out: 100.64.0.0/10 or fd7a:115c:a1e0::/48.
 bool is_tailscale_address(const std::string& address);
 
-// The body of GET /localapi/v0/status on Tailscale's socket; nullopt when nobody answers in time.
-std::optional<std::string> read_tailscale_socket(const std::string& socket_path, std::chrono::milliseconds timeout);
+// The body of GET /localapi/v0/<what> on Tailscale's socket; nullopt when nobody answers in time.
+std::optional<std::string> read_tailscale_socket(const std::string& socket_path, std::chrono::milliseconds timeout,
+                                                 const std::string& what);
 
 struct TailscaleSettings {
     std::string transcript_path = kTailscaleLogPath;
-    std::string saved_path = kTailscaleSavedPath;
     std::string program_path = kTailscaleProgramPath;
-    // For own_dns_name(): how long an answer, also none, is used again.
+    // For own_dns_name(): how long until Tailscale is asked again.
     std::chrono::milliseconds name_lifetime{10000};
 };
 
@@ -102,11 +104,11 @@ struct TailscaleSettings {
 class TailscaleManager {
 public:
     static constexpr std::chrono::milliseconds kSocketTimeout{2000};
-    using ReadStatus = std::function<std::optional<std::string>()>;
+    using Ask = std::function<std::optional<std::string>(const std::string& what)>;
     using Units = std::array<std::unique_ptr<SoftwareUpdateBackend>, kTailscaleActionCount>;
 
-    // units: one backend over each of kTailscaleUnits. read_status: read_tailscale_socket() in production.
-    TailscaleManager(TailscaleSettings settings, Units units, ReadStatus read_status);
+    // units: one backend over each of kTailscaleUnits. ask: read_tailscale_socket() in production.
+    TailscaleManager(TailscaleSettings settings, Units units, Ask ask);
 
     // The payload docs/remote-access.md describes ("ContractVersion": 1). Changes nothing. remote_address: who asks.
     nlohmann::json status(const std::string& remote_address);
@@ -136,7 +138,7 @@ private:
 
     const TailscaleSettings settings_;
     const Units units_;
-    const ReadStatus read_status_;
+    const Ask ask_;
 
     std::mutex mutex_;
     bool start_in_flight_ = false;

@@ -14,17 +14,16 @@ Documentation=https://github.com/open-astro/AlpacaBridge
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/alpacabridge/tailscale %i
-# Root-owned, never the daemon's own directories. Keep in step with
-# kTailscaleLogPath and kTailscaleSavedPath in
-# AlpacaHTTP/include/alpacahttp/tailscale.h; test_tailscale checks both.
+# Root-owned, never the daemon's own directory. Keep in step with
+# kTailscaleLogPath in AlpacaHTTP/include/alpacahttp/tailscale.h; test_tailscale checks it.
 LogsDirectory=alpacabridge-tailscale
 LogsDirectoryMode=0755
-StateDirectory=alpacabridge-tailscale
-StateDirectoryMode=0755
 PrivateTmp=true
-# A wedged apt is killed rather than left running; the transcript then ends
-# without a result and the status says "interrupted".
+# A stop reaches the helper alone: a running dpkg may finish, for up to
+# TimeoutStopSec. Killed in the middle, it would stop every later installation.
 TimeoutStartSec=20min
+KillMode=mixed
+TimeoutStopSec=5min
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=alpacabridge-tailscale

@@ -94,5 +94,20 @@
     "KeyExpiresAt": null,
     "KeyNeverExpires": false,
     "ViaTailscale": false
+  },
+  "not_answering": {
+    "ContractVersion": 1,
+    "State": "not_answering",
+    "Action": null,
+    "ErrorCode": null,
+    "ErrorText": null,
+    "Linked": false,
+    "LoginUrl": null,
+    "Account": null,
+    "DnsName": null,
+    "Addresses": [],
+    "KeyExpiresAt": null,
+    "KeyNeverExpires": false,
+    "ViaTailscale": false
   }
 }

@@ -2015,6 +2015,10 @@ int main() {
         // Not installed: kDefaultInstallerUnit is not a unit this fake systemd knows.
         auto [what, code] = failure([&] { backend.start_installer(); });
         EXPECT(contains(what, "Update install failed: could not start alpacabridge-update.service: Unit "));
+        // The suite install and remote access start their units here too, and are no update.
+        alpacahttp::util::SystemSoftwareUpdateBackend other("other.service", "", "", "", fake.calls());
+        EXPECT(contains(failure([&] { other.start_installer(); }).first,
+                        "Start of the root helper failed: could not start other.service"));
         EXPECT(contains(what, deb_hint));
         EXPECT(!contains(what, polkit_hint));
         EXPECT(code == alpacahttp::util::ErrorCode::DRIVER_ERROR);

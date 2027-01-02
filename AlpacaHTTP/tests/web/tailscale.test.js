@@ -37,12 +37,14 @@ test('each state of remote access offers only what works in it', () => {
     assert.strictEqual(buttons({ State: 'needs_approval', Linked: true }), 'off unlink');
     assert.strictEqual(buttons({ State: 'expired', Linked: true }), 'on unlink');
     assert.strictEqual(buttons({ State: 'unavailable' }), '');
+    assert.strictEqual(buttons(samples.not_answering), 'on off unlink');
     // While a unit works, another press would be refused.
     assert.strictEqual(buttons({ ...samples.connected, Action: 'off' }), '');
 });
 
 test('the linked account is named wherever the box is linked', () => {
-    for (const status of [samples.connected, samples.off_linked, { ...samples.connected, State: 'needs_approval' }]) {
+    for (const status of [samples.connected, samples.off_linked, { ...samples.connected, State: 'needs_approval' },
+                          { ...samples.connected, State: 'expired' }]) {
         assert.match(remoteAccessView(status).line, /observer@example\.com/);
     }
     assert.match(remoteAccessQuestion('unlink', samples.connected).title, /observer@example\.com/);
@@ -130,10 +132,12 @@ test('a press that cuts the page off says so, also when the answer was lost', as
     }
 });
 
-test('a refused press shows the reason of the box', async () => {
-    const page = pressedPage(samples.not_installed, method => method === 'POST'
-        ? { ErrorNumber: 1035, ErrorMessage: 'An update is being installed; try again when it has finished' }
-        : { ErrorNumber: 0, Value: samples.not_installed });
-    await page.press('on');
-    assert.match(page.text('remote-message'), /^An update is being installed/);
+test('a refused press shows the reason of the box, also through Tailscale', async () => {
+    for (const [status, action] of [[samples.not_installed, 'on'], [samples.connected, 'off'], [samples.connected, 'unlink']]) {
+        const page = pressedPage(status, method => method === 'POST'
+            ? { ErrorNumber: 1035, ErrorMessage: 'Remote access is being changed; try again when that has finished' }
+            : { ErrorNumber: 0, Value: status });
+        await page.press(action);
+        assert.match(page.text('remote-message'), /^Remote access is being changed/);
+    }
 });

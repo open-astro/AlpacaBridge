@@ -1395,11 +1395,15 @@ function remoteAccessView(status) {
         break;
     case 'not_installed':
         view.line = 'Off.';
-        view.hint = 'Turning it on installs Tailscale. This box needs internet for that. You need a Tailscale account, which is free for personal use.';
+        view.hint = 'Turning it on installs Tailscale. This box needs internet for that. You need a Tailscale account, which is free for personal use. Your other device needs Tailscale too, and there you type the address that is shown here: a search for devices does not find this box from elsewhere.';
         view.buttons = { on: 'Turn on' };
         break;
     case 'installing':
         view.line = 'Installing Tailscale...';
+        break;
+    case 'not_answering':
+        view.line = 'Tailscale is on this box but does not answer, so it is not known whether this box can be reached.';
+        view.buttons = { on: 'Turn on', off: 'Turn off', unlink: 'Unlink' };
         break;
     case 'off':
         view.line = s.Linked ? 'Off. This box is still linked' + account + '.' : 'Off.';
@@ -1426,7 +1430,7 @@ function remoteAccessView(status) {
         view.buttons = { off: 'Turn off', unlink: 'Unlink' };
         break;
     case 'expired':
-        view.line = 'The login has expired, so this box cannot be reached from elsewhere.';
+        view.line = 'The login' + account + ' has expired, so this box cannot be reached from elsewhere.';
         view.buttons = { on: 'Log in again', unlink: 'Unlink' };
         break;
     default:

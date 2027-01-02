@@ -16,21 +16,43 @@ LINK = "https://login.tailscale.com/a/0123456789abcdef"
 
 # Every stand-in writes down how it was called. $BOX/node is what Tailscale says of the board.
 RECORD = 'echo "$(basename "$0") $*" >>"$BOX/calls"\n'
-# As the real one behaves (1.94.2): `up` makes a link, or connects a linked board, and waits. Neither `down` nor
-# `logout` takes an unused link away.
+# As the real one behaves (1.94.2 and 1.106.6, seen with a Headscale server). `up` refuses a board that was set up
+# before unless it names every setting, or is bare on a board that is off, or resets them. It makes a link, or connects,
+# and waits. Neither `down` nor `logout` takes an unused link away. $BOX/prefs: the settings, one option a line.
 TAILSCALE = (
     "#!/bin/bash\n"
     + RECORD
     + """
+state() { sed -i -E "s/(\\"BackendState\\": \\")[A-Za-z]*/\\1$1/" "$BOX/node"; }
 case "$1" in
     status) [ -e "$BOX/dead" ] && exit 1; cat "$BOX/node" ;;
-    up) [ ! -e "$BOX/after_up" ] || cp "$BOX/after_up" "$BOX/node"; exec sleep 30 ;;
-    down) [ ! -e "$BOX/after_down" ] || cp "$BOX/after_down" "$BOX/node" ;;
+    set) shift; [ "$1" != --ssh=false ] || sed -i /--ssh/d "$BOX/prefs" ;;
+    up)
+        shift
+        if ! { [ $# = 0 ] && grep -q Stopped "$BOX/node"; } && [[ " $* " != *" --reset "* ]]; then
+            while read -r setting; do
+                [[ " $* " == *" $setting "* ]] && continue
+                echo "Error: changing settings via 'tailscale up' requires mentioning all"
+                echo "To log in, visit: https://login.tailscale.com/a/never"
+                exit 1
+            done <"$BOX/prefs"
+        fi
+        [ ! -e "$BOX/after_up" ] || cp "$BOX/after_up" "$BOX/node"
+        exec sleep 30 ;;
+    down) if grep -q HaveNodeKey "$BOX/node"; then state Stopped; fi ;;
     logout) [ ! -e "$BOX/after_logout" ] || cp "$BOX/after_logout" "$BOX/node" ;;
 esac
 """
 )
-SYSTEMCTL = "#!/bin/bash\n" + RECORD + '[ "$1" != restart ] || [ ! -e "$BOX/fresh" ] || cp "$BOX/fresh" "$BOX/node"\n'
+SYSTEMCTL = (
+    "#!/bin/bash\n"
+    + RECORD
+    + """
+[ "$1" = restart ] || exit 0
+[ ! -e "$BOX/wakes" ] || rm -f "$BOX/dead"
+grep -q HaveNodeKey "$BOX/node" || cp "$BOX/fresh" "$BOX/node"
+"""
+)
 APT = (
     "#!/bin/bash\n"
     + RECORD
@@ -39,6 +61,7 @@ case " $* " in
     *" update "*) [ ! -e "$BOX/no_update" ] || { echo "E: Failed to fetch"; exit 100; } ;;
     *" --simulate "*) [ ! -e "$BOX/plan" ] || cat "$BOX/plan" ;;
     *" install "*)
+        [ ! -e "$BOX/old_list" ] || { rm "$BOX/old_list"; echo "E: Failed to fetch http://deb.debian.org/x.deb 404"; exit 100; }
         [ ! -e "$BOX/locked" ] || { rm "$BOX/locked"; echo "E: Could not get lock /var/lib/dpkg/lock"; exit 100; }
         cp "$BOX/tailscale" "$BOX/bin/tailscale" ;;
 esac
@@ -58,15 +81,19 @@ class TailscaleHelper(unittest.TestCase):
     def setUp(self):
         self.box = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.box)
-        for directory in ("bin", "log", "state", "sources", "keyrings"):
+        for directory in ("bin", "log", "sources", "keyrings", "updates"):
             (self.box / directory).mkdir()
         self.write("os-release", 'NAME="Debian"\nVERSION_CODENAME=trixie\n')
         self.write("calls", "")
+        self.write("prefs", "")
+        self.write("packages", "installed bash\n")
         self.write("node", node("NeedsLogin"))
         self.write("fresh", node("NeedsLogin"))
         self.command("tailscale", TAILSCALE)
         self.command("bin/apt-get", APT)
         self.command("bin/systemctl", SYSTEMCTL)
+        self.command("bin/dpkg-query", '#!/bin/sh\ncat "$BOX/packages"\n')
+        self.command("bin/dpkg", "#!/bin/bash\n" + RECORD + 'echo "installed bash" >"$BOX/packages"; rm -f "$BOX"/updates/*\n')
         self.command("bin/modprobe", "#!/bin/sh\nexit 1\n")
         self.command("bin/df", '#!/bin/sh\necho Avail; cat "$BOX/free"\n')
         self.command("bin/getent", '#!/bin/sh\n[ ! -e "$BOX/offline" ]\n')
@@ -89,7 +116,8 @@ class TailscaleHelper(unittest.TestCase):
         script = HELPER.read_text()
         for name, value in (
             ("LOG", self.box / "log/tailscale.log"),
-            ("SAVED", self.box / "state/status.json"),
+            ("DPKG_UPDATES", self.box / "updates"),
+            ("MAIN_SOURCES", self.box / "sources.list"),
             ("SHIPPED_KEY", ROOT / "debian/tailscale-archive-keyring.asc"),
             ("KEYRING", self.box / "keyrings/tailscale.gpg"),
             ("SOURCES", self.box / "sources"),
@@ -105,7 +133,7 @@ class TailscaleHelper(unittest.TestCase):
         if not tools.exists():
             tools.mkdir()
             for tool in (
-                "bash basename base64 cat chmod cp cut date grep head mktemp mv rm sed sort tail timeout tr"
+                "awk bash basename base64 cat chmod cp cut date find grep head mktemp mv rm sed sort tail timeout tr"
             ).split():
                 (tools / tool).symlink_to(shutil.which(tool))
         env = {"PATH": f"{self.box / 'bin'}:{tools}", "BOX": str(self.box)}
@@ -145,19 +173,45 @@ class TailscaleHelper(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(keyring.stat().st_mode), 0o644)
         up = self.called("tailscale up")
         self.assertEqual(len(up), 1)
-        for option in ("--accept-dns=false", "--accept-routes=false", "--ssh=false"):
+        for option in ("--reset", "--accept-dns=false", "--accept-routes=false", "--ssh=false"):
             self.assertIn(option, up[0])
         self.assertNotIn("login.tailscale.com", self.log)
 
-    def test_on_keeps_the_settings_of_a_linked_board(self):
+    def test_a_linked_board_that_is_off_connects_with_its_own_settings(self):
         self.installed()
+        self.write("prefs", "--accept-dns=false\n--hostname=roof\n--ssh\n")
         self.write("node", node("Stopped", key=True))
         self.write("after_up", node("Running", key=True))
         self.run_helper("on")
         self.assert_success()
         self.assertEqual(self.called("apt-get"), [])
-        self.assertNotIn("--ssh", self.called("tailscale up")[0])
-        self.assertEqual(json.loads((self.box / "state/status.json").read_text())["BackendState"], "Running")
+        self.assertEqual(self.called("tailscale up"), ["tailscale up"])
+        self.assertEqual(self.called("tailscale set"), [])
+
+    def test_an_expired_login_gets_a_new_link_without_a_shell_for_whoever_uses_it(self):
+        self.installed()
+        for state in ("NeedsLogin", "Stopped"):
+            with self.subTest(state=state):
+                self.write("calls", "")
+                self.write("prefs", "--accept-dns=false\n--hostname=roof\n--ssh\n")
+                # After a restart an expired board has a link already.
+                self.write("node", node(state, key=True, link=LINK))
+                self.write("after_up", node("NeedsLogin", key=True, link=LINK))
+                self.run_helper("on")
+                self.assert_success()
+                self.assertEqual((self.box / "prefs").read_text(), "--accept-dns=false\n--hostname=roof\n")
+                self.assertEqual(self.called("tailscale up"), ["tailscale up"])
+
+    def test_a_refusal_of_tailscale_is_in_the_log_without_a_link(self):
+        self.installed()
+        self.write("prefs", "--hostname=roof\n")
+        # It says that it is off and refuses all the same.
+        self.command("bin/tailscale", TAILSCALE.replace("grep -q Stopped", "false"))
+        self.write("node", node("Stopped", key=True))
+        self.run_helper("on")
+        self.assert_failure("start_failed")
+        self.assertIn("requires mentioning all", self.log)
+        self.assertNotIn("login.tailscale.com", self.log)
 
     def test_a_source_made_by_hand_stays(self):
         mine = "Types: deb\nURIs: https://pkgs.tailscale.com/unstable/debian\n"
@@ -166,6 +220,37 @@ class TailscaleHelper(unittest.TestCase):
         self.run_helper("on")
         self.assert_success()
         self.assertEqual([path.name for path in (self.box / "sources").iterdir()], ["mine.sources"])
+
+    def test_a_source_that_is_not_in_use_does_not_count(self):
+        self.write("sources/tailscale.list.save", "deb https://pkgs.tailscale.com/stable/debian bookworm main\n")
+        self.write("sources/off.sources", "Enabled: no\nURIs: https://pkgs.tailscale.com/stable/debian\n")
+        self.write("after_up", node("NeedsLogin", link=LINK))
+        self.run_helper("on")
+        self.assert_success()
+        self.assertTrue((self.box / "sources/tailscale.list").exists())
+
+    def test_on_finishes_an_installation_that_was_cut_off(self):
+        self.write("after_up", node("NeedsLogin", link=LINK))
+        for name, text in (("packages", "half-configured tailscale\n"), ("updates/0001", "")):
+            with self.subTest(name=name):
+                self.write("calls", "")
+                self.write(name, text)
+                (self.box / "bin/tailscale").unlink(missing_ok=True)
+                self.run_helper("on")
+                self.assert_success()
+                self.assertEqual(self.called("dpkg "), ["dpkg --force-confold --configure -a"])
+
+    def test_on_leaves_a_cut_off_update_of_ara_alone(self):
+        self.write("packages", "unpacked openastroara-server\n")
+        self.run_helper("on")
+        self.assert_failure("apt_failed")
+        self.assertEqual(self.calls, [])
+
+    def test_on_refreshes_old_lists_of_debian(self):
+        self.write("old_list", "")
+        self.write("after_up", node("NeedsLogin", link=LINK))
+        self.run_helper("on")
+        self.assert_success()
 
     def test_on_waits_for_another_package_tool(self):
         self.write("locked", "")
@@ -219,15 +304,34 @@ class TailscaleHelper(unittest.TestCase):
         self.run_helper("on")
         self.assert_failure("start_failed")
 
-    def test_off_keeps_the_account_and_what_it_was(self):
+    def test_off_keeps_the_account(self):
         self.installed()
         self.write("node", node("Running", key=True))
-        self.write("after_down", node("Stopped", key=True))
         self.run_helper("off")
         self.assert_success()
         self.assertEqual(self.called("tailscale logout"), [])
         self.assertEqual(self.called("systemctl restart"), [])
-        self.assertTrue(json.loads((self.box / "state/status.json").read_text())["HaveNodeKey"])
+        self.assertIn('"Stopped"', (self.box / "node").read_text())
+
+    def test_off_and_unlink_wake_a_tailscale_that_does_not_answer(self):
+        self.installed()
+        self.write("wakes", "")
+        self.write("after_logout", node("NeedsLogin"))
+        for action, command in (("off", "tailscale down"), ("unlink", "tailscale logout")):
+            with self.subTest(action=action):
+                self.write("calls", "")
+                self.write("dead", "")
+                self.write("node", node("Running", key=True))
+                self.run_helper(action)
+                self.assert_success()
+                self.assertEqual(len(self.called(command)), 1)
+
+    def test_off_and_unlink_are_no_success_when_tailscale_never_answers(self):
+        self.installed()
+        self.write("dead", "")
+        for action in ("off", "unlink"):
+            self.run_helper(action)
+            self.assert_failure("start_failed")
 
     def test_off_makes_an_unused_link_useless(self):
         self.installed()
@@ -237,15 +341,14 @@ class TailscaleHelper(unittest.TestCase):
         self.assertEqual(self.called("systemctl restart"), ["systemctl restart tailscaled.service"])
         self.assertNotIn(LINK, (self.box / "node").read_text())
 
-    def test_unlink_logs_out_and_forgets_the_account(self):
+    def test_unlink_logs_out(self):
         self.installed()
-        self.write("state/status.json", node("Running", key=True))
         self.write("node", node("Running", key=True))
         self.write("after_logout", node("NeedsLogin"))
         self.run_helper("unlink")
         self.assert_success()
         self.assertEqual(len(self.called("tailscale logout")), 1)
-        self.assertFalse((self.box / "state/status.json").exists())
+        self.assertEqual(self.called("systemctl restart"), ["systemctl restart tailscaled.service"])
 
     def test_unlink_that_did_not_work_is_no_success(self):
         self.installed()

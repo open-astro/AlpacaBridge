@@ -7,9 +7,11 @@ of it is in the AlpacaBridge package, and nothing is installed or connected
 before somebody turns remote access on.
 
 The switch is **Remote access** on the **This box** page, and the Ara app has
-the same. Turning it on installs Tailscale, then shows a login link and the
-same link as a QR code. The board joins the account that is used to log in.
-The other device needs Tailscale too, with a login to the same network.
+the same. Turning it on installs Tailscale, which needs internet on the board,
+then shows a login link and the same link as a QR code. The board joins the
+account that is used to log in. The other device needs Tailscale too, with a
+login to the same network. There, **type the address** that the page shows: the
+Alpaca discovery is a broadcast, and Tailscale does not carry it.
 
 ## Who gets access
 
@@ -22,13 +24,17 @@ The other device needs Tailscale too, with a login to the same network.
   check who somebody is. It always shows the linked account, and anybody on
   the network can unlink it. Give the WiFi and the hotspot a good password.
 - **The login link is a key.** Whoever uses it first links the board to their
-  account. It is in the status while somebody has to log in, and in no log.
+  account. It is in the status while somebody has to log in. AlpacaBridge
+  writes it to none of its logs, but **Tailscale writes it to the system
+  journal** (`AuthURL is ...`): do not share the journal while a login is open.
   **Cancel** makes an unused link useless.
 
 Tailscale's settings on a board that AlpacaBridge links: no shell on the board
 (`--ssh=false`), and the board's name servers and routes stay as they are
 (`--accept-dns=false`, `--accept-routes=false`). A board that somebody linked by
-hand keeps its own settings.
+hand keeps its own settings, with one exception: a login link is never given
+while Tailscale SSH is on, because whoever uses the link decides who gets a
+shell. Turning remote access on with an expired login turns SSH off first.
 
 The login expires after the time that the Tailscale account sets, 180 days by
 default. Then somebody has to log in again **on the board's own network**. The
@@ -46,17 +52,16 @@ The same shape as the [software update](software-update.md#privilege-model)
 (decision [0025](decisions/0025-daemon-privilege.md)):
 
 - **The daemon only reads.** Tailscale answers
-  `GET /localapi/v0/status?peers=false` on `/run/tailscale/tailscaled.sock` to
-  every local user. It does not take a command from the `alpacabridge` user.
+  `GET /localapi/v0/status?peers=false` and `prefs` on
+  `/run/tailscale/tailscaled.sock` to every local user. It does not take a command from the `alpacabridge` user.
 - **Three root-owned oneshot units do the work**:
   `alpacabridge-tailscale@on.service`, `@off.service` and `@unlink.service`,
   one template that runs `/usr/libexec/alpacabridge/tailscale <instance>`. The
   daemon takes the unit from a fixed table, the polkit rule names the three by
   exact string with the `start` verb only, and the helper refuses every other
   argument.
-- **Transcript and saved status** are in directories of the unit that only root
-  can write: `/var/log/alpacabridge-tailscale/tailscale.log` and
-  `/var/lib/alpacabridge-tailscale/status.json`.
+- **The transcript** is in the unit's own directory, which only root can write:
+  `/var/log/alpacabridge-tailscale/tailscale.log`.
 
 ## What the helper does
 
@@ -67,19 +72,26 @@ The same shape as the [software update](software-update.md#privilege-model)
 2. Adds `https://pkgs.tailscale.com/stable/debian` for Debian 12 or 13, signed
    by Tailscale's key, which the AlpacaBridge package carries
    (`debian/tailscale-archive-keyring.asc`, fingerprint
-   `2596 A99E AAB3 3821 893C 0A79 458C A832 957F 5868`). A source that is there
-   already stays as it is.
+   `2596 A99E AAB3 3821 893C 0A79 458C A832 957F 5868`). A source that is in use
+   already stays as it is. Before that, it finishes an installation that a power
+   cut left half done, except one of AlpacaBridge or Ara: that one restarts
+   services, so it is left to the [suite install](suite-install.md).
 3. Refreshes that source alone, simulates the installation, and stops when apt
    would remove a package. Then installs `tailscale`. While another package
    tool works, it waits up to two minutes.
 4. Starts `tailscaled` and runs `tailscale up`. It ends as soon as the board is
    connected or Tailscale has a login link; `tailscaled` keeps the link and
    finishes by itself when somebody has logged in. A linked board without a
-   network counts as done too: it connects when the network is back.
+   network counts as done too: it connects when the network is back. On a linked
+   board `tailscale up` has no option, because with one it refuses unless it
+   repeats every setting. With an expired login it refuses even then, except on a
+   board that is off, so the helper turns Tailscale off first.
 
 **off** runs `tailscale down`. The link to the account stays. **unlink** runs
 `tailscale logout`. Both wait two seconds first, because the answer to the
-request may travel through Tailscale. Neither command takes back a login link
+request may travel through Tailscale. When Tailscale does not answer, they
+restart `tailscaled`, and fail when that does not help: a board that does not
+answer may be connected, now or after the next start. Neither command takes back a login link
 that nobody used (checked with Tailscale 1.94.2 and 1.106.6), so the helper restarts
 `tailscaled` then.
 
@@ -108,7 +120,7 @@ answer HTTP 404. No request has a body, and every answer has the same `Value`.
 | `ErrorCode`, `ErrorText` | why the last action failed, or null. Never set in `connected` |
 | `Linked` | the board has a login, also an expired one or while it is off |
 | `LoginUrl` | the `https` link, in `needs_login` only. Never log it |
-| `Account`, `DnsName`, `Addresses` | of the linked board; null or empty when not known |
+| `Account`, `DnsName`, `Addresses` | of the linked board; null or empty when not known. After a restart of the board, an off or expired one may name its `Account` only |
 | `KeyExpiresAt` | Unix seconds, or null |
 | `KeyNeverExpires` | the expiry is turned off in the account |
 | `ViaTailscale` | this request came through Tailscale, so `off` and `unlink` cut it off |
@@ -121,6 +133,7 @@ answer HTTP 404. No request has a body, and every answer has the same `Value`.
 | `needs_login` | somebody has to open `LoginUrl` |
 | `needs_approval` | an administrator of the Tailscale network has to approve the board |
 | `connected` | |
+| `not_answering` | Tailscale is installed and does not answer, so nobody knows whether the board is connected. Every action can be tried |
 | `off` | `Linked` says whether `on` needs a login |
 | `expired` | `on` gives a new login link |
 
@@ -143,4 +156,7 @@ app tests against the same ones.
   systemd and Tailscale.
 - `AlpacaHTTP/tests/web/tailscale.test.js`: the page and the QR code.
 
-The states after a login need a real account: check them on a board.
+The states after a login were checked with Tailscale 1.106.6 and a private
+[Headscale](https://github.com/juanfont/headscale) server, which needs no
+account. That is also how to check a change to the helper: link a container to
+one, then go through on, off, an expired login and unlink.

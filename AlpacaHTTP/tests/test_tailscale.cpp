@@ -86,9 +86,19 @@ nlohmann::json linked(const std::string& backend_state = "Running") {
         {"User", {{"42", {{"ID", 42}, {"LoginName", "observer@example.com"}}}}}};
 }
 
-// The same board switched off: Tailscale keeps the key and says nothing of the account.
-nlohmann::json switched_off() {
-    return {{"BackendState", "Stopped"}, {"HaveNodeKey", true}, {"AuthURL", ""}, {"Self", {{"DNSName", ""}}}};
+// The same board off or expired after a restart: Tailscale keeps the key, and its status says nothing of the account.
+nlohmann::json restarted(const std::string& backend_state = "Stopped") {
+    return {{"BackendState", backend_state},
+            {"HaveNodeKey", true},
+            {"AuthURL", ""},
+            {"TailscaleIPs", nullptr},
+            {"Self", {{"DNSName", ""}, {"UserID", 0}}},
+            {"CurrentTailnet", nullptr},
+            {"User", nullptr}};
+}
+
+nlohmann::json preferences(bool ssh = false) {
+    return {{"RunSSH", ssh}, {"Config", {{"UserProfile", {{"ID", 42}, {"LoginName", "observer@example.com"}}}}}};
 }
 
 class FakeUnit final : public alpacahttp::util::SoftwareUpdateBackend {
@@ -112,6 +122,7 @@ struct Board {
     std::filesystem::path dir;
     std::array<FakeUnit*, kTailscaleActionCount> units{};
     std::optional<nlohmann::json> tailscale;  // nullopt: nobody answers on the socket
+    nlohmann::json prefs = preferences();
     int reads = 0;
     std::unique_ptr<TailscaleManager> manager;
 
@@ -126,9 +137,10 @@ struct Board {
             owned.at(i) = std::move(unit);
         }
         manager = std::make_unique<TailscaleManager>(
-            TailscaleSettings{(dir / "log").string(), (dir / "saved").string(), (dir / "tailscaled").string(),
-                              name_lifetime},
-            std::move(owned), [this]() {
+            TailscaleSettings{(dir / "log").string(), (dir / "tailscaled").string(), name_lifetime}, std::move(owned),
+            [this](const std::string& what) {
+                if (what == "prefs") return std::optional<std::string>(prefs.dump());
+                EXPECT(what == "status?peers=false");
                 ++reads;
                 return tailscale ? std::optional<std::string>(tailscale->dump()) : std::nullopt;
             });
@@ -220,10 +232,12 @@ int main() {
         EXPECT(connected["KeyExpiresAt"] == 1814400000);
         EXPECT(connected == samples["connected"]);
 
-        // Switched off, Tailscale names no account: the helper saved what it said before.
-        board.write("saved", linked().dump());
-        board.tailscale = switched_off();
+        board.tailscale = linked("Stopped");
         EXPECT(board.status() == samples["off_linked"]);
+
+        board.tailscale.reset();
+        board.write("tailscaled", "");
+        EXPECT(board.status() == samples["not_answering"]);
     }
 
     {
@@ -231,7 +245,7 @@ int main() {
         Board board;
         const auto state = [&board]() { return board.status()["State"].get<std::string>(); };
         board.write("tailscaled", "");
-        EXPECT(state() == "off");  // installed, and the service does not answer
+        EXPECT(state() == "not_answering");
         board.tailscale = unlinked();
         EXPECT(state() == "off");
         board.tailscale = linked("Starting");
@@ -280,6 +294,31 @@ int main() {
     }
 
     {
+        // case: the account of a linked board is named after a restart too
+        Board board;
+        for (const char* backend_state : {"Stopped", "NeedsLogin"}) {
+            board.tailscale = restarted(backend_state);
+            EXPECT(board.status()["Linked"] == true && board.status()["Account"] == "observer@example.com");
+            EXPECT(board.status()["DnsName"].is_null());
+        }
+        board.tailscale = unlinked();
+        EXPECT(board.status()["Account"].is_null());
+    }
+
+    {
+        // case: no login link is given while Tailscale SSH is on or not known to be off
+        Board board;
+        board.tailscale = unlinked(kLink);
+        EXPECT(board.status()["LoginUrl"] == kLink);
+        for (const auto& prefs : {preferences(true), nlohmann::json::object(), nlohmann::json("no")}) {
+            board.prefs = prefs;
+            EXPECT(board.status()["State"] == "off" && board.status()["LoginUrl"].is_null());
+        }
+        // The helper turns it off and offers the link then, so "on" starts it.
+        EXPECT(board.perform(TailscaleAction::On) == 0 && board.starts() == 1);
+    }
+
+    {
         // case: a key that never expires is told from an expiry that is not known
         auto node = linked();
         node["Self"].erase("KeyExpiry");
@@ -287,7 +326,7 @@ int main() {
         node["Self"]["KeyExpiry"] = "0001-01-01T00:00:00Z";  // Go's way to write no time
         EXPECT(parse_tailscale_status(node.dump())->key_never_expires);
         EXPECT(!parse_tailscale_status(linked().dump())->key_never_expires);
-        EXPECT(!parse_tailscale_status(switched_off().dump())->key_never_expires);
+        EXPECT(!parse_tailscale_status(restarted().dump())->key_never_expires);
         EXPECT(!parse_tailscale_status(unlinked().dump())->key_never_expires);
     }
 
@@ -313,7 +352,7 @@ int main() {
             board.tailscale = node;
             EXPECT(board.perform(TailscaleAction::On) == 0);
         }
-        board.tailscale = switched_off();
+        board.tailscale = restarted();
         EXPECT(board.perform(TailscaleAction::Off) == 0);
         EXPECT(board.starts() == 0);
 
@@ -330,14 +369,24 @@ int main() {
             nlohmann::json tailscale;
         };
         for (const Row& row :
-             {Row{TailscaleAction::On, unlinked()}, Row{TailscaleAction::On, switched_off()},
+             {Row{TailscaleAction::On, unlinked()}, Row{TailscaleAction::On, restarted()},
               Row{TailscaleAction::On, linked("NeedsLogin")}, Row{TailscaleAction::Off, linked()},
               Row{TailscaleAction::Off, unlinked(kLink)}, Row{TailscaleAction::Unlink, linked()},
-              Row{TailscaleAction::Unlink, switched_off()}, Row{TailscaleAction::Unlink, unlinked(kLink)}}) {
+              Row{TailscaleAction::Unlink, restarted()}, Row{TailscaleAction::Unlink, unlinked(kLink)}}) {
             Board board;
             board.tailscale = row.tailscale;
             EXPECT(board.perform(row.action) == 0);
             EXPECT(board.unit(row.action).starts == 1 && board.starts() == 1);
+        }
+    }
+
+    {
+        // case: a Tailscale that does not answer is never taken for off
+        for (const auto action : {TailscaleAction::On, TailscaleAction::Off, TailscaleAction::Unlink}) {
+            Board board;
+            board.write("tailscaled", "");
+            EXPECT(board.perform(action) == 0);
+            EXPECT(board.unit(action).starts == 1);
         }
     }
 
@@ -382,7 +431,7 @@ int main() {
         }
         // Some providers use the same range, so it counts only while Tailscale is connected.
         Board board;
-        board.tailscale = switched_off();
+        board.tailscale = restarted();
         EXPECT(board.status(kTailnet)["ViaTailscale"] == false);
         board.tailscale = linked();
         EXPECT(board.status(kLan)["ViaTailscale"] == false);
@@ -400,16 +449,20 @@ int main() {
         EXPECT(impatient.manager->own_dns_name().empty());
         impatient.tailscale = linked();
         EXPECT(impatient.manager->own_dns_name() == "openastro.tail1234.ts.net");
+        impatient.tailscale.reset();  // one slow answer takes nothing away
+        EXPECT(impatient.manager->own_dns_name() == "openastro.tail1234.ts.net");
         impatient.tailscale = linked("Stopped");
         EXPECT(impatient.manager->own_dns_name().empty());
     }
 
     {
-        // case: the socket is asked for the status without the other devices
+        // case: the socket is asked under the name that Tailscale answers to, and only a whole answer counts
         const Board board;
         const auto path = board.dir / "sock";
         std::optional<std::string> body;
-        const auto ask = [&]() { body = read_tailscale_socket(path.string(), std::chrono::seconds(5)); };
+        const auto ask = [&]() {
+            body = read_tailscale_socket(path.string(), std::chrono::seconds(5), "status?peers=false");
+        };
         const std::string request =
             serve_once(path, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}", ask);
         EXPECT(body == "{}");
@@ -508,10 +561,9 @@ int main() {
         const std::string unit = read_file(kRepoRoot / "debian" / "alpacabridge-tailscale@.service");
         const auto in_helper = [&helper](const std::string& text) { return helper.find(text) != std::string::npos; };
         EXPECT(in_helper(std::string("LOG=") + alpacahttp::util::kTailscaleLogPath + "\n"));
-        EXPECT(in_helper(std::string("SAVED=") + alpacahttp::util::kTailscaleSavedPath + "\n"));
         EXPECT(unit.find("ExecStart=/usr/libexec/alpacabridge/tailscale %i\n") != std::string::npos);
         EXPECT(unit.find("LogsDirectory=alpacabridge-tailscale\n") != std::string::npos);
-        EXPECT(unit.find("StateDirectory=alpacabridge-tailscale\n") != std::string::npos);
+        EXPECT(unit.find("\nKillMode=mixed\n") != std::string::npos);  // dpkg is not stopped in the middle
         EXPECT(unit.find("\n[Install]") == std::string::npos);
         for (std::size_t i = 0; i < kTailscaleActionCount; ++i) {
             EXPECT(in_helper(std::string("\n    ") + kTailscaleActions.at(i) + ") "));
