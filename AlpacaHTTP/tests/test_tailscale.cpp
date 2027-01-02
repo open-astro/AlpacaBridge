@@ -15,6 +15,7 @@
 // in scripts/tests/test_tailscale_helper.py.
 
 #include <alpacahttp/router.h>
+#include <alpacahttp/suite_install.h>
 #include <alpacahttp/tailscale.h>
 #include <alpacahttp/util/error_mapping.h>
 #include <sys/socket.h>
@@ -544,6 +545,12 @@ int main() {
         FakeUnit* update = updater.get();
         router.set_software_update_manager(std::make_unique<alpacahttp::util::SoftwareUpdateManager>(
             alpacahttp::util::SoftwareUpdateSettings{"1.0.0", "", "alpacabridge", "", ""}, std::move(updater)));
+        auto installer = std::make_unique<FakeUnit>();
+        FakeUnit* suite = installer.get();
+        router.set_suite_install_manager(std::make_unique<alpacahttp::util::SuiteInstallManager>(
+            alpacahttp::util::SuiteInstallSettings{"", (board.dir / "dpkg").string(), (board.dir / "suite").string(), 0,
+                                                   (board.dir / "journal").string()},
+            std::move(installer), std::make_unique<FakeUnit>(), nullptr));
 
         auto json = json_of("GET", "/management/tailscale/status?ClientTransactionID=77", kTailnet);
         EXPECT(json["ErrorNumber"] == 0 && json["ClientTransactionID"] == 77);
@@ -551,10 +558,12 @@ int main() {
         EXPECT(json_of("POST", "/management/v1/tailscale/bogus")["ErrorNumber"] == ErrorCode::INVALID_VALUE);
 
         board.tailscale = unlinked();
-        update->state.state = "running";
-        EXPECT(json_of("POST", "/management/v1/tailscale/on")["ErrorNumber"] == ErrorCode::INVALID_OPERATION);
-        EXPECT(unit->starts == 0);
-        update->state.state = "idle";
+        for (FakeUnit* other : {update, suite}) {
+            other->state.state = "running";
+            EXPECT(json_of("POST", "/management/v1/tailscale/on")["ErrorNumber"] == ErrorCode::INVALID_OPERATION);
+            EXPECT(unit->starts == 0);
+            other->state.state = "idle";
+        }
         unit->on_start = []() { throw std::runtime_error("no bus"); };
         json = json_of("POST", "/management/v1/tailscale/on");
         EXPECT(json["ErrorNumber"] == ErrorCode::DRIVER_ERROR);
@@ -563,12 +572,13 @@ int main() {
         json = json_of("PUT", "/management/v1/tailscale/on");
         EXPECT(json["ErrorNumber"] == 0 && json["Value"]["Action"] == "on" && unit->starts == 1);
 
-        for (const char* path : {"/management/v1/update/install", "/management/v1/update/channel"}) {
+        for (const char* path :
+             {"/management/v1/update/install", "/management/v1/update/channel", "/management/v1/suite/install"}) {
             json = json_of("POST", path);
             EXPECT(json["ErrorNumber"] == ErrorCode::INVALID_OPERATION);
             EXPECT(json["ErrorMessage"].get<std::string>().rfind("Remote access is being turned on", 0) == 0);
         }
-        EXPECT(update->starts == 0);
+        EXPECT(update->starts == 0 && suite->starts == 0);
     }
 
     {
