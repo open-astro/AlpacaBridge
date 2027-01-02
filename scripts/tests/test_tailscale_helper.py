@@ -92,7 +92,10 @@ class TailscaleHelper(unittest.TestCase):
         self.command("tailscale", TAILSCALE)
         self.command("bin/apt-get", APT)
         self.command("bin/systemctl", SYSTEMCTL)
-        self.command("bin/dpkg-query", '#!/bin/sh\ncat "$BOX/packages"\n')
+        self.command(
+            "bin/dpkg-query",
+            '#!/bin/sh\ncase "$*" in *" tailscale") sed -n "s/ tailscale$//p" "$BOX/packages" ;; *) cat "$BOX/packages" ;; esac\n',
+        )
         self.command("bin/dpkg", "#!/bin/bash\n" + RECORD + 'echo "installed bash" >"$BOX/packages"; rm -f "$BOX"/updates/*\n')
         self.command("bin/modprobe", "#!/bin/sh\nexit 1\n")
         self.command("bin/df", '#!/bin/sh\necho Avail; cat "$BOX/free"\n')
@@ -239,6 +242,14 @@ class TailscaleHelper(unittest.TestCase):
                 self.run_helper("on")
                 self.assert_success()
                 self.assertEqual(self.called("dpkg "), ["dpkg --force-confold --configure -a"])
+
+    def test_on_finishes_tailscale_itself_when_its_program_is_there_already(self):
+        self.installed()
+        self.write("packages", "unpacked tailscale\n")
+        self.write("after_up", node("NeedsLogin", link=LINK))
+        self.run_helper("on")
+        self.assert_success()
+        self.assertEqual(self.called("dpkg "), ["dpkg --force-confold --configure -a"])
 
     def test_on_leaves_a_cut_off_update_of_ara_alone(self):
         self.write("packages", "unpacked openastroara-server\n")

@@ -203,6 +203,14 @@ refresh_tailscale() {
     done < <(tailscale_sources)
 }
 
+# Its program is there before dpkg has set the package up.
+has_tailscale() {
+    command -v tailscale >/dev/null || return 1
+    case "$(dpkg-query -W -f='${db:Status-Status}' tailscale 2>/dev/null)" in
+        half-* | unpacked | triggers-*) return 1 ;;
+    esac
+}
+
 # A power cut in the middle of an installation stops every later one until dpkg
 # has finished it. It may restart services, so AlpacaBridge and Ara are left to
 # the suite install, which asks first whether the rig is busy.
@@ -259,7 +267,7 @@ turn_on() {
     if [ ! -c "$TUN" ] && ! modprobe tun; then
         fail not_supported "The system of this board cannot run Tailscale."
     fi
-    if ! command -v tailscale >/dev/null; then
+    if ! has_tailscale; then
         step install
         install_tailscale
     fi
