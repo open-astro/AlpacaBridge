@@ -973,6 +973,45 @@ TEST_CASE("SynScan Park without SetPark - an Alt-Az mount parks at Az 0, Alt 0",
     driver->set_connected(false);
 }
 
+// #3371: the handset leaves the Alt-Az GOTO of a Park unanswered. The Park fails with that, and its stops go out.
+// Falsified by: synscan_telescope_driver.cpp send_goto_in_turn_locked() without the rethrow of CommandUnanswered (the
+// Park goes on, and fails later with the distance to the park position).
+TEST_CASE("SynScan Park - an Alt-Az Park whose GOTO gets no answer fails and stops the mount (#3371)",
+          "[synscan][telescope][park][parkfailure]") {
+    std::atomic<int> altaz_gotos{0};
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->model_id.store(128);  // AZ GOTO
+    st->set_position("40000000,20000000#");
+    st->reject_goto.store(true);
+    st->before_reply = [&altaz_gotos](const std::string& command) {
+        if (!command.empty() && (command[0] == 'b' || command[0] == 'B')) ++altaz_gotos;
+    };
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = connect_default_park_driver(server, clock);
+    const int stops = st->command_count('M');
+
+    driver->park();
+    std::string message;
+    REQUIRE(advance_until(clock, [&] {
+        try {
+            (void)driver->get_slewing();
+            return false;
+        } catch (const alpacacore::AlpacaException& ex) {
+            message = ex.what();
+            return true;
+        }
+    }));
+    INFO(message);
+    CHECK(message.find("Timeout waiting for SynScan response") != std::string::npos);
+    CHECK(st->goto_held.load());
+    CHECK(altaz_gotos.load() == 1);  // not repeated
+    CHECK(st->command_count('M') > stops);
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan Park without SetPark - a second Park after a slew elsewhere goes to the pole again",
           "[synscan][telescope][park]") {
     alpacacore::test::FakeTaskClock clock;
